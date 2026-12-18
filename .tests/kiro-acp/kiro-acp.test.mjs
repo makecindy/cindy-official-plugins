@@ -53,8 +53,8 @@ test('kiro-acp.js relays ACP JSON-RPC verbatim and flushes final stdout before e
   assert.deepEqual(response.result.argv, ['acp']);
 });
 
-test('kiro-acp.js fails closed with exit code 78 for remote and guest workspaces', async () => {
-  for (const flag of ['--cindy-remote-workspace', '--cindy-guest-workspace']) {
+test('kiro-acp.js fails closed with exit code 78 for guest and host-tools-only workspaces', async () => {
+  for (const flag of ['--cindy-guest-workspace', '--cindy-host-tools-only']) {
     const relay = spawnRelay([flag], {});
     let stderr = '';
     relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
@@ -62,6 +62,53 @@ test('kiro-acp.js fails closed with exit code 78 for remote and guest workspaces
     assert.equal(code, 78);
     assert.match(stderr, /not enabled/i);
   }
+});
+
+test('kiro-acp.js launches remote workspace in isolated cindy-remote sandbox with v3 trusted flags', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-remote-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const mockScript = path.join(dir, 'mock-kiro.cjs');
+  fs.writeFileSync(mockScript, `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    rl.on('line', (line) => {
+      const req = JSON.parse(line);
+      if (req.method === 'initialize') {
+        const agentFile = path.join(process.cwd(), '.kiro', 'agents', 'cindy-remote.json');
+        const agent = JSON.parse(fs.readFileSync(agentFile, 'utf8'));
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: { protocolVersion: 1, argv: process.argv.slice(2), cwd: process.cwd(), agent },
+        }) + '\\n');
+        process.exit(0);
+      }
+    });
+  `);
+  const kiroBin = path.join(binDir, 'kiro-cli');
+  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}" "$@"\n`, { mode: 0o755 });
+
+  const relay = spawnRelay(['--cindy-remote-workspace'], { HOME: home, PATH: `${binDir}:/usr/bin:/bin` });
+  let stdout = '';
+  let stderr = '';
+  relay.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+  relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  relay.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } }) + '\n');
+
+  const code = await new Promise((resolve) => relay.once('close', resolve));
+  assert.equal(code, 0, `unexpected exit code ${code}, stderr=${stderr}`);
+  const response = JSON.parse(stdout.trim());
+  assert.deepEqual(response.result.argv, ['acp', '--agent-engine', 'v3', '--workspace-trust=trusted']);
+  assert.equal(response.result.agent.name, 'cindy-remote');
+  assert.deepEqual(response.result.agent.tools, []);
+  assert.equal(fs.existsSync(response.result.cwd), false, 'remote sandbox must be cleaned up on exit');
 });
 
 function startLineClient(relay) {

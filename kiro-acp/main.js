@@ -46,6 +46,7 @@
   var lastPublish = null;
   var lastError = null;
   var lastCheckedAt = 0;
+  var lastUsageDetail = null;
   var inflight = null;
   var seenRequests = [];
 
@@ -178,6 +179,10 @@
     }
     var version = shortString(result.version, 64);
     if (version) entry.version = version;
+    if (entry.available) {
+      entry.reportsUsage = true;
+      entry.remoteWorkspace = true;
+    }
     if (entry.available && models && models.length) entry.models = models;
     if (entry.available && modes && modes.length) {
       entry.modes = modes;
@@ -249,6 +254,7 @@
       publish: lastPublish,
       error: lastError,
       checkedAt: lastCheckedAt,
+      usageDetail: lastUsageDetail,
     };
   }
 
@@ -431,6 +437,33 @@
       });
   }
 
+  function runUsageDetailRequest(force) {
+    return Promise.resolve()
+      .then(function () {
+        return cindy.node.request({
+          method: 'usageDetail',
+          params: { force: force === true },
+          timeoutMs: 20000,
+        });
+      })
+      .catch(function (error) {
+        return { ok: false, error: 'rpc-error', message: String((error && error.message) || error) };
+      })
+      .then(function (response) {
+        if (!response || response.ok !== true || !response.result || typeof response.result !== 'object') {
+          var rpcFail = {
+            ok: false,
+            error: 'rpc-error',
+            message: response && (response.message || response.errorCode) ? String(response.message || response.errorCode) : undefined,
+          };
+          lastUsageDetail = rpcFail;
+          return rpcFail;
+        }
+        lastUsageDetail = response.result;
+        return response.result;
+      });
+  }
+
   if (channel) {
     channel.onmessage = function (event) {
       var data = event && event.data;
@@ -457,6 +490,20 @@
             });
           }
           channel.postMessage({ type: 'path-result', reqId: data.reqId, result: result });
+        });
+        return;
+      }
+
+      if (data.type === 'usage-request') {
+        channel.postMessage({ type: 'usage-ack', reqId: data.reqId });
+        if (!remember(data.reqId)) return;
+        runUsageDetailRequest(data.force === true).then(function (usageDetail) {
+          channel.postMessage({
+            type: 'usage-result',
+            reqId: data.reqId,
+            usageDetail: usageDetail,
+            snapshot: snapshot(),
+          });
         });
       }
     };

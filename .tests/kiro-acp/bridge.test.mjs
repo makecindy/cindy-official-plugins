@@ -1,0 +1,618 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const bridge = require(path.resolve(import.meta.dirname, '..', '..', 'kiro-acp', 'bridge.js'));
+
+test('bridge emits usage_update from V3 session_info_update context_usage and resolves model window', () => {
+  const emitted = [];
+  const state = bridge.createBridgeState((m) => emitted.push(m), {
+    contextWindows: { 'custom-fast': 500000 },
+  });
+
+  state.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/new', params: {} });
+  state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    result: {
+      sessionId: 'sess-v3',
+      configOptions: [
+        {
+          id: 'model',
+          category: 'model',
+          type: 'select',
+          name: 'Model',
+          currentValue: 'custom-fast',
+          options: [{ value: 'custom-fast', name: 'Custom Fast' }],
+        },
+      ],
+    },
+  });
+
+  state.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'session/prompt',
+    params: { sessionId: 'sess-v3', prompt: [{ type: 'text', text: 'hi' }] },
+  });
+
+  const out = state.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-v3',
+      update: {
+        sessionUpdate: 'session_info_update',
+        _meta: {
+          kiro: {
+            kind: 'context_usage',
+            breakdown: {
+              tools: { tokens: 10000 },
+              yourPrompts: { tokens: 5000 },
+              kiroResponses: { tokens: 2000 },
+            },
+          },
+        },
+      },
+    },
+  });
+
+  const usageMsg = out.toClient.find((m) => m.params?.update?.sessionUpdate === 'usage_update');
+  assert.ok(usageMsg, 'expected usage_update notification');
+  assert.equal(usageMsg.params.update.used, 17000);
+  assert.equal(usageMsg.params.update.size, 500000);
+});
+
+test('bridge emits usage_update from V2 _kiro.dev/metadata and updates window on session/set_model', () => {
+  const state = bridge.createBridgeState(() => {}, {
+    contextWindows: { 'auto': 1000000, 'claude-haiku-4.5': 200000 },
+  });
+
+  state.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/new', params: {} });
+  state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    result: {
+      sessionId: 'sess-v2',
+      models: {
+        currentModelId: 'auto',
+        availableModels: [
+          { modelId: 'auto', name: 'Auto' },
+          { modelId: 'claude-haiku-4.5', name: 'Haiku 4.5' },
+        ],
+      },
+    },
+  });
+
+  state.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'session/prompt',
+    params: { sessionId: 'sess-v2', prompt: [{ type: 'text', text: 'hi' }] },
+  });
+
+  const metaOut = state.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: '_kiro.dev/metadata',
+    params: { sessionId: 'sess-v2', contextUsagePercentage: 1.5 },
+  });
+  const usage1 = metaOut.toClient.find((m) => m.params?.update?.sessionUpdate === 'usage_update');
+  assert.ok(usage1);
+  assert.equal(usage1.params.update.used, 15000);
+  assert.equal(usage1.params.update.size, 1000000);
+
+  const setReq = state.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'session/set_config_option',
+    params: { sessionId: 'sess-v2', configId: 'model', value: 'claude-haiku-4.5' },
+  });
+  assert.equal(setReq.forward.method, 'session/set_model');
+  const setRes = state.handleAgentMessage({ jsonrpc: '2.0', id: 3, result: {} });
+  const usage2 = setRes.toClient.find((m) => m.params?.update?.sessionUpdate === 'usage_update');
+  assert.ok(usage2);
+  assert.equal(usage2.params.update.size, 200000);
+  assert.equal(usage2.params.update.used, 15000);
+});
+
+test('bridge supports /compact via _kiro/session/compact on V3 and emits compacted usage_update', () => {
+  const state = bridge.createBridgeState(() => {});
+  state.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+  state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    result: {
+      protocolVersion: 1,
+      agentCapabilities: {
+        _meta: { kiro: { extensionMethods: ['_kiro/session/compact'] } },
+      },
+    },
+  });
+
+  state.handleClientMessage({ jsonrpc: '2.0', id: 2, method: 'session/new', params: {} });
+  state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    result: {
+      sessionId: 'sess-c',
+      configOptions: [
+        {
+          id: 'model',
+          category: 'model',
+          type: 'select',
+          name: 'Model',
+          currentValue: 'auto',
+          options: [{ value: 'auto', name: 'Auto' }],
+        },
+      ],
+    },
+  });
+
+  const avail = state.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-c',
+      update: { sessionUpdate: 'available_commands_update', availableCommands: [] },
+    },
+  });
+  assert.equal(avail.toClient[0].params.update.availableCommands.some((c) => c.name === 'compact'), true);
+
+  const compactReq = state.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'session/prompt',
+    params: { sessionId: 'sess-c', prompt: [{ type: 'text', text: '/compact' }] },
+  });
+  assert.equal(compactReq.forward.method, '_kiro/session/compact');
+  assert.deepEqual(compactReq.forward.params, { sessionId: 'sess-c' });
+
+  state.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-c',
+      update: {
+        sessionUpdate: 'session_info_update',
+        _meta: { kiro: { kind: 'context_usage', breakdown: { totalTokens: 4000 } } },
+      },
+    },
+  });
+  const compactDone = state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: compactReq.forward.id,
+    result: {},
+  });
+  assert.equal(compactDone.toClient.some((m) => m.id === 3 && m.result?.stopReason === 'end_turn'), true);
+});
+
+test('bridge strips leaked tool-call XML outside fenced code blocks and recovers once per turn', () => {
+  const state = bridge.createBridgeState(() => {}, { sendToAgent: () => {} });
+  state.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/new', params: {} });
+  state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    result: {
+      sessionId: 'sess-xml',
+      configOptions: [{
+        id: 'model', category: 'model', type: 'select', name: 'Model', currentValue: 'amazon-ergo',
+        options: [{ value: 'amazon-ergo', name: 'Ergo' }],
+      }],
+    },
+  });
+
+  state.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'session/prompt',
+    params: { sessionId: 'sess-xml', prompt: [{ type: 'text', text: 'run ls' }] },
+  });
+
+  const out1 = state.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-xml',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Before <tool_use_purpose>secret</tool_use_purpose> After' },
+      },
+    },
+  });
+  const out2 = state.handleAgentMessage({ jsonrpc: '2.0', id: 2, result: { stopReason: 'end_turn' } });
+  const visible = [...out1.toClient, ...out2.toClient]
+    .filter((m) => m.params?.update?.sessionUpdate === 'agent_message_chunk')
+    .map((m) => m.params.update.content.text)
+    .join('');
+  assert.equal(visible.includes('<tool_use_purpose>'), false);
+  assert.equal(out2.toAgent.length, 1);
+  assert.equal(out2.toAgent[0].method, 'session/prompt');
+  assert.equal(out2.toAgent[0].params.prompt[0].text, bridge.RECOVERY_PROMPT_TEXT);
+
+  // Code fence containing literal XML stays intact.
+  const filter = bridge.createLeakedXmlStreamFilter();
+  const kept = filter.push('```xml\n<tool_use_purpose>example</tool_use_purpose>\n```') + filter.flush();
+  assert.match(kept, /<tool_use_purpose>example<\/tool_use_purpose>/);
+});
+
+test('bridge locks remote workspace to cindy-remote, restores @cindy_exec names, and flags built-in tools', () => {
+  const written = [];
+  let violated = false;
+  const state = bridge.createBridgeState(() => {}, {
+    remoteWorkspace: {
+      dir: '/tmp/fake-remote',
+      writeAgentConfig: (servers) => written.push(servers),
+    },
+    onRemoteViolation: () => { violated = true; },
+  });
+
+  state.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'session/new',
+    params: {
+      cwd: '/remote',
+      mcpServers: [{ name: 'cindy_exec', type: 'http', url: 'http://127.0.0.1:9/mcp' }],
+    },
+  });
+  assert.deepEqual(written.at(-1), ['cindy_exec']);
+
+  const newRes = state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    result: {
+      sessionId: 'sess-rem',
+      configOptions: [
+        {
+          id: 'mode', category: 'mode', type: 'select', name: 'Mode', currentValue: 'kiro_default',
+          options: [
+            { value: 'kiro_default', name: 'Default' },
+            { value: bridge.REMOTE_AGENT_NAME, name: 'Remote' },
+          ],
+        },
+        {
+          id: 'model', category: 'model', type: 'select', name: 'Model', currentValue: 'auto',
+          options: [{ value: 'auto', name: 'Auto' }],
+        },
+      ],
+    },
+  });
+  assert.equal(newRes.toAgent.length, 1);
+  assert.equal(newRes.toAgent[0].method, 'session/set_config_option');
+  assert.equal(newRes.toAgent[0].params.value, bridge.REMOTE_AGENT_NAME);
+
+  const lockDone = state.handleAgentMessage({ jsonrpc: '2.0', id: newRes.toAgent[0].id, result: {} });
+  const lockedModeOpt = lockDone.toClient[0].result.configOptions.find((o) => o.id === 'mode');
+  assert.equal(lockedModeOpt.options.length, 1);
+  assert.equal(lockedModeOpt.currentValue, 'default');
+
+  const toolNotif = state.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-rem',
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-1',
+        title: '@cindy_exec/Bash',
+        rawInput: { cmd: 'pwd' },
+      },
+    },
+  });
+  assert.equal(toolNotif.toClient[0].params.update.title, 'Bash');
+
+  state.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-rem',
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-bad',
+        title: 'execute_bash',
+        kind: 'execute',
+      },
+    },
+  });
+  assert.equal(violated, true);
+});
+
+test('bridge retries transient prompt failures and enriches Cindy error metadata', () => {
+  const state = bridge.createBridgeState(() => {}, { retryDelaysMs: [0], maxTransientRetries: 1 });
+  state.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/new', params: {} });
+  state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    result: {
+      sessionId: 'sess-r',
+      configOptions: [{
+        id: 'model', category: 'model', type: 'select', name: 'Model', currentValue: 'auto',
+        options: [{ value: 'auto', name: 'Auto' }],
+      }],
+    },
+  });
+
+  state.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'session/prompt',
+    params: { sessionId: 'sess-r', prompt: [{ type: 'text', text: 'hello' }] },
+  });
+
+  const retryOut = state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    error: { code: -32603, message: 'Internal error', data: 'service unavailable 503' },
+  });
+  assert.equal(retryOut.toClient.length, 0);
+  assert.equal(retryOut.toAgent.length, 1);
+  assert.equal(retryOut.toAgent[0].method, 'session/prompt');
+
+  const finalFail = state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: retryOut.toAgent[0].id,
+    error: { code: -32603, message: 'Internal error', data: 'quota exceeded' },
+  });
+  assert.equal(finalFail.toClient[0].id, 2);
+  assert.equal(finalFail.toClient[0].error.data._meta.cindy.kind, 'usage-limit');
+});
+
+test('bridge preserves model catalog arriving via config_option_update during remote mode lock', () => {
+  const state = bridge.createBridgeState(() => {}, {
+    remoteWorkspace: {
+      dir: '/tmp/fake-remote',
+      writeAgentConfig: () => {},
+    },
+  });
+
+  state.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'session/new',
+    params: { cwd: '/remote', mcpServers: [] },
+  });
+
+  const lockReqOut = state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    result: {
+      sessionId: 'sess-rem-race',
+      configOptions: [{
+        id: 'mode', category: 'mode', type: 'select', name: 'Mode', currentValue: 'kiro_default',
+        options: [
+          { value: 'kiro_default', name: 'Default' },
+          { value: bridge.REMOTE_AGENT_NAME, name: 'Remote' },
+        ],
+      }],
+    },
+  });
+  assert.equal(lockReqOut.toClient.length, 0);
+  assert.equal(lockReqOut.toAgent.length, 1);
+
+  // Async config_option_update arrives before session/set_config_option finishes.
+  const asyncDuringLock = state.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-rem-race',
+      update: {
+        sessionUpdate: 'config_option_update',
+        configOptions: [
+          {
+            id: 'mode', category: 'mode', type: 'select', name: 'Mode', currentValue: bridge.REMOTE_AGENT_NAME,
+            options: [{ value: bridge.REMOTE_AGENT_NAME, name: 'Remote' }],
+          },
+          {
+            id: 'model', category: 'model', type: 'select', name: 'Model', currentValue: 'auto',
+            options: [{ value: 'auto', name: 'Auto' }],
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(asyncDuringLock.toClient.length, 0);
+
+  // Kiro replies `{}` to the mode lock request.
+  const lockDone = state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: lockReqOut.toAgent[0].id,
+    result: {},
+  });
+  const finalNew = lockDone.toClient.find((m) => m.id === 1);
+  assert.ok(finalNew && finalNew.result, 'session/new must resolve immediately');
+  assert.equal(bridge.hasPopulatedModelOption(finalNew.result.configOptions), true);
+  const modeOpt = finalNew.result.configOptions.find((o) => o.id === 'mode');
+  assert.equal(modeOpt.currentValue, 'default');
+});
+
+test('createLeakedXmlStreamFilter preserves tilde fences and longer backtick fences', () => {
+  const f1 = bridge.createLeakedXmlStreamFilter();
+  const res1 = f1.push('~~~xml\n<invoke>example</invoke>\n~~~\n') + f1.flush();
+  assert.match(res1, /<invoke>example<\/invoke>/);
+
+  const f2 = bridge.createLeakedXmlStreamFilter();
+  const res2 = f2.push('````markdown\n```\n<invoke>keep</invoke>\n```\n````\n') + f2.flush();
+  assert.match(res2, /<invoke>keep<\/invoke>/);
+});
+
+function setupXmlSession() {
+  const state = bridge.createBridgeState(() => {}, { sendToAgent: () => {} });
+  state.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/new', params: {} });
+  state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    result: {
+      sessionId: 'sess-xml-gate',
+      configOptions: [{
+        id: 'model', category: 'model', type: 'select', name: 'Model', currentValue: 'amazon-ergo',
+        options: [{ value: 'amazon-ergo', name: 'Ergo' }],
+      }],
+    },
+  });
+  return state;
+}
+
+test('bridge suppresses XML recovery after a structured tool executes or enters unknown state', () => {
+  // 1. Leaked XML + completed tool_call_update -> suppress recovery and resolve prompt.
+  const stateDone = setupXmlSession();
+  stateDone.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'session/prompt',
+    params: { sessionId: 'sess-xml-gate', prompt: [{ type: 'text', text: 'send message' }] },
+  });
+  stateDone.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-xml-gate',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '<invoke name="send">payload</invoke>Done' },
+      },
+    },
+  });
+  stateDone.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-xml-gate',
+      update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', status: 'pending', title: 'send' },
+    },
+  });
+  stateDone.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-xml-gate',
+      update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed' },
+    },
+  });
+  const doneOut = stateDone.handleAgentMessage({ jsonrpc: '2.0', id: 2, result: { stopReason: 'end_turn' } });
+  assert.equal(doneOut.toAgent.length, 0);
+  assert.equal(doneOut.toClient.some((m) => m.id === 2 && m.result?.stopReason === 'end_turn'), true);
+
+  // 2. Leaked XML + in-progress/failed (execution-unknown) tool call -> suppress recovery.
+  const stateUnknown = setupXmlSession();
+  stateUnknown.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'session/prompt',
+    params: { sessionId: 'sess-xml-gate', prompt: [{ type: 'text', text: 'write file' }] },
+  });
+  stateUnknown.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-xml-gate',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '<tool_use_purpose>write</tool_use_purpose>' },
+      },
+    },
+  });
+  stateUnknown.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-xml-gate',
+      update: { sessionUpdate: 'tool_call', toolCallId: 'tc-2', status: 'in_progress', title: 'fs_write' },
+    },
+  });
+  const unknownOut = stateUnknown.handleAgentMessage({ jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' } });
+  assert.equal(unknownOut.toAgent.length, 0);
+  assert.equal(unknownOut.toClient.some((m) => m.id === 3 && m.result?.stopReason === 'end_turn'), true);
+
+  // 3. Leaked XML + permission denied by user -> suppress recovery (respect user rejection).
+  const stateDenied = setupXmlSession();
+  stateDenied.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'session/prompt',
+    params: { sessionId: 'sess-xml-gate', prompt: [{ type: 'text', text: 'run cmd' }] },
+  });
+  stateDenied.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-xml-gate',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '<invoke name="bash">rm</invoke>' },
+      },
+    },
+  });
+  stateDenied.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 'perm-1',
+    method: 'session/request_permission',
+    params: {
+      sessionId: 'sess-xml-gate',
+      toolCall: { toolCallId: 'tc-3', status: 'pending', title: 'bash' },
+    },
+  });
+  stateDenied.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 'perm-1',
+    result: { outcome: { outcome: 'selected', optionId: 'reject' } },
+  });
+  stateDenied.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-xml-gate',
+      update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-3', status: 'cancelled' },
+    },
+  });
+  const deniedOut = stateDenied.handleAgentMessage({ jsonrpc: '2.0', id: 4, result: { stopReason: 'end_turn' } });
+  assert.equal(deniedOut.toAgent.length, 0);
+  assert.equal(deniedOut.toClient.some((m) => m.id === 4 && m.result?.stopReason === 'end_turn'), true);
+});
+
+test('remote mode stays pinned for both setters, including notifications, without changing local mode', () => {
+  const remote = bridge.createBridgeState(() => {}, { remoteWorkspace: { dir: '/tmp/fake-remote' } });
+  const local = bridge.createBridgeState(() => {});
+  for (const [method, field] of [['session/set_mode', 'modeId'], ['session/set_config_option', 'value']]) {
+    for (const id of [0, undefined]) {
+      const params = { sessionId: 's', [field]: 'vibe' };
+      if (field === 'value') params.configId = 'mode';
+      const msg = { jsonrpc: '2.0', id, method, params };
+      assert.deepEqual(remote.handleClientMessage(msg).forward.params, { ...params, [field]: 'cindy-remote' });
+      assert.equal(local.handleClientMessage(msg).forward.params[field], 'vibe');
+    }
+  }
+});
+
+test('transient errors never replay uncertain, executed or denied tools, even during backoff', async () => {
+  for (const status of ['pending', 'in_progress', 'completed', 'denied', 'late']) {
+    const sent = [];
+    const emitted = [];
+    const state = bridge.createBridgeState(msg => emitted.push(msg), {
+      retryDelaysMs: [5], sendToAgent: status === 'late' ? msg => sent.push(msg) : undefined,
+    });
+    const params = { sessionId: 's' };
+    state.handleClientMessage({ id: 7, method: 'session/prompt', params: { ...params, prompt: [{ type: 'text', text: 'send' }] } });
+    const error = { id: 7, error: { code: -32603, message: 'Internal error', data: 'service unavailable 503' } };
+    if (status === 'late') state.handleAgentMessage(error);
+    if (status === 'denied') {
+      state.handleAgentMessage({ id: 8, method: 'session/request_permission', params: { ...params, toolCall: { toolCallId: 't' } } });
+      state.handleClientMessage({ id: 8, result: { outcome: { outcome: 'cancelled' } } });
+    } else {
+      const update = { sessionUpdate: 'tool_call_update', toolCallId: 't', status: status === 'late' ? 'completed' : status };
+      state.handleAgentMessage({ method: 'session/update', params: { ...params, update } });
+    }
+    if (status === 'late') {
+      await new Promise(resolve => setTimeout(resolve, 30));
+      assert.deepEqual(sent, []);
+    } else {
+      const out = state.handleAgentMessage(error);
+      assert.deepEqual(out.toAgent, [], status);
+      emitted.push(...out.toClient);
+    }
+    assert.equal(emitted.length, 1);
+    assert.equal(emitted[0].id, 7);
+    assert.equal(emitted[0].error.code, -32603);
+  }
+});

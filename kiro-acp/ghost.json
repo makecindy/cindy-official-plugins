@@ -4,8 +4,8 @@
   "name": "Kiro Harness for Cindy (Unofficial)",
   "description": "Run local Cindy tasks with the Kiro CLI (kiro-cli) installed and signed in on this computer. This independent plugin is not endorsed by Kiro.",
   "whenToUse": "Use when running local Cindy tasks with Kiro through the local kiro-cli agent.",
-  "version": "0.1.3",
-  "releaseNotes": "New original mobile-sized icon and unofficial marketplace branding. Login detection now relies on the Kiro CLI whoami result.",
+  "version": "0.2.0",
+  "releaseNotes": "Adds Kiro credit & quota reporting (both in Cindy and the settings page), live context usage ring updates across ACP V2 and V3 engines, native /compact support, isolated remote-workspace execution (with built-in local tools disabled), leaked tool-call XML filtering with single-shot recovery, and transient error retry.",
   "minCindyVersion": "0.1.155",
   "icon": "assets/icon.png",
   "readme": {
