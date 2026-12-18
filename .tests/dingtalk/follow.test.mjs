@@ -79,6 +79,7 @@ test('one-to-one follow-ups filter by the other person and pause when the user r
   const create = app.hostCalls.find(({ tool }) => tool === 'schedule_create');
   assert.deepEqual(create.args.webhookTrigger.source.sources[0].filters, [
     { field: 'sender_id', operator: 'equals', value: 'open-peer' },
+    { field: 'chat_type', operator: 'equals', value: 'single' },
     { field: 'from_self', operator: 'not-equals', value: 'true' },
   ]);
   assert.equal(create.args.webhookTrigger.maxRuns, 3);
@@ -86,6 +87,25 @@ test('one-to-one follow-ups filter by the other person and pause when the user r
   await app.session('follow_read_replies', { card_id: started.card_id });
   assert.equal((await app.session('follow_settings')).cards[0].stage, 'paused');
   assert.equal(app.routines.filter(({ action }) => action === 'publish').length, 0);
+});
+
+test('every follow-up the published message wakes has that message stored', async () => {
+  let subscriptions = 0;
+  const app = followRuntime({ subscribe: () => nodeData({ subId: 'sub-' + (++subscriptions) }) });
+  const first = await app.session('follow_card', { chat_id: 'cid-group', goal: 'Wait for the fix' });
+  const second = await app.session('follow_card', { chat_id: 'cid-group', goal: 'Wait for the release note' });
+  const peer = await app.session('follow_card', { user_open_id: 'open-peer', goal: 'Wait for approval' });
+  // DingTalk delivers the group message once, tagged with the first card's subscription.
+  app.queue.push(message({ messageId: 'msg-shared', chatId: 'cid-group', subId: 'sub-1', senderId: 'open-peer' }));
+  const ids = async (card) => (await app.session('follow_read_replies', { card_id: card.card_id })).replies.map(({ message_id }) => message_id);
+  assert.deepEqual(await ids(first), ['msg-shared']);
+  assert.deepEqual(await ids(second), ['msg-shared']);
+  assert.deepEqual(await ids(peer), []);
+  const published = app.routines.filter(({ action }) => action === 'publish');
+  assert.equal(published.length, 1);
+  const filters = app.hostCalls.filter(({ tool }) => tool === 'schedule_create').map(({ args }) => args.webhookTrigger.source.sources[0].filters);
+  const wakes = (rules, data) => rules.every(({ field, operator, value }) => (String(data[field]) === value) === (operator === 'equals'));
+  assert.deepEqual(filters.map((rules) => wakes(rules, published[0].event.data)), [true, true, false]);
 });
 
 test('follow_card validates its target and reports subscription refusals with CLI access guidance', async () => {

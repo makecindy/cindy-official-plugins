@@ -147,11 +147,19 @@ const DingtalkFollow = (() => {
     throw problem('EVENT_SOURCE_MISSING', '当前宿主尚未注册钉钉插件的消息事件源，请确认插件已启用并更新 Cindy。');
   }
 
-  function trigger(pluginId, card, withMaxRuns) {
-    const filters = [card.kind === 'group'
-      ? { field: 'chat_id', operator: 'equals', value: card.chatId }
-      : { field: 'sender_id', operator: 'equals', value: card.userId }];
+  function wakeFilters(card) {
+    const filters = card.kind === 'group'
+      ? [{ field: 'chat_id', operator: 'equals', value: card.chatId }]
+      : [{ field: 'sender_id', operator: 'equals', value: card.userId }, { field: 'chat_type', operator: 'equals', value: 'single' }];
     if (card.pauseOnSelfReply) filters.push({ field: 'from_self', operator: 'not-equals', value: 'true' });
+    return filters;
+  }
+
+  // The scheduler wakes a card by these filters, so the same check decides who must hold the reply.
+  const wakes = (card, data) => wakeFilters(card).every(({ field, operator, value }) => (String(data[field]) === value) === (operator === 'equals'));
+
+  function trigger(pluginId, card, withMaxRuns) {
+    const filters = wakeFilters(card);
     return {
       source: { preset: 'plugin', sources: [{ plugin: pluginId, events: [EVENT_TYPE], filters }] },
       ...(withMaxRuns ? { maxRuns: card.maxTurns } : {}),
@@ -342,6 +350,15 @@ const DingtalkFollow = (() => {
           });
         }
         if (!ready.length) continue;
+        const data = {
+          chat_id: msg.chatId, message_id: msg.messageId, sender_id: msg.senderId, sender_name: msg.senderName,
+          chat_type: msg.chatType, from_self: fromSelf, msg_type: msg.msgType,
+        };
+        for (const snapshot of active.filter((card) => card.stage === 'active' && !ready.includes(card) && wakes(card, data))) {
+          await updateCard(snapshot, async (card) => {
+            if (await appendReply(card, { ...msg, fromSelf })) ready.push(snapshot);
+          });
+        }
         const published = await routines({
           action: 'publish',
           event: {
@@ -349,10 +366,7 @@ const DingtalkFollow = (() => {
             type: EVENT_TYPE,
             occurredAt: msg.occurredAt || msg.receivedAt,
             subject: cleanText((fromSelf ? '我' : (msg.senderName || '钉钉消息')) + '：' + (msg.text || '[消息]'), 200),
-            data: {
-              chat_id: msg.chatId, message_id: msg.messageId, sender_id: msg.senderId, sender_name: msg.senderName,
-              chat_type: msg.chatType, from_self: fromSelf, msg_type: msg.msgType,
-            },
+            data,
           },
         });
         if (!published?.ok || published.duplicate || published.accepted === 0) continue;
