@@ -223,6 +223,8 @@ test('main.js clears quota and ignores an older account response after detection
 class FakeElement {
   constructor(id) {
     this.id = id;
+    this.children = [];
+    this.style = {};
     this.textContent = '';
     this.hidden = false;
     this.disabled = false;
@@ -231,6 +233,12 @@ class FakeElement {
     this.attrs = {};
     this.listeners = {};
   }
+  get textContent() { return this._textContent + this.children.map((child) => child.textContent).join(''); }
+  set textContent(value) {
+    this._textContent = String(value);
+    this.children = [];
+  }
+  appendChild(child) { this.children.push(child); return child; }
   setAttribute(name, value) { this.attrs[name] = String(value); }
   removeAttribute(name) { delete this.attrs[name]; }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
@@ -238,12 +246,13 @@ class FakeElement {
 }
 
 /** Loads settings.js with a fake DOM and returns the rendered elements. */
-async function loadSettings() {
+async function loadSettings({ manualUsage = false } = {}) {
   const ids = [
     'badge', 'label-version', 'label-path', 'label-auth', 'label-models', 'version', 'path',
     'auth', 'models', 'recheck', 'detail', 'note', 'guide', 'providers-row', 'open-providers',
     'providers-hint', 'path-title', 'path-status', 'path-form', 'path-input', 'path-save',
     'path-clear', 'path-help', 'path-feedback', 'foot',
+    'usage-section', 'usage-title', 'usage-status', 'usage-refresh', 'usage-bars', 'usage-note',
   ];
   const elements = {};
   for (const id of ids) {
@@ -255,10 +264,18 @@ async function loadSettings() {
   const { FakeChannel, instances } = makeChannelClass();
   const posted = [];
   const detectRequests = [];
+  const resultTimers = new Map();
   const sandbox = {
     console,
-    setTimeout,
-    clearTimeout,
+    setTimeout: (fn, ms) => {
+      if (ms !== 32000) return setTimeout(fn, ms);
+      const timer = Symbol('result-timeout');
+      resultTimers.set(timer, fn);
+      return timer;
+    },
+    clearTimeout: (timer) => {
+      if (!resultTimers.delete(timer)) clearTimeout(timer);
+    },
     setInterval,
     clearInterval,
     crypto: { randomUUID: () => 'req-' + Math.random().toString(16).slice(2) },
@@ -266,6 +283,7 @@ async function loadSettings() {
       documentElement: { lang: '' },
       activeElement: null,
       getElementById: (id) => elements[id] || null,
+      createElement: (tag) => new FakeElement(tag),
     },
     fetch: (url) => {
       if (url === '/harnesses/open-settings') return Promise.resolve({ ok: false, status: 405 });
@@ -278,7 +296,7 @@ async function loadSettings() {
         if (message.type === 'usage-request') {
           setTimeout(() => {
             this.deliver({ type: 'usage-ack', reqId: message.reqId });
-            this.deliver({ type: 'usage-result', reqId: message.reqId, usageDetail: { ok: false } });
+            if (!manualUsage) this.deliver({ type: 'usage-result', reqId: message.reqId, usageDetail: { ok: false } });
           }, 1);
         }
         if (message.type === 'detect-request') {
@@ -304,7 +322,21 @@ async function loadSettings() {
   vm.runInNewContext(settingsSource, sandbox, { filename: 'settings.js' });
   await tick(30);
   const channel = instances[0];
-  return { elements, channel, posted, detectRequests };
+  return {
+    elements, channel, posted, detectRequests,
+    usageRequests: () => posted.filter((m) => m.type === 'usage-request'),
+    async respondUsage(request, usageDetail, snapshot) {
+      channel.deliver({ type: 'usage-result', reqId: request.reqId, usageDetail, snapshot });
+      await tick();
+    },
+    async expireUsageRequest() {
+      assert.equal(resultTimers.size, 1, 'only the outstanding usage request may expire');
+      const [timer, expire] = resultTimers.entries().next().value;
+      resultTimers.delete(timer);
+      expire();
+      await tick();
+    },
+  };
 }
 
 test('settings.js shows probing, failure, sign-in and ready states distinctly', async () => {
@@ -376,4 +408,86 @@ test('settings.js explains a not-signed-in snapshot even before the model probe 
   assert.equal(elements.badge.textContent, 'Sign-in required');
   assert.equal(elements.models.hidden, true);
   assert.equal(elements.guide.hidden, false);
+});
+
+
+function quota(plan, remaining, total) {
+  return {
+    ok: true,
+    detail: {
+      plan,
+      planCredits: { remaining, total, remainingPercent: Math.round(remaining / total * 100) },
+    },
+  };
+}
+
+function quotaSnapshot(result, usageDetail) {
+  return { ok: true, result, modelsCount: 1, modelsState: 'ready', usageDetail };
+}
+
+function assertRenderedQuota(elements, plan, balance, width) {
+  assert.equal(elements.usageSection.hidden, false);
+  assert.equal(elements.usageStatus.textContent, plan);
+  assert.equal(elements.usageBars.children.length, 1);
+  const [header, track] = elements.usageBars.children[0].children;
+  assert.equal(header.children[0].textContent, plan);
+  assert.equal(header.children[1].textContent, balance);
+  assert.equal(track.children[0].style.width, width);
+  assert.equal(elements.usageNote.hidden, true);
+}
+
+test('settings.js clears the previous account quota while a reply is pending and renders only the new account', async () => {
+  const driver = await loadSettings({ manualUsage: true });
+  const { elements, channel } = driver;
+  const aQuota = quota('KIRO PRO', 75, 100);
+  assert.equal(driver.usageRequests().length, 1);
+  await driver.respondUsage(driver.usageRequests()[0], aQuota, quotaSnapshot(AVAILABLE, aQuota));
+  assertRenderedQuota(elements, 'KIRO PRO', '75 / 100 credits left (75%)', '75%');
+
+  elements.usageRefresh.click();
+  const oldRequest = driver.usageRequests().at(-1);
+  assert.equal(oldRequest.force, true);
+  const accountB = { ...AVAILABLE, auth: { ...AVAILABLE.auth, identity: 'other@example.test' } };
+  const switched = quotaSnapshot(accountB, null);
+  channel.deliver({ type: 'snapshot-updated', snapshot: switched });
+  assert.equal(elements.usageSection.hidden, false);
+  assert.equal(elements.usageBars.children.length, 0);
+  assert.equal(elements.usageStatus.textContent, 'Checking credits…');
+  assert.equal(elements.usageNote.hidden, true);
+  assert.equal(driver.usageRequests().length, 2, 'do not start a second request while the old request is pending');
+
+  // main.js discards the old account's result and replies with the current snapshot.
+  await driver.respondUsage(oldRequest, { ok: false, error: 'account-changed', usage: null, detail: null }, switched);
+  assert.equal(elements.usageBars.children.length, 0);
+  assert.doesNotMatch(elements.usageStatus.textContent, /KIRO PRO/);
+  assert.equal(driver.usageRequests().length, 3, 'account B is queried automatically');
+  const bQuota = quota('KIRO FREE', 8, 20);
+  await driver.respondUsage(driver.usageRequests().at(-1), bQuota, quotaSnapshot(accountB, bQuota));
+  assertRenderedQuota(elements, 'KIRO FREE', '8 / 20 credits left (40%)', '40%');
+});
+
+test('settings.js clears displayed quota on transport timeout, not showing the previous balance as cached', async () => {
+  const driver = await loadSettings({ manualUsage: true });
+  const { elements } = driver;
+  const aQuota = quota('KIRO PRO', 75, 100);
+  await driver.respondUsage(driver.usageRequests()[0], aQuota, quotaSnapshot(AVAILABLE, aQuota));
+  assertRenderedQuota(elements, 'KIRO PRO', '75 / 100 credits left (75%)', '75%');
+
+  elements.usageRefresh.click();
+  const timedOut = driver.usageRequests().at(-1);
+  assert.equal(elements.usageRefresh.disabled, true);
+  await tick(5); // Ack received, but the worker never returns a result.
+  await driver.expireUsageRequest();
+  assert.equal(elements.usageRefresh.disabled, false);
+  assert.equal(elements.usageBars.children.length, 0);
+  assert.equal(elements.usageStatus.textContent, '');
+  assert.equal(elements.usageNote.hidden, false);
+  assert.equal(elements.usageNote.attrs['data-tone'], 'warning');
+  assert.match(elements.usageNote.textContent, /Could not load Kiro credit balance.*Timed out waiting for the plugin worker/);
+  assert.doesNotMatch(elements.usageNote.textContent, /cached balance/);
+
+  // A late result for the expired request must not repopulate the UI.
+  await driver.respondUsage(timedOut, aQuota, quotaSnapshot(AVAILABLE, aQuota));
+  assert.equal(elements.usageBars.children.length, 0);
+  assert.match(elements.usageNote.textContent, /Timed out/);
 });
