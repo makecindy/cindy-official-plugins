@@ -616,3 +616,22 @@ test('transient errors never replay uncertain, executed or denied tools, even du
     assert.equal(emitted[0].error.code, -32603);
   }
 });
+
+test('stream filter preserves text after mixed-case tool XML at every chunk boundary', () => {
+  // Lowercasing the whole buffer expands U+0130 and shifts the closing tag offset.
+  const input = '前<Invoke>İ</INVOKE>后<parameter name="x">hidden</parameter>\r\nend';
+  for (let split = 0; split <= input.length; split++) {
+    const filter = bridge.createLeakedXmlStreamFilter();
+    const out = filter.push(input.slice(0, split)) + filter.push(input.slice(split)) + filter.flush();
+    assert.equal(out, '前后end', 'split at ' + split);
+    assert.equal(filter.hasDetectedLeak(), true);
+  }
+});
+
+test('stream filter keeps ordinary angles and fenced XML around dense leaked tags', () => {
+  const filter = bridge.createLeakedXmlStreamFilter();
+  const plain = 'a < b <T> <parameter>\n~~~xml\n<invoke>example</invoke>\n~~~\n';
+  const chunk = plain + '<invoke>x</invoke>\n'.repeat(4096) + '<'.repeat(8192);
+  assert.equal(filter.push(chunk) + filter.push('T>') + filter.flush(), plain + '<'.repeat(8192) + 'T>');
+  assert.equal(filter.hasDetectedLeak(), true);
+});
