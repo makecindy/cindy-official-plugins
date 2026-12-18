@@ -236,3 +236,29 @@ test('listModels captures async config_option_update with _meta.kiro efforts, om
     { id: 'deepseek-3.2', name: 'deepseek-3.2', description: 'DeepSeek V3.2' },
   ]);
 });
+
+test('listModels combines a real-shaped CLI catalog with ACP models with and without descriptions', async t => {
+  const { kiroPath, dir } = makeMockAcpBinary(t, `
+    if (process.argv.includes('--list-models')) {
+      console.log(JSON.stringify({ models: [
+        { model_id: 'auto', model_name: 'Auto', context_window_tokens: 1000000 },
+        { model_id: 'claude-test', model_name: 'Test', rate_multiplier: 0.5, rate_unit: 'credits' },
+      ] }));
+    } else {
+      require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+        const { id, method } = JSON.parse(line);
+        const result = method === 'session/new'
+          ? { sessionId: 's', configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: 'auto',
+              options: [{ value: 'auto', name: 'Auto' }, { value: 'claude-test', name: 'Test', description: ' Balanced ' }] }] }
+          : { protocolVersion: 1, agentCapabilities: {} };
+        console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+      });
+    }
+  `);
+  const result = await kiroModels.listModels({}, {
+    kiroPath, cwd: dir, env: { ...process.env, HOME: dir }, catalogOnly: true, probeTimeoutMs: 5000,
+  });
+  assert.deepEqual(result.models.map(m => [m.id, m.description]), [
+    ['auto', '1M ctx'], ['claude-test', '0.5x credits · Balanced'],
+  ]);
+});
