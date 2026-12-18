@@ -1289,7 +1289,14 @@ async function dtRequest(method, params = {}, { callId, timeoutMs = 60000 } = {}
     });
   }
   if (typeof result.body !== 'string') return result;
-  const text = result.next ? await readContinuation(result) : result.body;
+  let text = result.body;
+  if (result.next) {
+    try { text = await readContinuation(result); } catch (error) {
+      // The remote call already finished; only the rest of its result is missing.
+      if (SIDE_EFFECT_METHODS.has(method)) throw outcomeUnknown(method);
+      throw error;
+    }
+  }
   const data = jsonBody(text);
   if (data === null) throw wireProblem('DINGTALK_BAD_RESPONSE', true, method);
   return data;

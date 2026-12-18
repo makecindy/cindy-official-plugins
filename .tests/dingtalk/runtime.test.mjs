@@ -67,6 +67,17 @@ test('write outcomes distinguish not executed, executed and unknown', async () =
   assert.deepEqual([missing.errorCode, missing.outcome], ['AUTH_REQUIRED', 'not_executed']);
 });
 
+test('a write whose result continuation is lost stays unknown instead of not executed', async () => {
+  const app = openRuntime({
+    node: (request) => request.method === 'mcp/call'
+      ? { ok: true, result: { ok: true, body: '{"isError":false,"data":{"docu', next: 'part-2' } }
+      : { ok: false, errorCode: 'NOT_FOUND' },
+  });
+  const update = await app.tool('call_tool', { server: 'doc', name: 'update_document', args: {}, confirmed: true });
+  assert.deepEqual([update.errorCode, update.outcome, update.retry_prohibited, update.operation], ['OUTCOME_UNKNOWN', 'unknown', true, 'mcp/call']);
+  assert.deepEqual(app.nodeRequests.map(({ method }) => method), ['mcp/call', 'mcp/read']);
+});
+
 test('an authorization refusal explains the organization CLI access state', async () => {
   const app = openRuntime({
     node: (request) => request.method === 'access/status'
