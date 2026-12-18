@@ -28,7 +28,7 @@ function harness(mode='ego', initialLocal={}, failAfter=Infinity) {
   const chrome={
     permissions:{contains:async()=>false,onAdded:event},
     action:{onClicked:{addListener(){}},setBadgeText:async()=>{},setBadgeBackgroundColor:async()=>{}},
-    runtime:{id:'fixture',getURL:path=> 'chrome-extension://fixture/'+(path||''),getManifest:()=>({version:'0.4.78'}),onStartup:{addListener(){}},onInstalled:{addListener(){}},onMessage:{addListener(){}},
+    runtime:{id:'fixture',getURL:path=> 'chrome-extension://fixture/'+(path||''),getManifest:()=>({version:'0.4.79'}),onStartup:{addListener(){}},onInstalled:{addListener(){}},onMessage:{addListener(){}},
       sendNativeMessage:async(host,message)=>{
         nativeCalls.push([host,message]);
         const req=message.egoTaskSpace||{};
