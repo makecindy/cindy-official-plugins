@@ -635,3 +635,31 @@ test('stream filter keeps ordinary angles and fenced XML around dense leaked tag
   assert.equal(filter.push(chunk) + filter.push('T>') + filter.flush(), plain + '<'.repeat(8192) + 'T>');
   assert.equal(filter.hasDetectedLeak(), true);
 });
+
+test('long tool headers stay hidden across chunks without eating ordinary text', () => {
+  const name = 'x'.repeat(200);
+  for (const tag of ['invoke', 'parameter', 'tool_use_purpose', 'function_calls']) {
+    const input = 'a<' + tag + ' name="' + name + '">hidden</' + tag + '>b';
+    for (const width of [1, 17, 80, 201]) {
+      const filter = bridge.createLeakedXmlStreamFilter();
+      let output = '';
+      for (let i = 0; i < input.length; i += width) output += filter.push(input.slice(i, i + width));
+      assert.equal(output + filter.flush(), 'ab', tag + ' at ' + width);
+      assert.equal(filter.hasDetectedLeak(), true);
+    }
+  }
+  for (const prefix of ['<parameter type="', '<invokeExample attr="', '<invoke name="']) {
+    const filter = bridge.createLeakedXmlStreamFilter();
+    const tail = prefix === '<invoke name="' ? '' : '">ordinary';
+    assert.equal(filter.push(prefix + name) + filter.push(tail) + filter.flush(), prefix + name + tail);
+    assert.equal(filter.hasDetectedLeak(), false);
+  }
+});
+
+test('oversized pending tool headers do not leak their contents', () => {
+  const filter = bridge.createLeakedXmlStreamFilter();
+  assert.equal(filter.push('<invoke name="' + 'x'.repeat(128)), '');
+  assert.equal(filter.push('x'.repeat(8192)), '');
+  assert.equal(filter.push('">hidden</invoke>done') + filter.flush(), 'done');
+  assert.equal(filter.hasDetectedLeak(), true);
+});

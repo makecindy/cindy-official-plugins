@@ -64,7 +64,8 @@ const BUILTIN_CONTEXT_WINDOWS = Object.freeze({
   'glm-5': 200000,
   'qwen3-coder-next': 256000,
 });
-const LEAKED_TAG_OPEN_RE = /^<(tool_use_purpose|parameter|invoke|function_calls)\b[^>]*>/i;
+const LEAKED_TAG_OPEN_RE = /^<(tool_use_purpose|parameter|invoke|function_calls)\b/i;
+const MAX_PENDING_HEADER = 8192;
 const LEAKED_TAG_CLOSE_ORPHAN_RE = /^<\/(?:tool_use_purpose|parameter|invoke|function_calls)>/i;
 const LEAKED_TAG_PREFIXES = [
   '<tool_use_purpose',
@@ -476,6 +477,9 @@ function couldBeLeakedTagPrefix(fragment) {
 
 function createLeakedXmlStreamFilter() {
   let buffer = '';
+  // A tool header may span many deltas. Scan only new bytes for its terminator.
+  let headerParts = null;
+  let headerLength = 0;
   let activeCloseRe = null;
   let activeCloseLen = 0;
   let eatNextNewline = false;
@@ -483,6 +487,13 @@ function createLeakedXmlStreamFilter() {
   let fenceLen = 0;
   let atLineStart = true;
   let detected = false;
+
+  function startLeak(tagName) {
+    detected = true;
+    // Match the original text: Unicode case conversion can change string length.
+    activeCloseRe = new RegExp(`</${tagName}>`, 'gi');
+    activeCloseLen = tagName.length + 3;
+  }
 
   function updateFenceTracker(text) {
     let i = 0;
@@ -534,6 +545,13 @@ function createLeakedXmlStreamFilter() {
 
   function push(chunk) {
     if (typeof chunk !== 'string' || chunk.length === 0) return '';
+    if (headerParts) {
+      headerParts.push(chunk);
+      headerLength += chunk.length;
+      if (headerLength <= MAX_PENDING_HEADER && !chunk.includes('>')) return '';
+      chunk = headerParts.join('');
+      headerParts = null;
+    }
     buffer += chunk;
     const len = buffer.length;
     let pos = 0;
@@ -637,7 +655,24 @@ function createLeakedXmlStreamFilter() {
         if (nextGt === -1) nextGt = len;
       }
       if (nextGt === len) {
-        if (couldBeLeakedTagPrefix(buffer.slice(pos))) {
+        const fragment = buffer.slice(pos);
+        if (fragment.length > 64 && LEAKED_TAG_OPEN_RE.test(fragment)) {
+          if (fragment.length <= MAX_PENDING_HEADER) {
+            headerParts = [fragment];
+            headerLength = fragment.length;
+            pos = len;
+            break;
+          }
+          // Bound incomplete headers. Suppress confirmed tool XML without
+          // retaining the payload. A plain parameter still needs name=.
+          const tag = fragment.match(LEAKED_TAG_OPEN_RE)[1].toLowerCase();
+          if (tag !== 'parameter' || /\bname\s*=/i.test(fragment)) {
+            startLeak(tag);
+            pos = len;
+            break;
+          }
+        }
+        if (couldBeLeakedTagPrefix(fragment)) {
           // Wait for more bytes to decide if this is a leaked tag.
           break;
         }
@@ -658,10 +693,7 @@ function createLeakedXmlStreamFilter() {
           pos = nextGt + 1;
           continue;
         }
-        detected = true;
-        // Match the original text: Unicode case conversion can change string length.
-        activeCloseRe = new RegExp(`</${tagName}>`, 'gi');
-        activeCloseLen = tagName.length + 3;
+        startLeak(tagName);
         pos = nextGt + 1;
         continue;
       }
@@ -691,7 +723,8 @@ function createLeakedXmlStreamFilter() {
       activeCloseLen = 0;
       return '';
     }
-    const rest = buffer;
+    const rest = headerParts ? headerParts.join('') : buffer;
+    headerParts = null;
     buffer = '';
     if (rest) updateFenceTracker(rest);
     return rest;
