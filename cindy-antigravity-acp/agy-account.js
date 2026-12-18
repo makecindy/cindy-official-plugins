@@ -1,9 +1,9 @@
 'use strict';
 
 /**
- * Antigravity sign-in for Cindy's engine accounts, over ACP (the protocol Cindy uses for tasks).
+ * Antigravity sign-in for Cindy's engine accounts.
  *
- * Sign-in stays with agy: `authenticate` with agy's Google method makes agy open the browser and
+ * Sign-in stays with agy: `agy login` (ACP authenticate on older versions) opens the browser to
  * keep the token in its own store. Over ACP the plugin learns whether agy is signed in and the
  * subscription tier name agy reports (`_meta.antigravity.tier`). agy 1.5.18 reports no account
  * identity there; it writes the signed-in email to its own log, so the sign-in check has agy write
@@ -20,7 +20,8 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { killTree } = require('./resolve-agy.js');
+const { createIsolatedCwd, killTree, spawnAgy } = require('./resolve-agy.js');
+const { versionAtLeast } = require('./agy-mcp.js');
 const {
   accountDirProblem,
   clearIsolationUnverified,
@@ -334,6 +335,44 @@ function isolationGuard(accountDir, options) {
   };
 }
 
+// agy 1.6.0's ACP onboarding page answers the WebSocket upgrade with HTTP 200.
+// The CLI login uses Google's browser flow directly and handles the callback itself.
+// Never forward its output (including the authorization URL) to the worker.
+async function browserLogin(agyPath, options, state, timeoutMs) {
+  const cwd = createIsolatedCwd('cindy-agy-login-');
+  if (!cwd) throw new Error('Could not prepare a sign-in directory');
+  // The worker exits as soon as Cindy closes its input; stop the sign-in process and drop the directory then.
+  let onExit = null;
+  try {
+    const child = spawnAgy(agyPath, ['login'], {
+      ...options, accountHome: true, cwd: cwd.dir, stdio: 'ignore',
+    });
+    state.child = child;
+    onExit = () => { killTree(child, 'SIGKILL'); cwd.dispose(); };
+    process.once('exit', onExit);
+    return await new Promise((resolve, reject) => {
+      let expired = false;
+      const timer = setTimeout(() => {
+        expired = true;
+        stopAgy(child);
+      }, timeoutMs);
+      child.once('error', () => {
+        clearTimeout(timer);
+        reject(new Error('Could not start Antigravity sign-in'));
+      });
+      child.once('close', (code) => {
+        clearTimeout(timer);
+        if (expired) reject(Object.assign(new Error('Sign-in timed out'), { code: 'TIMEOUT' }));
+        else if (code !== 0) reject(new Error('Antigravity sign-in failed'));
+        else resolve({});
+      });
+    });
+  } finally {
+    if (onExit) process.removeListener('exit', onExit);
+    cwd.dispose();
+  }
+}
+
 /**
  * agy's Google sign-in: agy opens the browser and this resolves when the user finished there,
  * cancelled (cancelLogin) or timed out. `onProgress` runs every 10 s while waiting.
@@ -415,12 +454,19 @@ async function login(options, onProgress, onRecovery) {
       const marked = isolation.begin(beforeAuthStore);
       if (!marked.ok) return marked;
     }
-    state.recovery = recovery.watchLogin(state.agy, log, onRecovery);
     let result;
-    try {
-      result = await state.agy.call('authenticate', { methodId: GOOGLE_METHOD }, timeoutMs);
-    } finally {
-      state.recovery?.stop();
+    if (versionAtLeast(state.agy.init.agentInfo?.version, [1, 6, 0])) {
+      const { agyPath } = state.agy;
+      state.agy.close();
+      state.agy = null;
+      result = await browserLogin(agyPath, options, state, timeoutMs);
+    } else {
+      state.recovery = recovery.watchLogin(state.agy, log, onRecovery);
+      try {
+        result = await state.agy.call('authenticate', { methodId: GOOGLE_METHOD }, timeoutMs);
+      } finally {
+        state.recovery?.stop();
+      }
     }
     if (isolation) isolation.finished();
     if (state.cancelled) return { ok: false, error: 'cancelled' };
@@ -433,7 +479,7 @@ async function login(options, onProgress, onRecovery) {
           detail: 'Antigravity did not store the sign-in inside the isolated account directory.',
         };
       }
-      state.agy.close();
+      state.agy?.close();
       state.agy = null;
       const postProbe = await probeEmptyDirIsolation(options, state);
       if (!postProbe.ok) return postProbe;

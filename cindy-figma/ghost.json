@@ -3,9 +3,10 @@
   "minCindyVersion": "0.1.92",
   "id": "cindy-figma",
   "name": "Figma",
-  "description": "Connect your Figma account to inspect designs, export PNG/JPG/SVG/PDF assets, browse components and styles, and read or reply to comments in Cindy.",
-  "whenToUse": "Use for Figma designs, FigJam boards, or Figma Slides: inspect file outlines and node trees, export PNG/JPG/SVG/PDF renders or embedded images, read components, styles, variables, dev resources, versions, projects, or comments, and post or delete comments.",
-  "version": "1.0.0",
+  "description": "Find Figma files, inspect designs, save complete node JSON and image assets, locate published components, and review comments. Cindy confirms each comment change.",
+  "whenToUse": "Figma designs, FigJam and Slides: find files by name, inspect layouts, export raw node JSON, render PNG/JPG/SVG/PDF, download image fills by reference, locate library keys, check styles, variables, versions and Dev Mode links, or read and manage comments.",
+  "version": "1.1.0",
+  "releaseNotes": "Search team folders, export complete node JSON, save selected renders and original image fills in batches, and locate published library assets by key. Inspect relative layer positions and filter comments by node.",
   "author": "Cindy",
   "icon": "assets/icon.png",
   "entry": "main.js",
@@ -133,7 +134,7 @@
           "depth": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 10,
+            "maximum": 20,
             "description": "Optional maximum traversal depth under each requested node."
           },
           "version": {
@@ -154,6 +155,20 @@
           "out_file": {
             "type": "string",
             "description": "Optional relative path in the current session workdir to save the full JSON result."
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "outline",
+              "full"
+            ],
+            "description": "In compact mode, outline returns an indented tree string with parent-relative positions. Use full for structured nodes with styles and relative positions."
+          },
+          "max_chars": {
+            "type": "integer",
+            "minimum": 2000,
+            "maximum": 120000,
+            "description": "Approximate compact tree budget. Use omittedChildren and node IDs to drill down. Applies before the inline response limit."
           }
         },
         "required": [
@@ -385,6 +400,16 @@
           "include_resolved": {
             "type": "boolean",
             "description": "Include resolved comment threads (default true)."
+          },
+          "node_id": {
+            "type": "string",
+            "description": "Only include threads anchored to this node, including their replies."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "Return the newest N matching threads (default all)."
           }
         },
         "required": [
@@ -435,6 +460,10 @@
             ],
             "additionalProperties": false,
             "description": "Optional pixel offset relative to node_id (defaults to {x:0, y:0} when node_id is set)."
+          },
+          "pin_to_link_node": {
+            "type": "boolean",
+            "description": "Pin a new comment to the node in the supplied URL. Omit node_id and comment_id when true. Defaults to false."
           }
         },
         "required": [
@@ -463,6 +492,182 @@
           "file",
           "comment_id"
         ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "find_files",
+      "description": "Search file and folder names across a Figma team and its subfolders via api.figma.com. Requires a team ID or URL. Caches name and folder hints locally for up to 24 hours per verified account. Rechecks access before returning results. Optional out_file writes workspace JSON.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "team": {
+            "type": "string",
+            "description": "Team ID or Figma team URL. Search is limited to this team."
+          },
+          "keyword": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Words from the file or folder name. Omit to list folders. Partial matches are marked."
+          },
+          "refresh": {
+            "type": "boolean",
+            "description": "Rebuild the local index instead of using or resuming the cached search."
+          },
+          "out_file": {
+            "type": "string",
+            "description": "Optional relative workspace path for the search result."
+          }
+        },
+        "required": [
+          "team"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "export_nodes_json",
+      "description": "Save full node JSON from api.figma.com to ghost_call top-level save_dir without overwriting. Retains hidden layers and component metadata. Large responses go directly to disk. Check nodes_checked before use.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Figma file or node URL, including optional branch, node-id and version-id."
+          },
+          "file_key": {
+            "type": "string",
+            "description": "Figma file key. Provide this or url."
+          },
+          "node_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 20,
+            "description": "Node IDs such as 12:34 or I12-34;56-78. Optional for a URL with node-id."
+          },
+          "version": {
+            "type": "string",
+            "description": "Optional version ID. Defaults to the version in the link, or the latest revision."
+          },
+          "geometry": {
+            "type": "boolean",
+            "description": "Include vector paths (default true). Set false for smaller responses."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Plain .json filename, default figma-nodes.json. Check file.file_name for the actual name."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "render_nodes",
+      "description": "Render 1–16 PNG or JPG assets via api.figma.com and download them from Figma storage to ghost_call top-level save_dir. Names include node ID, scale and bounds mode. Use figma_render_images for chat previews.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Figma file or node URL, including optional branch, node-id and version-id."
+          },
+          "file_key": {
+            "type": "string",
+            "description": "Figma file key. Provide this or url."
+          },
+          "node_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 16,
+            "description": "Node IDs such as 12:34 or I12-34;56-78. Optional for a URL with node-id."
+          },
+          "version": {
+            "type": "string",
+            "description": "Optional version ID. Defaults to the version in the link, or the latest revision."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "png",
+              "jpg"
+            ],
+            "description": "Output format, default png."
+          },
+          "scale": {
+            "type": "number",
+            "minimum": 0.01,
+            "maximum": 4,
+            "description": "Scale factor, default 1."
+          },
+          "use_absolute_bounds": {
+            "type": "boolean",
+            "description": "Use full node bounds (default true). For example, 12:34 becomes 12-34@1.png or 12-34@1r.png when false."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "download_image_fills",
+      "description": "Fetch the specified image_refs via api.figma.com and save up to 16 original image fills from Figma storage to ghost_call top-level save_dir. Each filename is its imageRef, without an extension.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Figma file or node URL, including optional branch, node-id and version-id."
+          },
+          "file_key": {
+            "type": "string",
+            "description": "Figma file key. Provide this or url."
+          },
+          "image_refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 16,
+            "description": "Values of imageRef in IMAGE fills, not node IDs or URLs."
+          }
+        },
+        "required": [
+          "image_refs"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "lookup_library_components",
+      "description": "Resolve up to 16 published component or component set keys via api.figma.com to source files, nodes and links. An optional ghost_call top-level save_dir saves each successful raw response as <key>.json.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "component_set_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 16,
+            "description": "Published component set keys from componentSets in node JSON."
+          },
+          "component_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 16,
+            "description": "Published component keys from components in node JSON. Up to 16 keys in total."
+          }
+        },
         "additionalProperties": false
       }
     }

@@ -148,6 +148,41 @@ if (process.env.FAKE_LAUNCH_LOG) {
 }
 if (process.env.FAKE_PIDFILE) fs.writeFileSync(process.env.FAKE_PIDFILE, String(process.pid));
 
+function saveSignIn() {
+  const spec = process.env.FAKE_NEXT_LOGIN_FILE && fs.existsSync(process.env.FAKE_NEXT_LOGIN_FILE)
+    ? JSON.parse(fs.readFileSync(process.env.FAKE_NEXT_LOGIN_FILE, 'utf8'))
+    : { email: 'added@example.test', tier: 'Google AI Pro', remaining: 0.6 };
+  const file = tokenPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, JSON.stringify({
+    access_token: 'secret-access-should-never-leak',
+    refresh_token: 'secret-refresh-should-never-leak',
+    id_token_email: spec.email,
+    tier_display_name: spec.tier,
+    fake_remaining: spec.remaining,
+  }), { mode: 0o600 });
+  if (process.env.FAKE_WRITE_DECOY_ON_AUTH === '1' && geminiDir) {
+    const decoyDir = path.join(geminiDir, appDataName);
+    fs.mkdirSync(decoyDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(decoyDir, 'decoy-state'), 'non-empty', { mode: 0o600 });
+  }
+  return spec;
+}
+
+if (args.length === 1 && args[0] === 'login') {
+  if (process.env.FAKE_LOGIN_HANG === '1') {
+    setInterval(() => {}, 1000);
+    return;
+  }
+  if (process.env.FAKE_LOGIN_FAIL === '1') {
+    process.stderr.write('private-login-output');
+    process.exit(1);
+  }
+  if (forceFile && process.env.ANTIGRAVITY_HOME) process.exit(2);
+  saveSignIn();
+  process.exit(0);
+}
+
 const send = (msg) => process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: '2.0' }, msg)) + '\\n');
 let lines = '';
 process.stdin.on('data', (chunk) => {
@@ -175,23 +210,7 @@ process.stdin.on('data', (chunk) => {
           + 'http://127.0.0.1:' + listener.address().port + '/onboarding?login=true&acpOnboarding=1\\n'));
       }
       if (process.env.FAKE_LOGIN_HANG === '1') continue;
-      const spec = process.env.FAKE_NEXT_LOGIN_FILE && fs.existsSync(process.env.FAKE_NEXT_LOGIN_FILE)
-        ? JSON.parse(fs.readFileSync(process.env.FAKE_NEXT_LOGIN_FILE, 'utf8'))
-        : { email: 'added@example.test', tier: 'Google AI Pro', remaining: 0.6 };
-      const file = tokenPath();
-      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(file, JSON.stringify({
-        access_token: 'secret-access-should-never-leak',
-        refresh_token: 'secret-refresh-should-never-leak',
-        id_token_email: spec.email,
-        tier_display_name: spec.tier,
-        fake_remaining: spec.remaining,
-      }), { mode: 0o600 });
-      if (process.env.FAKE_WRITE_DECOY_ON_AUTH === '1' && geminiDir) {
-        const decoyDir = path.join(geminiDir, appDataName);
-        fs.mkdirSync(decoyDir, { recursive: true, mode: 0o700 });
-        fs.writeFileSync(path.join(decoyDir, 'decoy-state'), 'non-empty', { mode: 0o600 });
-      }
+      const spec = saveSignIn();
       afterGate(process.env.FAKE_AUTH_GATE, () => send({ id, result: { _meta: { antigravity: { tier: { name: spec.tier } } } } }));
     } else if (method === 'logout') {
       const file = tokenPath();
@@ -800,6 +819,47 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     assert.equal((await pending).result.error, 'cancelled');
     assert.equal((await worker.call('recoverLogin', { id })).result.ok, false);
     assert.equal(offers().length, 1);
+  });
+
+  test('agy 1.6 opens Google via CLI login with the default or isolated home, then reads each account over ACP', async t => {
+    const fx = makeMultiFixture(t, { FAKE_AGY_VERSION: '1.6.0', ANTIGRAVITY_HOME: 'default-only' });
+    const accountDir = path.join(fx.dir, 'another account');
+    fs.mkdirSync(accountDir);
+    const worker = startWorker(fx.env);
+    t.after(() => worker.close());
+    const params = { harnessId: 'agy', methodId: 'oauth-personal' };
+    for (const dir of [undefined, accountDir]) {
+      const email = dir ? 'second@example.test' : 'first@example.test';
+      fs.writeFileSync(fx.nextLoginFile, JSON.stringify({ email }));
+      assert.deepEqual((await worker.call('accountLogin', { ...params, accountDir: dir })).result, { ok: true });
+      assert.equal((await worker.call('accountStatus', { harnessId: 'agy', accountDir: dir })).result.identity.email, email);
+    }
+    assert.equal((await worker.call('accountStatus', { harnessId: 'agy' })).result.identity.email, 'first@example.test');
+    const launches = fs.readFileSync(fx.launchLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(launches.filter(x => x.args[0] === 'login').map(x => [x.args, x.home, x.forceFile]), [
+      [['login'], fx.homeDir, false], [['login'], accountDir, true],
+    ]);
+  });
+
+  test('agy 1.6 login failures do not echo CLI output or fall back to ACP authenticate', async t => {
+    const fx = makeMultiFixture(t, { FAKE_AGY_VERSION: '1.6.1', FAKE_LOGIN_FAIL: '1' });
+    const worker = startWorker(fx.env);
+    t.after(() => worker.close());
+    const reply = (await worker.call('accountLogin', { harnessId: 'agy', methodId: 'oauth-personal' })).result;
+    assert.equal(reply.error, 'failed');
+    assert.doesNotMatch(JSON.stringify(reply), /private-login-output/);
+    assert.equal(fs.existsSync(fx.defaultTokenFile), false);
+  });
+
+  test('a pending CLI login can be cancelled or time out without changing the default login', async t => {
+    const fx = makeMultiFixture(t, { FAKE_AGY_VERSION: '1.6.0', FAKE_LOGIN_HANG: '1' });
+    const account = require(path.join(root, 'agy-account.js'));
+    const pending = account.login({ env: fx.env, timeoutMs: 5000 });
+    await waitFor(() => fs.existsSync(fx.launchLog) && fs.readFileSync(fx.launchLog, 'utf8').includes('"login"'));
+    assert.equal(account.cancelLogin({ accountDir: null }).cancelled, true);
+    assert.deepEqual(await pending, { ok: false, error: 'cancelled' });
+    assert.deepEqual(await account.login({ env: fx.env, timeoutMs: 100 }), { ok: false, error: 'timeout' });
+    assert.equal(fs.existsSync(fx.defaultTokenFile), false);
   });
 
   test('worker accountLoginCancel cancels a hanging sign-in for the matching account directory', async (t) => {

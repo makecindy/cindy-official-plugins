@@ -15,7 +15,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 
 const INSTALL_COMMAND = 'curl -fsSL https://cli.kiro.dev/install | bash';
@@ -23,10 +23,18 @@ const LOGIN_COMMAND = 'kiro-cli login';
 const VERSION_TIMEOUT_MS = 10_000;
 const AUTH_TIMEOUT_MS = 10_000;
 const MAX_CAPTURE_BYTES = 64 * 1024;
+const MAX_COMMAND_OUTPUT_BYTES = 256 * 1024;
 const WINDOWS_EXTENSIONS = ['.exe', '.cmd', '.bat'];
 const CHOSEN_FILE = 'kiro-path.json';
+const USAGE_CACHE_FILE = 'usage-cache.json';
+const MODEL_CATALOG_FILE = 'model-catalog.json';
 const MAX_CHOSEN_PATH = 1024;
 const MAX_CHOSEN_FILE_BYTES = 16 * 1024;
+const MAX_CACHE_FILE_BYTES = 256 * 1024;
+const TOUCH_ACTIVE_MIN_INTERVAL_MS = 30 * 1000;
+// eslint-disable-next-line no-control-regex
+const ANSI_RE = /\u001b\[[0-9;]*[A-Za-z]/g;
+let lastTouchedActiveMs = 0;
 
 const MESSAGES = Object.freeze({
   'not-installed': Object.freeze({
@@ -172,6 +180,8 @@ function extraDirs(ctx) {
       dirs.push(ctx.p.join(localAppData, 'Programs', 'Kiro CLI'));
       dirs.push(ctx.p.join(localAppData, 'kiro-cli', 'bin'));
     }
+    const localRoot = localAppData || ctx.p.join(home, 'AppData', 'Local');
+    dirs.push(ctx.p.join(localRoot, 'Kiro-Cli'));
     if (appData) dirs.push(ctx.p.join(appData, 'kiro-cli', 'bin'));
     return dirs;
   }
@@ -301,8 +311,14 @@ function parseKiroVersion(output) {
   return match ? match[1] : undefined;
 }
 
-function runKiroCommand(kiroPath, args, options) {
-  const timeoutMs = (options && options.timeoutMs) || VERSION_TIMEOUT_MS;
+function runKiroCommand(kiroPath, args, timeoutOrOptions, maybeOptions) {
+  const options = typeof timeoutOrOptions === 'object' && timeoutOrOptions !== null
+    ? timeoutOrOptions
+    : (maybeOptions && typeof maybeOptions === 'object' ? maybeOptions : {});
+  const timeoutMs = typeof timeoutOrOptions === 'number' && Number.isFinite(timeoutOrOptions) && timeoutOrOptions > 0
+    ? timeoutOrOptions
+    : ((options && options.timeoutMs) || VERSION_TIMEOUT_MS);
+  const maxCapture = typeof timeoutOrOptions === 'number' ? MAX_COMMAND_OUTPUT_BYTES : MAX_CAPTURE_BYTES;
   return new Promise((resolve) => {
     let child;
     try {
@@ -310,6 +326,7 @@ function runKiroCommand(kiroPath, args, options) {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: options && options.env,
         platform: options && options.platform,
+        cwd: options && options.cwd,
       });
     } catch (error) {
       resolve({ ok: false, code: null, stdout: '', stderr: String((error && error.message) || error).slice(0, 300) });
@@ -333,14 +350,15 @@ function runKiroCommand(kiroPath, args, options) {
       killTree(child, 'SIGKILL');
       finish({ ok: false, code: null, timedOut: true, stdout: '', stderr: `kiro-cli ${args[0] || ''} timed out`.trim() });
     }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
     child.stdout.on('data', (chunk) => {
-      if (outSize < MAX_CAPTURE_BYTES) {
+      if (outSize < maxCapture) {
         outChunks.push(chunk);
         outSize += chunk.length;
       }
     });
     child.stderr.on('data', (chunk) => {
-      if (errSize < MAX_CAPTURE_BYTES) {
+      if (errSize < maxCapture) {
         errChunks.push(chunk);
         errSize += chunk.length;
       }
@@ -421,14 +439,11 @@ function parseWhoamiOutput(stdout, stderr, exitCode) {
     }
     const account = parsed.account && typeof parsed.account === 'object' ? parsed.account : null;
     const identity = cleanText(
-      (account && (account.email || account.username || account.name || account.user || account.label || account.provider))
-      || (typeof parsed.account === 'string' ? parsed.account : undefined)
+      (account && (account.email || account.username || account.user))
       || parsed.email
       || parsed.username
       || parsed.user
-      || parsed.identity
-      || parsed.profile
-      || parsed.provider,
+      || parsed.identity,
       120,
     );
     if (exitCode === 0) {
@@ -443,7 +458,10 @@ function parseWhoamiOutput(stdout, stderr, exitCode) {
     return { state: 'signed-in', method: 'cli' };
   }
   const firstLine = cleanText(stdout.split('\n').find((line) => line.trim()), 120);
-  return { state: 'signed-in', method: 'cli', ...(firstLine ? { identity: firstLine } : {}) };
+  // A login method or profile label is not an account identity. Only accept
+  // an explicit email in legacy text output; other successful logins still work.
+  const hasIdentity = firstLine && /^(?:Logged in as\s+)?[^\s@]+@[^\s@]+$/i.test(firstLine);
+  return { state: 'signed-in', method: 'cli', ...(hasIdentity ? { identity: firstLine } : {}) };
 }
 
 async function probeAuthStatus(kiroPath, options) {
@@ -579,7 +597,7 @@ async function detectKiro(options) {
 function writeJsonAtomic(filePath, value) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmp = path.join(dir, `.kiro-path-${randomUUID()}.tmp`);
+  const tmp = path.join(dir, `.kiro-tmp-${randomUUID()}.tmp`);
   try {
     fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmp, filePath);
@@ -587,6 +605,284 @@ function writeJsonAtomic(filePath, value) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
     throw error;
   }
+}
+
+function readJsonCacheFile(filePath) {
+  try {
+    if (fs.statSync(filePath).size > MAX_CACHE_FILE_BYTES) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function usageCacheFile(options) {
+  const ctx = context(options);
+  return ctx.p.join(storeRoot(options), USAGE_CACHE_FILE);
+}
+
+function modelCatalogFile(options) {
+  const ctx = context(options);
+  return ctx.p.join(storeRoot(options), MODEL_CATALOG_FILE);
+}
+
+function readUsageCache(options) {
+  return readJsonCacheFile(usageCacheFile(options));
+}
+
+function writeUsageCache(nextCache, options) {
+  try {
+    writeJsonAtomic(usageCacheFile(options), nextCache);
+  } catch {
+    // Ignore cache write errors.
+  }
+}
+
+function touchActiveTimestamp(nowMs = Date.now(), options) {
+  if (nowMs - lastTouchedActiveMs < TOUCH_ACTIVE_MIN_INTERVAL_MS) return;
+  lastTouchedActiveMs = nowMs;
+  try {
+    const existing = readUsageCache(options) || {};
+    writeUsageCache({ ...existing, lastActiveAt: nowMs }, options);
+  } catch {
+    // Ignore activity timestamp errors.
+  }
+}
+
+function readModelCatalogCache(options) {
+  return readJsonCacheFile(modelCatalogFile(options));
+}
+
+function writeModelCatalogCache(catalog, options) {
+  try {
+    writeJsonAtomic(modelCatalogFile(options), catalog);
+  } catch {
+    // Ignore catalog cache errors.
+  }
+}
+
+function makeFingerprint(value) {
+  if (!value) return null;
+  return createHash('sha256').update(String(value).trim().toLowerCase()).digest('hex').slice(0, 12);
+}
+
+function formatContextShort(tokens) {
+  if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens <= 0) return null;
+  if (tokens >= 1000000) {
+    const m = tokens / 1000000;
+    return `${Number.isInteger(m) ? m : m.toFixed(1).replace(/\.0$/, '')}M`;
+  }
+  if (tokens >= 1000) {
+    const k = Math.round(tokens / 1000);
+    return `${k}K`;
+  }
+  return String(Math.round(tokens));
+}
+
+function formatNumberCompact(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '0';
+  if (Math.abs(value - Math.round(value)) < 0.05) {
+    return String(Math.round(value));
+  }
+  return value.toFixed(1).replace(/\.0$/, '');
+}
+
+function classifyModelGroup(modelId) {
+  const id = String(modelId || '').toLowerCase();
+  if (id === 'auto' || id === 'default') return 'Kiro';
+  if (id.startsWith('claude-') || id.startsWith('claude_')) return 'Anthropic';
+  if (id.startsWith('gpt-') || id.startsWith('gpt_') || id.startsWith('o1-') || id.startsWith('o3-') || id.startsWith('o4-')) return 'OpenAI';
+  if (id.startsWith('amazon-') || id.startsWith('amazon_') || id.startsWith('nova-')) return 'Amazon';
+  if (id.startsWith('grok-') || id.startsWith('grok_')) return 'xAI';
+  if (id.startsWith('kimi-') || id.startsWith('kimi_')) return 'Moonshot';
+  if (id.startsWith('deepseek-') || id.startsWith('deepseek_')) return 'DeepSeek';
+  return 'More';
+}
+
+function parseListModelsJson(stdout) {
+  const raw = String(stdout || '').trim();
+  if (!raw) return { models: [], defaultModel: null, contextWindows: {} };
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { models: [], defaultModel: null, contextWindows: {} };
+  }
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.models)) {
+    return { models: [], defaultModel: null, contextWindows: {} };
+  }
+
+  const models = [];
+  const contextWindows = {};
+  const seen = new Set();
+  for (const item of parsed.models) {
+    if (!item || typeof item !== 'object') continue;
+    const id = typeof item.model_id === 'string' && item.model_id.trim()
+      ? item.model_id.trim()
+      : (typeof item.model_name === 'string' && item.model_name.trim() ? item.model_name.trim() : null);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const contextWindowTokens = typeof item.context_window_tokens === 'number' && Number.isFinite(item.context_window_tokens) && item.context_window_tokens > 0
+      ? Math.floor(item.context_window_tokens)
+      : null;
+    if (contextWindowTokens) {
+      contextWindows[id] = contextWindowTokens;
+    }
+    const rateMultiplier = typeof item.rate_multiplier === 'number' && Number.isFinite(item.rate_multiplier) && item.rate_multiplier >= 0
+      ? item.rate_multiplier
+      : null;
+    const rateUnit = typeof item.rate_unit === 'string' && item.rate_unit.trim()
+      ? item.rate_unit.trim()
+      : null;
+    const description = typeof item.description === 'string' && item.description.trim()
+      ? item.description.trim()
+      : null;
+    models.push({
+      id,
+      name: typeof item.model_name === 'string' && item.model_name.trim() ? item.model_name.trim() : id,
+      description,
+      contextWindowTokens,
+      rateMultiplier,
+      rateUnit,
+    });
+  }
+
+  const defaultModel = typeof parsed.default_model === 'string' && parsed.default_model.trim()
+    ? parsed.default_model.trim()
+    : null;
+
+  return { models, defaultModel, contextWindows };
+}
+
+function parseNumberToken(str) {
+  if (typeof str !== 'string') return NaN;
+  return Number(str.replace(/,/g, '').trim());
+}
+
+function clampPercent(val) {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return 0;
+  const clamped = Math.min(100, Math.max(0, val));
+  return Math.round(clamped * 10) / 10;
+}
+
+function parseIsoDateUtcMs(dateStr) {
+  const m = String(dateStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0);
+  return Number.isSafeInteger(ms) && ms > 0 ? ms : null;
+}
+
+function parseUsageOutput(stdout, nowMs = Date.now()) {
+  const cleaned = String(stdout || '').replace(ANSI_RE, '').trim();
+  if (!cleaned) return null;
+
+  const lines = cleaned.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  let plan = null;
+  let resetsOn = null;
+  let resetsAt = null;
+  let planCredits = null;
+  const bonusCredits = [];
+
+  for (const line of lines) {
+    if (!plan && /estimated usage/i.test(line) && line.includes('|')) {
+      const parts = line.split('|').map((p) => p.trim()).filter(Boolean);
+      for (const part of parts) {
+        const resetMatch = part.match(/^resets?\s+on\s+(\d{4}-\d{2}-\d{2})$/i);
+        if (resetMatch) {
+          resetsOn = resetMatch[1];
+          resetsAt = parseIsoDateUtcMs(resetMatch[1]);
+          continue;
+        }
+        if (!/^estimated usage$/i.test(part)) {
+          plan = part.slice(0, 64);
+        }
+      }
+      continue;
+    }
+
+    const mainMatch = line.match(/^Credits\s*\(\s*([\d,.]+)\s+of\s+([\d,.]+)\s+covered\s+in\s+plan\s*\)(?:\s*,\s*([\d.]+)%)?/i);
+    if (mainMatch) {
+      const used = parseNumberToken(mainMatch[1]);
+      const total = parseNumberToken(mainMatch[2]);
+      const usedPercent = mainMatch[3] !== undefined ? parseNumberToken(mainMatch[3]) : NaN;
+      if (Number.isFinite(used) && Number.isFinite(total) && total > 0) {
+        const remaining = Math.max(0, total - used);
+        const remainingPercent = Number.isFinite(usedPercent)
+          ? clampPercent(100 - usedPercent)
+          : clampPercent((remaining / total) * 100);
+        planCredits = {
+          used,
+          total,
+          remaining,
+          usedPercent: clampPercent(100 - remainingPercent),
+          remainingPercent,
+        };
+      }
+      continue;
+    }
+
+    const bonusMatch = line.match(/^([A-Za-z0-9 _-]+?)\s*:\s*([\d,.]+)\s*\/\s*([\d,.]+)\s*credits?\s+used(?:,\s*expires?\s+in\s+(\d+)\s+days?)?/i);
+    if (bonusMatch) {
+      const rawTitle = bonusMatch[1].trim();
+      const used = parseNumberToken(bonusMatch[2]);
+      const total = parseNumberToken(bonusMatch[3]);
+      const expiresInDays = bonusMatch[4] !== undefined ? Number(bonusMatch[4]) : null;
+      if (Number.isFinite(used) && Number.isFinite(total) && total > 0) {
+        const remaining = Math.max(0, total - used);
+        const remainingPercent = clampPercent((remaining / total) * 100);
+        const expiresAt = Number.isFinite(expiresInDays) && expiresInDays > 0
+          ? nowMs + Math.floor(expiresInDays * 86400 * 1000)
+          : null;
+        bonusCredits.push({
+          title: rawTitle.slice(0, 64),
+          used,
+          total,
+          remaining,
+          remainingPercent,
+          expiresInDays: Number.isFinite(expiresInDays) ? expiresInDays : null,
+          expiresAt,
+        });
+      }
+    }
+  }
+
+  const windows = [];
+  if (planCredits) {
+    const prefix = plan || 'Kiro Plan';
+    const label = `${prefix} (${formatNumberCompact(planCredits.remaining)}/${formatNumberCompact(planCredits.total)} credits)`.slice(0, 120);
+    windows.push({
+      label,
+      remainingPercent: planCredits.remainingPercent,
+      ...(resetsAt ? { resetsAt } : {}),
+    });
+  }
+
+  for (const bonus of bonusCredits) {
+    const label = `${bonus.title} (${formatNumberCompact(bonus.remaining)}/${formatNumberCompact(bonus.total)})`.slice(0, 120);
+    windows.push({
+      label,
+      remainingPercent: bonus.remainingPercent,
+      ...(bonus.expiresAt ? { resetsAt: bonus.expiresAt } : {}),
+    });
+  }
+
+  if (windows.length === 0) return null;
+
+  return {
+    usage: {
+      updatedAt: nowMs,
+      windows,
+    },
+    detail: {
+      plan,
+      resetsOn,
+      resetsAt,
+      planCredits,
+      bonusCredits,
+      updatedAt: nowMs,
+    },
+  };
 }
 
 async function chooseKiro(input, options) {
@@ -632,17 +928,32 @@ module.exports = {
   candidateDirs,
   chooseKiro,
   chosenKiroFile,
+  classifyModelGroup,
   clearChosenKiro,
   detectKiro,
   findKiroCandidates,
+  formatContextShort,
+  formatNumberCompact,
   isKiroBinaryName,
   killTree,
+  makeFingerprint,
+  modelCatalogFile,
   parseKiroVersion,
+  parseListModelsJson,
+  parseUsageOutput,
   parseWhoamiOutput,
   probeAuthStatus,
   probeVersion,
   readChosenKiro,
+  readModelCatalogCache,
+  readUsageCache,
   resolveKiroChoice,
   resolveKiroLaunchChoice,
+  runKiroCommand,
   spawnKiro,
+  storeRoot,
+  touchActiveTimestamp,
+  usageCacheFile,
+  writeModelCatalogCache,
+  writeUsageCache,
 };

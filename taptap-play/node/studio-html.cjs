@@ -1247,7 +1247,7 @@ function fmtTime(t) { if (!t) return ''; const d = new Date(t); return (d.getMon
 function renderTestBuild(tb, note) {
   if (!tb) return '<div class="empty">' + esc(note || '当前没有测试链接。') + '</div>';
   return '<a class="link" href="' + esc(tb.url) + '" target="_blank" rel="noopener">' + esc(tb.url) + '</a>' +
-    '<div class="hint">版本 ' + esc(shortId(tb.snapshot)) + (tb.check ? ' · ' + esc(CHECK_ZH[tb.check] || tb.check) : '') + (tb.expiresAt ? ' · ' + fmtTime(tb.expiresAt) + ' 过期' : '') + '。拿到链接的人能玩这一版，不用等推荐评审，也不会出现在信息流。</div>';
+    '<div class="hint">版本 ' + esc(shortId(tb.snapshot)) + (tb.check ? ' · ' + esc(CHECK_ZH[tb.check] || tb.check) : '') + (tb.expiresAt ? ' · ' + fmtTime(tb.expiresAt) + ' 过期' : tb.expiresAt === null ? ' · 不设到期时间' : '') + '。拿到链接的人能玩这一版，不用等推荐评审，也不会出现在信息流。</div>';
 }
 let verLoaded = false;
 async function loadVersions() {

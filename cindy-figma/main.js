@@ -13,7 +13,7 @@
  *   tri-state outcomes (`not_executed` / `executed` / `unknown`).
  */
 
-/* global cindy, BroadcastChannel, fetch, URL, URLSearchParams */
+/* global cindy, BroadcastChannel, fetch, URL, URLSearchParams, localStorage, TextEncoder */
 
 'use strict';
 
@@ -23,6 +23,8 @@ var SVG_INLINE_MAX_CHARS = 30 * 1000;
 var MAX_COMPACT_NODES = 1200;
 var MAX_NODE_IDS = 50;
 var MAX_RENDER_NODES = 10;
+var MAX_SAVED_FILES = 16;
+var MAX_SAVE_BYTES = 16 * 1024 * 1024;
 
 var SUPPORTED_URL_TYPES = {
   design: true,
@@ -275,7 +277,8 @@ function buildQueryString(params) {
 }
 
 async function apiRequest(options) {
-  var url = API_BASE + options.path + buildQueryString(options.query);
+  var base = options.v2 ? 'https://api.figma.com/v2' : API_BASE;
+  var url = base + options.path + buildQueryString(options.query);
   var req = {
     url: url,
     method: options.method || 'GET',
@@ -288,6 +291,10 @@ async function apiRequest(options) {
   if (options.body !== undefined) {
     req.headers['Content-Type'] = 'application/json';
     req.body = JSON.stringify(options.body);
+  }
+  if (options.saveTo) {
+    req.as = 'file';
+    req.saveTo = options.saveTo;
   }
 
   var response;
@@ -312,18 +319,19 @@ async function apiRequest(options) {
     };
   }
 
-  var data = parseJsonBody(response.body);
+  var data = response.truncated ? null : parseJsonBody(response.body);
   var rateLimit = extractRateLimitHeaders(response.headers);
   if (response.status < 200 || response.status >= 300) {
     return {
       ok: false,
       status: response.status,
       rateLimit: rateLimit,
+      scopeDenied: response.status === 403 && /\bscopes?\b/i.test(extractBodyError(data, response.body)),
       err: classifyFigmaError(response.status, data, response.body, options.requiredScope, rateLimit),
     };
   }
 
-  if (response.truncated) {
+  if (response.truncated && !options.allowTruncated) {
     return {
       ok: false,
       status: response.status,
@@ -335,6 +343,9 @@ async function apiRequest(options) {
     ok: true,
     status: response.status,
     data: data,
+    body: response.body,
+    truncated: response.truncated === true,
+    file: response.file,
     headers: response.headers || {},
     rateLimit: rateLimit,
   };
@@ -443,7 +454,7 @@ function compactBoundVariables(bound) {
   return Object.keys(out).length ? out : undefined;
 }
 
-function compactNode(node, budget) {
+function compactNode(node, budget, parent) {
   if (!node || typeof node !== 'object') return null;
   if (budget.count >= budget.max) {
     budget.truncated = true;
@@ -466,8 +477,54 @@ function compactNode(node, budget) {
       width: round2(b.width),
       height: round2(b.height),
     };
+    if (parent && budget.detail) {
+      out.relative = { x: round2(b.x - parent.x), y: round2(b.y - parent.y) };
+    }
   }
 
+  if (budget.detail === 'outline') {
+    if (node.type === 'TEXT' && typeof node.characters === 'string') {
+      out.characters = node.characters.slice(0, 300);
+      if (node.characters.length > 300) out.textTruncated = true;
+    }
+    if (node.visible === false && node.children && node.children.length) {
+      out.omittedChildren = node.children.length;
+    }
+  } else {
+    addDesignDetails(node, out);
+  }
+  if (budget.remaining !== undefined) {
+    // The budget includes a small allowance for the children array and omission count.
+    var cost = JSON.stringify(out).length + 48;
+    if (cost > budget.remaining && typeof out.characters === 'string') {
+      // Keep the node addressable even when a single text layer exceeds the budget.
+      out.characters = out.characters.slice(0, Math.max(0, budget.remaining - cost + out.characters.length - 64));
+      out.textTruncated = true;
+      budget.truncated = true;
+      cost = JSON.stringify(out).length + 48;
+    }
+    if (cost > budget.remaining) {
+      budget.truncated = true;
+      if (parent) return null;
+      return { id: node.id, type: node.type, name: String(node.name || '').slice(0, 100),
+        detailsOmitted: true, omittedChildren: Array.isArray(node.children) ? node.children.length : 0 };
+    }
+    budget.remaining -= cost;
+  }
+  if (!out.omittedChildren && Array.isArray(node.children) && node.children.length) {
+    var children = [];
+    for (var c = 0; c < node.children.length; c++) {
+      var child = compactNode(node.children[c], budget, node.absoluteBoundingBox || parent);
+      if (!child) break;
+      children.push(child);
+    }
+    if (children.length) out.children = children;
+    if (children.length < node.children.length) out.omittedChildren = node.children.length - children.length;
+  }
+  return out;
+}
+
+function addDesignDetails(node, out) {
   /* Auto-layout and sizing metadata */
   var layout = {};
   if (node.layoutMode && node.layoutMode !== 'NONE') layout.mode = node.layoutMode;
@@ -546,30 +603,13 @@ function compactNode(node, budget) {
   }
   var bound = compactBoundVariables(node.boundVariables);
   if (bound) out.boundVariables = bound;
-
-  /* Children */
-  if (Array.isArray(node.children)) {
-    if (node.children.length > 0) {
-      var compactedChildren = [];
-      for (var c = 0; c < node.children.length; c++) {
-        var child = compactNode(node.children[c], budget);
-        if (child) compactedChildren.push(child);
-      }
-      if (compactedChildren.length) out.children = compactedChildren;
-      if (compactedChildren.length < node.children.length) {
-        out.omittedChildren = node.children.length - compactedChildren.length;
-      }
-    }
-  }
-
-  return out;
 }
 
 async function deliverResult(payload, outFile, callId) {
+  var targetFile = typeof outFile === 'string' && outFile.trim() ? outFile.trim() : null;
   var text = typeof payload === 'string'
     ? payload
-    : JSON.stringify(payload === undefined ? null : payload, null, 2);
-  var targetFile = typeof outFile === 'string' && outFile.trim() ? outFile.trim() : null;
+    : JSON.stringify(payload === undefined ? null : payload, null, targetFile ? 2 : 0);
 
   if (!targetFile && text.length <= RESULT_MAX_CHARS) {
     return { ok: true, result: payload };
@@ -738,9 +778,39 @@ async function figmaGetFile(args, callId) {
   return deliverResult(payload, args && args.out_file, callId);
 }
 
+/* Use one escaped line per layer so a saved outline is readable by both people and scripts. */
+function appendOutline(node, lines, indent) {
+  if (!node) return;
+  var tag = node.type === 'CANVAS' ? 'page' : String(node.type || 'node').toLowerCase().replace(/[^a-z0-9_]/g, '_');
+  var values = { id: node.id, name: node.name };
+  if (node.bounds) {
+    var position = node.relative || node.bounds;
+    Object.assign(values, { x: position.x, y: position.y, width: node.bounds.width, height: node.bounds.height });
+  }
+  if (node.visible === false) values.hidden = true;
+  if (node.characters !== undefined) values.text = node.characters;
+  if (node.textTruncated) values.textTruncated = true;
+  if (node.omittedChildren) values.more = node.omittedChildren;
+  if (node.detailsOmitted) values.detailsOmitted = true;
+  var attrs = Object.keys(values).filter(function (key) { return values[key] !== undefined; }).map(function (key) {
+    var value = String(values[key]).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/[\r\n\u2028\u2029]/g, ' ');
+    return key + '="' + value + '"';
+  });
+  lines.push(indent + '<' + tag + ' ' + attrs.join(' ') + (node.children ? '>' : ' />'));
+  if (node.children) {
+    for (var child of node.children) appendOutline(child, lines, indent + '  ');
+    lines.push(indent + '</' + tag + '>');
+  }
+}
+
 async function figmaGetNodes(args, callId) {
   var ref = parseFigmaFileRef(args && args.file);
   if (ref.err) return fail(ref.err, 'INVALID_PARAMS');
+  if ((args.detail !== undefined && args.detail !== 'outline' && args.detail !== 'full') ||
+      (args.max_chars !== undefined && (!Number.isInteger(args.max_chars) || args.max_chars < 2000 || args.max_chars > 120000))) {
+    return fail('Use detail=outline or full and a max_chars budget from 2000 to 120000.', 'INVALID_PARAMS');
+  }
 
   var rawIds = Array.isArray(args && args.node_ids) ? args.node_ids : [];
   var nodeIds = [];
@@ -774,7 +844,7 @@ async function figmaGetNodes(args, callId) {
 
   var query = { ids: nodeIds.join(',') };
   if (args && args.depth !== undefined) {
-    query.depth = clampInt(args.depth, 1, 10, 4);
+    query.depth = clampInt(args.depth, 1, 20, 4);
   }
   if (version) query.version = version;
   if (args && args.geometry === 'paths') query.geometry = 'paths';
@@ -794,8 +864,13 @@ async function figmaGetNodes(args, callId) {
   }
 
   var budget = { count: 0, max: MAX_COMPACT_NODES, truncated: false };
+  budget.detail = args.detail;
+  if (args.max_chars !== undefined || args.detail) {
+    budget.remaining = clampInt(args.max_chars, 2000, 120000, 32000);
+  }
   var rawNodes = data.nodes && typeof data.nodes === 'object' ? data.nodes : {};
   var compactedNodes = {};
+  var outline = args.detail === 'outline' ? [] : null;
   var missingIds = [];
 
   for (var n = 0; n < nodeIds.length; n++) {
@@ -805,9 +880,15 @@ async function figmaGetNodes(args, callId) {
       missingIds.push(id);
       continue;
     }
+    var document = compactNode(entry.document, budget);
+    if (outline) {
+      appendOutline(document, outline, '');
+      continue;
+    }
     compactedNodes[id] = {
-      document: compactNode(entry.document, budget),
+      document: document,
       components: entry.components && Object.keys(entry.components).length ? entry.components : undefined,
+      componentSets: entry.componentSets && Object.keys(entry.componentSets).length ? entry.componentSets : undefined,
       styles: entry.styles && Object.keys(entry.styles).length ? entry.styles : undefined,
     };
   }
@@ -821,10 +902,210 @@ async function figmaGetNodes(args, callId) {
     requested_node_ids: nodeIds,
     missing_node_ids: missingIds.length ? missingIds : undefined,
     nodes_truncated: budget.truncated || undefined,
-    nodes: compactedNodes,
+    nodes: outline ? undefined : compactedNodes,
+    tree: outline ? outline.join('\n') : undefined,
   };
 
   return deliverResult(payload, args && args.out_file, callId);
+}
+
+/* Local exports use the host's per-call save ticket, never a path from the model. */
+function readFailure(res) {
+  var codes = { 401: 'AUTH_EXPIRED', 403: 'FORBIDDEN', 404: 'NOT_FOUND', 429: 'RATE_LIMITED' };
+  return fail(res.err, res.scopeDenied ? 'SCOPE_MISSING' : codes[res.status] || 'REQUEST_FAILED');
+}
+
+function hasSaveTicket(args) {
+  return Boolean(args.save_deposit && typeof args.save_deposit.token === 'string' && args.save_deposit.token.trim());
+}
+
+function exportTarget(args, limit) {
+  var ref = parseFigmaFileRef(args.url || args.file_key);
+  if (ref.err) return fail(ref.err, 'INVALID_PARAMS');
+  if (args.url && args.file_key && args.file_key !== ref.fileKey) {
+    return fail('The URL and file_key refer to different files.', 'INVALID_PARAMS');
+  }
+  if (!hasSaveTicket(args)) return fail('Pass the destination via ghost_call top-level save_dir.', 'SAVE_DIR_REQUIRED');
+  if (!limit) return { ok: true, ref: ref };
+  var ids = args.node_ids === undefined && ref.nodeId ? [ref.nodeId] : args.node_ids;
+  if (!Array.isArray(ids) || !ids.length || ids.length > limit || ids.some(function (id) {
+    return typeof id !== 'string' || id.length > 128 || !/^I?\d+[:-]\d+(?:;\d+[:-]\d+)*$/.test(id);
+  })) return fail('Provide 1–' + limit + ' node IDs or a link containing node-id.', 'BAD_NODE_IDS');
+  var version = args.version === undefined ? ref.versionId : args.version;
+  if (version !== undefined && !isSafePathToken(version, 1, 128)) return fail('Invalid version ID.', 'BAD_VERSION');
+  return { ok: true, ref: ref, ids: Array.from(new Set(ids.map(normalizeNodeId))), version: version && version.trim() };
+}
+
+function savedFile(receipt, expected) {
+  var actual = receipt.file_name || receipt.path || expected;
+  return {
+    file_name: actual,
+    bytes: receipt.bytes,
+    mime_type: receipt.mime_type,
+    renamed_from: actual === expected ? undefined : expected,
+  };
+}
+
+async function saveJson(content, filename, deposit, callId) {
+  var write;
+  try {
+    write = await cindy.send({
+      type: 'fs-request', op: 'write', root: 'save', callId: callId,
+      token: deposit.token, path: filename, content: content,
+    });
+  } catch (e) {
+    return fail('Could not save the JSON file. Check the destination before retrying.', 'SAVE_FAILED');
+  }
+  if (!write || !write.ok) return fail((write && write.message) || 'JSON save failed.', (write && write.errorCode) || 'SAVE_FAILED');
+  return { ok: true, result: savedFile(write, filename) };
+}
+
+/* Only use a complete top-level metadata prefix. Node text can also contain a "version" field. */
+function nodeExportHeader(body) {
+  var head = String(body || '').slice(0, 65536);
+  var boundary = /,\s*"nodes"\s*:\s*\{/.exec(head);
+  if (!boundary) return {};
+  try { return JSON.parse(head.slice(0, boundary.index) + '}'); } catch (e) { return {}; }
+}
+
+async function exportNodesJson(args, callId) {
+  var target = exportTarget(args, 20);
+  if (!target.ok) return target;
+  var filename = args.filename === undefined ? 'figma-nodes.json' : args.filename;
+  if (typeof filename !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,119}\.json$/.test(filename) ||
+      /^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(filename)) {
+    return fail('Use a plain .json filename without a directory or device name.', 'BAD_FILENAME');
+  }
+  if (args.geometry !== undefined && typeof args.geometry !== 'boolean') {
+    return fail('geometry must be true or false.', 'INVALID_PARAMS');
+  }
+  var query = { ids: target.ids.join(','), version: target.version };
+  if (args.geometry !== false) query.geometry = 'paths';
+  var request = {
+    path: '/files/' + encodeURIComponent(target.ref.fileKey) + '/nodes',
+    query: query, requiredScope: 'file_content:read', callId: callId, allowTruncated: true,
+  };
+  var response = await apiRequest(request);
+  if (!response.ok) return readFailure(response);
+  var meta = response.truncated ? nodeExportHeader(response.body) : response.data;
+  if (!response.truncated) {
+    if (!meta || meta.err || !meta.nodes || typeof meta.nodes !== 'object' || Array.isArray(meta.nodes)) {
+      return fail('Invalid file nodes response. No file was saved.', 'BAD_RESPONSE');
+    }
+    var missing = target.ids.filter(function (id) { return !meta.nodes[id] || !meta.nodes[id].document; });
+    if (missing.length) return fail('Missing nodes: ' + missing.join(', ') + '. No file was saved.', 'NODE_NOT_FOUND');
+  }
+  var version = target.version || (isSafePathToken(meta.version, 1, 128) ? meta.version : undefined);
+  var streamed = Boolean(response.truncated || response.body.length > MAX_SAVE_BYTES ||
+    new TextEncoder().encode(response.body).length > MAX_SAVE_BYTES);
+  var file;
+  if (streamed) {
+    // Beyond the write limit, re-fetch directly to the ticket. Pin the inspected revision if available.
+    query.version = version;
+    await cindy.send({ type: 'tool-progress', callId: callId, message: 'Saving the large Figma response directly to disk…' });
+    var download = await apiRequest(Object.assign({}, request, {
+      allowTruncated: false, timeoutMs: 300000, saveTo: { token: args.save_deposit.token, filename: filename },
+    }));
+    if (!download.ok) return readFailure(download);
+    if (!download.file) return fail('The host did not confirm the download. Check the destination.', 'SAVE_FAILED');
+    file = savedFile(download.file, filename);
+  } else {
+    var saved = await saveJson(response.body, filename, args.save_deposit, callId);
+    if (!saved.ok) return saved;
+    file = saved.result;
+  }
+  var checked = !response.truncated && (!streamed || Boolean(version));
+  return { ok: true, result: {
+    file_key: target.ref.fileKey, file_name: meta.name, node_ids: target.ids,
+    version: version || null, last_modified: meta.lastModified, format: 'figma-rest-file-nodes',
+    complete_subtrees: true, streamed: streamed, nodes_checked: checked, file: file,
+    note: checked ? undefined : 'The saved response was not inspected. Verify nodes[id].document for each requested ID.',
+  } };
+}
+
+/* Batch exports keep stable filenames for local consumers, separate from preview defaults. */
+function assetKeys(values) {
+  if (!Array.isArray(values) || values.length > MAX_SAVED_FILES || values.some(function (v) {
+    return typeof v !== 'string' || !/^[a-zA-Z0-9]{8,128}$/.test(v.trim());
+  })) return null;
+  return Array.from(new Set(values.map(function (s) { return s.trim(); })));
+}
+
+async function downloadAsset(url, filename, deposit, callId) {
+  if (!isSafeHttpsDownloadUrl(url)) return fail('Missing or unsafe HTTPS download URL.');
+  var download;
+  try {
+    download = await cindy.fetch({
+      url: url, as: 'file', callId: callId, timeoutMs: 120000,
+      saveTo: { token: deposit.token, filename: filename },
+    });
+  } catch (e) {
+    return fail('Download failed. Check the destination before retrying.');
+  }
+  if (!download || !download.ok || !download.file || !(download.status >= 200 && download.status < 300)) {
+    // Do not propagate exceptions containing a signed URL or ticket.
+    return fail('Download failed' + (download && download.status ? ' (HTTP ' + download.status + ')' : '') + '.');
+  }
+  return { ok: true, result: savedFile(download.file, filename) };
+}
+
+function requestImages(fileKey, query, callId) {
+  var key = encodeURIComponent(fileKey);
+  return apiRequest({
+    path: query ? '/images/' + key : '/files/' + key + '/images',
+    query: query, requiredScope: 'file_content:read', callId: callId,
+  });
+}
+
+async function exportAssets(args, callId, fills) {
+  var target = exportTarget(args, fills ? 0 : MAX_SAVED_FILES);
+  if (!target.ok) return target;
+  var ids = fills ? assetKeys(args.image_refs) : target.ids;
+  if (!ids || !ids.length || ids.length > MAX_SAVED_FILES) {
+    return fail('Provide 1–16 image_refs from IMAGE fills.', 'BAD_IMAGE_REFS');
+  }
+  var result = { file_key: target.ref.fileKey, saved: [], failed: [] };
+  var missing = [];
+  var query;
+  if (fills) {
+    result.not_found = missing;
+  } else {
+    var format = args.format === undefined ? 'png' : args.format;
+    var scale = args.scale === undefined ? 1 : args.scale;
+    var absolute = args.use_absolute_bounds === undefined ? true : args.use_absolute_bounds;
+    if ((format !== 'png' && format !== 'jpg') || !Number.isFinite(scale) ||
+        scale < 0.01 || scale > 4 || typeof absolute !== 'boolean') {
+      return fail('Use png or jpg, scale 0.01–4 and boolean use_absolute_bounds.', 'INVALID_PARAMS');
+    }
+    result.empty = missing;
+    result.format = format;
+    result.scale = scale;
+    result.use_absolute_bounds = absolute;
+    result.version = target.version || null;
+    query = { ids: ids.join(','), format: format, scale: scale, use_absolute_bounds: absolute, version: target.version };
+  }
+  var res = await requestImages(target.ref.fileKey, query, callId);
+  if (!res.ok) return readFailure(res);
+  var images = res.data && (fills ? res.data.meta && res.data.meta.images : res.data.images);
+  if (!images || typeof images !== 'object' || res.data.err) return fail('Figma returned no image map.', 'EXPORT_FAILED');
+  for (var i = 0; i < ids.length; i++) {
+    var id = ids[i];
+    if (!Object.prototype.hasOwnProperty.call(images, id) || !images[id]) {
+      missing.push(id);
+      continue;
+    }
+    var name = fills ? id : id.replace(/:/g, '-').replace(/;/g, '_') + '@' + scale + (absolute ? '' : 'r') + '.' + format;
+    await cindy.send({ type: 'tool-progress', callId: callId, message: 'Saving image ' + (i + 1) + '/' + ids.length });
+    var download = await downloadAsset(images[id], name, args.save_deposit, callId);
+    var key = fills ? { image_ref: id } : { node_id: id };
+    if (download.ok) result.saved.push(Object.assign(key, download.result));
+    else result.failed.push(Object.assign(key, { reason: download.message }));
+  }
+  if (!result.saved.length) {
+    return fail('No files saved. Missing: ' + missing.length + '. Failed: ' + result.failed.length +
+      (result.failed.length ? '. ' + result.failed[0].reason : '.'), 'EXPORT_FAILED');
+  }
+  return { ok: true, result: result };
 }
 
 async function figmaRenderImages(args, callId) {
@@ -842,11 +1123,7 @@ async function figmaRenderImages(args, callId) {
 
   /* Branch 1: Embedded raster image fills (/v1/files/:key/images) */
   if (source === 'image_fills') {
-    var fillsRes = await apiRequest({
-      path: '/files/' + encodeURIComponent(ref.fileKey) + '/images',
-      requiredScope: 'file_content:read',
-      callId: callId,
-    });
+    var fillsRes = await requestImages(ref.fileKey, null, callId);
     if (!fillsRes.ok) return fail(fillsRes.err);
 
     var imagesMap = (fillsRes.data && fillsRes.data.meta && fillsRes.data.meta.images) || {};
@@ -858,31 +1135,10 @@ async function figmaRenderImages(args, callId) {
       var limit = Math.min(imageRefs.length, 16);
       for (var fi = 0; fi < limit; fi++) {
         var imgRef = imageRefs[fi];
-        var fillUrl = imagesMap[imgRef];
-        if (!isSafeHttpsDownloadUrl(fillUrl)) {
-          errors.push({ image_ref: imgRef, error: 'Unsupported download URL.' });
-          continue;
-        }
-        var dl = await cindy.fetch({
-          url: fillUrl,
-          as: 'file',
-          saveTo: {
-            token: saveDeposit.token,
-            filename: 'figma-fill-' + sanitizeFilenameSegment(imgRef, 'img-' + fi),
-          },
-          timeoutMs: 120000,
-          callId: callId,
-        });
-        if (dl && dl.ok && dl.file) {
-          savedFiles.push({
-            image_ref: imgRef,
-            file_name: dl.file.file_name,
-            bytes: dl.file.bytes,
-            mime_type: dl.file.mime_type,
-          });
-        } else {
-          errors.push({ image_ref: imgRef, error: (dl && dl.message) || 'Download failed.' });
-        }
+        var fileName = 'figma-fill-' + sanitizeFilenameSegment(imgRef, 'img-' + fi);
+        var dl = await downloadAsset(imagesMap[imgRef], fileName, saveDeposit, callId);
+        if (dl.ok) savedFiles.push(Object.assign({ image_ref: imgRef }, dl.result));
+        else errors.push({ image_ref: imgRef, error: dl.message });
       }
       return {
         ok: true,
@@ -952,13 +1208,7 @@ async function figmaRenderImages(args, callId) {
   if (args && args.use_absolute_bounds === true) query.use_absolute_bounds = 'true';
   if (args && args.contents_only === false) query.contents_only = 'false';
 
-  var renderRes = await apiRequest({
-    path: '/images/' + encodeURIComponent(ref.fileKey),
-    query: query,
-    requiredScope: 'file_content:read',
-    timeoutMs: 60000,
-    callId: callId,
-  });
+  var renderRes = await requestImages(ref.fileKey, query, callId);
   if (!renderRes.ok) return fail(renderRes.err);
 
   if (renderRes.data && renderRes.data.err) {
@@ -993,28 +1243,10 @@ async function figmaRenderImages(args, callId) {
         dlErrors.push({ node_id: nid, error: 'Figma returned no rendered image for this node.' });
         continue;
       }
-      if (!isSafeHttpsDownloadUrl(dlUrl)) {
-        dlErrors.push({ node_id: nid, error: 'Refused non-HTTPS download URL.' });
-        continue;
-      }
       var filename = 'figma-' + safeFile + '-' + sanitizeFilenameSegment(nid.replace(/:/g, '-'), 'node') + '.' + format;
-      var fetched = await cindy.fetch({
-        url: dlUrl,
-        as: 'file',
-        saveTo: { token: saveDeposit.token, filename: filename },
-        timeoutMs: 120000,
-        callId: callId,
-      });
-      if (fetched && fetched.ok && fetched.file) {
-        files.push({
-          node_id: nid,
-          file_name: fetched.file.file_name,
-          bytes: fetched.file.bytes,
-          mime_type: fetched.file.mime_type,
-        });
-      } else {
-        dlErrors.push({ node_id: nid, error: (fetched && fetched.message) || 'Download failed.' });
-      }
+      var fetched = await downloadAsset(dlUrl, filename, saveDeposit, callId);
+      if (fetched.ok) files.push(Object.assign({ node_id: nid }, fetched.result));
+      else dlErrors.push({ node_id: nid, error: fetched.message });
     }
     return {
       ok: true,
@@ -1152,6 +1384,67 @@ async function figmaRenderImages(args, callId) {
     images: renderedMap,
     note: 'Figma render URLs expire after 30 days. Pass ghost_call top-level `save_dir` to save files locally.',
   }, args && args.out_file, callId);
+}
+
+/* A published key is global. Resolve it before requesting the original node tree. */
+async function lookupLibraryComponents(args, callId) {
+  var sets = args.component_set_keys === undefined ? [] : assetKeys(args.component_set_keys);
+  var components = args.component_keys === undefined ? [] : assetKeys(args.component_keys);
+  if (!sets || !components || sets.length + components.length < 1 || sets.length + components.length > MAX_SAVED_FILES) {
+    return fail('Provide 1–16 published component_set_keys and/or component_keys, not node IDs.', 'BAD_KEYS');
+  }
+  if (args.save_deposit && !hasSaveTicket(args)) return fail('Invalid save_dir ticket.', 'SAVE_DIR_REQUIRED');
+  var items = sets.map(function (key) { return { kind: 'component_set', key: key }; })
+    .concat(components.map(function (key) { return { kind: 'component', key: key }; }));
+  var result = { found: [], not_found: [], unavailable: [], failed: [] };
+  for (var i = 0; i < items.length; i++) {
+    var item = items[i];
+    await cindy.send({ type: 'tool-progress', callId: callId, message: 'Looking up library item ' + (i + 1) + '/' + items.length });
+    var response = await apiRequest({
+      path: '/' + item.kind + 's/' + item.key, requiredScope: 'library_assets:read', callId: callId,
+    });
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 429 || response.scopeDenied) {
+        // Report any files already written; do not repeat earlier saves on retry.
+        if (!i) return readFailure(response);
+        result.interrupted = readFailure(response);
+        result.remaining = items.slice(i);
+        break;
+      }
+      if (response.status === 404) result.not_found.push(item);
+      else if (response.status === 403) result.unavailable.push(item);
+      else result.failed.push(Object.assign({ reason: response.err }, item));
+      continue;
+    }
+    var meta = response.data && response.data.meta;
+    var nodeId = meta && normalizeNodeId(meta.node_id);
+    if (!meta || !isSafePathToken(meta.file_key, 6, 128) || !nodeId) {
+      result.failed.push(Object.assign({ reason: 'Missing library file key or node ID.' }, item));
+      continue;
+    }
+    var frame = meta.containing_frame || {};
+    var location = Object.assign({}, item, {
+      file_key: meta.file_key, node_id: nodeId, name: meta.name, description: meta.description,
+      page: frame.pageName || null, frame: frame.name || null, updated_at: meta.updated_at,
+      link: 'https://www.figma.com/design/' + encodeURIComponent(meta.file_key) + '?node-id=' + encodeURIComponent(nodeId.replace(/:/g, '-')),
+    });
+    if (frame.containingComponentSet) {
+      location.component_set = { name: frame.containingComponentSet.name, node_id: frame.containingComponentSet.nodeId };
+    }
+    if (args.save_deposit) {
+      var save = await saveJson(response.body, item.key + '.json', args.save_deposit, callId);
+      if (save.ok) location.file = save.result;
+      else location.save_error = save.message;
+    }
+    result.found.push(location);
+  }
+  if (result.unavailable.length === items.length) {
+    return fail('Figma returned 403 for every key. The items may have been removed or access denied. Check library_assets:read.', 'UNAVAILABLE');
+  }
+  if (!result.found.length && !result.not_found.length && result.failed.length && !result.interrupted) {
+    return fail('Failed to resolve the requested keys. ' + result.failed[0].reason, 'LOOKUP_FAILED');
+  }
+  return { ok: true, result: result };
 }
 
 async function figmaGetDesignSystem(args, callId) {
@@ -1323,6 +1616,209 @@ async function figmaGetDevResources(args, callId) {
   };
 }
 
+/* File discovery is scoped to the verified account and the explicitly chosen team.
+ * Keep traversal and name hints only. Never return an entry from this index. */
+var SEARCH_CACHE = 'figma.folderIndex.v1';
+var lastIndex = null;
+
+function readIndex(user, team, roots) {
+  if (!user) return null;
+  var index = lastIndex;
+  try {
+    if (!index) index = JSON.parse(localStorage.getItem(SEARCH_CACHE));
+  } catch (e) { /* Storage can be unavailable in a sandbox. */ }
+  if (!index || index.user !== user || index.team !== team || index.roots !== roots ||
+      !(Date.now() - index.started < 86400000) || index.version !== 2 || !Array.isArray(index.folders)) return null;
+  // A resumed search must not mutate a concurrent caller's traversal state.
+  return Object.assign({}, index, {
+    folders: index.folders.map(function (folder) { return Object.assign({}, folder); }),
+  });
+}
+
+function keepIndex(index) {
+  if (!index.user) return 'none';
+  lastIndex = index;
+  try {
+    localStorage.setItem(SEARCH_CACHE, JSON.stringify(index));
+    return 'local';
+  } catch (e) {
+    return 'memory';
+  }
+}
+
+function appendFolders(folders, entries, parent, seen) {
+  for (var entry of entries) {
+    var id = entry && String(entry.id || '');
+    if (!isSafePathToken(id, 1, 64) || seen.has(id)) continue;
+    seen.add(id);
+    var path = (parent ? parent.path + ' / ' : '') + String(entry.name || id);
+    folders.push({ id: id, path: path, parent: parent && parent.id, names: null });
+  }
+}
+
+// Use cached names only to select candidate folders. Include partial matches:
+// an exact match may have disappeared since the index was built.
+function searchPlan(folders, terms, firstPending) {
+  var files = new Set();
+  var children = new Set();
+  for (var i = folders.length - 1; i >= 0; i--) {
+    var folder = folders[i];
+    if (folder.names && (i >= firstPending || !terms.length || terms.some(function (term) {
+      return folder.path.toLowerCase().includes(term) ||
+        folder.names.some(function (name) { return name.includes(term); });
+    }))) files.add(folder.id);
+    if (folder.parent && (files.has(folder.id) || children.has(folder.id))) children.add(folder.parent);
+  }
+  return { files: files, children: children };
+}
+
+function searchMatches(index, terms) {
+  if (!terms.length) return { folders: index.folders.slice(0, 200), more_folders: Math.max(0, index.folders.length - 200) };
+  var matches = [];
+  for (var file of index.files) {
+    var name = file.name.toLowerCase();
+    var path = file.folder.toLowerCase();
+    var hits = 0;
+    var inName = 0;
+    for (var word of terms) {
+      if (name.includes(word)) { hits++; inName++; }
+      else if (path.includes(word)) hits++;
+    }
+    if (hits) matches.push({ file: file, hits: hits, inName: inName });
+  }
+  var exact = matches.filter(function (item) { return item.hits === terms.length; });
+  var results = exact.length ? exact : matches;
+  results.sort(function (a, b) {
+    return b.hits - a.hits || b.inName - a.inName || b.file.last_modified.localeCompare(a.file.last_modified);
+  });
+  return {
+    match_count: results.length,
+    partial_keywords: Boolean(results.length && !exact.length),
+    matches: results.slice(0, 50).map(function (item) {
+      return Object.assign({ link: 'https://www.figma.com/design/' + encodeURIComponent(item.file.file_key) }, item.file);
+    }),
+  };
+}
+
+async function findFiles(args, callId) {
+  var team = parseCollectionId(args.team, 'team');
+  if (team.err) return fail(team.err, 'INVALID_PARAMS');
+  if ((args.keyword !== undefined && typeof args.keyword !== 'string') ||
+      (args.refresh !== undefined && typeof args.refresh !== 'boolean')) {
+    return fail('Use a string keyword and a boolean refresh flag.', 'INVALID_PARAMS');
+  }
+  var keyword = String(args.keyword || '').trim();
+  if (keyword.length > 256) return fail('Use a shorter keyword (up to 256 characters).', 'INVALID_PARAMS');
+  var folderRequest = function (path) {
+    return apiRequest({ v2: true, path: path, requiredScope: 'folders:read', callId: callId });
+  };
+  var top = await folderRequest('/teams/' + encodeURIComponent(team.id) + '/folders');
+  if (!top.ok) return readFailure(top);
+  if (!top.data || !Array.isArray(top.data.folders)) return fail('Invalid team folder list.', 'BAD_RESPONSE');
+  // A token with only folders:read can still search, but cannot reuse another user's index.
+  var identity = await apiRequest({ path: '/me', requiredScope: 'current_user:read', callId: callId });
+  if (!identity.ok && identity.status !== 403) return readFailure(identity);
+  var user = identity.ok && identity.data && identity.data.id ? String(identity.data.id) : '';
+  var signature = JSON.stringify(top.data.folders.map(function (f) { return [f.id, f.name]; }));
+  var index = args.refresh ? null : readIndex(user, team.id, signature);
+  var cached = Boolean(index && index.next === index.folders.length);
+  if (!index) {
+    index = { version: 2, user: user, team: team.id, roots: signature, started: Date.now(), folders: [], next: 0, skipped: 0 };
+    appendFolders(index.folders, top.data.folders, null, new Set());
+  }
+  var seen = new Set(index.folders.map(function (f) { return f.id; }));
+  var start = Date.now();
+  var lastProgress = 0;
+  var issue;
+  var failure;
+  // Share listings and denials between discovery and verification for this call only.
+  // Never fall back to an older listing on denial, timeout or rate limiting.
+  var live = new Map();
+  async function listing(id, kind) {
+    var path = '/folders/' + encodeURIComponent(id) + '/' + kind;
+    if (live.has(path)) return live.get(path);
+    if (issue || failure) return null;
+    if (Date.now() - start > 120000) { issue = 'Search time budget reached.'; return null; }
+    if (Date.now() - lastProgress >= 10000) {
+      lastProgress = Date.now();
+      await cindy.send({ type: 'tool-progress', callId: callId, message: 'Checking Figma folders…' });
+    }
+    var res = await folderRequest(path);
+    if (!res.ok) {
+      if (res.scopeDenied || res.status === 401) failure = readFailure(res);
+      else if (res.status === 403 || res.status === 404) live.set(path, null);
+      else issue = res.err;
+      return null;
+    }
+    if (!res.data || !Array.isArray(res.data[kind])) {
+      failure = fail('Invalid folder ' + kind + ' list.', 'BAD_RESPONSE');
+      return null;
+    }
+    var entries = res.data[kind];
+    if (kind === 'files') {
+      entries = entries.filter(function (f) { return f && isSafePathToken(f.key, 1, 128); }).map(function (f) {
+        return { file_key: f.key, name: String(f.name || ''), last_modified: String(f.last_modified || '') };
+      });
+    }
+    live.set(path, entries);
+    return entries;
+  }
+
+  // Advance unfinished discovery before spending requests on earlier results.
+  var firstPending = index.next;
+  while (index.next < index.folders.length) {
+    var folder = index.folders[index.next];
+    if (folder.names === null) {
+      var files = await listing(folder.id, 'files');
+      if (failure) return failure;
+      if (issue) break;
+      if (!files) { index.skipped++; index.next++; continue; }
+      folder.names = files.map(function (file) { return file.name.toLowerCase(); });
+    }
+    var children = await listing(folder.id, 'folders');
+    if (failure) return failure;
+    if (issue) break;
+    if (children) appendFolders(index.folders, children, folder, seen);
+    else index.skipped++;
+    index.next++;
+  }
+  var storage = keepIndex(index);
+  var terms = keyword.toLowerCase().split(/[\s,，、|]+/).filter(Boolean);
+  var plan = searchPlan(index.folders, terms, firstPending);
+  var visible = { folders: [], files: [] };
+  var queue = [];
+  var visited = new Set();
+  var skipped = index.skipped;
+  // Start at the current team roots. A child is reachable only via its parent's
+  // live folder listing, even on resume or when the child itself is readable.
+  appendFolders(queue, top.data.folders, null, visited);
+  for (var current of queue) {
+    if (plan.files.has(current.id)) {
+      var listed = await listing(current.id, 'files');
+      if (failure) return failure;
+      if (listed) {
+        visible.folders.push({ id: current.id, path: current.path, file_count: listed.length });
+        for (var item of listed) visible.files.push(Object.assign({ folder: current.path }, item));
+      } else if (!issue) skipped++;
+    }
+    if (plan.children.has(current.id)) {
+      var subfolders = await listing(current.id, 'folders');
+      if (failure) return failure;
+      if (subfolders) appendFolders(queue, subfolders, current, visited);
+      else if (!issue) skipped++;
+    }
+  }
+  var summary = {
+    team_id: team.id, team: top.data.name, keyword: keyword,
+    folders_listed: visible.folders.length, files_listed: visible.files.length, skipped: skipped,
+    list_complete: !issue && index.next === index.folders.length && !skipped,
+    remaining: index.folders.length - index.next, cached: cached, cache: storage,
+    indexed_at: new Date(index.started).toISOString(),
+    note: issue && (issue + (user ? ' Call again without refresh to resume.' : ' Enable current_user:read to resume a partial search.')),
+  };
+  return deliverResult(Object.assign(summary, searchMatches(visible, terms)), args.out_file, callId);
+}
+
 async function figmaListFiles(args, callId) {
   var hasTeam = Boolean(args && typeof args.team_id === 'string' && args.team_id.trim());
   var hasProject = Boolean(args && typeof args.project_id === 'string' && args.project_id.trim());
@@ -1377,6 +1873,8 @@ async function figmaListFiles(args, callId) {
 async function figmaGetComments(args, callId) {
   var ref = parseFigmaFileRef(args && args.file);
   if (ref.err) return fail(ref.err, 'INVALID_PARAMS');
+  var nodeId = normalizeNodeId(args.node_id);
+  if (args.node_id !== undefined && !nodeId) return fail('Invalid node_id.', 'INVALID_PARAMS');
 
   var asMd = args && args.as_md === false ? false : true;
   var includeResolved = args && args.include_resolved === false ? false : true;
@@ -1421,14 +1919,20 @@ async function figmaGetComments(args, callId) {
   }
 
   var threads = roots.filter(function (thread) {
-    return includeResolved || !thread.resolved_at;
+    return (includeResolved || !thread.resolved_at) && (!nodeId || thread.node_id === nodeId);
   });
+  var totalThreads = threads.length;
+  if (args.limit !== undefined) {
+    threads.sort(function (a, b) { return String(b.created_at).localeCompare(String(a.created_at)); });
+    threads = threads.slice(0, clampInt(args.limit, 1, 200, 50));
+  }
 
   return {
     ok: true,
     result: {
       file_key: ref.fileKey,
       total_comments: rawComments.length,
+      matching_threads: totalThreads,
       thread_count: threads.length,
       threads: threads,
     },
@@ -1466,6 +1970,12 @@ async function figmaPostComment(args, callId, mobilePageId) {
   }
 
   var rawNodeId = args && typeof args.node_id === 'string' ? args.node_id.trim() : '';
+  if (args.pin_to_link_node === true) {
+    if (!ref.nodeId || rawNodeId || parentCommentId) {
+      return fail('Use pin_to_link_node with a node URL for a new comment, without node_id or comment_id.', 'NOT_EXECUTED');
+    }
+    rawNodeId = ref.nodeId;
+  }
   if (rawNodeId) {
     var normNodeId = normalizeNodeId(rawNodeId);
     if (!normNodeId) {
@@ -1595,6 +2105,11 @@ async function figmaDeleteComment(args, callId, mobilePageId) {
 
 var TOOL_HANDLERS = {
   figma_status: figmaStatus,
+  find_files: findFiles,
+  export_nodes_json: exportNodesJson,
+  render_nodes: function (args, callId) { return exportAssets(args, callId, false); },
+  download_image_fills: function (args, callId) { return exportAssets(args, callId, true); },
+  lookup_library_components: lookupLibraryComponents,
   figma_get_file: figmaGetFile,
   figma_get_nodes: figmaGetNodes,
   figma_render_images: figmaRenderImages,
@@ -1680,6 +2195,11 @@ function updateCachedIdentity(reqId, nextIdentity) {
 
 bc.onmessage = function (event) {
   var message = event && event.data;
+  if (message && message.type === 'clear-folder-index') {
+    lastIndex = null;
+    try { localStorage.removeItem(SEARCH_CACHE); } catch (e) { /* Optional storage. */ }
+    return;
+  }
   if (!message || message.type !== 'test-connection' || !message.reqId) return;
   if (seenTests[message.reqId]) return;
   if (Object.keys(seenTests).length > 200) seenTests = {};

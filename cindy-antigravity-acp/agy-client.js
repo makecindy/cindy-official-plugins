@@ -91,7 +91,7 @@ function connect(child) {
 
 /**
  * Starts agy and initializes ACP. Returns null when agy is not installed; otherwise
- * { child, call, init, close }. Always call close() (it ends stdin, then force-stops a lingering agy).
+ * { agyPath, child, call, init, close }. Always call close() (it ends stdin, then force-stops a lingering agy).
  */
 async function openAgy(options) {
   const agyPath = resolveAgy(options);
@@ -134,7 +134,7 @@ async function openAgy(options) {
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: { name: 'cindy-agy-acp-plugin', version: '0.1.0' },
     });
-    return { child, call, init, close };
+    return { agyPath, child, call, init, close };
   } catch (error) {
     close();
     throw error;

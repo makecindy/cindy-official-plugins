@@ -4,7 +4,7 @@
   "name": "Antigravity",
   "description": "Run Cindy tasks with the Google Antigravity CLI (agy) installed on this computer, either signed in with your Google account or paired with Cindy's Gemini API providers. Remote and shared tasks use the Cindy tools provided for the task.",
   "version": "0.9.0",
-  "releaseNotes": "On macOS and Linux, agy 1.5.32 users can reopen a blank Google sign-in page in compatibility mode without editing the URL.",
+  "releaseNotes": "Google sign-in now opens directly through agy login for default and additional accounts on agy 1.6.0 and later. On macOS and Linux, agy 1.5.32 users can reopen a blank sign-in page in compatibility mode without editing the URL.",
   "minCindyVersion": "0.1.148",
   "icon": "icon.png",
   "locales": {

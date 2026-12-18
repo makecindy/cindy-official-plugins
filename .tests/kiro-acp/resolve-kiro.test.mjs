@@ -60,6 +60,14 @@ test('parseWhoamiOutput distinguishes signed-in, signed-out, and unknown', () =>
     resolveKiro.parseWhoamiOutput('Logged in as alice@example.test\nRegion: us-east-1', '', 0),
     { state: 'signed-in', method: 'cli', identity: 'Logged in as alice@example.test' },
   );
+  assert.deepEqual(
+    resolveKiro.parseWhoamiOutput('{"provider":"BuilderId","profile":"default"}', '', 0),
+    { state: 'signed-in', method: 'cli' },
+  );
+  assert.deepEqual(
+    resolveKiro.parseWhoamiOutput('Logged in with AWS Builder ID', '', 0),
+    { state: 'signed-in', method: 'cli' },
+  );
   assert.equal(
     resolveKiro.parseWhoamiOutput('', 'unexpected crash', 2).state,
     'unknown',
@@ -131,4 +139,65 @@ test('detectKiro reports not-installed when no kiro-cli exists in PATH or standa
   // Only asserts not-installed if /usr/local/bin and /usr/bin on this machine don't have kiro-cli.
   assert.equal(res.available, false);
   assert.equal(res.reason, 'not-installed');
+});
+
+test('parseUsageOutput parses plan credits, reset date, and bonus credits', () => {
+  const sample = [
+    'Estimated Usage | resets on 2027-01-01 | KIRO PRO',
+    'Bonus credits',
+    'Trial credits: 0.00/500 credits used, expires in 352 days',
+    'Credits (192.20 of 928 covered in plan), 20.7%',
+  ].join('\n');
+  const parsed = resolveKiro.parseUsageOutput(sample, Date.UTC(2026, 11, 16));
+  assert.ok(parsed);
+  assert.equal(parsed.detail.plan, 'KIRO PRO');
+  assert.equal(parsed.detail.resetsOn, '2027-01-01');
+  assert.equal(parsed.usage.windows.length, 2);
+  assert.equal(parsed.usage.windows[0].label, 'KIRO PRO (735.8/928 credits)');
+  assert.equal(parsed.usage.windows[0].remainingPercent, 79.3);
+  assert.equal(parsed.usage.windows[1].label, 'Trial credits (500/500)');
+  assert.equal(parsed.usage.windows[1].remainingPercent, 100);
+});
+
+test('parseListModelsJson, formatContextShort, and classifyModelGroup parse model metadata', () => {
+  const parsed = resolveKiro.parseListModelsJson(JSON.stringify({
+    default_model: 'auto',
+    models: [
+      { model_id: 'auto', model_name: 'Auto', context_window_tokens: 1000000, rate_multiplier: 1, rate_unit: 'credits' },
+      { model_id: 'claude-haiku-4.5', model_name: 'Haiku 4.5', context_window_tokens: 200000, rate_multiplier: 0.4, rate_unit: 'credits' },
+    ],
+  }));
+  assert.equal(parsed.defaultModel, 'auto');
+  assert.equal(parsed.models.length, 2);
+  assert.deepEqual(parsed.contextWindows, { 'auto': 1000000, 'claude-haiku-4.5': 200000 });
+  assert.equal(resolveKiro.formatContextShort(1000000), '1M');
+  assert.equal(resolveKiro.formatContextShort(200000), '200K');
+  assert.equal(resolveKiro.classifyModelGroup('auto'), 'Kiro');
+  assert.equal(resolveKiro.classifyModelGroup('claude-haiku-4.5'), 'Anthropic');
+});
+
+test('Windows finds Kiro-Cli outside PATH and still prefers an existing PATH installation', t => {
+  const local = 'D:/User Data/Local';
+  const dir = path.win32.join(local, 'Kiro-Cli');
+  const exe = path.win32.join(dir, 'kiro-cli.exe');
+  const options = { platform: 'win32', env: { LocalAppData: local, Path: '' } };
+  const files = new Set([exe]);
+  t.mock.method(fs, 'statSync', file => ({ isFile: () => files.has(file) }));
+
+  assert.deepEqual(resolveKiro.resolveKiroLaunchChoice(options), { source: 'auto', path: exe });
+  const preferred = path.win32.join('C:/Tools', 'kiro-cli.exe');
+  files.add(preferred);
+  options.env.Path = 'C:/Tools;' + dir.toLowerCase();
+  assert.equal(resolveKiro.resolveKiroLaunchChoice(options).path, preferred);
+  assert.equal(resolveKiro.candidateDirs(options).filter(p => p.toLowerCase() === dir.toLowerCase()).length, 1);
+});
+
+test('Windows falls back to the profile only when LOCALAPPDATA is missing', () => {
+  const env = { USERPROFILE: 'C:/Users/Test User' };
+  const fallback = path.win32.join(env.USERPROFILE, 'AppData', 'Local', 'Kiro-Cli');
+  const dirs = overrides => resolveKiro.candidateDirs({ platform: 'win32', env: { ...env, ...overrides } });
+  assert.ok(dirs({}).includes(fallback));
+  assert.ok(!dirs({ LOCALAPPDATA: 'D:/Redirected' }).includes(fallback));
+  assert.ok(!dirs({ LOCALAPPDATA: 'relative' }).some(dir => dir.endsWith('Kiro-Cli')));
+  assert.ok(!resolveKiro.candidateDirs({ platform: 'darwin', env }).includes(fallback));
 });
