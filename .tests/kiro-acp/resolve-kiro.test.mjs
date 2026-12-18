@@ -183,3 +183,13 @@ test('Windows finds Kiro-Cli outside PATH and still prefers an existing PATH ins
   assert.equal(resolveKiro.resolveKiroLaunchChoice(options).path, preferred);
   assert.equal(resolveKiro.candidateDirs(options).filter(p => p.toLowerCase() === dir.toLowerCase()).length, 1);
 });
+
+test('Windows falls back to the profile only when LOCALAPPDATA is missing', () => {
+  const env = { USERPROFILE: 'C:/Users/Test User' };
+  const fallback = path.win32.join(env.USERPROFILE, 'AppData', 'Local', 'Kiro-Cli');
+  const dirs = overrides => resolveKiro.candidateDirs({ platform: 'win32', env: { ...env, ...overrides } });
+  assert.ok(dirs({}).includes(fallback));
+  assert.ok(!dirs({ LOCALAPPDATA: 'D:/Redirected' }).includes(fallback));
+  assert.ok(!dirs({ LOCALAPPDATA: 'relative' }).some(dir => dir.endsWith('Kiro-Cli')));
+  assert.ok(!resolveKiro.candidateDirs({ platform: 'darwin', env }).includes(fallback));
+});

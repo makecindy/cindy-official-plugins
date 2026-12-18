@@ -179,8 +179,9 @@ function extraDirs(ctx) {
       dirs.push(ctx.p.join(localAppData, 'Programs', 'kiro-cli'));
       dirs.push(ctx.p.join(localAppData, 'Programs', 'Kiro CLI'));
       dirs.push(ctx.p.join(localAppData, 'kiro-cli', 'bin'));
-      dirs.push(ctx.p.join(localAppData, 'Kiro-Cli'));
     }
+    const localRoot = localAppData || ctx.p.join(home, 'AppData', 'Local');
+    dirs.push(ctx.p.join(localRoot, 'Kiro-Cli'));
     if (appData) dirs.push(ctx.p.join(appData, 'kiro-cli', 'bin'));
     return dirs;
   }
