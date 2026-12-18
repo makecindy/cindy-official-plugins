@@ -42,6 +42,8 @@ Cancelling a streaming reply produced the ACP result `stopReason: cancelled`, co
 - **The model picker only shows Default** — the model catalog is still being read, or the read failed; open the plugin settings to see which, then press **Check again**.
 - **Sign-in required** — run `kiro-cli login` (or `kiro-cli login --use-device-flow`) in a terminal, then press **Check again**.
 
+- **Credit balance after switching accounts** — Check again in settings. Quota probes only reuse a cache for the same identified account and CLI path; when the CLI cannot identify the login, usage is read live without caching. Late responses from an observed account switch are discarded. This is not multi-account session isolation.
+
 ## Development & Testing
 
 ```bash

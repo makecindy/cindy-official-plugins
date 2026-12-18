@@ -31,6 +31,7 @@ const {
 const { listModels } = require('./kiro-models.js');
 
 const USAGE_PROBE_TIMEOUT_MS = 15_000;
+const USAGE_AUTH_TIMEOUT_MS = 3_000;
 const USAGE_ACTIVE_WINDOW_MS = 30 * 60 * 1000;
 const USAGE_ACTIVE_TTL_MS = 5 * 60 * 1000;
 const USAGE_IDLE_TTL_MS = 60 * 60 * 1000;
@@ -38,6 +39,8 @@ const USAGE_IDLE_TTL_MS = 60 * 60 * 1000;
 const activeChildren = new Set();
 let inflightModels = null;
 let inflightUsage = null;
+let usageScope = null;
+let usageGeneration = 0;
 
 function trackChild(child) {
   if (!child) return;
@@ -73,51 +76,62 @@ function fingerprintFromAuth(auth) {
   if (typeof auth.identity === 'string' && auth.identity.trim()) {
     return makeFingerprint(auth.identity.trim());
   }
-  return makeFingerprint(auth.method || 'signed-in');
+  return null;
+}
+
+// An observed account/path transition invalidates any older in-flight probe,
+// even when the user subsequently switches back to the original identity.
+function observeUsageScope(kiroPath, auth) {
+  const fingerprint = fingerprintFromAuth(auth);
+  const scope = JSON.stringify([kiroPath || null, auth && auth.state || 'unknown', fingerprint]);
+  if (scope !== usageScope) {
+    usageScope = scope;
+    usageGeneration += 1;
+    inflightUsage = null;
+  }
+  return { fingerprint, scope, generation: usageGeneration };
+}
+
+function usageUnavailable(error) {
+  return { ok: false, error, usage: null, detail: null };
+}
+
+function cacheMatches(cache, kiroPath, fingerprint) {
+  return Boolean(cache && fingerprint && cache.accountFingerprint === fingerprint
+    && cache.kiroPath === kiroPath);
 }
 
 async function fetchUsageInternal({ force = false } = {}) {
   const choice = resolveKiroLaunchChoice({ onSpawn: trackChild });
   if (!choice.path) {
-    return {
-      ok: false,
-      error: choice.source === 'chosen' ? 'chosen-unavailable' : 'not-installed',
-      usage: null,
-      detail: null,
-    };
+    observeUsageScope(null, null);
+    return usageUnavailable(choice.source === 'chosen' ? 'chosen-unavailable' : 'not-installed');
   }
 
-  const auth = await probeAuthStatus(choice.path, { onSpawn: trackChild });
-  if (auth && auth.state === 'signed-out') {
-    return { ok: false, error: 'not-signed-in', usage: null, detail: null };
+  const auth = await probeAuthStatus(choice.path, { authTimeoutMs: USAGE_AUTH_TIMEOUT_MS, onSpawn: trackChild });
+  if (resolveKiroLaunchChoice().path !== choice.path) return usageUnavailable('account-changed');
+  const current = observeUsageScope(choice.path, auth);
+  if (!auth || auth.state !== 'signed-in') {
+    return usageUnavailable(auth && auth.state === 'signed-out' ? 'not-signed-in' : 'auth-unverified');
   }
-  const currentFingerprint = fingerprintFromAuth(auth);
 
   const nowMs = Date.now();
   const cached = readUsageCache();
-  const sameAccount = Boolean(
-    cached &&
-    currentFingerprint &&
-    cached.accountFingerprint &&
-    cached.accountFingerprint === currentFingerprint,
-  );
+  const sameAccount = cacheMatches(cached, choice.path, current.fingerprint);
   if (!force && sameAccount && cached.usage && typeof cached.updatedAt === 'number') {
     const ttlMs = getEffectiveUsageTtlMs(cached, nowMs);
     if (nowMs - cached.updatedAt < ttlMs) {
-      return {
-        ok: true,
-        cached: true,
-        usage: cached.usage,
-        detail: cached.detail || null,
-      };
+      return { ok: true, cached: true, usage: cached.usage, detail: cached.detail || null };
     }
   }
 
-  if (inflightUsage) {
-    return inflightUsage;
+  // Unidentified logins can read live usage, but cannot safely share a cached
+  // result or another request. A provider name is not a stable account key.
+  if (current.fingerprint && inflightUsage && inflightUsage.generation === current.generation) {
+    return inflightUsage.promise;
   }
 
-  inflightUsage = (async () => {
+  const promise = (async () => {
     const res = await runKiroCommand(
       choice.path,
       ['chat', '--no-interactive', '--agent-engine', 'v2', '/usage'],
@@ -130,7 +144,22 @@ async function fetchUsageInternal({ force = false } = {}) {
       err.data = { reason: 'usage-timeout' };
       throw err;
     }
-    const parsed = parseUsageOutput(res.stdout, Date.now());
+
+    if (usageGeneration !== current.generation || resolveKiroLaunchChoice().path !== choice.path) {
+      return usageUnavailable('account-changed');
+    }
+    const confirmedAuth = await probeAuthStatus(choice.path, { authTimeoutMs: USAGE_AUTH_TIMEOUT_MS, onSpawn: trackChild });
+    if (usageGeneration !== current.generation || resolveKiroLaunchChoice().path !== choice.path) {
+      return usageUnavailable('account-changed');
+    }
+    const confirmed = observeUsageScope(choice.path, confirmedAuth);
+    if (confirmed.scope !== current.scope || !confirmedAuth || confirmedAuth.state !== 'signed-in') {
+      return usageUnavailable('account-changed');
+    }
+
+    // A failed command may emit parseable partial output; only a successful
+    // exit is eligible to replace the last verified result.
+    const parsed = res.ok ? parseUsageOutput(res.stdout, Date.now()) : null;
     if (!parsed) {
       return {
         ok: false,
@@ -142,32 +171,33 @@ async function fetchUsageInternal({ force = false } = {}) {
       };
     }
 
-    const nextCache = {
-      ...(sameAccount && cached ? cached : (cached && typeof cached.lastActiveAt === 'number' ? { lastActiveAt: cached.lastActiveAt } : {})),
-      accountFingerprint: currentFingerprint,
-      updatedAt: parsed.usage.updatedAt,
-      usage: parsed.usage,
-      detail: parsed.detail,
-    };
-    writeUsageCache(nextCache);
-
-    return {
-      ok: true,
-      cached: false,
-      usage: parsed.usage,
-      detail: parsed.detail,
-    };
+    if (current.fingerprint) {
+      // Preserve activity updated by a separate ACP process during the probe.
+      const latest = readUsageCache();
+      writeUsageCache({
+        ...(latest && typeof latest.lastActiveAt === 'number' ? { lastActiveAt: latest.lastActiveAt } : {}),
+        accountFingerprint: current.fingerprint,
+        kiroPath: choice.path,
+        updatedAt: parsed.usage.updatedAt,
+        usage: parsed.usage,
+        detail: parsed.detail,
+      });
+    }
+    return { ok: true, cached: false, usage: parsed.usage, detail: parsed.detail };
   })().finally(() => {
-    inflightUsage = null;
+    if (inflightUsage && inflightUsage.promise === promise) inflightUsage = null;
   });
 
-  return inflightUsage;
+  if (current.fingerprint) inflightUsage = { generation: current.generation, promise };
+  return promise;
 }
 
 const handlers = {
   async detect(params) {
     const locale = params && typeof params.locale === 'string' ? params.locale : undefined;
-    return detectKiro({ locale, onSpawn: trackChild });
+    const status = await detectKiro({ locale, onSpawn: trackChild });
+    observeUsageScope(status && status.available ? status.path : null, status && status.auth);
+    return status;
   },
   async listModels(params) {
     if (inflightModels) return inflightModels;
@@ -199,6 +229,7 @@ const handlers = {
   },
   async accountStatus() {
     const status = await detectKiro({ onSpawn: trackChild });
+    observeUsageScope(status && status.available ? status.path : null, status && status.auth);
     if (!status || !status.installed) return null;
     if (status.reason === 'not-signed-in' || (status.auth && status.auth.state === 'signed-out')) {
       return { state: 'signed-out' };
@@ -213,12 +244,7 @@ const handlers = {
     }
     const fingerprint = fingerprintFromAuth(status.auth);
     const cached = readUsageCache();
-    const sameAccount = Boolean(
-      cached &&
-      fingerprint &&
-      cached.accountFingerprint &&
-      cached.accountFingerprint === fingerprint,
-    );
+    const sameAccount = cacheMatches(cached, status.path, fingerprint);
     const plan = sameAccount && cached.detail && typeof cached.detail.plan === 'string'
       ? cached.detail.plan
       : null;
@@ -231,10 +257,14 @@ const handlers = {
     };
   },
   async setKiroPath(params) {
-    return chooseKiro(params && params.path, { onSpawn: trackChild });
+    const result = await chooseKiro(params && params.path, { onSpawn: trackChild });
+    if (result.ok) observeUsageScope(null, null);
+    return result;
   },
   async clearKiroPath() {
-    return clearChosenKiro();
+    const result = clearChosenKiro();
+    if (result.ok) observeUsageScope(null, null);
+    return result;
   },
 };
 
