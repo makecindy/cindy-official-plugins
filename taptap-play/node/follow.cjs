@@ -212,6 +212,8 @@ function observe(st, rv, released) {
     title: str(game.title, 200), url: str(game.url, 500), gameStatus: game.status || null,
     snapshot: snap, check, live, liveSnapshot: game.live || null,
     recommended: game.recommended === true, recommendationPaused: game.recommendationPaused === true,
+    candidateUrl: snap && snap === game.candidate?.snapshot && !live ? str(game.latestUrl, 500) : null,
+    canReleaseAndApply: game.canReleaseAndApply === true && ['draft', 'live'].includes(game.status),
     candidate: game.candidate?.snapshot || null, canPublishNow: game.canPublishNow === true,
     testNoExpiry: st?.testBuild?.snapshot === snap && st.testBuild?.expiresAt === null,
     testUrl: st?.testBuild?.snapshot === snap ? str(st.testBuild.url, 500) : null,
