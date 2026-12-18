@@ -412,6 +412,7 @@ async function ensureStudioServer(gameDir) {
       title: cfg.title || path.basename(key),
       hint: cfg.hint || '',
       ai: cfg.ai !== false,
+      takeover: cfg.takeover === 'fresh' ? 'fresh' : 'continue',
       orientation: cfg.orientation || 'any',
       leaderboards: Array.isArray(cfg.leaderboards) ? cfg.leaderboards : [],
       raw: cfg,
@@ -1113,6 +1114,8 @@ async function hasUnpublishedChanges(gameDir, server) {
   try {
     const st = await runProjectCli(['status', '.'], { cwd: key, server, timeoutMs: 30000 });
     if (st.error === 'game_busy') return st;
+    // 上传只产生试玩版，本地文件即使和最新试玩版一致，也可能不同于线上正式版；评审看的是正式版，所以以 game.live 为准。
+    if (typeof st.localSnapshot === 'string' && st.game) return st.localSnapshot !== (st.game.live || null);
     if (typeof st.localChanges === 'boolean') return st.localChanges;
   } catch {}
   const published = readPluginState().published?.[key];

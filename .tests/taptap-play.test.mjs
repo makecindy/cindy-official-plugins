@@ -1982,6 +1982,28 @@ test('a checked trial finishes independently of an earlier update review', () =>
   assert.equal(F.observe(st, null, 'v2').phase, 'approved');
 });
 
+test('a rejected update review stays visible when the rejected build is also the newest upload', () => {
+  // The confirmed release (v2) was rejected and its candidate dropped; v2 is still the newest checked upload.
+  const game = { canRelease: true, live: 'v1', recommended: true, candidate: null };
+  const st = { game, latest: { id: 'v2', check: 'passed' }, testBuild: { snapshot: 'v2', url: 'https://example.org/test' } };
+  const rv = { stage: 'rejected', action: 'ask_author', application: { snapshot: 'v2', kind: 'update', status: 'rejected' } };
+  const obs = F.observe(st, rv, 'v2');
+  assert.equal(obs.phase, 'rejected');
+  assert.notEqual(obs.review, null);
+  // Without a confirmed release it is still just a finished test build.
+  assert.equal(F.observe(st, null).phase, 'test_ready');
+});
+
+test('Studio phone shell does not forward the takeover tap to a "fresh" game', () => {
+  const { renderFeedHostHtml } = require('../taptap-play/node/mock-sdk.cjs');
+  for (const [takeover, expected] of [['fresh', 'fresh'], ['continue', 'continue'], [undefined, 'continue']]) {
+    const html = renderFeedHostHtml({ game: { title: 'x', ai: true, takeover }, entryUrl: '/g/', runtimeMode: 'sandbox' });
+    assert.match(html, new RegExp(`"takeover":"${expected}"`));
+  }
+  const html = renderFeedHostHtml({ game: { title: 'x', ai: true, takeover: 'fresh' }, entryUrl: '/g/', runtimeMode: 'sandbox' });
+  assert.match(html, /fromTap && lastTap && BOOT\.takeover !== 'fresh'/);
+});
+
 test('release needs the author card click, binds the preview and never retries a consumed confirmation', async () => {
   const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
   const messages = [], requests = [];

@@ -204,7 +204,9 @@ function observe(st, rv, released) {
   const snap = latest?.id || null;
   const check = latest?.check || null;
   const live = !!snap && game.live === snap;
-  const trial = game.canRelease && snap && !live && snap !== game.candidate?.snapshot;
+  // A confirmed release target is never a plain test build: once it was sent, keep reading its review
+  // outcome even after an update review rejected and dropped the candidate.
+  const trial = !released && game.canRelease && snap && !live && snap !== game.candidate?.snapshot;
   const review = !trial && rv && !rv.error ? summarize(rv) : null;
   const base = {
     title: str(game.title, 200), url: str(game.url, 500), gameStatus: game.status || null,
