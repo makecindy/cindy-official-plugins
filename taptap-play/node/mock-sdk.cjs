@@ -38,6 +38,7 @@ function renderFeedHostHtmlZh(opts) {
     title: game.title || game.id || 'Local Game',
     hint: game.hint || '点击屏幕接手试玩',
     ai: game.ai !== false,
+    takeover: game.takeover === 'fresh' ? 'fresh' : 'continue',
     orientation: game.orientation || 'any',
     leaderboards: Array.isArray(game.leaderboards) ? game.leaderboards : [],
     runtimeMode,
@@ -340,7 +341,8 @@ function enterHuman(fromTap) {
     postGame({ type: 'unlock' });
   }
   postGame({ type: 'mode', mode: 'human' });
-  if (fromTap && lastTap) postGame({ type: 'input', ev: { type: 'tap', x: lastTap.x, y: lastTap.y } });
+  // takeover: "fresh" 的游戏在 mode: human 时当场开新局，这一下不转给游戏（与 verify_game / 正式外壳一致）。
+  if (fromTap && lastTap && BOOT.takeover !== 'fresh') postGame({ type: 'input', ev: { type: 'tap', x: lastTap.x, y: lastTap.y } });
   postGame({ type: 'run', on: true });
   syncChrome();
   mockSdkSyncMode('human');

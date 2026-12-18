@@ -73,7 +73,7 @@ async function runGate({ gameId, store = F.createStore(), runCli = spawnCli, now
       ? await cli(['recommend', 'status', '--dir', '.']) : null;
     current = store.get(gameId);
     if (!current || current.startedAt !== rec.startedAt || current.gameDir !== rec.gameDir ||
-        current.server !== rec.server || current.sessionId !== rec.sessionId || current.state !== rec.state) {
+        current.releasedSnapshot !== rec.releasedSnapshot || current.server !== rec.server || current.sessionId !== rec.sessionId || current.state !== rec.state) {
       return skipped('跟进已变化');
     }
     const followStartedAt = rec.startedAt ?? null;
@@ -90,7 +90,7 @@ async function runGate({ gameId, store = F.createStore(), runCli = spawnCli, now
     // 部分平台响应撤回后没有讨论详情；status 若仍带申请，就保留它的终态和理由。
     const result = rv?.application || (rv && !failed(rv) && rv.stage !== 'none') ? rv
       : rv && st.application ? { application: st.application } : null;
-    obs = F.observe(st, result);
+    obs = F.observe(st, result, rec.releasedSnapshot);
     ({ wake, gate } = F.decide(obs, prev, current, now, { observeOnly, ack }));
     gate.observationId = randomUUID();
     store.putGate(gameId, { ...gate, followStartedAt });

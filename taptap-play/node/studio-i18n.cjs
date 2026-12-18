@@ -180,6 +180,7 @@ const PAIRS = [
   ['要让旧版本重新上线，在对话里告诉 AI，它会先预览影响，再出卡片给你确认。', 'To bring an older version back, tell AI in the chat. It previews the effect first and then shows a card for you to confirm.'],
   ["'。拿到链接的人能玩这一版，不用等推荐评审，也不会出现在信息流。", "'. Anyone with the link can play this version without waiting for recommendation review, and it will not appear in the feed."],
   ["' 过期'", "' expires'"],
+  ["' · 不设到期时间'", "' · No expiration date'"],
   ['当前没有测试链接。', 'No test link right now.'],
   ['还没有发布过的版本。', 'No published versions yet.'],
   ['AI 根据部分改动写的，可能不准；以文件列表为准。', 'Written by AI from part of the changes and may be inaccurate; the file list is authoritative.'],
