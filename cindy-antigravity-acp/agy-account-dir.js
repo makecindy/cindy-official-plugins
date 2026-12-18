@@ -9,7 +9,7 @@
  *   - `agy acp` receives `--gemini-dir <dir>/.gemini --app-data-dir antigravity-cli` and
  *     `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, keeping tokens, settings and history inside `<dir>`
  *     without changing the user's HOME or touching the OS keyring.
- *   - `agy --print /usage` receives `HOME=<dir>` (and `USERPROFILE=<dir>` on Windows) plus
+ *   - `agy login` and `agy --print /usage` receive `HOME=<dir>` (and `USERPROFILE=<dir>` on Windows) plus
  *     `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so it reads the exact same token file.
  *
  * The original (default) Antigravity login has no `accountDir` and continues using agy's
