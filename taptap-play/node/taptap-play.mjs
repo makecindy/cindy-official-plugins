@@ -4514,10 +4514,11 @@ async function release(dir, opts, ctx){
   if (opts.confirm === undefined) return { game, preview: true, effect, next: [
     review ? 'Submit this snapshot for review. Approval will replace the live version.' : 'Make this snapshot the official version.',
     ...(candidate ? ['This replaces the current candidate.'] : []),
-    `Only after author confirmation: taptap-play release ${snapshot} --confirm ${snapshot}`,
+    // The confirmation is bound to this exact preview: a changed live version, candidate or review mode needs a fresh preview.
+    `Only after author confirmation: taptap-play release ${snapshot} --confirm ${snapshot} --expected '${JSON.stringify(effect)}'`,
   ] };
-  if (opts.confirm !== snapshot || (opts.expected && opts.expected !== JSON.stringify(effect)))
-    throw new CliError('usage', { message: 'Release confirmation changed. Preview the exact snapshot again.' });
+  if (opts.confirm !== snapshot || opts.expected !== JSON.stringify(effect))
+    throw new CliError('usage', { message: 'Release confirmation is missing the preview it was based on, or the game changed since. Preview the exact snapshot again and confirm with the command it prints.' });
   const r = await client.call('open.game.release', { ...effect, confirm: snapshot });
   updateProject(dir, review ? { base, pending: snapshot } : { base: snapshot, pending: undefined });
   return { game: publicGame(r.game), mode: r.mode, released: snapshot, next: [
@@ -7296,7 +7297,7 @@ Usage: node taptap-play.mjs <command> [options]
                                 All versions, newest first: check, when live, ever approved
   diff [<older>] [<newer>] [--show PATH] [--summary]
                                 Files that changed between two versions (default: newest vs. the one before)
-  release <snapshot> [--confirm <full ID>]
+  release <snapshot> [--confirm <full ID> --expected <preview effect JSON>]
                                 Preview, then release this exact build (recommended games go to update review)
   publish-now --snapshot ID --confirm <game ID>
                                 Make a recommended game's candidate live now and pause its recommendation

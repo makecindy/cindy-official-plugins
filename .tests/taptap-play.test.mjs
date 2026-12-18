@@ -11,7 +11,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
@@ -1994,6 +1994,62 @@ test('a rejected update review stays visible when the rejected build is also the
   assert.notEqual(obs.review, null);
   // Without a confirmed release it is still just a finished test build.
   assert.equal(F.observe(st, null).phase, 'test_ready');
+});
+
+test('CLI release confirmation is bound to the previewed state and never replaces a newer candidate', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-release-bind-'));
+  const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
+  const snap = 'cccccccccccccccccccc', other = 'dddddddddddddddddddd';
+  const game = { id: 'u-abcdefghjk', title: 'Release', canRelease: true, live: 'aaaaaaaaaaaaaaaaaaaa', recommended: true, candidate: null };
+  const ops = [];
+  const server = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const request = JSON.parse(raw);
+    ops.push(request);
+    const result = {
+      'open.game.get': { game, snapshots: [{ id: snap, check: 'passed' }] },
+      'open.snapshot.get': { snapshot: { id: snap, check: 'passed' } },
+      'open.game.release': { game, mode: 'review' },
+    }[request.op] || {};
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(result));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const env = { ...process.env, TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') };
+  const server_ = `http://127.0.0.1:${server.address().port}/api/xd/`;
+  // Async spawn: a sync child would block this process's event loop and the fixture server with it.
+  const run = (...args) => new Promise(resolve => {
+    execFile(process.execPath, [cli, 'release', snap, '--dir', 'game', '--server', server_, '--json', ...args], { cwd: tmp, env, encoding: 'utf8', timeout: 30000 },
+      (err, stdout, stderr) => resolve({ status: err ? (err.code ?? 1) : 0, out: `${stdout}${stderr}` }));
+  });
+  try {
+    execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp, env, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmp, 'game', '.taptap-play.json'), JSON.stringify({ game: game.id }));
+    const preview = JSON.parse((await run()).out);
+    assert.equal(preview.preview, true);
+    const hint = preview.next.find(n => n.includes('--confirm'));
+    assert.match(hint, /--expected '/);
+    // Another device submits a new candidate after the preview.
+    game.candidate = { snapshot: other };
+    const releases = () => ops.filter(r => r.op === 'open.game.release').length;
+    const bare = await run('--confirm', snap);
+    assert.notEqual(bare.status, 0, bare.out);
+    const stale = await run('--confirm', snap, '--expected', JSON.stringify(preview.effect));
+    assert.notEqual(stale.status, 0, stale.out);
+    assert.equal(releases(), 0, 'nothing was sent to the server');
+    // Matching preview: the confirmation goes through.
+    game.candidate = null;
+    const ok = await run('--confirm', snap, '--expected', JSON.stringify(preview.effect));
+    assert.equal(ok.status, 0, ok.out);
+    assert.equal(releases(), 1);
+    assert.equal(ops.find(r => r.op === 'open.game.release').candidate, null);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('Studio phone shell does not forward the takeover tap to a "fresh" game', () => {
