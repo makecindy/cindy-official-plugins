@@ -324,7 +324,7 @@ function gcToggle(action, label, hint, on) {
 const CHECK_LABEL = { pending: ['检查中', 'Checking'], running: ['检查中', 'Checking'], passed: ['已通过', 'Passed'], manual: ['等人工复核', 'Awaiting manual review'], superseded: ['已被新版本替换', 'Replaced by a newer version'], rejected: ['没通过检查', 'Failed checks'] };
 const checkLabel = c => (CHECK_LABEL[c] ? L(...CHECK_LABEL[c]) : L('检查中', 'Checking'));
 
-// 测试链接：过了发布检查就能玩这一份精确的版本，不用等推荐评审（默认 7 天有效）
+// 测试链接：过了发布检查就能玩这一份精确的版本，不用等推荐评审（作者链接不设到期时间）
 function testLinkOf(data) {
   const tb = data.testBuild || data.game?.testBuild || null;
   const snap = data.snapshot?.id;
@@ -346,6 +346,7 @@ function obsFromPublish(d) {
   return {
     phase, title: game.title || null, url: game.url || null, snapshot: snap.id || null, check, live, liveSnapshot: game.live || null,
     recommended: game.recommended === true, recommendationPaused: game.recommendationPaused === true, candidate, canPublishNow: game.canPublishNow === true,
+    testNoExpiry: testLinkOf(d)?.expiresAt === null,
     testUrl: phase === 'check_failed' || phase === 'superseded' ? null : testLinkOf(d)?.url || null,
     rules: (snap.report?.rules || []).filter(r => r.level === 'block' || r.definite).map(r => ({ path: r.path, message: r.message || r.id })),
     review: null,
@@ -371,7 +372,7 @@ function gameView(v) {
     (!v.pub.application && !v.pub.released && !v.ui?.release && (!pubObs.snapshot || gateObs.snapshot === pubObs.snapshot)));
   let o = newerGate && !v.ui?.release ? gateObs : pubObs || gateObs || { phase: 'none' };
   // 同一版本：status 不一定带测试版链接，沿用发布结果里的（没过检查的不给）
-  if (o === gateObs && pubObs && !o.testUrl && pubObs.testUrl && o.snapshot === pubObs.snapshot && !o.live && o.phase !== 'check_failed') o = { ...o, testUrl: pubObs.testUrl };
+  if (o === gateObs && pubObs && !o.testUrl && pubObs.testUrl && o.snapshot === pubObs.snapshot && !o.live && o.phase !== 'check_failed') o = { ...o, testUrl: pubObs.testUrl, testNoExpiry: pubObs.testNoExpiry };
   return { ...v, o };
 }
 
@@ -379,7 +380,7 @@ function gcStatusItems(o, gate) {
   const items = [];
   const r = o.review;
   if (o.live) items.push(gcItem('good', L('已上线', 'Live')));
-  else if (o.phase === 'test_ready') items.push(gcItem('good', L('试玩版已就绪', 'Test build ready')));
+  else if (o.phase === 'test_ready') items.push(gcItem('good', o.testUrl && o.testNoExpiry ? L('试玩版已就绪，链接不设到期时间', 'Test build ready, no expiry') : L('试玩版已就绪', 'Test build ready')));
   else if (o.phase === 'check_failed') items.push(gcItem('bad', L('发布检查没通过', 'Failed the publish check')));
   else if (o.phase === 'manual') items.push(gcItem('wait', L('人工审核中', 'In manual review')));
   else if (o.phase === 'superseded') items.push(gcItem('wait', L('已被新版本替换', 'Replaced by a newer version')));
@@ -1134,6 +1135,7 @@ const managedWriteChecks = new Map([
   ['playtest_create', 'playtest'],
   ['playtest_revoke', 'playtest'],
   ['playtest_history', 'history'],
+  ['playtest_history_revoke', 'history'],
 ]);
 
 async function nodeCall(method, params, callId, timeoutMs = 45000) {

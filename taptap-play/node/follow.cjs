@@ -213,6 +213,7 @@ function observe(st, rv, released) {
     snapshot: snap, check, live, liveSnapshot: game.live || null,
     recommended: game.recommended === true, recommendationPaused: game.recommendationPaused === true,
     candidate: game.candidate?.snapshot || null, canPublishNow: game.canPublishNow === true,
+    testNoExpiry: st?.testBuild?.snapshot === snap && st.testBuild?.expiresAt === null,
     testUrl: st?.testBuild?.snapshot === snap ? str(st.testBuild.url, 500) : null,
     rules: (latest?.report?.rules || []).filter(r => r.level === 'block' || r.definite).slice(0, 10)
       .map(r => ({ id: String(r.id || ''), ...(r.path ? { path: String(r.path) } : {}), message: String(r.message || r.id || '').slice(0, 400) })),

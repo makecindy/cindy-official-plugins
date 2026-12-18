@@ -1969,13 +1969,15 @@ test('较早的作品卡发送已开始时，结束状态在它之后送达', as
 
 test('a checked trial finishes independently of an earlier update review', () => {
   const game = { canRelease: true, live: 'v1', recommended: true, candidate: { snapshot: 'v2' } };
-  const st = { game, latest: { id: 'v3', check: 'passed' }, testBuild: { snapshot: 'v3', url: 'https://example.org/test' } };
+  const st = { game, latest: { id: 'v3', check: 'passed' }, testBuild: { snapshot: 'v3', url: 'https://example.org/test', expiresAt: null } };
   const rv = { stage: 'reviewing', action: 'wait', application: { snapshot: 'v2', kind: 'update' } };
   const obs = F.observe(st, rv);
   assert.equal(obs.phase, 'test_ready');
   assert.equal(obs.final, true);
   assert.equal(obs.review, null);
   assert.equal(obs.testUrl, st.testBuild.url);
+  assert.equal(obs.testNoExpiry, true);
+  assert.equal(F.observe({ ...st, testBuild: { ...st.testBuild, expiresAt: '2027-01-01T00:00:00Z' } }, rv).testNoExpiry, false);
   assert.equal(F.decide(obs, null, {}).wake, 'report');
   assert.equal(F.observe(st, rv, 'v2').phase, 'reviewing');
   game.live = 'v2';

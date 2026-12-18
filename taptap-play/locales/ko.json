@@ -171,7 +171,7 @@
         },
         "/properties/snapshot": {
           "title": "스냅샷 ID",
-          "description": "스냅샷 ID(전체 20자리 또는 앞 몇 자리): rollback, playtest_history에는 필수이고 pull, playtest_create, playtest_revoke에는 선택입니다."
+          "description": "스냅샷 ID(전체 20자리 또는 앞 몇 자리): release, rollback, playtest_history(만료 기한 없음), playtest_history_revoke(기록 링크 취소)에 필수입니다."
         },
         "/properties/gameId": {
           "title": "게임 ID",

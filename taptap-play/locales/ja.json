@@ -171,7 +171,7 @@
         },
         "/properties/snapshot": {
           "title": "スナップショット ID",
-          "description": "スナップショット ID（完全な 20 桁または先頭数桁）：rollback と playtest_history では必須、pull、playtest_create、playtest_revoke では任意。"
+          "description": "スナップショット ID（完全な 20 桁または先頭数桁）：release、rollback、playtest_history（有効期限なし）、playtest_history_revoke（履歴リンクの取り消し）では必須。"
         },
         "/properties/gameId": {
           "title": "ゲーム ID",

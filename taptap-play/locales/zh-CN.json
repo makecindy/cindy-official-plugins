@@ -171,7 +171,7 @@
         },
         "/properties/snapshot": {
           "title": "快照 ID",
-          "description": "快照 ID（完整 20 位或前几位）：rollback、playtest_history 必填，pull、playtest_create、playtest_revoke 可选。"
+          "description": "快照 ID（完整 20 位或前几位）：release、rollback、playtest_history（不设到期时间）、playtest_history_revoke（撤销历史链接）必填。"
         },
         "/properties/gameId": {
           "title": "游戏 ID",

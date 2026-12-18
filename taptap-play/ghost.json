@@ -340,6 +340,7 @@
               "playtest_create",
               "playtest_revoke",
               "playtest_history",
+              "playtest_history_revoke",
               "rollback",
               "release",
               "publish_now",
@@ -366,7 +367,7 @@
           "snapshot": {
             "type": "string",
             "title": "Snapshot ID",
-            "description": "Snapshot ID: required for rollback and playtest_history; optional for pull, playtest*, publish_now."
+            "description": "Snapshot ID: required for release, rollback, playtest_history (no expiry) and playtest_history_revoke."
           },
           "gameId": {
             "type": "string",

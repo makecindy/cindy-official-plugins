@@ -3,7 +3,7 @@ import * as __node_fs from 'node:fs';
 import * as __node_path from 'node:path';
 import * as __node_crypto from 'node:crypto';
 
-// ---- ../../../../../../../var/folders/m8/hy1190n91dj2gt7hbpdw7m900000gn/T/tmpy0xk_kwp/server/shared/game-rules.js
+// ---- server/shared/game-rules.js
 const __mod4_game_rules_js = (() => {
 
 /* 全平台唯一的游戏规则参数与基础配置校验：
@@ -360,7 +360,7 @@ function checkGameInputsAndPlatforms(rawInputs, rawPlatforms, { allowFirstParty 
 return { MiB, GAME_FIRST_PARTY_INPUTS, GAME_OPEN_INPUTS, GAME_INPUTS, GAME_OPEN_MOBILE_INPUTS, GAME_MOBILE_INPUTS, GAME_DESKTOP_INPUTS, GAME_PLATFORMS, GAME_ORIENTATIONS, GAME_DEFAULT_ORIENTATION, GAME_POSTER_RE, GAME_MARK_MAX_CHARS, GAME_TEXT_FORBIDDEN_RE, GAME_WIDE_CHAR_RE, textLocale, GAME_TEXT_WIDTH_SCALE, GAME_TEXT_CHAR_LIMITS, GAME_TEXT_WIDTH_LIMITS, GAME_COVER_MAX_BYTES, GAME_COVER_EXTS, GAME_COVER_TYPES, GAME_COVER_PATH_RE, GAME_CONFIG_MAX_BYTES, GAME_DEMO_MIN_MS, GAME_DEMO_MAX_MS, GAME_DEMO_ENDS, GAME_TAKEOVERS, GAME_DEFAULT_TAKEOVER, validGameTakeover, GAME_SIZE_LIMITS, GAME_RUNTIME_LIMITS, GAME_FIT_CLASSES, GAME_PERF_TIERS, GAME_RECOMMEND_LIMITS, classifyGamePerfTier, sanitizeGameFit, measuredColdStart, sanitizeGamePerf, feedPerf, sanitizeGameProfile, GAME_COMPRESSIBLE_PATH_RE, GAME_COMPRESSIBLE_MIME_RE, gameTextWidth, checkGameTextField, checkGameDisplayText, validGameDemo, normalizeGameDemo, checkGameInputsAndPlatforms };
 })();
 
-// ---- ../../../../../../../var/folders/m8/hy1190n91dj2gt7hbpdw7m900000gn/T/tmpy0xk_kwp/server/shared/open-play.js
+// ---- server/shared/open-play.js
 const __mod3_open_play_js = (() => {
 const { GAME_TEXT_WIDTH_SCALE, checkGameTextField } = __mod4_game_rules_js;
 /* 开放作品的平台能力声明：game.json 里可选的 leaderboards、achievements、multiplayer（兼容 realtime: true）和 nearby。
@@ -635,7 +635,7 @@ function checkedOpenPlay(meta){
 return { OPEN_PLAY_FIELDS, OPEN_PLAY_REFEREE, OPEN_PLAY_PERIODS, OPEN_PLAY_BOARD_UNITS, OPEN_PLAY_ACHIEVEMENT_KINDS, OPEN_PLAY_LIMITS, OPEN_PLAY_TEXT_LIMITS, OPEN_PLAY_ICONS, emptyOpenPlay, hasOpenPlay, openPlayTexts, publicOpenPlay, normalizeOpenPlay, storedOpenPlay, checkedOpenPlay };
 })();
 
-// ---- ../../../../../../../var/folders/m8/hy1190n91dj2gt7hbpdw7m900000gn/T/tmpy0xk_kwp/tools/cli/lib/play-features.mjs
+// ---- tools/cli/lib/play-features.mjs
 const __mod2_play_features_mjs = (() => {
 const { hasOpenPlay } = __mod3_open_play_js;
 /* 命令行里用到的平台能力辅助：能力位、给作者看的一句话、publish / status 的 play。
@@ -680,7 +680,7 @@ function playReport(local, game){
 return { capabilitiesFor, describePlay, PLAY_ELIGIBILITY, playReport };
 })();
 
-// ---- ../../../../../../../var/folders/m8/hy1190n91dj2gt7hbpdw7m900000gn/T/tmpy0xk_kwp/tools/cli/lib/play-dev-host.mjs
+// ---- tools/cli/lib/play-dev-host.mjs
 const __mod1_play_dev_host_mjs = (() => {
 const { capabilitiesFor } = __mod2_play_features_mjs;
 /* taptap-play dev 的本地平台能力模拟：注入预览外壳，按 sdk/xd-play.js 的消息格式回答游戏。
@@ -762,7 +762,7 @@ addEventListener('pagehide',function(){if(bc)chans.forEach(function(c){bc.postMe
 return { devPlayHostScript };
 })();
 
-// ---- ../../../../../../../var/folders/m8/hy1190n91dj2gt7hbpdw7m900000gn/T/tmpy0xk_kwp/tools/cli/lib/brief.mjs
+// ---- tools/cli/lib/brief.mjs
 const __mod6_brief_mjs = (() => {
 const fs = __node_fs.default;
 const path = __node_path.default;
@@ -839,7 +839,7 @@ function ensureBrief(dir){
 return { BRIEF_FILE, GUIDE_POINTERS, LOCAL_ONLY_FILES, BRIEF_QUESTIONS, briefTemplate, briefStatus, ensureBrief };
 })();
 
-// ---- ../../../../../../../var/folders/m8/hy1190n91dj2gt7hbpdw7m900000gn/T/tmpy0xk_kwp/tools/cli/lib/files.mjs
+// ---- tools/cli/lib/files.mjs
 const __mod5_files_mjs = (() => {
 const fs = __node_fs.default;
 const path = __node_path.default;
@@ -933,7 +933,7 @@ function manifestOf(files){
 return { wouldPublishOutput, globToRegExp, makeIgnore, sha256, collectFiles, manifestOf };
 })();
 
-// ---- ../../../../../../../var/folders/m8/hy1190n91dj2gt7hbpdw7m900000gn/T/tmpy0xk_kwp/tools/cli/lib/project.mjs
+// ---- tools/cli/lib/project.mjs
 const __mod7_project_mjs = (() => {
 const fs = __node_fs.default;
 const path = __node_path.default;
@@ -987,7 +987,7 @@ function updateProject(dir, patch){
 return { PROJECT_FILE, LEGACY_PROJECT_FILE, DEFAULT_IGNORE, projectPath, readProject, writeProject, updateProject };
 })();
 
-// ---- ../../../../../../../var/folders/m8/hy1190n91dj2gt7hbpdw7m900000gn/T/tmpy0xk_kwp/tools/cli/.taptap-play-plugin-host.mjs
+// ---- tools/cli/.taptap-play-plugin-host.mjs
 const { devPlayHostScript } = __mod1_play_dev_host_mjs;
 const { normalizeOpenPlay } = __mod3_open_play_js;
 const { collectFiles, makeIgnore } = __mod5_files_mjs;

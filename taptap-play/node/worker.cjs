@@ -288,6 +288,7 @@ const WRITE_STATUS_CHECKS = {
   'recommend recheck': '先用 manage_game 的 recommend_status 核对复核状态。',
   'playtest create': '先用 manage_game 的 playtest 核对测试链接。',
   'playtest revoke': '先用 manage_game 的 playtest 核对测试链接。',
+  'playtest revoke-history': '先在平台核对该版本的测试链接。',
   'playtest history': '先在平台核对该版本的测试链接。',
 };
 
@@ -1233,6 +1234,7 @@ async function handleManage(params) {
       break;
     case 'playtest_create': args = ['playtest', 'create', '--dir', '.']; if (params.snapshot) args.push('--snapshot', snapArg(params.snapshot)); break;
     case 'playtest_revoke': args = ['playtest', 'revoke', '--dir', '.']; if (params.snapshot) args.push('--snapshot', snapArg(params.snapshot)); break;
+    case 'playtest_history_revoke': args = ['playtest', 'revoke-history', snapArg(params.snapshot), '--dir', '.']; break;
     case 'playtest_history': args = ['playtest', 'history', snapArg(params.snapshot), '--dir', '.']; break;
     // 回退：默认只预览影响；作者看过后带 confirm（= 要回退到的快照 ID）才执行
     case 'release': {

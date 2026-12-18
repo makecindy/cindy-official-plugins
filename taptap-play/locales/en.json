@@ -171,7 +171,7 @@
         },
         "/properties/snapshot": {
           "title": "Snapshot ID",
-          "description": "Snapshot ID: required for rollback and playtest_history; optional for pull, playtest*, publish_now."
+          "description": "Snapshot ID: required for release, rollback, playtest_history (no expiry) and playtest_history_revoke."
         },
         "/properties/gameId": {
           "title": "Game ID",
