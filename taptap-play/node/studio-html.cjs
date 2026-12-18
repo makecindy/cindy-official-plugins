@@ -556,9 +556,9 @@ function renderZh(studioToken, feedOrigin, mockOrigin) {
         <div id="lkNotes" class="stack"></div>
       </div>
       <div class="card">
-        <div class="card-head"><strong>封面草稿</strong></div>
-        <div class="hint">可以让 AI 画封面，或在对话里发一张图。草稿会裁成 3:4，压到 300 KB 以内。直接告诉 AI 用不用，或在这里、卡片上选择。</div>
-        <button class="mini block" id="lkAskBtn" type="button">让 AI 画一张草稿</button>
+        <div class="card-head"><strong>设置封面</strong></div>
+        <div class="hint">生成后直接替换本地封面，不会发布。也可以在对话里发图或要求先看草稿。</div>
+        <button class="mini block" id="lkAskBtn" type="button">让 AI 生成并设置封面</button>
       </div>
     </div>
 
@@ -1323,11 +1323,12 @@ el('tabBar').addEventListener('click', e => { const t = e.target.closest('.tab')
 
 // ── 上架外观 ─────────────────────────────
 const LOOK_NOTE = {
+  'cover.invalid': '请检查封面图片和文件格式。',
   'cover.size': '封面超过 300 KB，发布会被拦下。',
   'cover.ratio': '封面不是 3:4，App 里会被裁掉一部分。',
   'cover.small': '封面小于 450 × 600，在大屏上会发糊。',
-  'cover.missing': '没有封面：App 里只能显示底色和标识。',
-  'cover.template': '还是模板封面：换成一张能看出玩法的画面。',
+  'cover.missing': '发布前请添加一张本作的封面图。',
+  'cover.template': '模板封面不能发布，请换成本作的画面。',
   'poster.bad': '底色要写成 #rrggbb，比如 #101826。',
   'mark.bad': '标识要 1 到 4 个字符，最好是一个表情。',
 };
@@ -1361,7 +1362,6 @@ function renderLook(issues) {
   const notes = [];
   if (!c) notes.push(['bad', 'cover.missing']);
   for (const n of (c && c.notes) || []) notes.push([n.level === 'block' ? 'bad' : 'warn', n.id]);
-  if ((issues || []).some(i => i.id === 'config.cover' && i.level === 'warn' && /template/i.test(i.message || ''))) notes.push(['warn', 'cover.template']);
   if (!look.posterValid) notes.push(['bad', 'poster.bad']);
   if (!look.markValid) notes.push(['bad', 'mark.bad']);
   el('lkNotes').innerHTML = notes.map(([cls, id]) => '<div class="row ' + cls + '"><div><strong>' + esc(LOOK_NOTE[id]) + '</strong></div></div>').join('');
@@ -1374,7 +1374,7 @@ async function loadLook() {
       studioApi('/_studio/api/check').then(x => x.json()).catch(() => ({})),
     ]);
     look = l; lookStamp = Date.now(); lookIssues = chk.issues || [];
-    if (look.draft && lookWhich === 'cover' && !el('lkWhich').dataset.seen) { lookWhich = 'draft'; el('lkWhich').dataset.seen = '1'; }
+    if (look.draft && (!look.cover || look.draft.mtimeMs >= look.cover.mtimeMs) && lookWhich === 'cover' && !el('lkWhich').dataset.seen) { lookWhich = 'draft'; el('lkWhich').dataset.seen = '1'; }
     if (!look.draft) delete el('lkWhich').dataset.seen;
     renderLook(lookIssues);
   } catch {}
@@ -1400,11 +1400,11 @@ el('lkAskBtn').onclick = async () => {
   try {
     const response = await studioApi('/_studio/api/look/ask', { method: 'POST' });
     if (!response.ok) throw new Error(String(response.status));
-    b.textContent = '已经请 AI 去画了，草稿好了会显示在上面';
+    b.textContent = '正在生成，完成后会更新上方的封面';
   } catch { b.disabled = false; }
 };
 el('tabBar').addEventListener('click', e => { const t = e.target.closest('.tab'); if (t && t.dataset.tab === 'look') loadLook(); });
-try { new EventSource('/_studio/events').addEventListener('look', () => { lookWhich = 'cover'; delete el('lkWhich').dataset.seen; loadLook(); const b = el('lkAskBtn'); b.disabled = false; b.textContent = '让 AI 画一张草稿'; }); } catch {}
+try { new EventSource('/_studio/events').addEventListener('look', () => { lookWhich = 'cover'; delete el('lkWhich').dataset.seen; loadLook(); const b = el('lkAskBtn'); b.disabled = false; b.textContent = '让 AI 生成并设置封面'; }); } catch {}
 
 renderMute();
 renderLogs();

@@ -39,6 +39,11 @@ const { listGameFiles } = require('./first-screen.cjs');
 const follow = require('./follow.cjs');
 const { runGate } = require('./play-gate.cjs');
 const cover = require('./cover.cjs');
+const categories = require('./categories.json');
+function studioLook(key) {
+  const look = cover.storeLook(key);
+  return { ...look, categoryLabel: categories[look.category] || null };
+}
 const policy = require('./policy.cjs');
 const crypto = require('node:crypto');
 
@@ -296,7 +301,7 @@ async function runCli(args, { cwd, server, timeoutMs = 180000 } = {}) {
   const cliArgs = [...args, '--json'];
   if (server) cliArgs.push('--server', String(server));
   const command = ['recommend', 'playtest'].includes(args[0]) ? args.slice(0, 2).join(' ') : args[0];
-  const preview = cliArgs.includes('--preview') || (command === 'release' && !cliArgs.includes('--confirm'));
+  const preview = cliArgs.includes('--preview');
   const check = preview ? null : WRITE_STATUS_CHECKS[command];
   const unknown = () => ({
     ok: false,
@@ -594,14 +599,14 @@ async function ensureStudioServer(gameDir) {
       const op = url.pathname.slice('/_studio/api/look'.length);
       if (op && req.method !== 'POST') { json(405, { ok: false, error: 'method' }); return; }
       try {
-        if (!op) { json(200, { ok: true, ...cover.storeLook(key) }); return; }
+        if (!op) { json(200, { ok: true, ...studioLook(key) }); return; }
         if (op === '/apply' || op === '/discard') {
           const r = decideCover(key, op.slice(1), { confirm: url.searchParams.get('draft') });
           if (r.ok) sse('look', {});
           json(r.ok ? 200 : 409, r);
           return;
         }
-        if (op === '/ask') { reply({ jsonrpc: '2.0', method: 'look/ask', params: { gameDir: key, look: cover.storeLook(key) } }); json(200, { ok: true }); return; }
+        if (op === '/ask') { reply({ jsonrpc: '2.0', method: 'look/ask', params: { gameDir: key, look: studioLook(key) } }); json(200, { ok: true }); return; }
         json(404, { ok: false, error: 'not_found' });
       } catch (e) {
         json(400, { ok: false, error: e.code || 'error', message: e.message });
@@ -890,10 +895,10 @@ async function handleCover(params) {
   const key = fs.realpathSync(gameDir);
   const action = params.action || 'status';
   let look;
-  if (action === 'status') look = cover.storeLook(key);
-  else if (action === 'draft') {
+  if (action === 'status') look = studioLook(key);
+  else if (action === 'draft' || action === 'set') {
     const image = params.uploadId ? { data: takeUpload(params.uploadId), name: params.imageName } : params.image;
-    look = await cover.makeDraft(key, image, { vendorDir: VENDOR_PLAYWRIGHT });
+    look = await (action === 'set' ? cover.setCover : cover.makeDraft)(key, image, { loadBrowser: () => require(VENDOR_PLAYWRIGHT) });
   }
   else if (action === 'apply' || action === 'discard') {
     look = decideCover(key, action, params);
@@ -1109,20 +1114,6 @@ function qualityHint(key) {
   };
 }
 
-// 以平台为准：taptap-play status 会比对本地文件和线上快照（localChanges）。查不到时再退回本地记录
-async function hasUnpublishedChanges(gameDir, server) {
-  const key = fs.realpathSync(gameDir);
-  try {
-    const st = await runProjectCli(['status', '.'], { cwd: key, server, timeoutMs: 30000 });
-    if (st.error === 'game_busy') return st;
-    // 上传只产生试玩版，本地文件即使和最新试玩版一致，也可能不同于线上正式版；评审看的是正式版，所以以 game.live 为准。
-    if (typeof st.localSnapshot === 'string' && st.game) return st.localSnapshot !== (st.game.live || null);
-    if (typeof st.localChanges === 'boolean') return st.localChanges;
-  } catch {}
-  const published = readPluginState().published?.[key];
-  return published ? published.fingerprint !== contentFingerprint(key) : null;
-}
-
 async function handleVerify(params) {
   const gameDir = resolveGameDir(params.workdir, params.dir);
   return runQuality(gameDir, { quick: !!params.quick });
@@ -1156,11 +1147,12 @@ async function runProjectCli(args, options, budgetMs = options.timeoutMs, minimu
 async function handlePublish(params) {
   const gameDir = resolveGameDir(params.workdir, params.dir);
   const key = fs.realpathSync(gameDir);
-  const waitSec = Math.min(180, Math.max(0, Number(params.waitSeconds ?? 60)));
-  const args = ['publish', '.', '--wait', String(waitSec)];
+  const waitSec = params.waitSeconds == null ? null : Math.min(180, Math.max(0, Number(params.waitSeconds)));
+  const args = ['publish', '.', '--no-wish'];
+  if (waitSec !== null) args.push('--wait', String(waitSec));
   if (params.submitForReview === true) args.push('--submit-review');
   if (params.force) args.push('--force');
-  const timeoutMs = (waitSec + 45) * 1000;
+  const timeoutMs = ((waitSec ?? 180) + 45) * 1000;
   const res = await runProjectCli(args, { cwd: key, server: params.server, timeoutMs }, 325000, timeoutMs);
   if (res.error === 'authorization_pending' && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
@@ -1237,17 +1229,17 @@ async function handleManage(params) {
     case 'playtest_revoke': args = ['playtest', 'revoke', '--dir', '.']; if (params.snapshot) args.push('--snapshot', snapArg(params.snapshot)); break;
     case 'playtest_history_revoke': args = ['playtest', 'revoke-history', snapArg(params.snapshot), '--dir', '.']; break;
     case 'playtest_history': args = ['playtest', 'history', snapArg(params.snapshot), '--dir', '.']; break;
-    // 回退：默认只预览影响；作者看过后带 confirm（= 要回退到的快照 ID）才执行
     case 'release': {
       const snap = snapArg(params.snapshot);
       args = ['release', snap, '--dir', '.'];
       if (params.submitForReview === true) args.push('--submit-review');
-      if (params.confirm) {
-        if (params.confirm !== snap || !params.expected) throw new Error('请重新预览发布影响');
+      if (params.expected !== undefined) {
+        if (typeof params.expected !== 'string' || !params.expected.startsWith('{')) throw new Error('请使用原发布请求的 expected');
         args.push('--confirm', snap, '--expected', params.expected);
-      }
+      } else args.push('--execute');
       break;
     }
+    // 回退仍须确认完整的目标快照。
     case 'rollback': {
       const snap = snapArg(params.snapshot);
       if (params.confirm) {
@@ -1265,18 +1257,10 @@ async function handleManage(params) {
       args = ['publish-now', '--dir', '.', '--confirm', String(params.confirm)];
       if (params.snapshot) args.push('--snapshot', snapArg(params.snapshot));
       break;
-    case 'recommend_apply': {
+    case 'recommend_apply':
       args = ['recommend', 'apply', '--dir', '.'];
-      // 评审看的是线上版本：本地有没发布的改动时先停下来（作者明确要直接申请时带 ignoreUnpublished）。自检结果只作提醒
-      extra.quality = qualityHint(fs.realpathSync(cwd));
-      if (params.ignoreUnpublished === true) break;
-      const unpublished = await hasUnpublishedChanges(cwd, params.server);
-      if (unpublished?.error) return unpublished;
-      if (unpublished) {
-        return { ok: false, error: 'unpublished_changes', request: action, dir: cwd, quality: extra.quality, message: '本地有还没发布的改动。评审看的是线上版本：先发布试玩版并确认正式发布，再申请推荐；作者明确要用线上版本直接申请时，带 ignoreUnpublished: true。' };
-      }
+      extra.quality = qualityHint(cwd);
       break;
-    }
     case 'recommend_status': {
       args = ['recommend', 'status', '--dir', '.'];
       const wait = Math.min(600, Math.max(0, Number(params.waitSeconds || 0)));
