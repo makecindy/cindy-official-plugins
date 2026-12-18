@@ -83,6 +83,10 @@ async function openPage({ storage = new Map(), request, configPath = '', runtime
     notify: (phase, changedAtMs, fields = {}, sessionId = 'A') => push('did-task-state-changed', {sessionId,
       state: {changedAtMs, activity: {phase, startedAtMs: start, turnGeneration: 4, ...fields}}}),
     async sample(fields) { Object.assign(runtime, fields); await panel.onmessage({data: {type: 'refresh'}}); await settled(); },
+    async configure(target) {
+      await panel.onmessage({data: {type: 'configure', interval: 15, configPath: target}});
+      await settled();
+    },
     async reload(fields = {}) { await panel.onmessage({data: {type: 'reload', ...fields}}); await settled(); },
     task, changes: () => task().filter(p => p.kind === 'change').map(p => p.change),
     stopPolling: () => vm.runInContext('poller.stop()', ctx),
@@ -338,9 +342,37 @@ for (const restore of ['state', 'ledger']) {
   });
 }
 
-for (const legacy of [true, false]) {
+function installV1(dir) {
+  fs.cpSync(path.join(__dirname, 'fixtures/published-v1'), path.join(dir, 'example'), {recursive: true});
+  const command = {type: 'command', command: process.execPath, args: ['./example/receiver.mjs', '${stateFile}']};
+  const configPath = path.join(dir, 'hooks.json');
+  function register(task, selected) {
+    fs.writeFileSync(configPath, JSON.stringify({hooks: {
+      TaskStateChanged: [{hooks: task}], SelectedSessionChanged: [{hooks: selected}],
+    }}));
+  }
+  register([command], [command]);
+  return {command, configPath, register, receiver: path.join(dir, 'example/receiver.mjs')};
+}
+
+function seedCompleted(receiver, file, turnId = new Date(start).toISOString()) {
+  const seed = {v: 1, hook_event_name: 'SelectedSessionChanged', kind: 'snapshot',
+    session_id: 'A', revision: 80, selectionSeq: 40, turnId, state: 'running'};
+  const {selectionSeq, ...task} = seed;
+  const complete = {...task, hook_event_name: 'TaskStateChanged', kind: 'change',
+    revision: 81, state: 'completed', change: 'complete'};
+  const send = packet => execFileSync(process.execPath, [receiver, file], {
+    input: JSON.stringify(packet), encoding: 'utf8', windowsHide: true,
+  });
+  send(seed);
+  return send(complete);
+}
+
+for (const mode of ['published v1', 'bundled receiver', 'published v1 with a damaged unused receiver']) {
+  const scoped = mode === 'published v1 with a damaged unused receiver';
+  const legacy = mode !== 'bundled receiver';
   for (const sampleFirst of [true, false]) {
-    test((legacy ? 'published v1' : 'bundled receiver') + ' resumes trusted counts and handles ' +
+    test(mode + ' resumes trusted counts and handles ' +
       (sampleFirst ? 'snapshot-first' : 'notification-first') + ' starts', async t => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-upgrade-'));
       t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
@@ -350,14 +382,7 @@ for (const legacy of [true, false]) {
       const stateFile = path.join(stateDir, legacy ? 'receiver-state.json' : 'state.json');
       let receiver = path.join(plugin, 'node/receive.cjs'), configPath = '';
       if (legacy) {
-        fs.cpSync(path.join(__dirname, 'fixtures/published-v1'), path.join(dir, 'example'), {recursive: true});
-        receiver = path.join(dir, 'example/receiver.mjs');
-        const registration = [{hooks: [{type: 'command', command: process.execPath,
-          args: ['./example/receiver.mjs', '${stateFile}']}]}];
-        configPath = path.join(dir, 'hooks.json');
-        fs.writeFileSync(configPath, JSON.stringify({hooks: {
-          TaskStateChanged: registration, SelectedSessionChanged: registration,
-        }}));
+        ({receiver, configPath} = installV1(dir));
       }
       const traceFile = path.join(dir, 'receipts.jsonl');
       // Observe the v1 program's actual decision, including a deduplicated null action.
@@ -371,25 +396,19 @@ for (const legacy of [true, false]) {
         }
       `);
       const oldId = new Date(start).toISOString();
-      const seed = {v: 1, hook_event_name: 'SelectedSessionChanged', kind: 'snapshot',
-        session_id: 'A', revision: 80, selectionSeq: 40, turnId: oldId, state: 'running'};
-      const deliver = packet => execFileSync(process.execPath, [receiver, stateFile], {
-        input: JSON.stringify(packet), encoding: 'utf8', windowsHide: true,
-      });
-      deliver(seed);
-      const complete = { ...seed, hook_event_name: 'TaskStateChanged', kind: 'change',
-        revision: 81, state: 'completed', change: 'complete' };
-      delete complete.selectionSeq;
-      const before = deliver(complete);
+      const before = seedCompleted(receiver, stateFile);
       if (legacy) assert.equal(JSON.parse(before).action, 'complete');
+      const builtin = path.join(stateDir, 'state.json');
+      const damage = Buffer.from('{"sessions":');
+      if (scoped) fs.writeFileSync(builtin, damage);
       const view = () => {
         const disk = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
         const row = new Map(disk.sessions).get('A');
         return {revision: row.revision, selection: disk.selectionSeq, foreground: disk.selectedSessionId,
           state: legacy ? row.view.state : row.state, turn: legacy ? row.view.turnId : row.turnId};
       };
-      const actions = [];
-      const runtime = {started_at: undefined}; // Only generation 4 is known at upgrade time.
+      const actions = [], opened = [];
+      const runtime = {started_at: scoped ? oldId : undefined};
       const storage = new Map([['local-turn-cursors-v1', JSON.stringify([['A', {
         lastTurn: {id: '4', gen: 4, start: null}, confirmed: {id:'4', state:'running'}, highGen: 4,
       }]])]]);
@@ -397,12 +416,17 @@ for (const legacy of [true, false]) {
         const worker = openWorker(t, dir);
         const page = await openPage({configPath, runtime, storage: web, request: async (method, params) => {
           const result = await worker.request(method, params);
+          if (method === 'counter_open') opened.push(result);
           if (method === 'dispatch' && result.delivered && params.event.kind === 'change') actions.push(params.event.change);
           return result;
         }});
         return {worker, page};
       }
-      let {worker, page} = await boot(storage);
+      let {worker, page} = await boot(scoped ? new Map() : storage);
+      if (scoped) {
+        assert.deepEqual([opened[0].ok, opened[0].revisionHigh, opened[0].selectionSeq], [true, 81, 40]);
+        await page.reload({confirmRestoredState: true});
+      }
       await page.select('A');
       let current = view();
       assert.deepEqual([current.state, current.turn], ['completed', oldId]);
@@ -427,7 +451,191 @@ for (const legacy of [true, false]) {
         const receipts = fs.readFileSync(traceFile, 'utf8').trim().split('\n').map(JSON.parse);
         assert.deepEqual(receipts.map(r => r.action).filter(Boolean), sampleFirst ? [] : ['start']);
       }
+      if (scoped) {
+        assert.deepEqual(fs.readFileSync(builtin), damage);
+        assert.deepEqual(fs.readFileSync(builtin + '.pre-ledger-corrupt'), damage);
+      }
       await worker.stop();
     });
   }
 }
+
+async function damagedV1(t, turnId) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-v1-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const { stateFilename } = require('../../cindy-hooks/node/paths.cjs');
+  const builtin = await stateFilename(true, {home: dir, env: {LOCALAPPDATA: dir, XDG_STATE_HOME: dir}});
+  const v1 = installV1(dir);
+  const file = path.join(path.dirname(builtin), 'receiver-state.json');
+  assert.equal(JSON.parse(seedCompleted(v1.receiver, file, turnId)).action, 'complete');
+  const damage = Buffer.from('{"sessions":');
+  fs.writeFileSync(builtin, damage);
+  const ledger = path.join(path.dirname(builtin), 'producer-counters.json');
+  const customTrace = path.join(dir, 'custom.jsonl');
+  const custom = {type: 'command', command: process.execPath, args: ['-e',
+    "const f=require('node:fs'); f.appendFileSync('custom.jsonl', f.readFileSync(0))"]};
+  return {...v1, dir, builtin, damage, file, ledger, customTrace, custom};
+}
+
+test('a damaged unused receiver cannot recover from incomplete v1 evidence or a partial registration', async t => {
+  const f = await damagedV1(t);
+  const complete = fs.readFileSync(f.file);
+  const state = JSON.parse(complete);
+  const gap = {revision: 81, needsSnapshot: true, view: {turnId: null, state: 'unknown'}};
+  const web = new Map([['revision-high', '254'], ['selection-seq', '156']]);
+  const worker = openWorker(t, f.dir);
+  const otherNode = {...f.command, command: path.join(f.dir, process.platform === 'win32' ? 'node.exe' : 'node')};
+  fs.writeFileSync(otherNode.command, '', {mode: 0o700});
+  for (const [label, bytes, task, selected] of [
+    ['missing', null, [f.command], [f.command]],
+    ['invalid JSON', '{', [f.command], [f.command]],
+    ['no task counter', JSON.stringify({...state, selectedSessionId: null, sessions: []}), [f.command], [f.command]],
+    ['no selection counter', JSON.stringify({...state, selectedSessionId: null, selectionSeq: 0}), [f.command], [f.command]],
+    ['missing turn evidence', JSON.stringify({...state, sessions: [['A', gap]]}), [f.command], [f.command]],
+    ['mixed task', complete, [f.custom, f.command], [f.command]],
+    ['mixed selection', complete, [f.command], [f.custom]],
+    ['custom', complete, [f.custom], [f.custom]],
+    ['different executable named node', complete, [otherNode], [otherNode]],
+    ['modified script', complete, [f.command], [f.command]],
+  ]) {
+    if (bytes === null) fs.unlinkSync(f.file);
+    else fs.writeFileSync(f.file, bytes);
+    if (label === 'modified script') fs.appendFileSync(f.receiver, '\n// locally modified\n');
+    f.register(task, selected);
+    const page = await openPage({configPath: f.configPath, storage: web, request: worker.request});
+    await page.select('A');
+    await page.notify('completed', start + 10);
+    await page.reload({confirmRestoredState: true});
+    const status = await page.status();
+    assert.deepEqual([status.counterStatus.source, status.taskCount, status.selected], ['observation-only', 1, 'A'], label);
+    assert.equal(page.packets.length, 0, label);
+    assert.equal(fs.existsSync(f.ledger), false, label);
+    assert.equal(fs.existsSync(f.customTrace), false, label);
+    assert.deepEqual(fs.readFileSync(f.builtin), f.damage, label);
+    assert.deepEqual([...web].filter(([key]) => ['revision-high', 'selection-seq'].includes(key)),
+      [['revision-high', '254'], ['selection-seq', '156']], label);
+    page.stopPolling();
+  }
+});
+
+test('a v1 counter baseline cannot authorize newly registered commands after reload or restart', async t => {
+  const f = await damagedV1(t);
+  const storage = new Map();
+  const runtime = {phase: 'completed'};
+  let worker = openWorker(t, f.dir);
+  const boot = () => openPage({configPath: f.configPath, storage, request: worker.request, runtime});
+  let page = await boot();
+  await page.select('A');
+  const before = JSON.parse(fs.readFileSync(f.ledger));
+  assert.ok(before.revisionHigh > 81 && before.selectionSeq > 40);
+  const v1Before = fs.readFileSync(f.file);
+  f.register([f.command], [f.command, f.custom]);
+  // Change the file between page initialization and a live dispatch, without a panel refresh.
+  await page.select('B');
+  assert.equal((await page.status()).counterStatus.source, 'observation-only');
+  const highs = () => {
+    const ledger = JSON.parse(fs.readFileSync(f.ledger));
+    return [ledger.revisionHigh, ledger.selectionSeq];
+  };
+  for (const reopen of [false, true]) {
+    if (reopen) {
+      await worker.stop();
+      worker = openWorker(t, f.dir);
+      f.register([f.custom], [f.custom]);
+      page = await boot();
+    }
+    const ordering = ['revision-high', 'selection-seq'].map(k => storage.get(k));
+    await page.notify('needs-interaction', start + 15, {interactionKind: 'permission'});
+    await page.select('A');
+    await page.reload({confirmRestoredState: true});
+    const status = await page.status();
+    assert.deepEqual([status.counterStatus.source, status.selected], ['observation-only', 'A']);
+    assert.deepEqual(['revision-high', 'selection-seq'].map(k => storage.get(k)), ordering);
+    assert.deepEqual(highs(), [before.revisionHigh, before.selectionSeq]);
+    assert.equal(fs.existsSync(f.customTrace), false);
+    assert.deepEqual(fs.readFileSync(f.file), v1Before);
+    assert.deepEqual(fs.readFileSync(f.builtin), f.damage);
+  }
+
+  // The current page can see the complete registration again under another
+  // panel path. The paused permission prompt must never be replayed.
+  const alternate = installV1(path.join(f.dir, 'alternate'));
+  await page.configure(alternate.configPath);
+  await page.reload();
+  await page.select('A');
+  await page.notify('completed', start + 16);
+  const disk = JSON.parse(fs.readFileSync(f.file));
+  const row = new Map(disk.sessions).get('A');
+  assert.deepEqual([row.view.state, row.view.turnId], ['completed', new Date(start).toISOString()]);
+  assert.ok(row.revision > before.revisionHigh && disk.selectionSeq > before.selectionSeq);
+  assert.deepEqual(page.changes(), []);
+  assert.equal(fs.existsSync(f.customTrace), false);
+  assert.deepEqual(fs.readFileSync(f.builtin), f.damage);
+
+  await page.configure(f.configPath); // The previous panel path now holds only a custom command.
+  await page.reload({confirmRestoredState: true});
+  assert.equal((await page.status()).counterStatus.source, 'observation-only');
+  assert.equal(fs.existsSync(f.customTrace), false);
+});
+
+
+for (const turnId of [new Date(start).toISOString(), '4']) {
+  test('a v1 recovery restart after a pre-sample withdrawal retains terminal turn ' + turnId, async t => {
+    const f = await damagedV1(t, turnId);
+    const firstWorker = openWorker(t, f.dir);
+    // The directory has not returned the task yet, so the startup withdrawal
+    // can reach the command before the host supplies any runtime evidence.
+    const first = await openPage({configPath: f.configPath, request: firstWorker.request, ids: []});
+    const view = () => new Map(JSON.parse(fs.readFileSync(f.file)).sessions).get('A');
+    assert.equal(first.task().some(p => p.state === 'unknown'), true);
+    assert.deepEqual(view().view, {turnId: null, state: 'unknown'});
+    assert.ok(view().revision > 81);
+    await firstWorker.stop();
+
+    const runtime = {started_at: undefined};
+    const next = await openPage({configPath: f.configPath, request: openWorker(t, f.dir).request, runtime});
+    await next.select('A');
+    assert.deepEqual(view().view, {turnId, state: 'completed'});
+    await next.sample({started_at: new Date(start).toISOString()});
+    await next.notify('completed', start + 10);
+    assert.deepEqual(view().view, {turnId, state: 'completed'});
+    assert.deepEqual(next.changes(), []);
+    const later = {startedAtMs: start + 1000, turnGeneration: 5};
+    await next.notify('running', start + 1001, later);
+    await next.notify('running', start + 1001, later);
+    assert.deepEqual(next.changes(), ['start']);
+    assert.deepEqual(fs.readFileSync(f.builtin), f.damage);
+  });
+}
+
+
+test('restarting rejects a rollback or a contradictory v1 checkpoint even when both counters are positive', async t => {
+  const f = await damagedV1(t);
+  const firstWorker = openWorker(t, f.dir);
+  const first = await openPage({configPath: f.configPath, request: firstWorker.request, runtime: {phase: 'completed'}});
+  await first.select('A');
+  const state = JSON.parse(fs.readFileSync(f.file));
+  const row = new Map(state.sessions).get('A');
+  assert.deepEqual([state.selectedSessionId, row.view.state], ['A', 'completed']);
+  assert.ok(row.revision > 81 && state.selectionSeq > 40);
+  await firstWorker.stop();
+  const saved = fs.readFileSync(f.ledger);
+  const worker = openWorker(t, f.dir);
+  for (const [label, candidate] of [
+    ['last task revision rolled back', {...state, sessions: [['A', {...row, revision: row.revision - 1}]]}],
+    ['selection sequence rolled back', {...state, selectionSeq: state.selectionSeq - 1}],
+    ['same sequence, conflicting foreground', {...state, selectedSessionId: null}],
+    ['same revision, conflicting turn', {...state, sessions: [['A', {...row, view: {...row.view, turnId: '5'}}]]}],
+    ['same revision, conflicting state', {...state, sessions: [['A', {...row, view: {...row.view, state: 'running'}}]]}],
+  ]) {
+    const bytes = JSON.stringify(candidate);
+    fs.writeFileSync(f.file, bytes);
+    const page = await openPage({configPath: f.configPath, request: worker.request});
+    await page.reload({confirmRestoredState: true});
+    assert.equal((await page.status()).counterStatus.source, 'observation-only', label);
+    assert.equal(page.packets.length, 0, label);
+    assert.equal(fs.readFileSync(f.file, 'utf8'), bytes, label);
+    assert.deepEqual(fs.readFileSync(f.ledger), saved, label);
+    assert.deepEqual(fs.readFileSync(f.builtin), f.damage, label);
+  }
+});

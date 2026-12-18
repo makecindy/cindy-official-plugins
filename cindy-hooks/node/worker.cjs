@@ -2,7 +2,7 @@
 
 const readline = require('node:readline');
 const { createHash } = require('node:crypto');
-const { loadConfig, configStatus, stateFilename } = require('./paths.cjs');
+const { configStatus, stateFilename } = require('./paths.cjs');
 const { startExternal, deliver } = require('./commands.cjs');
 
 const { openProducer, dispatchReserved } = require('./producer-counters.cjs');
@@ -129,8 +129,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
   busy = true;
   try {
     const params = request.params ?? {};
-    const registration = await loadConfig(params.configPath);
-    const result = await dispatchReserved(params, dispatch, registration);
+    const result = await dispatchReserved(params, dispatch);
     reply(request.id, { result });
   }
   catch (err) { reply(request.id, { result: { ok: false, code: err.hookCode || 'CONFIG_UNAVAILABLE', delivered: 0 } }); }

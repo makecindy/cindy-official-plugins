@@ -202,9 +202,34 @@ async function loadConfig(input, options) {
   }
 }
 
+// The scoped recovery exception must establish which executable receives the
+// script, too. A different command named node can keep an unrelated history.
+async function usesWorkerNode(command, cwd) {
+  const expected = await fs.realpath(process.execPath);
+  const windows = process.platform === 'win32';
+  const names = windows && !path.extname(command) ? [command + '.com', command + '.exe'] : [command];
+  const bare = path.basename(command) === command;
+  const dirs = bare ? (process.env.PATH ?? '').split(path.delimiter) : [''];
+  if (windows && bare) dirs.unshift(cwd);
+  for (const dir of dirs) {
+    for (const name of names) {
+      const file = path.resolve(cwd, dir, name);
+      try {
+        if (!(await fs.stat(file)).isFile()) continue;
+        if (!windows) await fs.access(file, constants.X_OK);
+        const actual = await fs.realpath(file);
+        return windows ? actual.toLowerCase() === expected.toLowerCase() : actual === expected;
+      } catch (error) {
+        if (!['ENOENT', 'ENOTDIR', 'EACCES'].includes(error.code)) return false;
+      }
+    }
+  }
+  return false;
+}
+
 // These are the LF-normalized files shipped in 18fa64b. A custom command may
 // use the same argument names but keep a different state format or private store.
-async function publishedV1Scope({ config, cwd, source }) {
+async function publishedV1Scope({ config, cwd, source }, verifyRuntime = false) {
   if (source === 'builtin') return 'none';
   const commands = ['TaskStateChanged', 'SelectedSessionChanged'].flatMap(name =>
     (config.hooks[name] ?? []).flatMap(group => group.hooks));
@@ -216,8 +241,17 @@ async function publishedV1Scope({ config, cwd, source }) {
     'events.mjs': '66aac8fe08db96442a28ac7fc2e93a5d119dd3354e35707252961ed70d6bbca0',
   };
   try {
+    if (verifyRuntime) {
+      if (registered.length !== commands.length || (process.platform !== 'win32' &&
+          registered.some(hook => hook.args[0] !== './example/receiver.mjs'))) return 'none';
+      for (const command of new Set(registered.map(hook => hook.command))) {
+        if (!await usesWorkerNode(command, cwd)) return 'none';
+      }
+    }
+    const entry = await fs.realpath(path.join(cwd, 'example', 'receiver.mjs'));
     for (const [name, digest] of Object.entries(hashes)) {
-      const filename = await fs.realpath(path.join(cwd, 'example', name));
+      // Node resolves the receiver's relative import from the real entrypoint.
+      const filename = name === 'receiver.mjs' ? entry : await fs.realpath(path.join(path.dirname(entry), name));
       await checkVolume(filename);
       const stat = await fs.stat(filename);
       if (!stat.isFile() || stat.size > 32768) return 'none';

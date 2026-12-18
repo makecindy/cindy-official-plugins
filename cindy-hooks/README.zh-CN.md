@@ -39,7 +39,7 @@ fs.appendFileSync('events.log', event.hostEvent + '\n');
 
 ## 升级后提示暂停投递
 
-如果首次升级时内置接收器的 `state.json` 已损坏，且还没有可信的计数账本 `producer-counters.json`，面板会继续采样，暂停所有 Hook 命令。此时状态为 `observation-only`，错误码为 `COUNTER_RECEIVER_CORRUPT`。WebView 中的序号可能落后于接收端，单凭这些序号恢复投递可能重复触发动作。插件将损坏的原始字节保存在 `state.json.pre-ledger-corrupt` 中。
+首次升级时，如果内置接收器的 `state.json` 已损坏，且还没有可信计数账本，面板会继续采样。若任务与会话选择命令全部使用已验证的原版 v1 接收器，插件可从其 `receiver-state.json` 中保存的有效轮次记录、正数任务版本及正数选择序号恢复。命令还须解析到 Worker 使用的同一个 Node 可执行文件。这组计数仅适用于该接收器。切换为混合或自定义注册时，投递会暂停，直到取得能覆盖所有接收端的基线。恢复时缺少任一计数或相应历史记录，也会暂停命令。暂停期间状态为 `observation-only`，错误码为 `COUNTER_RECEIVER_CORRUPT`。WebView 中的序号可能落后于接收端，单凭这些序号恢复投递可能重复触发动作。插件将损坏的原始字节保存在 `state.json.pre-ledger-corrupt` 中。
 
 请使用本次安装的备份，并核实其中的数据涵盖**每个接收端**（含自定义命令）已收到的最高任务版本、会话选择序号及轮次历史。无法核实时请保持暂停。还原可信账本 `producer-counters.json` 后，若 `revisionHigh` 和 `selectionSeq` 均为正数，插件会自动恢复投递。如果只还原 `state.json`，请在核实后点击**确认已恢复可信状态并重载**。
 
