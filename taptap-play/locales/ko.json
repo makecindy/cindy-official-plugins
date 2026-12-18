@@ -1,7 +1,7 @@
 {
   "name": "TapTap Play Studio",
   "description": "Git 없이 Cindy에서 게임 제작: 심사 크기로 미리 보기, taptap-play CLI 자체 점검, TapTap Play 게시, 테스트 링크 공유, 버전 관리, 추천 심사 추적, 플레이어 댓글과 플레이 데이터 확인.",
-  "whenToUse": "HTML5 게임을 TapTap Play 심사 크기로 미리 보거나, 선택 사항인 자체 점검(taptap-play quality)을 실행하거나, Git 없이 게시하거나, 테스트 링크를 공유하거나, 버전을 비교·롤백하거나, 추천을 신청하고 심사를 추적하거나, 게시한 게임의 최신 플레이어 댓글·피드백·플레이 데이터(노출, 플레이, 플레이어 수, 플레이 시간, 좋아요)를 볼 때 사용합니다. 저장소 관리자가 심사 서버를 관리합니다.",
+  "whenToUse": "HTML5 게임을 TapTap Play 심사 크기로 미리 보거나, 커버를 만들거나 선택하거나, 선택 사항인 자체 점검(taptap-play quality)을 실행하거나, Git 없이 게시하거나, 테스트 링크를 공유하거나, 버전을 비교·롤백하거나, 추천을 신청하고 심사를 추적하거나, 게시한 게임의 최신 플레이어 댓글·피드백·플레이 데이터(노출, 플레이, 플레이어 수, 플레이 시간, 좋아요)를 볼 때 사용합니다. 저장소 관리자가 심사 서버를 관리합니다.",
   "tools": {
     "init_game": {
       "description": "현재 작업 폴더 또는 하위 폴더에 TapTap Play 격리형 게임 템플릿(index.html, game.json, locales/, xd-i18n.js, cover.webp, .taptap-play.json)을 생성합니다. Git이나 npm이 필요 없습니다.",
@@ -71,11 +71,11 @@
       }
     },
     "set_cover": {
-      "description": "게임 스토어 외관용 커버 초안을 만듭니다(플레이어가 피드와 발견 페이지에서 보는 3:4 커버). 이미지는 ghost_call 최상위 attachments로 전달합니다: Cindy media 도구로 생성한 이미지 또는 사용자가 보낸 이미지(cindy-media:// 주소). 이미지가 이미 게임 폴더에 있을 때만 image에 상대 경로를 지정합니다. 플러그인은 3:4로 자르고 600×800으로 줄인 뒤 300 KB 이하 WebP로 압축해 초안으로 저장하고, 사용할지 작성자가 결정하는 카드를 보여 줍니다. 작성자가 선택했을 때만 게임에 기록합니다(이후 다시 게시해야 함). 이를 위해 커버 파일이나 game.json을 직접 수정하지 마세요. action에 status를 지정하면 현재 커버, 배경색, 마크, 초안만 읽습니다. 좋은 커버는 게임 속 실제 순간으로 주인공이 뚜렷하며 글자, 로고, UI가 없습니다.",
+      "description": "게임의 3:4 커버를 관리합니다. 생성하거나 받은 이미지의 cindy-media:// 주소는 ghost_call 최상위 attachments에, 게임 폴더 안의 이미지는 image에 지정합니다. 초안은 600×800, 300 KB 이하 WebP입니다. 제작자는 음성, 텍스트, 카드 또는 Studio에서 선택할 수 있습니다. 대화에서 명확히 선택하면 추가 클릭 없이 실행하세요. 파일을 직접 수정하지 말고 이 도구를 사용하세요. 새 커버는 다음 게시 때 반영됩니다.",
       "parameters": {
         "/properties/action": {
           "title": "작업",
-          "description": "draft(기본값): 이미지를 커버 초안으로 만들고 작성자에게 확인합니다. status: 현재 스토어 외관만 봅니다."
+          "description": "draft(기본값)는 초안을 만들고 status는 외관과 초안을 조회합니다. 제작자가 이 초안 사용을 명시하면 apply, 폐기를 명시하면 discard를 사용하세요."
         },
         "/properties/image": {
           "title": "이미지",
@@ -84,6 +84,10 @@
         "/properties/dir": {
           "title": "게임 폴더",
           "description": "워크스페이스 안의 게임 폴더 상대 경로."
+        },
+        "/properties/confirm": {
+          "title": "확인한 초안 ID",
+          "description": "apply 또는 discard에는 draft나 status 결과에서 제작자가 선택한 이미지의 draft.id를 넣으세요. 다른 초안에 이전 동의를 적용하지 마세요."
         }
       }
     },

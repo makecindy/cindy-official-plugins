@@ -5,10 +5,10 @@
   "name": "TapTap Play Studio",
   "description": "Build, preview at TapTap Play review sizes, self-check with the taptap-play CLI, publish without Git, share test links, manage versions, follow recommendation reviews item by item, and read player comments and play data for your games.",
   "icon": "assets/icon.png",
-  "whenToUse": "Create, preview, check, publish and manage TapTap Play games, versions, recommendations, comments and stats. Manage TapTap Play review servers as a repository administrator.",
+  "whenToUse": "Create, preview, check, publish and manage TapTap Play games, covers, versions, recommendations, comments and stats. Manage TapTap Play review servers as a repository administrator.",
   "version": "0.9.0",
   "author": "zqchris",
-  "releaseNotes": "Repository admins can request review fleet checks and confirmed single-node recovery in Cindy. Phone previews load the shared language script for first-party games and reconnect to the correct game when reopening older cards. Updated Cindy clients show the game title and cover while loading and reuse unchanged assets.",
+  "releaseNotes": "Choose a cover draft by voice or text, on the card, or in Studio. A decision only applies to the draft you chose.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
@@ -177,7 +177,7 @@
     },
     {
       "name": "set_cover",
-      "description": "Make a cover draft for the game's store look (the 3:4 cover players see in the feed and Discover). Hand over the image with ghost_call's top-level attachments: an image you generated with Cindy's media tool or one the user sent (its cindy-media:// address). Use image only for a file already inside the game folder. The plugin crops it to 3:4, scales it to 600x800 and compresses it to WebP under 300 KB, keeps it as a draft and shows the author a card to accept or drop it; only the author's click writes it into the game (then publish again). Never edit the cover file or game.json yourself for this. action status returns the current cover, background color, mark and any draft without changing anything. Good covers show a real moment of the game with a clear subject and no text, logo or UI.",
+      "description": "Manage the 3:4 game cover. Pass a generated or user-provided cindy-media:// image in ghost_call’s top-level attachments, or use image for a file in the game folder. A draft is a 600×800 WebP under 300 KB. The author can choose by voice, text, card or Studio. A clear chat decision needs no extra click. Use this tool instead of editing files. Changes go live on the next publish.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -185,10 +185,12 @@
             "type": "string",
             "enum": [
               "draft",
-              "status"
+              "status",
+              "apply",
+              "discard"
             ],
             "title": "Action",
-            "description": "draft (default): turn the image into a cover draft and ask the author. status: read the current store look only."
+            "description": "draft (default) prepares a draft. status reads the current look and draft. Use apply or discard only when the author explicitly chooses that draft."
           },
           "image": {
             "type": "string",
@@ -199,6 +201,11 @@
             "type": "string",
             "title": "Game Directory",
             "description": "Optional relative path to the game folder inside the workspace."
+          },
+          "confirm": {
+            "type": "string",
+            "title": "Confirmed draft ID",
+            "description": "For apply or discard, copy draft.id from draft or status for the chosen image. Never reuse consent for a different draft."
           }
         }
       }

@@ -1,7 +1,7 @@
 {
   "name": "TapTap Play 创作工作台",
   "description": "免 Git 在 Cindy 里做游戏：按评审尺寸预览、用 taptap-play CLI 本地自检、发布到 TapTap Play、分享测试链接、管理版本、逐条跟进推荐评审，并查看玩家评论和游玩数据。",
-  "whenToUse": "需要按 TapTap Play 评审尺寸预览 HTML5 小游戏、跑可选的本地自检（taptap-play quality）、免 Git 发布、分享测试链接、对比或回退版本、申请推荐并跟进评审，或查看自己作品的最新玩家评论和运营数据时找我。 仓库管理员查询 TapTap Play 审核服务器、排查审核缓慢或恢复节点。",
+  "whenToUse": "需要按 TapTap Play 评审尺寸预览 HTML5 小游戏、制作或选用游戏封面、跑可选的本地自检（taptap-play quality）、免 Git 发布、分享测试链接、对比或回退版本、申请推荐并跟进评审，或查看自己作品的最新玩家评论和运营数据时找我。 仓库管理员查询 TapTap Play 审核服务器、排查审核缓慢或恢复节点。",
   "tools": {
     "init_game": {
       "description": "在当前工作目录或子目录生成 TapTap Play 隔离版游戏模板（index.html、game.json、locales/、xd-i18n.js、cover.webp、.taptap-play.json），无需 Git 或 npm。",
@@ -71,11 +71,11 @@
       }
     },
     "set_cover": {
-      "description": "给游戏的上架外观做封面草稿（玩家在信息流和发现页看到的 3:4 封面）。图片用 ghost_call 顶层的 attachments 交给插件：你用 Cindy 的 media 工具生成的图，或者用户发来的图（cindy-media:// 地址）。只有图片已经在游戏目录里时才用 image 填相对路径。插件会裁成 3:4、缩到 600×800、压成 300 KB 以内的 WebP，存成草稿并出卡片让作者决定用不用；作者点了才写进游戏（之后要再发布一次）。不要为此自己改封面文件或 game.json。action 填 status 只读取当前的封面、底色、标识和草稿。好封面是游戏里一个真实、主体清楚的瞬间，不要文字、Logo 和界面。",
+      "description": "管理游戏的 3:4 封面。生成或收到的图片用 ghost_call 顶层 attachments 传 cindy-media:// 地址，游戏目录内的图片用 image。插件生成 600×800、300 KB 以内的 WebP 草稿。作者可口述、打字、点卡片或在 Studio 里选择。对话中已明确选择时直接执行，无需再点卡。请用本工具操作，不要自行改文件。新封面下次发布后上线。",
       "parameters": {
         "/properties/action": {
           "title": "操作",
-          "description": "draft（默认）：把图片做成封面草稿并请作者确认。status：只看当前的上架外观。"
+          "description": "draft（默认）制作草稿，status 只读外观和草稿。作者明确要用这份草稿时用 apply，明确要丢弃时用 discard。"
         },
         "/properties/image": {
           "title": "图片",
@@ -84,6 +84,10 @@
         "/properties/dir": {
           "title": "游戏目录",
           "description": "工作区内的相对游戏目录路径。"
+        },
+        "/properties/confirm": {
+          "title": "已确认的草稿 ID",
+          "description": "apply 或 discard 时填作者选定图片对应的 draft.id，从 draft 或 status 结果取得。草稿更换后不能沿用之前的确认。"
         }
       }
     },
