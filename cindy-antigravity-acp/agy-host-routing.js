@@ -187,6 +187,7 @@ function projectConfigOptionsForHostModel(configOptions, hostModelId) {
 
 function gatewayRelay(modelId, confirmAuth) {
   const active = new Map();
+  const opening = new Map();
   const failure = (id) => ({
     jsonrpc: '2.0', id,
     error: { code: -32603, message: 'Antigravity Gateway could not confirm the selected connection and model. Check the Gateway connection and retry.' },
@@ -205,13 +206,25 @@ function gatewayRelay(modelId, confirmAuth) {
     handleAgentResponse() { return null; },
     handleSessionOpenResponse(message, fallbackSessionId) {
       const sessionId = message.result?.sessionId || fallbackSessionId;
-      active.delete(sessionId);
+      const pending = opening.get(fallbackSessionId);
+      if (fallbackSessionId && pending?.id !== message.id) {
+        return { action: 'passthrough', message: failure(message.id) };
+      }
+      opening.delete(fallbackSessionId);
+      active.delete(fallbackSessionId || sessionId);
       if (message.error) return { action: 'passthrough', message };
-      const ok = sessionId && confirmAuth() && validate(sessionId, message.result?.configOptions);
+      const options = message.result?.configOptions === undefined ? pending?.options : message.result.configOptions;
+      const ok = sessionId && (!fallbackSessionId || sessionId === fallbackSessionId) &&
+        confirmAuth() && validate(sessionId, options);
       return { action: 'passthrough', message: ok ? message : failure(message.id) };
     },
     handleClientRequest(message) {
       const params = message.params;
+      if (isSessionOpen(message.method) && params?.sessionId) {
+        if (opening.has(params.sessionId)) return { toClient: failure(message.id) };
+        active.delete(params.sessionId);
+        opening.set(params.sessionId, { id: message.id });
+      }
       const modelOption = params?.configId === 'model' || (params?.configId && params.configId === active.get(params.sessionId));
       if (message.method === 'session/prompt' && !confirmAuth()) active.delete(params?.sessionId);
       if ((message.method === 'session/prompt' && !active.has(params?.sessionId)) ||
@@ -219,13 +232,19 @@ function gatewayRelay(modelId, confirmAuth) {
           (message.method === 'session/set_config_option' && modelOption && params?.value !== modelId)) {
         return { toClient: failure(message.id) };
       }
-      if (message.method === 'session/close') active.delete(params?.sessionId);
+      if (message.method === 'session/close') {
+        opening.delete(params?.sessionId);
+        active.delete(params?.sessionId);
+      }
       return null;
     },
     handleNotification(message) {
       const update = message.params?.update;
-      if (update?.sessionUpdate === 'config_option_update' && active.has(message.params.sessionId)) {
-        validate(message.params.sessionId, update.configOptions);
+      if (update?.sessionUpdate === 'config_option_update') {
+        const { sessionId } = message.params;
+        const pending = opening.get(sessionId);
+        if (pending && message.method === 'session/update') pending.options = update.configOptions;
+        else if (active.has(sessionId)) validate(sessionId, update.configOptions);
       }
       return message;
     },

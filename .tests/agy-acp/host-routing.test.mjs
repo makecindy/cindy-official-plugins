@@ -604,6 +604,51 @@ test('Gateway requires confirmed authentication, exact model and session before 
   assert.ok(relay.handleClientRequest(prompt).toClient.error);
 });
 
+test('Gateway accepts only the current load or resume notification for the same session', () => {
+  const modelId = 'gemini-4-neon';
+  const config = value => [{ type: 'select', id: 'model', currentValue: value, options: [{ value }] }];
+  for (const method of ['session/load', 'session/resume']) {
+    let auth = true;
+    const relay = createHostRoutingRelay({ gateway: true, modelId }, () => auth);
+    const request = (id, op = method) => relay.handleClientRequest({ id, method: op, params: { sessionId: 'one' } });
+    const update = (sessionId, value) => relay.handleNotification({
+      method: 'session/update', params: { sessionId, update: { sessionUpdate: 'config_option_update', configOptions: config(value) } },
+    });
+    const finish = (id, result = {}) => relay.handleSessionOpenResponse({ id, result }, 'one').message;
+    request(1);
+    assert.ok(request(99).toClient.error);
+    update('one', modelId);
+    assert.ok(request(2, 'session/prompt').toClient.error);
+    assert.ok(finish(1).result);
+    assert.equal(request(3, 'session/prompt'), null);
+    request(4);
+    assert.ok(request(5, 'session/prompt').toClient.error);
+    update('two', modelId);
+    assert.ok(finish(4).error);
+    request(6);
+    update('one', modelId);
+    update('one', 'other');
+    assert.ok(finish(6).error);
+    request(7);
+    update('one', modelId);
+    assert.ok(finish(7, { configOptions: [] }).error);
+    request(8);
+    update('one', modelId);
+    auth = false;
+    assert.ok(finish(8).error);
+    auth = true;
+    request(9);
+    update('one', modelId);
+    request(10, 'session/close');
+    request(11);
+    assert.ok(finish(9).error);
+    assert.ok(finish(11).error);
+    request(12);
+    update('one', modelId);
+    assert.ok(finish(12, { sessionId: 'two' }).error);
+  }
+});
+
 test('Gateway catalog timeout cannot silently replace a requested model with a built-in default', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-gateway-catalog-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -696,6 +741,8 @@ test('Gateway entry sends prompts only after host authentication and never after
       assert.ok((await proc.rpc('initialize', { protocolVersion: 1, clientCapabilities: {} })).result);
       const opened = await proc.rpc('session/new', { cwd: fx.dir, mcpServers: [] });
       assert.equal(Boolean(opened.error), fallback);
+      const resumed = await proc.rpc('session/resume', { sessionId: 'sess-1', cwd: fx.dir, mcpServers: [] });
+      assert.equal(Boolean(resumed.error), fallback);
       const answer = await proc.rpc('session/prompt', { sessionId: 'sess-1', prompt: [{ type: 'text', text: 'test' }] });
       if (fallback) assert.ok(answer.error);
       else assert.equal(answer.result.stopReason, 'end_turn');
