@@ -32,6 +32,12 @@ const GAME_DESKTOP_INPUTS = Object.freeze([
   'tap', 'drag', 'drag-x', 'swap', 'swipe', 'keyboard', 'mouse',
 ]);
 const GAME_PLATFORMS = Object.freeze(['mobile', 'desktop']);
+// 推荐版和最新版都可由 App 打开。旧目录缺省推荐，开放作品必须明确给出推荐状态。
+function gameChannel(game){
+  if (game?.channel === 'p') return 'p';
+  const open = game?.open || game?.id?.startsWith('u-');
+  return (open ? game.recommended === true : game?.recommended !== false) ? 'g' : 'p';
+}
 const GAME_ORIENTATIONS = Object.freeze(['portrait', 'landscape', 'any']);
 const GAME_DEFAULT_ORIENTATION = 'portrait';
 
@@ -357,7 +363,7 @@ function checkGameInputsAndPlatforms(rawInputs, rawPlatforms, { allowFirstParty 
   return { ok: !issues.length, issues, inputs: inputsOk ? inputs : null, platforms: platformsOk ? platforms : null };
 }
 
-return { MiB, GAME_FIRST_PARTY_INPUTS, GAME_OPEN_INPUTS, GAME_INPUTS, GAME_OPEN_MOBILE_INPUTS, GAME_MOBILE_INPUTS, GAME_DESKTOP_INPUTS, GAME_PLATFORMS, GAME_ORIENTATIONS, GAME_DEFAULT_ORIENTATION, GAME_POSTER_RE, GAME_MARK_MAX_CHARS, GAME_TEXT_FORBIDDEN_RE, GAME_WIDE_CHAR_RE, textLocale, GAME_TEXT_WIDTH_SCALE, GAME_TEXT_CHAR_LIMITS, GAME_TEXT_WIDTH_LIMITS, GAME_COVER_MAX_BYTES, GAME_COVER_EXTS, GAME_COVER_TYPES, GAME_COVER_PATH_RE, GAME_CONFIG_MAX_BYTES, GAME_DEMO_MIN_MS, GAME_DEMO_MAX_MS, GAME_DEMO_ENDS, GAME_TAKEOVERS, GAME_DEFAULT_TAKEOVER, validGameTakeover, GAME_SIZE_LIMITS, GAME_RUNTIME_LIMITS, GAME_FIT_CLASSES, GAME_PERF_TIERS, GAME_RECOMMEND_LIMITS, classifyGamePerfTier, sanitizeGameFit, measuredColdStart, sanitizeGamePerf, feedPerf, sanitizeGameProfile, GAME_COMPRESSIBLE_PATH_RE, GAME_COMPRESSIBLE_MIME_RE, gameTextWidth, checkGameTextField, checkGameDisplayText, validGameDemo, normalizeGameDemo, checkGameInputsAndPlatforms };
+return { MiB, GAME_FIRST_PARTY_INPUTS, GAME_OPEN_INPUTS, GAME_INPUTS, GAME_OPEN_MOBILE_INPUTS, GAME_MOBILE_INPUTS, GAME_DESKTOP_INPUTS, GAME_PLATFORMS, gameChannel, GAME_ORIENTATIONS, GAME_DEFAULT_ORIENTATION, GAME_POSTER_RE, GAME_MARK_MAX_CHARS, GAME_TEXT_FORBIDDEN_RE, GAME_WIDE_CHAR_RE, textLocale, GAME_TEXT_WIDTH_SCALE, GAME_TEXT_CHAR_LIMITS, GAME_TEXT_WIDTH_LIMITS, GAME_COVER_MAX_BYTES, GAME_COVER_EXTS, GAME_COVER_TYPES, GAME_COVER_PATH_RE, GAME_CONFIG_MAX_BYTES, GAME_DEMO_MIN_MS, GAME_DEMO_MAX_MS, GAME_DEMO_ENDS, GAME_TAKEOVERS, GAME_DEFAULT_TAKEOVER, validGameTakeover, GAME_SIZE_LIMITS, GAME_RUNTIME_LIMITS, GAME_FIT_CLASSES, GAME_PERF_TIERS, GAME_RECOMMEND_LIMITS, classifyGamePerfTier, sanitizeGameFit, measuredColdStart, sanitizeGamePerf, feedPerf, sanitizeGameProfile, GAME_COMPRESSIBLE_PATH_RE, GAME_COMPRESSIBLE_MIME_RE, gameTextWidth, checkGameTextField, checkGameDisplayText, validGameDemo, normalizeGameDemo, checkGameInputsAndPlatforms };
 })();
 
 // ---- server/shared/open-play.js

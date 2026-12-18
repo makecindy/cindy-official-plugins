@@ -345,11 +345,14 @@ function obsFromPublish(d) {
     : check === 'passed' && game.canRelease && snap.id ? 'test_ready' : 'checking';
   return {
     phase, title: game.title || null, url: game.url || null, snapshot: snap.id || null, check, live, liveSnapshot: game.live || null,
+    candidateUrl: candidate && candidate === snap.id && !live ? game.latestUrl || null : null,
+    canReleaseAndApply: game.canReleaseAndApply === true && ['draft', 'live'].includes(game.status),
     recommended: game.recommended === true, recommendationPaused: game.recommendationPaused === true, candidate, canPublishNow: game.canPublishNow === true,
     testNoExpiry: testLinkOf(d)?.expiresAt === null,
     testUrl: phase === 'check_failed' || phase === 'superseded' ? null : testLinkOf(d)?.url || null,
     rules: (snap.report?.rules || []).filter(r => r.level === 'block' || r.definite).map(r => ({ path: r.path, message: r.message || r.id })),
-    review: null,
+    review: d.applied && live ? { kind: 'recommend', stage: game.application?.status || 'queued', position: game.application?.position }
+      : d.mode === 'review' && candidate === snap.id ? { kind: 'update', stage: game.candidate?.application?.status || 'queued' } : null,
   };
 }
 
@@ -448,7 +451,7 @@ function renderGameCard(input) {
   const fs0 = follow?.state || null;
   const following = fs0 === 'active';
   const title = o.title || follow?.title || v.pub?.game?.title || v.gameId || L('作品', 'Game');
-  const url = o.phase === 'test_ready' ? o.testUrl || '' : o.url || follow?.url || v.pub?.game?.url || '';
+  const url = o.phase === 'test_ready' ? o.testUrl || '' : o.candidateUrl || o.url || follow?.url || v.pub?.game?.url || '';
   const tone = o.phase === 'check_failed' || o.phase === 'rejected' || o.review?.stage === 'needs_changes' ? 'bad'
     : o.live || o.phase === 'approved' ? 'good' : '';
   const titleHtml = /^https:\/\//.test(url)
@@ -470,7 +473,9 @@ function renderGameCard(input) {
   const effect = ui.release;
   const lines = effect ? [
     effect.review
-      ? L(`提交 ${effect.snapshot.slice(0, 8)} 更新评审，通过后替换正式版。`, `Submit ${effect.snapshot.slice(0, 8)} for review. Approval replaces the live build.`)
+      ? L(`提交 ${effect.snapshot.slice(0, 8)} 更新评审。最新版链接可公开试玩，过审后替换推荐版。`, `Submit ${effect.snapshot.slice(0, 8)} for review. The latest link is public. Approval replaces the recommended build.`)
+      : effect.apply
+      ? L(`将 ${effect.snapshot.slice(0, 8)} 立即发布给所有玩家，并用这一版申请推荐。`, `Release ${effect.snapshot.slice(0, 8)} to all players now and submit it for recommendation.`)
       : L(`确认将 ${effect.snapshot.slice(0, 8)} 设为正式版？`, `Release ${effect.snapshot.slice(0, 8)} as the official build?`),
     ...(effect.candidate ? [L(`将替换正在评审的 ${effect.candidate.slice(0, 8)}。`, `This replaces the pending build ${effect.candidate.slice(0, 8)}.`)] : []),
   ] : ui.confirmPublishNow
@@ -485,7 +490,7 @@ function renderGameCard(input) {
   let left = '';
   const acts = [];
   if (effect) {
-    acts.push(gcButton('cancel_release', L('取消', 'Cancel')), gcButton('confirm_release', effect.review ? L('确认送审', 'Confirm submission') : L('确认发布', 'Confirm release'), { primary: true, pending: L('正在提交…', 'Submitting…') }));
+    acts.push(gcButton('cancel_release', L('取消', 'Cancel')), gcButton(esc(releaseAction(effect)), effect.apply ? L('确认发布并申请推荐', 'Release and apply') : effect.review ? L('确认送审', 'Confirm submission') : L('确认发布', 'Confirm release'), { primary: true, pending: L('正在提交…', 'Submitting…') }));
   } else if (ui.confirmPublishNow) {
     acts.push(gcButton('cancel_publish_now', L('先不了', 'Not now')), gcButton('confirm_publish_now', L('确认立即上线', 'Go live now'), { primary: true, pending: L('正在上线…', 'Going live…') }));
   } else {
@@ -498,9 +503,14 @@ function renderGameCard(input) {
     const openReview = o.review && !['none', 'withdrawn', 'rejected', 'approved'].includes(o.review.stage);
     if (!ui.pending) {
       if (o.live && url) acts.push(gcLink(url, L('打开试玩', 'Play')));
+      else if (o.candidateUrl) acts.push(gcLink(o.candidateUrl, L('打开送审版', 'Play submitted build')));
       else if (o.testUrl) acts.push(gcLink(o.testUrl, L('打开测试版', 'Open test build')));
       if (o.live && !o.recommended && !o.recommendationPaused && !openReview && !following) acts.push(gcButton('apply_recommend', L('申请推荐', 'Apply for recommendation'), { pending: L('正在提交…', 'Submitting…') }));
-      if (o.phase === 'test_ready') acts.push(gcButton('release:' + esc(o.snapshot), o.recommended || o.recommendationPaused ? L('提交更新评审…', 'Submit for review…') : L('发布正式版…', 'Release…')));
+      if (o.phase === 'test_ready') {
+        const review = o.recommended || o.recommendationPaused;
+        acts.push(gcButton('release:' + esc(o.snapshot), review ? L('提交更新评审…', 'Submit for review…') : L('发布正式版…', 'Release…')));
+        if (!review && o.canReleaseAndApply) acts.push(gcButton('apply_release:' + esc(o.snapshot), L('发布并申请推荐…', 'Release and apply…')));
+      }
       if (o.canPublishNow && o.candidate && o.snapshot === o.candidate && !o.live) acts.push(gcButton('publish_now', L('立即上线…', 'Go live now…')));
       if (following && ((isFix(o) && follow.autoFix === false) || o.phase === 'ask_author')) acts.push(gcButton('gc:fix', L('让 AI 修改', 'Let AI fix it'), { primary: true, pending: L('正在交给 AI…', 'Handing to AI…') }));
       if (following) acts.push(gcButton('gc:pause', L('暂停跟进', 'Pause follow-up'), { pending: L('正在暂停…', 'Pausing…') }));
@@ -737,7 +747,7 @@ function startFollow(input) {
     }
   });
 }
-async function startFollowNow({ gameId, gameDir, releasedSnapshot, title, url, server, sessionId, applicationId, automatic, previous, autoFix, cardId }) {
+async function startFollowNow({ gameId, gameDir, releasedSnapshot, reviewOnReady, title, url, server, sessionId, applicationId, automatic, previous, autoFix, cardId }) {
   const cur = await followGet({ gameId });
   const prev = cur.follow;
   if (automatic && (prev?.state === 'paused' || (prev?.state === 'ended' && previous?.endedAt !== prev.endedAt) ||
@@ -749,6 +759,7 @@ async function startFollowNow({ gameId, gameDir, releasedSnapshot, title, url, s
     autoFix: typeof autoFix === 'boolean' ? autoFix : prev?.autoFix ?? (cur.settings.autoFix !== false),
     ...(cardId ? { cardId } : {}),
     releasedSnapshot: releasedSnapshot === undefined && !restart ? prev.releasedSnapshot : releasedSnapshot || null,
+    reviewOnReady: reviewOnReady === undefined && !restart ? prev.reviewOnReady : reviewOnReady || null,
     applicationId: applicationId ?? (restart ? null : prev?.applicationId),
     state: 'starting', error: null, endedAt: null, ...(restart ? { startedAt: new Date().toISOString() } : {}),
   }, { resetGate: restart });
@@ -961,10 +972,17 @@ function followSummary(rec) {
   return { state: rec.state, autoFix: rec.autoFix !== false, scheduleId: rec.scheduleId || null, sessionBound: !!rec.sessionId, error: rec.error || undefined };
 }
 
-// 发布之后：出作品卡；检查还没出结果、转人工、或作品在评审里时开始（或接着）跟进
+// 送审按钮绑定卡片展示的版本，避免旧点击确认另一版。
+function releaseAction(effect) {
+  return effect.apply || effect.review ? `confirm_submit:${effect.apply ? 'apply' : 'review'}:${effect.snapshot}:${effect.base || '-'}:${effect.candidate || '-'}` : 'confirm_release';
+}
+
 async function afterPublish(callId, r, base) {
   const gameId = r.game?.id || null;
   const st = { kind: 'game', gameId, data: r, pubAt: new Date().toISOString(), workdir: base.workdir, args: base.args, sessionId: base.sessionId, ui: {} };
+  const preview = r.releasePreview;
+  if (base.args?.submitForReview === true && preview && r.snapshot?.id && preview.game === gameId && preview.snapshot === r.snapshot?.id &&
+      r.snapshot.check === 'passed' && (preview.apply || preview.review)) st.ui.release = preview;
   let rec = null;
   if (gameId) {
     try {
@@ -972,7 +990,9 @@ async function afterPublish(callId, r, base) {
       const prev = cur.follow;
       const keep = prev && ['active', 'unbound', 'failed', 'starting'].includes(prev.state);
       if (base.args?.autoFollow !== false && (keep || (cur.settings.autoFollow !== false && wantsFollow(obsFromPublish(r))))) {
-        rec = await startFollow({ gameId, gameDir: r.gameDir, title: r.game.title, url: r.game.url, server: base.args?.server, sessionId: base.sessionId, automatic: 'publish', releasedSnapshot: r.released || null, previous: prev });
+        rec = await startFollow({ gameId, gameDir: r.gameDir, title: r.game.title, url: r.game.url, server: base.args?.server, sessionId: base.sessionId, automatic: 'publish', releasedSnapshot: r.released || null,
+          reviewOnReady: base.args?.submitForReview === true && ['pending', 'running', 'manual'].includes(r.snapshot?.check) ? r.snapshot.id : null,
+          previous: prev });
         if (rec?.state === 'active') await followCheck(gameId);
       } else rec = prev;
     } catch {}
@@ -1078,6 +1098,15 @@ async function handleFollowAction(callId, args, { workdir, sessionId }) {
     const capped = isFix(o) && rec.autoFix !== false;
     instructions = (capped ? REPORT_TEXT.capped : REPORT_TEXT[o.phase]) || REPORT_TEXT.ask_author;
     if (isFix(o)) event = fixRequest(rec, o).event;
+    // 检查晚于上传返回时，只给原任务里点名的这一版展示确认。确认时 CLI 仍会复核所有字段。
+    if (o.phase === 'test_ready' && rec.reviewOnReady && o.snapshot === rec.reviewOnReady &&
+        (o.canReleaseAndApply || o.recommended || o.recommendationPaused)) {
+      const review = !!(o.recommended || o.recommendationPaused);
+      st.ui.release = { game: cur.gameId, snapshot: o.snapshot, base: o.liveSnapshot || null,
+        candidate: o.candidate || null, review, ...(review ? {} : { apply: true }) };
+      st.args = { ...args, server: rec.server };
+      instructions = '作者要求一起送审的这一版已通过检查，等待作者在作品卡确认。不要再次发布或申请。';
+    }
   }
   // 走到终点了：这一轮汇报完，跟进自动化就可以删了
   if (verified && o?.final) {
@@ -1350,7 +1379,12 @@ async function handleToolCall(msg) {
       }
       // 发布不等于申请推荐：链接先交给作者自己玩、分享给朋友，作者开口才申请（旧版 CLI 的 next 会直接写 recommend apply）
       const trial = r.ok && r.game?.canRelease && r.snapshot?.id && r.game.live !== r.snapshot.id && r.game.candidate?.snapshot !== r.snapshot.id;
-      const handOver = trial
+      if (args.submitForReview === true && r.releasePreview && trial) {
+        return replyResult(callId, true, { ...clean, pending: 'author_confirm' }, '试玩版已就绪。请作者在卡片确认送审，取消只保留试玩版。不要另行申请。');
+      }
+      const handOver = trial && args.submitForReview === true
+        ? '只上传了试玩版，尚未送审。检查通过后，使用 manage_game 的 release、这次的 snapshot 和 submitForReview: true 展示确认卡。'
+        : trial
         ? '只交付本次的 testBuild.url。试玩检查不会替换正式版或提交更新评审。作者要求正式发布时，用 release 选择快照并等待作者确认。'
         : r.ok && r.game && !r.game.recommended && !r.game.recommendationPaused
         ? '把链接交给作者，让作者自己在手机上玩、分享给朋友。申请推荐是作者之后的决定：作者没开口前不要调用 recommend_apply，也不要照 next 里的提示去申请。'
@@ -1362,7 +1396,7 @@ async function handleToolCall(msg) {
     if (tool === 'manage_game') {
       // Only the card callback may commit a release. Never forward a tool-supplied confirmation.
       if (args.action === 'release') {
-        const r = await nodeCall('game/manage', { workdir, action: 'release', snapshot: args.snapshot, dir: args.dir, server: args.server }, callId, 60000);
+        const r = await nodeCall('game/manage', { workdir, action: 'release', snapshot: args.snapshot, submitForReview: args.submitForReview === true, dir: args.dir, server: args.server }, callId, 60000);
         if (!r.preview || !r.effect || !r.game?.id) return replyResult(callId, false, r, r.message || r.error);
         const data = { game: r.game, snapshot: { id: r.effect.snapshot, check: 'passed' }, gameDir: r.dir };
         await placeGameCard(callId, { kind: 'game', gameId: r.game.id, data, pubAt: new Date().toISOString(), workdir, args, sessionId, ui: { release: r.effect } });
@@ -1667,13 +1701,14 @@ async function handleCardAction(msg) {
         return;
       }
       if (id === 'cancel_release') { delete st.ui.release; return show(''); }
-      if (id.startsWith('release:') || id === 'confirm_release') {
-        const execute = id === 'confirm_release';
+      if (id.startsWith('release:') || id.startsWith('apply_release:') || id === 'confirm_release' || id.startsWith('confirm_submit:')) {
+        const execute = id === 'confirm_release' || id.startsWith('confirm_submit:');
         const effect = st.ui.release;
-        if (execute && (!effect || effect.game !== gameId)) return;
+        if (execute && (!effect || effect.game !== gameId || id !== releaseAction(effect))) return;
         delete st.ui.release;
-        const snapshot = execute ? effect.snapshot : id.slice('release:'.length);
+        const snapshot = execute ? effect.snapshot : id.slice(id.indexOf(':') + 1);
         const request = { workdir: st.workdir, dir: st.data?.gameDir || gameDir, server: st.args?.server, action: 'release', snapshot };
+        if (execute ? effect.apply : id.startsWith('apply_release:')) request.submitForReview = true;
         if (execute) Object.assign(request, { confirm: snapshot, expected: JSON.stringify(effect) });
         const r = await nodeCall('game/manage', request, undefined, 60000);
         if (r.execution === 'unknown') return showUnconfirmedWrite(callId, r);
