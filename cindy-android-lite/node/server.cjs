@@ -284,7 +284,6 @@ function createWasmServer({ store }) {
     if ((ext === '.js' || ext === '.mjs') && pathname.startsWith('/assets/')) {
       try {
         let js = await fsp.readFile(staticFile, 'utf8');
-        // Dynamically rebind official local-release hardcoded port 8497 to this server's ephemeral port
         if (js.includes('127.0.0.1:8497')) {
           js = js.replaceAll('127.0.0.1:8497', `127.0.0.1:${port}`);
         }

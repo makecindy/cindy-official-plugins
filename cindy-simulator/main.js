@@ -33,8 +33,8 @@ const TASK_LOCATION = {'zh-CN':'Cindy 任务侧栏「设备模拟器」页签', 
 // Show a live view: the task's own page when the host has task pages (the page
 // loads its state itself; a page already open gets the URL pushed), otherwise
 // the sidebar browser. Returns the facts the Agent should report.
-async function showViewer(url, udid, sessionId, locale, options = {}) {
-  if (options?.viewerMode !== 'preview' && hasTaskView()) {
+async function showViewer(url, udid, sessionId, locale) {
+  if (hasTaskView()) {
     try {
       const opened = await cindy.taskView(sessionId ? {sessionId} : {});
       if (opened?.ok) {
@@ -84,7 +84,7 @@ cindy.onHostMessage(async function (msg) {
     const opening = msg.tool === 'open_viewer' || (msg.tool === 'viewer' && msg.args?.action === 'open');
     const viewer = result.viewer || (opening ? result : null);
     if (result.ok && viewer && viewer.ready && viewer.url) {
-      const shown = await showViewer(viewer.url, result.udid ?? msg.args?.udid, msg.args?.session_context?.session_id, locale, {viewerMode:viewer.viewerMode});
+      const shown = await showViewer(viewer.url, result.udid ?? msg.args?.udid, msg.args?.session_context?.session_id, locale);
       viewer.previewOpened = shown.previewOpened;
       if (shown.location) viewer.location = shown.location;
       if (shown.previewError) viewer.previewError = shown.previewError;
@@ -145,10 +145,6 @@ async function openInTask(udid, locale) {
     const opened = await cindy.taskView({});
     if (!opened?.ok) return {ok:false, errorCode:opened?.errorCode === 'HOST_NOT_READY' ? 'PREVIEW_NEEDS_SESSION' : 'PREVIEW_FAILED', execution:'not_executed'};
     const state = await worker('task_bind', {_task:opened.sessionId, udid, _locale:locale});
-    if (state.ok && state.viewer?.viewerMode === 'preview' && state.viewer.url) {
-      const shown = await showViewer(state.viewer.url, udid, opened.sessionId, locale, {viewerMode:'preview'});
-      return {...state, previewOpened:shown.previewOpened, ...(shown.location?{location:shown.location}:{}), ...(shown.previewError?{previewError:shown.previewError}:{})};
-    }
     if (state.ok && state.viewer) pages?.postMessage({type:'viewer', sessionId:opened.sessionId, udid, url:state.viewer.url});
     else if (state.ok && state.taskStateError) pages?.postMessage({type:'viewer', sessionId:opened.sessionId, udid, url:'', taskStateError:state.taskStateError});
     return {...state, previewOpened:true};
@@ -377,22 +373,10 @@ async function remoteTask(m, locale) {
 const PAGE_ACTIONS = {
   remote_task: remoteTask,
   task_state: (m, l) => SESSION.test(m.sessionId) && worker('task_state', {_task:m.sessionId, _locale:l}),
-  task_bind: async (m, l) => {
-    if (!SESSION.test(m.sessionId) || !str(m.udid)) return false;
-    const state = await worker('task_bind', {_task:m.sessionId, udid:m.udid, _locale:l});
-    if (state.ok && state.viewer?.viewerMode === 'preview' && state.viewer.url) {
-      const shown = await showViewer(state.viewer.url, m.udid, m.sessionId, l, {viewerMode:'preview'});
-      state.viewer = {...state.viewer, ...shown};
-    }
-    return state;
-  },
+  task_bind: (m, l) => SESSION.test(m.sessionId) && str(m.udid) && worker('task_bind', {_task:m.sessionId, udid:m.udid, _locale:l}),
   task_boot: async (m, l) => {
     if (!SESSION.test(m.sessionId) || !str(m.udid)) return false;
     const booted = await worker('boot', {udid:m.udid, memoryMode:m.memoryMode, _task:m.sessionId, _locale:l});
-    if (booted.ok && booted.viewer?.viewerMode === 'preview' && booted.viewer.url) {
-      const shown = await showViewer(booted.viewer.url, m.udid, m.sessionId, l, {viewerMode:'preview'});
-      booted.viewer = {...booted.viewer, ...shown};
-    }
     return booted.ok && !booted.taskBindingError ? afterTaskOperation(booted, 'task_state', {_task:m.sessionId, _locale:l}) : booted;
   },
   task_create: async (m, l) => {
@@ -411,19 +395,7 @@ const PAGE_ACTIONS = {
   android_plan: () => worker('android_setup_plan', {}),
   android_status: () => worker('android_setup_status', {}),
   android_install: (m) => str(m.planId) && m.acceptLicenses === true && worker('android_setup_install', {planId:m.planId, acceptLicenses:true}),
-  wasm_android_plan: () => worker('wasm_android_plan', {}),
-  wasm_android_status: () => worker('wasm_android_status', {}),
-  wasm_android_install: (m) => str(m.planId) && m.acceptLicenses === true && worker('wasm_android_install', {planId:m.planId, acceptLicenses:true}),
-  wasm_android_clear_cache: () => worker('wasm_android_clear_cache', {}),
-  boot: async (m, l) => {
-    if (!str(m.udid)) return false;
-    const result = await worker('settings_boot', {udid:m.udid, memoryMode:m.memoryMode});
-    if (result?.ok && result.viewer?.viewerMode === 'preview' && result.viewer.url) {
-      const shown = await showViewer(result.viewer.url, m.udid, undefined, l, {viewerMode:'preview'});
-      result.viewer = {...result.viewer, ...shown};
-    }
-    return result;
-  },
+  boot: (m) => str(m.udid) && worker('settings_boot', {udid:m.udid, memoryMode:m.memoryMode}),
   restart_device: (m) => str(m.udid) && worker('settings_restart', {udid:m.udid, memoryMode:m.memoryMode}),
   shutdown: (m) => str(m.udid) && worker('settings_shutdown', {udid:m.udid}),
   rename: (m) => str(m.udid) && str(m.name, 64) && worker('rename_device', {udid:m.udid, name:m.name}),
@@ -446,7 +418,7 @@ const PAGE_ACTIONS = {
     return opened;
   },
 };
-const KEEPS_RUNNING = new Set(['remote_task', 'task_state', 'task_bind', 'task_boot', 'task_create', 'boot', 'restart_device', 'open_in_task', 'viewer_url', 'android_install', 'wasm_android_install']);
+const KEEPS_RUNNING = new Set(['remote_task', 'task_state', 'task_bind', 'task_boot', 'task_create', 'boot', 'restart_device', 'open_in_task', 'viewer_url', 'android_install']);
 if (pages) pages.onmessage = async ({data: msg}) => {
   if (msg?.type === 'ping' && typeof msg.id === 'string') { pages.postMessage({type:'ready', id:msg.id}); return; }
   if (msg?.type !== 'request' || typeof msg.id !== 'string' || !Object.hasOwn(PAGE_ACTIONS, msg.action)) return;
@@ -465,7 +437,7 @@ if (typeof BroadcastChannel !== 'undefined') {
   const settings = new BroadcastChannel('baguette-settings');
   settings.onmessage = async ({data: msg}) => {
     if (msg?.type === 'ping' && typeof msg.id === 'string') { settings.postMessage({type:'ready', id:msg.id}); return; }
-    const methods = {status:'settings_status',resources:'resource_usage',save:'settings_save',gpu:'android_gpu_mode',wasmAndroid:'wasm_android_enabled',shutdown:'settings_shutdown',stopAll:'settings_stop_all',boot:'settings_boot',catalog:'viewer_catalog',create:'create_device'};
+    const methods = {status:'settings_status',resources:'resource_usage',save:'settings_save',gpu:'android_gpu_mode',shutdown:'settings_shutdown',stopAll:'settings_stop_all',boot:'settings_boot',catalog:'viewer_catalog',create:'create_device'};
     if (msg?.type !== 'request' || typeof msg.id !== 'string' || !(Object.hasOwn(methods, msg.action) || msg.action === 'viewer')) return;
     let result;
     try {
@@ -474,14 +446,9 @@ if (typeof BroadcastChannel !== 'undefined') {
       else {
         const params = msg.action === 'save' ? {enabled:msg.enabled,idleMinutes:msg.idleMinutes}
           : msg.action === 'gpu' ? {mode:msg.mode}
-          : msg.action === 'wasmAndroid' ? {enabled:msg.enabled}
           : msg.action === 'create' ? {name:msg.name,deviceType:msg.deviceType,runtime:msg.runtime}
           : {udid:msg.udid,_locale:locale,...(msg.action==='boot'?{memoryMode:msg.memoryMode}:msg.action==='resources'?{refresh:msg.refresh===true}:{})};
         result = await worker(methods[msg.action], params);
-        if (msg.action === 'boot' && result?.ok && result.viewer?.viewerMode === 'preview' && result.viewer.url) {
-          const shown = await showViewer(result.viewer.url, msg.udid, undefined, locale, {viewerMode:'preview'});
-          result.viewer = {...result.viewer, ...shown};
-        }
       }
     } catch { result = {ok:false,errorCode:'SETTINGS_UNAVAILABLE',execution:'unknown'}; }
     settings.postMessage({type:'response',id:msg.id,result});

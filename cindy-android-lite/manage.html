@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Lightweight Android</title>
+  <link rel="stylesheet" href="manage.css">
+  <script defer src="manage.js"></script>
+</head>
+<body>
+  <main>
+    <header><h1 data-label="title">Lightweight Android</h1><button id="refresh" data-label="refresh">Refresh</button></header>
+    <p data-label="intro"></p>
+    <p id="message" role="status" aria-live="polite"></p>
+    <section id="setup" hidden>
+      <h2 data-label="runtime"></h2>
+      <p id="size"></p>
+      <details><summary data-label="licenses"></summary><pre id="notices"></pre></details>
+      <label><input type="checkbox" id="accept"> <span data-label="agree"></span></label>
+      <button class="primary" id="install" data-label="install" disabled></button>
+    </section>
+    <progress hidden id="progress"></progress>
+    <section id="phones" hidden>
+      <h2 data-label="devices"></h2>
+      <div id="list"></div>
+      <form id="create"><input id="name" maxlength="64" autocomplete="off"><button class="primary" data-label="create"></button></form>
+    </section>
+    <footer hidden id="storage">
+      <button id="clear" data-label="clear"></button>
+      <div id="confirm" hidden><p data-label="warning"></p>
+        <button id="cancel" data-label="cancel"></button> <button id="remove" data-label="clear"></button>
+      </div>
+    </footer>
+  </main>
+</body>
+</html>

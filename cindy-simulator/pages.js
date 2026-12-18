@@ -237,37 +237,5 @@
     return resources.label(device);
   }
 
-  async function setupWasmAndroid(lang='en') {
-    const zh=lang==='zh-CN',T={title:zh?'准备轻量安卓镜像（Wasm / 2 GB）':'Set up Lightweight Android (Wasm / 2 GB)',loading:zh?'正在检查轻量安卓缓存…':'Checking lightweight Android cache…',install:zh?'下载并校验':'Download & verify',clear:zh?'清理缓存':'Clear cache',close:zh?'关闭':'Close',accept:zh?'我已阅读并同意以下开源许可条款':'I have read and accept the open-source licenses below',ready:zh?'轻量安卓镜像已就绪（1.29 GB，2 GB 客机内存）':'Lightweight Android runtime is ready (1.29 GB, 2 GB guest RAM)',cleared:zh?'轻量安卓缓存已清理，不影响原生 Android SDK。':'Lightweight Android cache cleared. Native Android SDK is untouched.',failed:zh?'下载未完成，请检查网络和磁盘空间后重试。':'Download did not finish. Check connection and disk space, then retry.'};
-    return new Promise(resolve=>{
-      let done=false,ready=false;
-      const status=h('p',{class:'sheet-body',text:T.loading,role:'status'}),content=h('div'),button=h('button',{class:'btn cta',text:T.install,type:'button',disabled:true}),clearBtn=h('button',{class:'btn quiet',text:T.clear,type:'button',hidden:true}),close=h('button',{class:'btn quiet',text:T.close,type:'button'});
-      const dialog=h('dialog',{class:'sheet-dialog android-setup'},[h('div',{class:'sheet'},[h('h2',{text:T.title}),status,content,h('div',{class:'sheet-actions'},[clearBtn,close,button])])]);document.body.append(dialog);dialog.showModal();
-      const finish=()=>{if(done)return;done=true;dialog.close();dialog.remove();catalogCache=null;resolve(ready);};close.onclick=finish;dialog.addEventListener('cancel',e=>{e.preventDefault();finish();});
-      const size=n=>n>=1e9?(n/1e9).toFixed(2)+' GB':(n/1e6).toFixed(1)+' MB';
-      async function track(job){
-        button.hidden=true;clearBtn.hidden=true;
-        const progress=h('progress',{max:1,value:0});content.replaceChildren(progress);
-        while(!done){
-          if(job.state==='done'){ready=true;status.textContent=T.ready;progress.value=1;clearBtn.hidden=false;return;}
-          if(job.state==='failed')throw Error(job.message||T.failed);
-          progress.value=job.total?job.bytes/job.total:0;
-          status.textContent=job.phase==='extracting'?(zh?'正在解压并校验运行时…':'Extracting & verifying runtime…'):`${job.package||'wasmdroid'} · ${Math.round(progress.value*100)}% · ${size(job.bytes||0)} / ${size(job.total||0)} · ${size(job.bytesPerSecond||0)}/s`;
-          await new Promise(r=>setTimeout(r,800));if(done)return;job=await rpc('wasm_android_status');if(!job.ok)throw Error(T.failed);
-        }
-      }
-      clearBtn.onclick=async()=>{clearBtn.disabled=true;try{const r=await rpc('wasm_android_clear_cache');if(!r.ok)throw Error(r.message||T.failed);ready=false;status.textContent=T.cleared;content.replaceChildren();clearBtn.hidden=true;}catch(e){status.textContent=e.message||T.failed;clearBtn.disabled=false;}};
-      (async()=>{
-        const current=await rpc('wasm_android_status');if(done)return;if(current.state==='running')return track(current);
-        const plan=await rpc('wasm_android_plan');if(done)return;if(!plan.ok)throw Error(plan.message||T.failed);
-        if(plan.ready||!plan.packages?.length){ready=true;status.textContent=T.ready;button.hidden=true;clearBtn.hidden=false;return;}
-        status.textContent=zh?`将按需下载官方 wasmdroid ${plan.tag} 文件共 ${size(plan.bytes)} 到独立目录（不改动原生 Android SDK）。`:`Download official wasmdroid ${plan.tag} assets (${size(plan.bytes)}) into an isolated directory (native Android SDK is untouched).`;
-        for(const pkg of plan.packages)content.append(h('p',{class:'sheet-body',text:`${pkg.name} · ${size(pkg.size)}`}));
-        for(const license of plan.licenses)content.append(h('details',{},[h('summary',{text:license.id}),h('pre',{class:'sdk-license',text:license.text})]));
-        const accepted=h('input',{type:'checkbox'});content.append(h('label',{class:'sdk-consent'},[accepted,h('span',{text:T.accept})]));accepted.onchange=()=>{button.disabled=!accepted.checked;};
-        button.onclick=async()=>{button.disabled=true;accepted.disabled=true;try{const job=await rpc('wasm_android_install',{planId:plan.id,acceptLicenses:accepted.checked});if(!job.ok)throw Error(job.message||T.failed);await track(job);}catch(e){status.textContent=e.message||T.failed;button.hidden=true;}};
-      })().catch(e=>{status.textContent=e.message||T.failed;button.hidden=true;});
-    });
-  }
-  root.CindySimPages = { rpc, h, locale, GLYPH, createDevice, catalog, setupAndroid, setupWasmAndroid, memoryArgs, memoryPicker, memoryBadge, memoryDetails, rememberMemoryChoice, resourceLabel, onPush: (fn) => listeners.add(fn) };
+  root.CindySimPages = { rpc, h, locale, GLYPH, createDevice, catalog, setupAndroid, memoryArgs, memoryPicker, memoryBadge, memoryDetails, rememberMemoryChoice, resourceLabel, onPush: (fn) => listeners.add(fn) };
 })(globalThis);

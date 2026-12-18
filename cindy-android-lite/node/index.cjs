@@ -94,34 +94,28 @@ function filterLogcat(raw, p = {}) {
 function createWasmAndroid({ root, fetchImpl } = {}) {
   const store = createWasmStore(root, { fetchImpl });
   const server = createWasmServer({ store });
-  let enabled = false;
-  let wanted = false;
-
-  const setEnabled = value => { enabled = value === true; };
-  const isEnabled = () => enabled;
 
   async function environment() {
     const state = await store.inspect();
-    const runtimes = enabled && state.ready ? [{ ...RUNTIME, supportedDeviceTypes: MODELS.map(m => m.identifier) }] : [];
+    const runtimes = state.ready ? [{ ...RUNTIME, supportedDeviceTypes: MODELS.map(m => m.identifier) }] : [];
     return {
-      platform: 'android', backend: 'wasm', enabled, ready: enabled && state.ready, cached: state.ready,
-      memoryMiB: RUNTIME.memoryMiB, deviceTypes: enabled ? MODELS.map(m => ({ ...m })) : [], runtimes,
+      platform: 'android', backend: 'wasm', ready: state.ready, cached: state.ready,
+      memoryMiB: RUNTIME.memoryMiB, deviceTypes: MODELS.map(m => ({ ...m })), runtimes,
       setup: { required: !state.ready, job: store.status(), cacheDirectory: state.cacheDir, cachedBytes: state.cachedBytes, totalBytes: state.totalBytes },
-      note: !enabled ? 'Lightweight Android (Wasm, 2 GB) is off. Enable it in plugin settings to use without Android SDK.'
-        : state.ready ? 'Lightweight Android (Wasm, 2 GB, arm64-v8a) ready. Runs in a top-level preview tab; closing the tab stops the instance.'
-          : 'Download the official 1.29 GB wasmdroid runtime in plugin settings to use Lightweight Android.',
+      note: state.ready ? 'Lightweight Android (Wasm, 2 GB, arm64-v8a) ready. Keep the viewer open while using this device.'
+          : 'Open Lightweight Android and review the licenses to download the runtime.',
     };
   }
 
   async function devices() {
-    if (!enabled) return [];
     const state = await store.inspect();
     const list = await store.listDevices();
     const runningId = server.activeUdid();
+    const status = server.isConnected() ? await server.callBridge('status', {}, 3000).catch(() => null) : null;
     return list.map(d => {
       let devState = 'Shutdown';
       if (runningId === d.udid && server.isRunning()) {
-        devState = server.isConnected() && server.lastStatus()?.bootState === 'running' ? 'Booted' : 'Booting';
+        devState = status?.bootState === 'running' ? 'Booted' : 'Booting';
       }
       return { udid: d.udid, name: d.name, state: devState, platform: 'android', backend: 'wasm', runtime: d.runtime, deviceType: d.deviceType, memoryMiB: d.memoryMiB, isAvailable: state.ready };
     });
@@ -138,7 +132,7 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
     if (!server.isRunning() || server.activeUdid() !== d.udid) throw fail('DEVICE_NOT_BOOTED', 'Start this lightweight Android device first.');
     if (!server.isConnected()) {
       if (!(await server.waitForBridge(Math.min(10000, timeoutMs)))) {
-        throw fail('WASM_VIEWER_DISCONNECTED', 'Lightweight Android runs inside its sidebar preview tab. Open the preview tab first with viewer(action="open").');
+        throw fail('WASM_VIEWER_DISCONNECTED', 'Lightweight Android runs in its browser tab. Reopen it with viewer(action="open").');
       }
     }
     const status = await server.callBridge('status', {}, 5000);
@@ -193,12 +187,10 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
   }
 
   async function openViewer(udid) {
-    if (!enabled) throw fail('WASM_DISABLED', 'Lightweight Android (Wasm) is disabled. Enable it in Simulator settings first.');
     const d = await store.getDevice(udid);
     const state = await store.inspect();
     if (!state.ready) throw fail('WASM_NOT_READY', 'Download the lightweight Android runtime in plugin settings first.');
     const started = await server.ensureStarted(d.udid);
-    wanted = true;
     return { udid: d.udid, ready: true, url: started.url, viewerMode: 'preview', backend: 'wasm', execution: 'executed' };
   }
 
@@ -210,7 +202,6 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
       }
       await server.stop();
     }
-    wanted = false;
     return { udid: d.udid, state: 'Shutdown', execution: 'executed' };
   }
 
@@ -218,41 +209,30 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
     if (method === 'environment') return environment();
     if (method === 'devices') return { devices: await devices() };
     if (method === 'wasm_android_plan') return store.plan();
-    if (method === 'wasm_android_status') return { ...store.status(), enabled, ...(await store.inspect()) };
+    if (method === 'wasm_android_status') return { ...store.status(), ...(await store.inspect()) };
     if (method === 'wasm_android_install') return store.install(p);
     if (method === 'wasm_android_clear_cache') {
       if (server.isRunning()) throw fail('BUSY', 'Stop the running lightweight Android device before clearing cache.');
       return store.clearCache();
     }
     if (method === 'create_device') {
-      if (!enabled) throw fail('WASM_DISABLED', 'Enable Lightweight Android (Wasm) in plugin settings first.');
       if (!(await store.inspect()).ready) throw fail('WASM_NOT_READY', 'Download the lightweight Android runtime in plugin settings before creating a device.');
       const created = await store.createDevice(p);
       return { udid: created.udid, name: created.name, platform: 'android', backend: 'wasm', runtime: created.runtime, deviceType: created.deviceType, memoryMiB: created.memoryMiB, execution: 'executed' };
     }
     if (method === 'boot') {
-      if (!enabled) throw fail('WASM_DISABLED', 'Enable Lightweight Android (Wasm) in plugin settings first.');
       const view = await openViewer(p.udid);
       return {
-        udid: view.udid, state: 'Booted', backend: 'wasm', memoryMiB: RUNTIME.memoryMiB, viewer: view, execution: 'executed',
-        note: 'Lightweight Android (Wasm, 2 GB) opens in a top-level sidebar preview tab (~5s snapshot restore). Closing the preview tab stops the running instance.',
+        udid: view.udid, state: server.isConnected() && server.lastStatus()?.bootState === 'running' ? 'Booted' : 'Booting', backend: 'wasm', memoryMiB: RUNTIME.memoryMiB, viewer: view, execution: 'executed',
+        note: 'Keep the viewer open. Check devices for boot completion.',
       };
     }
     if (method === 'shutdown') return shutdown(p.udid);
     if (method === 'open_viewer') return openViewer(p.udid);
-    if (method === 'close_viewer') { wanted = false; if (server.isRunning()) await server.stop(); return { execution: 'executed' }; }
     if (method === 'rename_device') return store.renameDevice(p.udid, p.name);
-    if (method === 'erase_device') {
-      if (server.isRunning() && server.activeUdid() === String(p.udid || '').toUpperCase()) await server.stop();
-      return store.eraseDevice(p.udid);
-    }
     if (method === 'delete_device') {
-      if (server.isRunning() && server.activeUdid() === String(p.udid || '').toUpperCase()) await server.stop();
+      if (server.isRunning() && server.activeUdid() === String(p.udid || '').toUpperCase()) throw fail('BUSY', 'Shut down the device first.');
       return store.deleteDevice(p.udid);
-    }
-    if (method === 'audio') {
-      const d = await store.getDevice(p.udid);
-      return { udid: d.udid, audioEnabled: false, note: 'Lightweight Android (Wasm) audio is controlled by the preview tab.' };
     }
     if (method === 'resource_usage') {
       const d = await store.getDevice(p.udid);
@@ -273,9 +253,9 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
       }
       return result;
     }
-    if (method === 'swipe' || method === 'gesture') {
+    if (method === 'swipe') {
       const from = p.from || [p.startX, p.startY], to = p.to || [p.endX, p.endY];
-      if (!Array.isArray(from) || !Array.isArray(to) || !Number.isFinite(from[0]) || !Number.isFinite(to[0])) throw fail('INVALID_ARGUMENT', 'Provide valid start and end coordinates for swipe/gesture.');
+      if (!Array.isArray(from) || !Array.isArray(to) || ![from[0], from[1], to[0], to[1]].every(Number.isFinite)) throw fail('INVALID_ARGUMENT', 'Provide valid start and end coordinates for swipe/gesture.');
       const durationMs = Math.max(50, Math.min(5000, Math.round((Number(p.duration) || 0.3) * 1000)));
       await runGuestShell(d, `input swipe ${Math.round(from[0])} ${Math.round(from[1])} ${Math.round(to[0])} ${Math.round(to[1])} ${durationMs}`, 15000);
       return { udid: d.udid, execution: 'executed' };
@@ -290,7 +270,7 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
         await runGuestShell(d, 'cmd statusbar expand-notifications', 15000);
         return { udid: d.udid, execution: 'executed' };
       }
-      const code = KEYEVENTS[p.button];
+      const code = Object.hasOwn(KEYEVENTS, p.button) && KEYEVENTS[p.button];
       if (!code) throw fail('INVALID_ARGUMENT', `Unsupported button for lightweight Android: ${p.button}`);
       await runGuestShell(d, `input keyevent ${code}`, 15000);
       return { udid: d.udid, execution: 'executed' };
@@ -308,14 +288,14 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
         execution: 'executed',
       };
     }
-    if (method === 'app_install' || method === 'install_app') {
+    if (method === 'app_install') {
       const appPath = p.appPath || p.path;
       if (typeof appPath !== 'string' || !path.isAbsolute(appPath) || !ALLOWED_APK_EXT.test(appPath)) {
         throw fail('INVALID_ARGUMENT', 'Provide an absolute path to an arm64 .apk/.apks/.xapk/.apkm file.');
       }
       const realAppPath = await fsp.realpath(appPath).catch(() => null);
       const st = realAppPath ? await fsp.stat(realAppPath).catch(() => null) : null;
-      if (!st || !st.isFile() || st.size > MAX_APK_BYTES) {
+      if (!st || !st.isFile() || !ALLOWED_APK_EXT.test(realAppPath) || st.size > MAX_APK_BYTES) {
         throw fail('INVALID_APP_PATH', `APK file not found or exceeds 512 MiB: ${appPath}`);
       }
       await requireBridgeReady(d, 20000);
@@ -323,7 +303,7 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
       try {
         await server.callBridge('install_apk', { stageUrl: staged.stageUrl, filename: path.basename(realAppPath), timeoutMs: 90000 }, 95000);
       } finally { staged.release(); }
-      return { udid: d.udid, appPath: realAppPath, execution: 'executed', note: 'APK installed in lightweight Android (arm64-v8a).' };
+      return { udid: d.udid, appPath: realAppPath, execution: 'executed', note: 'APK submitted to lightweight Android. Verify the installed package with app info.' };
     }
     if (method === 'app_info') {
       const id = parsePackageId(p.bundleId);
@@ -334,7 +314,7 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
       const id = parsePackageId(p.bundleId);
       const out = await runGuestShell(d, `monkey -p ${shQuote(id)} -c android.intent.category.LAUNCHER 1`, 20000);
       const ok = !/No activities found/i.test(out);
-      return { udid: d.udid, bundleId: id, appLaunched: ok, ...(ok && p.showViewer !== false ? { viewer: await openViewer(d.udid) } : {}), execution: 'executed' };
+      return { udid: d.udid, bundleId: id, appLaunched: ok, ...(ok && p.showViewer === true ? { viewer: await openViewer(d.udid) } : {}), execution: 'executed' };
     }
     if (method === 'app_terminate' || method === 'app_uninstall') {
       const id = parsePackageId(p.bundleId);
@@ -352,7 +332,7 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
       }
       const realMediaPath = await fsp.realpath(p.path).catch(() => null);
       const st = realMediaPath ? await fsp.stat(realMediaPath).catch(() => null) : null;
-      if (!st || !st.isFile() || st.size > MAX_MEDIA_BYTES) throw fail('INVALID_ARGUMENT', 'Media file must exist and be at most 128 MiB.');
+      if (!st || !st.isFile() || !ALLOWED_MEDIA_EXT.test(realMediaPath) || st.size > MAX_MEDIA_BYTES) throw fail('INVALID_ARGUMENT', 'Media file must exist and be at most 128 MiB.');
       await requireBridgeReady(d, 20000);
       const staged = server.stageFile(realMediaPath);
       try { await server.callBridge('upload_file', { stageUrl: staged.stageUrl, filename: path.basename(realMediaPath) }, 50000); }
@@ -366,7 +346,7 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
       while (Date.now() < deadline) {
         if (p.log) matched = (await dispatch('logs', { ...p, udid: d.udid, level: 'debug', match: p.log, limit: 1 })).lines.length > 0;
         else if (p.text || p.id || p.role) {
-          try { await resolvePoint(d, p); matched = !p.gone; } catch { matched = Boolean(p.gone); }
+          try { await resolvePoint(d, p); matched = !p.gone; } catch (error) { if (error.code !== 'ELEMENT_NOT_FOUND') throw error; matched = Boolean(p.gone); }
         } else {
           const st = await server.callBridge('status', {}, 5000).catch(() => null);
           matched = st?.bootState === 'running';
@@ -385,18 +365,7 @@ function createWasmAndroid({ root, fetchImpl } = {}) {
   }
 
   return {
-    setEnabled, isEnabled, owns: udid => store.owns(udid), dispatch, store, server,
-    viewer: {
-      viewing: () => server.isConnected(),
-      wanted: () => wanted,
-      existing: udid => (server.isRunning() && server.activeUdid() === String(udid || '').toUpperCase() ? server.viewerUrl() : null),
-      open: udid => openViewer(udid),
-      close: async () => { wanted = false; await server.stop(); },
-      forget: () => { wanted = false; },
-    },
-    installing: () => store.isInstalling(),
-    pending: () => null,
-    runningFor: () => null,
+    dispatch, store, server,
     shutdownAll: () => server.stop(),
   };
 }

@@ -302,7 +302,7 @@ function createWasmStore(root, { fetchImpl = globalThis.fetch } = {}) {
       const raw = JSON.parse(await fsp.readFile(deviceFile(udid), 'utf8'));
       const model = MODELS.find(m => m.identifier === raw.deviceType) || MODELS[0];
       if (!raw || raw.udid !== udid.toUpperCase() || raw.backend !== 'wasm') throw fail('DEVICE_METADATA_INVALID', 'Lightweight Android device metadata is damaged.');
-      return { ...raw, model };
+      return { ...raw, directory: path.join(devicesDir, udid.toUpperCase()), model };
     } catch (err) {
       if (err?.code === 'ENOENT') throw fail('DEVICE_NOT_OWNED', 'This lightweight Android device does not belong to the plugin.');
       throw err;
@@ -350,13 +350,6 @@ function createWasmStore(root, { fetchImpl = globalThis.fetch } = {}) {
     return { udid: rest.udid, name: cleanName, execution: 'executed' };
   }
 
-  async function eraseDevice(udid) {
-    const existing = await getDevice(udid);
-    await fsp.rm(existing.directory, { recursive: true, force: true });
-    await fsp.mkdir(existing.directory, { recursive: true, mode: 0o700 });
-    return { udid: existing.udid, execution: 'executed' };
-  }
-
   async function deleteDevice(udid) {
     const existing = await getDevice(udid);
     await fsp.rm(existing.directory, { recursive: true, force: true });
@@ -369,7 +362,7 @@ function createWasmStore(root, { fetchImpl = globalThis.fetch } = {}) {
     inspect, plan, install, status, clearCache,
     isInstalling: () => !!(activeJob && activeJob.state === 'running'),
     waitForInstall: () => activePromise,
-    owns, getDevice, listDevices, createDevice, renameDevice, eraseDevice, deleteDevice, extractZipSafe,
+    owns, getDevice, listDevices, createDevice, renameDevice, deleteDevice, extractZipSafe,
   };
 }
 

@@ -138,7 +138,6 @@
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
         const raw = readTerminalText().replace(/\r?\n/g, '');
-        // Match the last occurrence after the echoed command line itself
         const idxEnd = raw.lastIndexOf(endMark);
         if (idxEnd > 0) {
           const idxStart = raw.lastIndexOf(startMark, idxEnd);
@@ -193,16 +192,17 @@
     input.dispatchEvent(new Event('change', { bubbles: true }));
 
     const deadline = Date.now() + timeoutMs;
+    const initialText = document.body?.innerText || '';
     let sawInstalling = false;
     while (Date.now() < deadline) {
       const installingBtn = findButton('Installing…');
       if (installingBtn) sawInstalling = true;
-      else if (sawInstalling) break;
+      else if (sawInstalling) return { submitted: true, size: blob.size };
       const bodyText = document.body ? document.body.innerText || '' : '';
-      if (/Installed and opened:|Installed:/i.test(bodyText)) break;
+      if (bodyText !== initialText && /Installed and opened:|Installed:/i.test(bodyText)) return { submitted: true, size: blob.size };
       await sleep(250);
     }
-    return { installed: true, size: blob.size };
+    throw new Error('Installation result unknown. Check package info before retrying.');
   }
 
   async function uploadStagedFile({ stageUrl, filename, timeoutMs = 45000 }) {

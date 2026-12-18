@@ -1,4 +1,5 @@
-'use strict';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -11,11 +12,11 @@ const net = require('node:net');
 const { createHash, randomBytes } = require('node:crypto');
 const { deflateRawSync } = require('node:zlib');
 
-const { isPublicAddress, publicLookup } = require('../../cindy-simulator/node/android-wasm/wisp.cjs');
-const { extractZipSafe } = require('../../cindy-simulator/node/android-wasm/store.cjs');
-const { RUNTIME, MODELS, RELEASE_FILES } = require('../../cindy-simulator/node/android-wasm/release.cjs');
-const { createWasmAndroid, parseUiXml, filterLogcat } = require('../../cindy-simulator/node/android-wasm/index.cjs');
-const { createRuntime } = require('../../cindy-simulator/node/runtime.cjs');
+const { isPublicAddress, publicLookup } = require('../cindy-android-lite/node/wisp.cjs');
+const { extractZipSafe } = require('../cindy-android-lite/node/store.cjs');
+const { RUNTIME, MODELS, RELEASE_FILES } = require('../cindy-android-lite/node/release.cjs');
+const { createWasmAndroid, parseUiXml, filterLogcat } = require('../cindy-android-lite/node/index.cjs');
+
 
 function makeZip(entries) {
   const localParts = [];
@@ -160,7 +161,7 @@ test('extractZipSafe unpacks stored and deflated entries and rejects zip-slip tr
   assert.throws(() => extractZipSafe(badZip, path.join(dir, 'bad-out')), e => e.code === 'INVALID_ARCHIVE');
 });
 
-test('wasm android stays completely invisible when disabled and preserves sibling native android directory', async t => {
+test('standalone setup requires user consent and preserves sibling native android data', async t => {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'wasm-iso-'));
   t.after(() => fsp.rm(root, { recursive: true, force: true }));
   const nativeSdk = path.join(root, 'android', 'sdk');
@@ -168,25 +169,22 @@ test('wasm android stays completely invisible when disabled and preserves siblin
   await fsp.writeFile(path.join(nativeSdk, 'keep.txt'), 'native');
 
   const wasm = createWasmAndroid({ root });
-  assert.equal(wasm.isEnabled(), false);
   assert.deepEqual((await wasm.dispatch('devices')).devices, []);
-  const envOff = await wasm.dispatch('environment');
-  assert.equal(envOff.enabled, false);
-  assert.deepEqual(envOff.runtimes, []);
-  assert.deepEqual(envOff.deviceTypes, []);
+  const env = await wasm.dispatch('environment');
+  assert.equal(env.ready, false);
+  assert.deepEqual(env.runtimes, []);
+  assert.deepEqual(env.deviceTypes, MODELS);
   await assert.rejects(
     wasm.dispatch('create_device', { name: 'Test', runtime: RUNTIME.identifier, deviceType: MODELS[0].identifier }),
-    e => e.code === 'WASM_DISABLED',
+    e => e.code === 'WASM_NOT_READY',
   );
 
-  // Plan requires explicit license acceptance
   const plan = await wasm.dispatch('wasm_android_plan');
   assert.equal(plan.ready, false);
   assert.equal(plan.packages.length, 4);
   await assert.rejects(wasm.dispatch('wasm_android_install', { planId: plan.id, acceptLicenses: false }), e => e.code === 'LICENSE_REQUIRED');
   await assert.rejects(wasm.dispatch('wasm_android_install', { planId: 'wrong-id', acceptLicenses: true }), e => e.code === 'INVALID_PLAN');
 
-  // Clearing wasm cache never touches native android/sdk
   await fsp.mkdir(wasm.store.cacheDir, { recursive: true });
   await fsp.writeFile(path.join(wasm.store.cacheDir, 'tmp.bin'), 'x');
   await wasm.dispatch('wasm_android_clear_cache');
@@ -200,7 +198,6 @@ test('wasm android server enforces COOP/COEP, rewrites 8497, guards bridge token
   const wasm = createWasmAndroid({ root });
   t.after(() => wasm.shutdownAll());
   await seedReadyCache(wasm);
-  wasm.setEnabled(true);
 
   const envOn = await wasm.dispatch('environment');
   assert.equal(envOn.ready, true);
@@ -208,16 +205,14 @@ test('wasm android server enforces COOP/COEP, rewrites 8497, guards bridge token
 
   const dev1 = await wasm.dispatch('create_device', { name: 'Lite 1', runtime: RUNTIME.identifier, deviceType: MODELS[0].identifier });
   const dev2 = await wasm.dispatch('create_device', { name: 'Lite 2', runtime: RUNTIME.identifier, deviceType: MODELS[0].identifier });
-  assert.equal(await wasm.owns(dev1.udid), true);
+  assert.equal(await wasm.store.owns(dev1.udid), true);
 
   const booted = await wasm.dispatch('boot', { udid: dev1.udid });
   assert.equal(booted.viewer.viewerMode, 'preview');
   const baseUrl = new URL(booted.viewer.url).origin;
 
-  // Single-instance guard protects host RAM
   await assert.rejects(wasm.dispatch('boot', { udid: dev2.udid }), e => e.code === 'WASM_SINGLE_INSTANCE');
 
-  // Verify COOP/COEP headers + bridge injection + dynamic port rewrite + Range support
   const indexRes = await fetch(baseUrl + '/');
   assert.equal(indexRes.headers.get('cross-origin-opener-policy'), 'same-origin');
   assert.equal(indexRes.headers.get('cross-origin-embedder-policy'), 'require-corp');
@@ -237,10 +232,8 @@ test('wasm android server enforces COOP/COEP, rewrites 8497, guards bridge token
   assert.equal(rangeRes.status, 206);
   assert.equal(await rangeRes.text(), 'EROFS-HEADER-OK');
 
-  // Wrong bridge token is rejected with 403
   await assert.rejects(connectWs(`${baseUrl.replace('http', 'ws')}/cindy-bridge?token=bad`, baseUrl), e => e.statusCode === 403);
 
-  // Connect mock browser bridge and exercise screenshot, describe_ui, tap, logs (with OOM warning), install_apk, shutdown
   const ws = await connectWs(`${baseUrl.replace('http', 'ws')}/cindy-bridge?token=${token}`, baseUrl);
   t.after(() => ws.close());
   ws.sendText(JSON.stringify({ type: 'hello', status: { bootState: 'running', webgl2: true, crossOriginIsolated: true, jspi: true } }));
@@ -303,53 +296,7 @@ test('wasm android server enforces COOP/COEP, rewrites 8497, guards bridge token
   assert.equal(wasm.server.isRunning(), false);
 });
 
-test('runtime wasm_android_enabled toggle persists cleanly and omits key when disabled', async t => {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'wasm-rt-'));
-  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
-  const settingsFile = path.join(dir, 'settings.json');
-  const applied = [];
-  const runtime = createRuntime({
-    settingsFile,
-    applyWasmAndroidEnabled: async v => { applied.push(v); },
-    dispatch: async method => (method === 'devices' ? { devices: [] } : { ok: true }),
-  });
-
-  const before = await runtime.request('settings_status');
-  assert.deepEqual(before.settings, { enabled: true, idleMinutes: 15, androidGpuMode: 'auto' });
-
-  const on = await runtime.request('wasm_android_enabled', { enabled: true });
-  assert.equal(on.ok, true);
-  assert.equal(on.settings.wasmAndroidEnabled, true);
-  assert.equal(applied.at(-1), true);
-
-  const off = await runtime.request('wasm_android_enabled', { enabled: false });
-  assert.equal(off.ok, true);
-  assert.deepEqual(off.settings, { enabled: true, idleMinutes: 15, androidGpuMode: 'auto' });
-  assert.equal(applied.at(-1), false);
-});
-
-test('android-wasm catalog isolation and control-model formatting', () => {
-  const M = require('../../cindy-simulator/node/control-model.js');
-  const { RUNTIME, MODELS } = require('../../cindy-simulator/node/android-wasm/release.cjs');
-  const nativeModel = { identifier: 'android:phone', name: 'Android Phone', platform: 'android', minRuntimeVersion: '30' };
-  const nativeRuntime = { identifier: 'android:android-35:google_apis:arm64-v8a', name: 'Android 15 (API 35)', version: '35', platform: 'android', supportedDeviceTypes: ['android:phone'] };
-  const catalog = {
-    deviceTypes: [nativeModel, ...MODELS],
-    runtimes: [nativeRuntime, RUNTIME],
-  };
-
-  assert.deepEqual(M.runtimesFor(catalog, 'android:wasm:phone').map((r) => r.identifier), [RUNTIME.identifier]);
-  assert.deepEqual(M.runtimesFor(catalog, 'android:phone').map((r) => r.identifier), [nativeRuntime.identifier]);
-  assert.equal(M.runtimeLabel(RUNTIME.identifier), 'Android 17 (Wasm · 2 GB)');
-  assert.equal(M.runtimeLabel(nativeRuntime.identifier), 'Android API 35');
-
-  const rows = M.deviceRows([
-    { udid: 'wasm-android-demo', name: 'Wasm Phone', runtime: RUNTIME.identifier, state: 'Booted', platform: 'android', backend: 'wasm' },
-  ], null, 'zh-CN');
-  assert.equal(rows[0].meta, 'Android 17 (Wasm · 2 GB) · 运行中');
-});
-
-test('adversarial hardening: publicLookup 3-arg, DNS rebinding, wisp auth & clean stop, disabled open_viewer, file staging allowlists', async t => {
+test('adversarial hardening: publicLookup 3-arg, DNS rebinding, wisp auth & clean stop, missing runtime, file staging allowlists', async t => {
   await new Promise((resolve, reject) => {
     publicLookup('localhost', { hints: 1024, all: true }, (err) => {
       try {
@@ -364,14 +311,13 @@ test('adversarial hardening: publicLookup 3-arg, DNS rebinding, wisp auth & clea
   const wasm = createWasmAndroid({ root });
   t.after(() => wasm.shutdownAll());
   await seedReadyCache(wasm);
-  wasm.setEnabled(true);
 
   const dev = await wasm.dispatch('create_device', { name: 'Hardened', runtime: RUNTIME.identifier, deviceType: MODELS[0].identifier });
   const booted = await wasm.dispatch('boot', { udid: dev.udid });
   const u = new URL(booted.viewer.url);
   const baseUrl = u.origin;
   const token = new URLSearchParams(u.hash.replace(/^#/, '')).get('cindyBridge');
-  assert.equal(wasm.viewer.existing(dev.udid), booted.viewer.url, 'existing viewerUrl must preserve #cindyBridge token');
+  assert.equal(wasm.server.viewerUrl(), booted.viewer.url, 'existing viewerUrl must preserve #cindyBridge token');
 
   const reboundStatus = await new Promise((resolve, reject) => {
     const req = http.request({ host: '127.0.0.1', port: u.port, path: '/', headers: { Host: 'evil.test:' + u.port } }, res => {
@@ -404,6 +350,100 @@ test('adversarial hardening: publicLookup 3-arg, DNS rebinding, wisp auth & clea
   await wasm.dispatch('shutdown', { udid: dev.udid });
   assert.ok(Date.now() - stopStarted < 2000, 'shutdown must close active /wisp/ sockets without hanging');
 
-  wasm.setEnabled(false);
-  await assert.rejects(wasm.dispatch('open_viewer', { udid: dev.udid }), e => e.code === 'WASM_DISABLED');
+  await wasm.dispatch('wasm_android_clear_cache');
+  await assert.rejects(wasm.dispatch('open_viewer', { udid: dev.udid }), e => e.code === 'WASM_NOT_READY');
+});
+
+const plugin = path.join(import.meta.dirname, '../cindy-android-lite');
+const manifest = require('../cindy-android-lite/ghost.json');
+
+test('the isolated worker lists only lightweight devices and rejects native identifiers and unsupported actions', async t => {
+  const { spawn } = require('node:child_process');
+  const { createInterface } = require('node:readline');
+  const home = await fsp.mkdtemp(path.join(os.tmpdir(), 'android-lite-worker-'));
+  const data = process.platform === 'darwin' ? path.join(home, 'Library/Application Support') : home;
+  const root = path.join(data, 'CindyAndroidLite');
+  const fixture = createWasmAndroid({ root });
+  await seedReadyCache(fixture);
+  const child = spawn(process.execPath, [path.join(plugin, manifest.node.entry)], {
+    env: { ...process.env, HOME: home, USERPROFILE: home, XDG_DATA_HOME: home, LOCALAPPDATA: home },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  t.after(async () => {
+    child.stdin.end();
+    if (child.exitCode === null) await new Promise(resolve => child.once('exit', resolve));
+    await fsp.rm(home, { recursive: true, force: true });
+  });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let id = 0;
+  async function call(method, params = {}) {
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) + '\n');
+    const response = JSON.parse((await lines.next()).value);
+    assert.equal(response.id, id);
+    return response.result;
+  }
+  assert.equal((await call('environment')).ready, true);
+  assert.deepEqual((await call('devices')).devices, []);
+  assert.equal((await call('device', { action: 'boot', udid: 'emulator-5554' })).errorCode, 'INVALID_DEVICE');
+  assert.equal((await call('device', { action: 'wasm_android_install' })).errorCode, 'INVALID_ARGUMENT');
+  assert.equal((await call('shell')).execution, 'not_executed');
+  const device = await call('device', { action: 'create', name: 'Lite' });
+  assert.equal(device.runtime, RUNTIME.identifier);
+  const udid = device.udid;
+  assert.deepEqual((await call('devices')).devices.map(d => d.udid), [udid]);
+  const boot = await call('device', { action: 'boot', udid });
+  assert.equal(boot.state, 'Booting');
+  assert.equal((await call('viewer', { action: 'open', udid })).url, boot.viewer.url);
+  assert.equal((await call('wasm_android_clear_cache')).errorCode, 'BUSY');
+  assert.equal((await call('device', { action: 'delete', udid })).errorCode, 'BUSY');
+  assert.equal((await call('device', { action: 'shutdown', udid })).state, 'Shutdown');
+  assert.equal((await call('device', { action: 'delete', udid })).ok, true);
+  assert.deepEqual((await call('devices')).devices, []);
+  assert.equal(fs.existsSync(path.join(data, 'BaguetteCindy')), false);
+});
+
+test('standalone host routes only declared tools, opens the private URL once and keeps it out of tool results', async () => {
+  const vm = require('node:vm');
+  const messages = [];
+  const previews = [];
+  const methods = [];
+  const url = 'http://127.0.0.1:1234/?device=fixture#cindyBridge=fixture';
+  let onMessage;
+  let page;
+  const cindy = {
+    onHostMessage(handler) { onMessage = handler; },
+    send(message) { messages.push(message); },
+    preview(options) { previews.push(options); return { ok: previews.length === 1 }; },
+    node: { request({ method }) {
+      methods.push(method);
+      const result = { ok: true };
+      if (method === 'device') result.viewer = { url };
+      if (method === 'viewer') result.url = url;
+      if (method === 'screenshot') result._modelImages = [{ mimeType: 'image/png', data: 'fixture' }];
+      return { ok: true, result };
+    } },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(plugin, manifest.entry), 'utf8'), {
+    cindy, BroadcastChannel: class {
+      constructor(name) { assert.equal(name, manifest.id); page = this; }
+      postMessage(message) { messages.push(message); }
+    },
+  });
+  for (const { name: tool } of manifest.tools) {
+    await onMessage({ type: 'tool-call', tool, callId: tool, args: {} });
+  }
+  assert.deepEqual(methods, manifest.tools.map(tool => tool.name));
+  assert.equal(previews.length, 2);
+  assert.ok(previews.every(p => p.url === url && p.reuseExisting));
+  assert.equal(messages.find(m => m.callId === 'device').result.viewer.previewOpened, true);
+  assert.equal(messages.find(m => m.callId === 'viewer').result.outcome, 'partial');
+  assert.equal(messages.find(m => m.callId === 'screenshot').images.length, 1);
+  for (const tool of ['wasm_android_install', 'wasm_android_clear_cache', 'shell']) {
+    await onMessage({ type: 'tool-call', tool, callId: tool, args: {} });
+    assert.equal(messages.at(-1).errorCode, 'UNKNOWN_TOOL');
+  }
+  await page.onmessage({ data: { type: 'request', action: 'open', id: 'open-test', udid: 'fixture' } });
+  assert.equal(messages.at(-1).result.outcome, 'partial');
+  assert.ok(!JSON.stringify(messages).includes('cindyBridge'));
+  assert.ok(!JSON.stringify(messages).includes('_modelImages'));
 });

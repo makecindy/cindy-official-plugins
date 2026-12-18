@@ -127,6 +127,7 @@
         "emails": []
       }
     },
+    "cindy-android-lite": { "audience": { "emails": [] } },
     "cindy-simulator": {
       "audience": {
         "emails": []

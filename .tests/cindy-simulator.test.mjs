@@ -54,4 +54,3 @@ import './baguette/live-screen.test.cjs';
 import './baguette/gesture-projection.test.cjs';
 
 import './baguette/device-lifecycle.test.cjs';
-import './baguette/android-wasm.test.cjs';

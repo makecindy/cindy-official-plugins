@@ -274,7 +274,6 @@ function clearScreen() {
 }
 async function showScreen(d) {
   resourceView?.update(null);
-  if (d?.backend === 'wasm') { hero(d); return; }
   if (shown.udid === d.udid) {
     if (shown.url) { $('screen').hidden = false; $('hero').hidden = true; }
     return; // the same device's pending request already owns this view
@@ -285,7 +284,6 @@ async function showScreen(d) {
     const r = await rpc('viewer_url', { udid: d.udid }, T.timeout);
     if (shown !== request) return;
     if (!r?.ok || !r.url) throw r;
-    if (r.viewerMode === 'preview') { hero(d); return; }
     const [base, hash = ''] = r.url.split('#');
     shown.url = `${base}&embed=hub${hash ? '#' + hash : ''}`;
     $('screen').src = shown.url; $('screen').hidden = false; $('hero').hidden = true;
@@ -309,9 +307,9 @@ function hero(d, note) {
     const working = busy[d.udid], running = d.state !== 'Shutdown' && enabled();
     children = [big(glyphFor(d)), h('h2', { text: d.state === 'Shutdown' ? T.offTitle(d.name) : d.name }),
       h('p', { class: 'hero-meta' }, [h('span',{text:`${modelName(d)} · ${M.runtimeLabel(d.runtime)} · ${usage(d)}`}),resourceView?.node]),
-      !enabled() || running ? h('p', { text: !enabled() ? T.pausedBody : d.backend === 'wasm' ? (lang === 'zh-CN' ? '轻量安卓模拟器在侧栏预览页签运行（2 GB 官方镜像），请点击下方按钮打开。' : 'Lightweight Android runs in a sidebar preview tab (official 2 GB image). Click below to open it.') : T.screenLost }) : null,
+      !enabled() || running ? h('p', { text: !enabled() ? T.pausedBody : T.screenLost }) : null,
       h('div', { class: 'hero-actions' }, working ? [h('span', { class: 'spinner' }), h('span', { class: 'hero-working', text: working })] : [
-        running ? (d.backend === 'wasm' ? h('button', { class: 'btn cta', text: T.open, onclick: () => act('open_in_task', d, T.opened) }) : h('button', { class: 'btn cta', text: T.retry, onclick: () => showScreen(d) }))
+        running ? h('button', { class: 'btn cta', text: T.retry, onclick: () => showScreen(d) })
           : h('button', { class: 'btn cta', text: T.start, disabled: !enabled(), onclick: () => act('boot', d) }),
         h('button', { class: 'icon-btn hero-more', type: 'button', title: T.more, 'aria-label': T.more, html: GLYPH.more, onclick: (e) => deviceMenu(d, e.currentTarget) })])];
   }

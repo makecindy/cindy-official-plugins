@@ -198,8 +198,6 @@ async function clipboardAction(p) {
 }
 let androidImpl;
 function android(){return androidImpl||(androidImpl=require('./android/index.cjs').createAndroid({root:ROOT,run,children}));}
-let wasmAndroidImpl;
-function wasmAndroid(){return wasmAndroidImpl||(wasmAndroidImpl=require('./android-wasm/index.cjs').createWasmAndroid({root:ROOT}));}
 let physicalImpl;
 function physical(){return physicalImpl||(physicalImpl=require('./physical/index.cjs').createPhysical({root:ROOT,run,children}));}
 const appleHost=process.platform==='darwin'&&process.arch==='arm64';
@@ -208,29 +206,21 @@ async function dispatch(method,p={},deadline=Date.now()+110000) {
   p={...p,_deadline:deadline,_startedAt:Date.now()};
   if(['physical_connect','physical_status','physical_disconnect','physical_touch'].includes(method))return physical().dispatch(method,p);
   if(method.startsWith('android_setup_'))return android().dispatch(method,p);
-  if(method==='wasm_android_enabled'){wasmAndroid().setEnabled(p.enabled===true);if(!p.enabled)await wasmAndroid().shutdownAll();return {enabled:wasmAndroid().isEnabled()};}
-  if(method.startsWith('wasm_android_'))return wasmAndroid().dispatch(method,p);
   if(!methods.has(method))throw new Failure('UNKNOWN_TOOL','Unknown simulator operation');
   if(method==='environment'){
-    const wasmOn=wasmAndroid().isEnabled();
-    const results=await Promise.allSettled([appleHost?appleDispatch(method,p,deadline):Promise.resolve(null),android().dispatch(method,p),wasmOn?wasmAndroid().dispatch(method,p):Promise.resolve(null)]);
-    const apple=results[0].status==='fulfilled'?results[0].value:null,other=results[1].status==='fulfilled'?results[1].value:null,wasm=results[2].status==='fulfilled'?results[2].value:null;
-    return {...(apple||{}),platforms:{ios:apple?{ready:true}:{ready:false,message:results[0].reason?.message||'iOS requires an Apple Silicon Mac with Xcode.'},android:other||{ready:false,message:results[1].reason?.message},...(wasmOn&&wasm?{androidWasm:wasm}:{})},
-      runtimes:[...(apple?.runtimes||[]).map(r=>({...r,platform:'ios'})),...(other?.runtimes||[]),...(wasm?.runtimes||[])],deviceTypes:[...(apple?.deviceTypes||[]).map(d=>({...d,platform:'ios'})),...(other?.deviceTypes||[]),...(wasm?.deviceTypes||[])],note:'Choose an installed runtime and model from this catalog. Android setup is available in the plugin; iOS runtimes are installed through Xcode.'};
+    const results=await Promise.allSettled([appleHost?appleDispatch(method,p,deadline):Promise.resolve(null),android().dispatch(method,p)]);
+    const apple=results[0].status==='fulfilled'?results[0].value:null,other=results[1].status==='fulfilled'?results[1].value:null;
+    return {...(apple||{}),platforms:{ios:apple?{ready:true}:{ready:false,message:results[0].reason?.message||'iOS requires an Apple Silicon Mac with Xcode.'},android:other||{ready:false,message:results[1].reason?.message}},
+      runtimes:[...(apple?.runtimes||[]).map(r=>({...r,platform:'ios'})),...(other?.runtimes||[])],deviceTypes:[...(apple?.deviceTypes||[]).map(d=>({...d,platform:'ios'})),...(other?.deviceTypes||[])],note:'Choose an installed runtime and model from this catalog. Android setup is available in the plugin; iOS runtimes are installed through Xcode.'};
   }
   if(method==='devices'){
-    const results=await Promise.allSettled([appleHost?appleDispatch('devices',p,deadline):Promise.resolve({devices:[]}),android().dispatch('devices',p),physical().dispatch('devices',p),wasmAndroid().isEnabled()?wasmAndroid().dispatch('devices',p):Promise.resolve({devices:[]})]);
-    const errors=results.flatMap((r,i)=>r.status==='rejected'?[{platform:['ios','android','physical','android-wasm'][i],code:r.reason.code,message:r.reason.message}]:[]);
-    return {deviceSet:DEVICE_SET,devices:[...(results[0].status==='fulfilled'?results[0].value.devices.map(d=>({...d,platform:'ios'})):[]),...(results[1].status==='fulfilled'?results[1].value.devices:[]),...(results[2].status==='fulfilled'?results[2].value.devices:[]),...(results[3].status==='fulfilled'?results[3].value.devices:[])],...(errors.length?{platformErrors:errors}:{})};
+    const results=await Promise.allSettled([appleHost?appleDispatch('devices',p,deadline):Promise.resolve({devices:[]}),android().dispatch('devices',p),physical().dispatch('devices',p)]);
+    const errors=results.flatMap((r,i)=>r.status==='rejected'?[{platform:['ios','android','physical'][i],code:r.reason.code,message:r.reason.message}]:[]);
+    return {deviceSet:DEVICE_SET,devices:[...(results[0].status==='fulfilled'?results[0].value.devices.map(d=>({...d,platform:'ios'})):[]),...(results[1].status==='fulfilled'?results[1].value.devices:[]),...(results[2].status==='fulfilled'?results[2].value.devices:[])],...(errors.length?{platformErrors:errors}:{})};
   }
-  if(method==='close_viewer'){await Promise.all([stopViewer(),android().viewer.close(),physical().dispatch('close_viewer',p),wasmAndroid().viewer.close()]);return {execution:'executed'};}
+  if(method==='close_viewer'){await Promise.all([stopViewer(),android().viewer.close(),physical().dispatch('close_viewer',p)]);return {execution:'executed'};}
   if(method==='reveal_screenshot'&&p.platform==='physical')return physical().dispatch(method,p);
   if(method==='reveal_screenshot'&&p.platform==='android')return android().dispatch(method,p);
-  if((method==='create_device'&&p.runtime?.startsWith('android:wasm:'))||await wasmAndroid().owns(p.udid)){
-    if(method==='gesture'&&p.phase)throw new Failure('UNSUPPORTED_GESTURE','Phased touch currently requires a physical iPhone/iPad.');
-    if(method==='boot'&&p.memoryMode!==undefined)throw new Failure('UNSUPPORTED_MEMORY_MODE','Memory modes are only supported for iOS simulators. Omit memoryMode for Android.');
-    return wasmAndroid().dispatch(method,p);
-  }
   if((method==='create_device'&&p.runtime?.startsWith('android:'))||await android().owns(p.udid)){
     if(method==='gesture'&&p.phase)throw new Failure('UNSUPPORTED_GESTURE','Phased touch currently requires a physical iPhone/iPad.');
     if(method==='boot'&&p.memoryMode!==undefined)throw new Failure('UNSUPPORTED_MEMORY_MODE','Memory modes are only supported for iOS simulators. Omit memoryMode for Android.');
@@ -606,18 +596,18 @@ function startWorker() {
     return (deviceType,picture)=>chrome.simulatorDefinition(deviceType,picture);})()}):null;
   // In use = a viewer window or phone screen is open, or another process names a running device.
   const inUse=async()=>{
-    if(require('./viewer.cjs').viewing()||android().viewer.viewing()||physical().viewer.viewing()||live.viewing()||wasmAndroid().viewer.viewing())return true;
-    if(appsImpl?.installing()||android().installing()||wasmAndroid().installing())return true;
+    if(require('./viewer.cjs').viewing()||android().viewer.viewing()||physical().viewer.viewing()||live.viewing())return true;
+    if(appsImpl?.installing()||android().installing())return true;
     const running=(await dispatch('devices')).devices.filter(d=>d.kind!=='physical'&&d.state!=='Shutdown').map(d=>d.udid);
     return process.platform==='win32'?false:(await require('./activity.cjs').externalUse(running)).length>0;
   };
   runtime=require('./runtime.cjs').createRuntime({dispatch,settingsFile:path.join(ROOT,'runtime-settings.json'),
-    applyAndroidGpuMode:mode=>android().dispatch('android_gpu_mode',{mode}),applyWasmAndroidEnabled:enabled=>dispatch('wasm_android_enabled',{enabled}),inUse,viewing:()=>require('./viewer.cjs').viewing()||android().viewer.viewing()||android().installing()||wasmAndroid().viewer.viewing()||wasmAndroid().installing()||live.viewing()||physical().viewer.viewing()||!!physical().pending(),forgetViewer:()=>{require('./viewer.cjs').forgetSession(DEVICE_SET);android().viewer.forget();wasmAndroid().viewer.forget();},
+    applyAndroidGpuMode:mode=>android().dispatch('android_gpu_mode',{mode}),inUse,viewing:()=>require('./viewer.cjs').viewing()||android().viewer.viewing()||android().installing()||live.viewing()||physical().viewer.viewing()||!!physical().pending(),forgetViewer:()=>{require('./viewer.cjs').forgetSession(DEVICE_SET);android().viewer.forget();},
     pendingOperation:udid=>physical().pending(udid)||android().pending(udid)||appsImpl?.pending(udid),
     pendingJob:udid=>android().runningFor(udid)||appsImpl?.runningFor(udid),
-    viewerWanted:()=>require('./viewer.cjs').hasSession(DEVICE_SET)||android().viewer.wanted()||wasmAndroid().viewer.wanted(),
+    viewerWanted:()=>require('./viewer.cjs').hasSession(DEVICE_SET)||android().viewer.wanted(),
     tasks, rotationOf:udid=>live.rotation(udid),
-    existingViewerUrl:async(udid,locale)=>physical().viewer.existing(udid,locale)||(await wasmAndroid().owns(udid)?wasmAndroid().viewer.existing(udid,locale):(await android().owns(udid)?android().viewer.existing(udid,locale):require('./viewer.cjs').existingViewerUrl(udid,locale)))});
+    existingViewerUrl:async(udid,locale)=>physical().viewer.existing(udid,locale)||(await android().owns(udid)?android().viewer.existing(udid,locale):require('./viewer.cjs').existingViewerUrl(udid,locale))});
   configureControls(runtime);
   android().configure(runtime);
   physical().configure(runtime);

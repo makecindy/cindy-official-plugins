@@ -14,7 +14,7 @@ const {createDeviceLifecycle,planReclamation}=require('./device-lifecycle.cjs');
 // alive while any device is running, so that rule outlives the host's idle
 // recycling of on-demand workers.
 const HOLD_MS = 100000, HOLD_POLL_MS = 10000;
-function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () => {}, applyWasmAndroidEnabled = async () => {}, now = Date.now, inUse = async () => false, viewing = () => false, forgetViewer = () => {},
+function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () => {}, now = Date.now, inUse = async () => false, viewing = () => false, forgetViewer = () => {},
   tasks = null, rotationOf = () => undefined, existingViewerUrl = () => null, pendingOperation = () => null, pendingJob = () => null, viewerWanted = () => true,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), holdMs = HOLD_MS, holdPollMs = HOLD_POLL_MS}) {
   const lifecycle=createDeviceLifecycle(settingsFile+'.devices.json',now);
@@ -37,14 +37,11 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
     if (config) return config;
     const value = await readJsonRecord(settingsFile, {initial:{enabled:true, idleMinutes:15},
       validate:value=>typeof value.enabled === 'boolean' && [0,15,30,60].includes(value.idleMinutes)
-        && (value.androidGpuMode===undefined||['auto','host','software'].includes(value.androidGpuMode))
-        && (value.wasmAndroidEnabled===undefined||typeof value.wasmAndroidEnabled==='boolean'),
+        && (value.androidGpuMode===undefined||['auto','host','software'].includes(value.androidGpuMode)),
       code:'SETTINGS_UNREADABLE', message:'Cannot read Device Simulator settings. Restore the settings file before starting a device.'});
     config ||= {enabled: value.enabled, idleMinutes: value.idleMinutes,
       ...(['desktop','clipboard'].includes(value.screenshotDestination) ? {screenshotDestination:value.screenshotDestination} : {}),
-      ...(['auto','host','software'].includes(value.androidGpuMode) ? {androidGpuMode:value.androidGpuMode} : {androidGpuMode:'auto'}),
-      ...(value.wasmAndroidEnabled === true ? {wasmAndroidEnabled:true} : {})};
-    await applyWasmAndroidEnabled(config.wasmAndroidEnabled === true);
+      ...(['auto','host','software'].includes(value.androidGpuMode) ? {androidGpuMode:value.androidGpuMode} : {androidGpuMode:'auto'})};
     return config;
   }
   async function save(value) {
@@ -175,7 +172,7 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
     try { settings = await load(); } catch { settings = {enabled:false, idleMinutes:null}; }
     let viewer = null, waiting = false;
     const restarting = device?.operation?.name === 'settings_restart' || (device?.platform==='android'&&device?.operation?.name==='audio');
-    if (wantViewer && device && (device.state === 'Booted' || restarting || (device.backend === 'wasm' && device.state !== 'Shutdown')) && settings.enabled && !viewerClosed) {
+    if (wantViewer && device && (device.state === 'Booted' || restarting) && settings.enabled && !viewerClosed) {
       // Reuse a running viewer without taking the runtime lock, so a page refresh
       // never makes an Agent tool call fail with BUSY.
       let url = await existingViewerUrl(device.udid, locale);
@@ -183,7 +180,7 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
         try { url = (await request('open_viewer', {udid:device.udid, _locale:locale}))?.url || null; }
         catch (error) { if (error.code === 'BUSY') waiting = true; else throw error; }
       }
-      if (url) viewer = {udid:device.udid, url:device.backend==='wasm' ? url : withTask(url, session), ...(device.backend==='wasm' ? {viewerMode:'preview'} : {})};
+      if (url) viewer = {udid:device.udid, url:withTask(url, session)};
     }
     // Reuse the live stream's observed pose; no extra screen/orientation probe.
     const rotation = !wantViewer && device ? rotationOf(device.udid) : undefined;
@@ -288,26 +285,19 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       return {...result, ok:true, currentTask: current, devices: await annotate(result.devices, current)};
     }
     if (method === 'viewer_catalog') return dispatch('environment');
-    if (method === 'android_setup_plan' || method === 'android_setup_status' || method === 'wasm_android_plan' || method === 'wasm_android_status') {
-      try { await load(); } catch {}
-      return dispatch(method, params);
-    }
+    if (method === 'android_setup_plan' || method === 'android_setup_status') return dispatch(method, params);
     if (method === 'device_hold') return hold();
     // Listing devices and the toolchain reads only; it never waits behind another device's operation, and works while paused.
     if (method === 'devices') {
-      try { await load(); } catch {}
       const result = await dispatch(method, {...params,includeMemoryModes:true});
       const devices=await annotate(result.devices, sessionOf(params));
       let history=[];try{history=(await lifecycle.snapshot()).history;}catch{}
       return {...result,devices,retentionPolicy:{idleDevicesToKeep:2,excessIdleHours:72,maxIdleDays:7},reclamationHistory:history};
     }
-    if (method === 'environment') {
-      try { await load(); } catch {}
-      return dispatch(method, params);
-    }
+    if (method === 'environment') return dispatch(method, params);
     // Device operations are independent. The manager serializes only shared
     // record writes; stopping the shared viewer/settings still excludes all.
-    const key = typeof params?.udid === 'string' && params.udid && !['settings_stop_all', 'settings_save', 'screenshot_destination', 'android_gpu_mode', 'wasm_android_enabled', 'wasm_android_install', 'wasm_android_clear_cache', 'close_viewer'].includes(method) ? `device:${params.udid}` : '*';
+    const key = typeof params?.udid === 'string' && params.udid && !['settings_stop_all', 'settings_save', 'screenshot_destination', 'android_gpu_mode', 'close_viewer'].includes(method) ? `device:${params.udid}` : '*';
     return exclusive(async () => {
       // Emergency stop stays available even if settings are damaged.
       if (method === 'shutdown') return dispatch(method, params);
@@ -350,18 +340,6 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
         // Apply the new choice right away so a later boot in this worker uses it.
         await applyAndroidGpuMode(params.mode);
         return {mode:params.mode, settings:{...(await load())}, ok:true, execution:'executed'};
-      }
-      if (method === 'wasm_android_enabled') {
-        if (typeof params.enabled !== 'boolean') throw failure('INVALID_ARGUMENT', 'Invalid lightweight Android toggle.');
-        const next = {...settings};
-        if (params.enabled) next.wasmAndroidEnabled = true;
-        else delete next.wasmAndroidEnabled;
-        await save(next);
-        await applyWasmAndroidEnabled(params.enabled);
-        return {enabled:params.enabled, ...await status(), ok:true, execution:'executed'};
-      }
-      if (method === 'wasm_android_install' || method === 'wasm_android_clear_cache') {
-        return dispatch(method, params, deadline);
       }
       if (method === 'settings_save') {
         if (typeof params.enabled !== 'boolean' || ![0,15,30,60].includes(params.idleMinutes)) throw failure('INVALID_ARGUMENT', 'Invalid runtime settings. Refresh this page.');

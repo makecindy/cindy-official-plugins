@@ -88,7 +88,6 @@ function isPublicAddress(ip) {
   if (kind === 4) return v4Public(ip);
   if (kind !== 6) return false;
   const b = v6Bytes(ip);
-  // IPv4-mapped IPv6 ::ffff:a.b.c.d
   let mapped = true;
   for (let i = 0; i < 10; i++) if (b[i] !== 0) mapped = false;
   if (mapped && b[10] === 0xff && b[11] === 0xff) {
@@ -290,7 +289,6 @@ function attachWisp(req, socket, head, hooks = {}) {
       const body = msg.subarray(5);
 
       if (type === 0x01) {
-        // CONNECT: [streamType u8][port u16 LE][hostname utf8]
         if (body.length < 4 || streams.has(streamId)) {
           ws.sendBinary(wispClose(streamId, CLOSE_INVALID));
           return;
