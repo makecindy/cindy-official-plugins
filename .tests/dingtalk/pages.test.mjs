@@ -60,3 +60,47 @@ test('making another account the default stops follow-ups before the default cha
   assert.deepEqual(JSON.parse(page.log[switched].body), { accountId: 'acc-b' });
   await until(() => page.log.filter((entry) => entry.fetch === 'GET /oauth').length >= 2, 'the account list to reload');
 });
+
+async function openHelpPage(respond) {
+  const apps = [];
+  globalThis.document = fakeDocument();
+  globalThis.__dingtalkHelpApp = {
+    App: class {
+      constructor() { apps.push(this); this.calls = []; }
+      async connect() {}
+      getHostContext() { return { locale: 'en' }; }
+      async callServerTool({ name, arguments: args }) { this.calls.push({ name, args }); return { _meta: { form: respond(name, args) } }; }
+      async close() {}
+    },
+  };
+  const source = read('ui/help.html').match(/<script type="module">([\s\S]+?)<\/script>/)[1];
+  const script = source.replace("import { App } from '@modelcontextprotocol/ext-apps';", 'const { App } = globalThis.__dingtalkHelpApp;');
+  assert.notEqual(script, source);
+  await import('data:text/javascript;base64,' + Buffer.from(script + '\n//' + Math.random()).toString('base64'));
+  return { app: apps[0], el: (id) => globalThis.document.getElementById(id) };
+}
+
+test('searching for a recipient keeps the note the user is still typing', async (t) => {
+  t.after(() => { delete globalThis.document; delete globalThis.__dingtalkHelpApp; });
+  const draft = (fields = {}) => ({
+    requestId: 'req-1', state: 'draft', title: 'Export fails', summary: 'Summary', note: 'Saved note', invitationReady: true,
+    preview: null, reviewToken: null, shareNotice: '', recipientQuery: '', search: null, recipient: null, ...fields,
+  });
+  const page = await openHelpPage((name, args) => name === 'help_search_people'
+    ? draft({ search: { kind: args.kind || 'person', items: [{ token: 'tok-ann', name: 'Ann' }] } })
+    : draft({ note: args.note }));
+  page.app.ontoolresult({ _meta: { form: draft() } });
+  assert.equal(page.el('note').value, 'Saved note');
+
+  page.el('note').value = 'Please check the finance folder';
+  await page.el('note').dispatch('input');
+  page.el('query').value = 'Ann';
+  await page.el('search').click();
+  assert.equal(page.app.calls.at(-1).name, 'help_search_people');
+  assert.equal(page.el('note').value, 'Please check the finance folder');
+
+  await page.el('preview').click();
+  assert.equal(page.app.calls.at(-1).args.note, 'Please check the finance folder');
+  page.app.ontoolresult({ _meta: { form: draft({ requestId: 'req-2', note: 'Another request' }) } });
+  assert.equal(page.el('note').value, 'Another request');
+});

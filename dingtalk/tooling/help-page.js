@@ -64,7 +64,8 @@ function renderResults() {
 }
 
 function render(next) {
-  if (next.requestId !== record?.requestId) { dirty = false; selection = ''; }
+  const sameRequest = next.requestId === record?.requestId;
+  if (!sameRequest) { dirty = false; selection = ''; }
   record = next;
   el('form').hidden = false;
   el('topic').textContent = record.title;
@@ -72,7 +73,8 @@ function render(next) {
   const stage = record.state === 'sent' ? t('sent') : record.state === 'unknown' ? t('unknownState')
     : record.state === 'resolved' ? t('resolved') : !record.invitationReady ? t('noInvitation') : '';
   el('stage').textContent = stage;
-  el('note').value = record.note;
+  // A search or refresh of the same draft keeps the note the user is still typing.
+  if (!(sameRequest && dirty)) el('note').value = record.note;
   if (!el('query').value && record.recipientQuery) el('query').value = record.recipientQuery;
   if (record.search) el('kind').value = record.search.kind;
   el('selected').textContent = record.recipient ? t('selected', { name: record.recipient.name }) : '';
