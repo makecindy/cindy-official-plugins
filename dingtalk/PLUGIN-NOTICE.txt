@@ -1,0 +1,17 @@
+DingTalk for Cindy
+
+This integration uses the DingTalk Open Platform: user OAuth authorization,
+DingTalk's official MCP servers (mcp-gw.dingtalk.com), the CLI access service
+and personal event subscriptions (mcp.dingtalk.com). DingTalk is a trademark of
+Alibaba Group. Alibaba does not sponsor or endorse this integration. The
+included icon is an original illustration and uses no DingTalk or Alibaba mark.
+No third-party SDK or binary is bundled; see THIRD-PARTY-LICENSES.txt.
+
+Authorization runs through the Cindy hook service (feishu-hook.cindy.app),
+which completes the DingTalk OAuth exchange for organization apps and Cindy's
+official app, and only forwards the AppSecret of a user's own app without
+storing it. To list the apps a user may authorize with, the plugin sends only
+the Cindy organization ID to the same service (or feishu-hook-dev.cindy.com.cn
+when Cindy runs against its test environment). DingTalk data never passes
+through the Cindy hook service, except the account name and avatar Cindy
+shows for a connected account (oauth/userinfo).
