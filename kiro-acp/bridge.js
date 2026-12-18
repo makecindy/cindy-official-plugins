@@ -64,8 +64,9 @@ const BUILTIN_CONTEXT_WINDOWS = Object.freeze({
   'glm-5': 200000,
   'qwen3-coder-next': 256000,
 });
-const LEAKED_TAG_OPEN_RE = /<(tool_use_purpose|parameter|invoke|function_calls)\b[^>]*>/i;
-const LEAKED_TAG_CLOSE_ORPHAN_RE = /<\/(?:tool_use_purpose|parameter|invoke|function_calls)>/i;
+const LEAKED_TAG_OPEN_RE = /^<(tool_use_purpose|parameter|invoke|function_calls)\b/i;
+const MAX_PENDING_HEADER = 8192;
+const LEAKED_TAG_CLOSE_ORPHAN_RE = /^<\/(?:tool_use_purpose|parameter|invoke|function_calls)>/i;
 const LEAKED_TAG_PREFIXES = [
   '<tool_use_purpose',
   '</tool_use_purpose',
@@ -469,20 +470,30 @@ function enrichErrorIfNeeded(msg) {
 
 function couldBeLeakedTagPrefix(fragment) {
   if (!fragment || !fragment.startsWith('<')) return false;
-  if (fragment.includes('>')) return false;
-  if (fragment.length > 64) return false;
+  if (fragment.length > 64 || fragment.includes('>')) return false;
   const lower = fragment.toLowerCase();
   return LEAKED_TAG_PREFIXES.some((prefix) => prefix.startsWith(lower) || lower.startsWith(prefix));
 }
 
 function createLeakedXmlStreamFilter() {
   let buffer = '';
-  let activeTag = null;
+  // A tool header may span many deltas. Scan only new bytes for its terminator.
+  let headerParts = null;
+  let headerLength = 0;
+  let activeCloseRe = null;
+  let activeCloseLen = 0;
   let eatNextNewline = false;
   let fenceChar = null;
   let fenceLen = 0;
   let atLineStart = true;
   let detected = false;
+
+  function startLeak(tagName) {
+    detected = true;
+    // Match the original text: Unicode case conversion can change string length.
+    activeCloseRe = new RegExp(`</${tagName}>`, 'gi');
+    activeCloseLen = tagName.length + 3;
+  }
 
   function updateFenceTracker(text) {
     let i = 0;
@@ -534,154 +545,186 @@ function createLeakedXmlStreamFilter() {
 
   function push(chunk) {
     if (typeof chunk !== 'string' || chunk.length === 0) return '';
+    if (headerParts) {
+      headerParts.push(chunk);
+      headerLength += chunk.length;
+      if (headerLength <= MAX_PENDING_HEADER && !chunk.includes('>')) return '';
+      chunk = headerParts.join('');
+      headerParts = null;
+    }
     buffer += chunk;
-    let out = '';
+    const len = buffer.length;
+    let pos = 0;
+    const parts = [];
+    // Several ordinary '<' characters may share one '>' or have no terminator.
+    // Each terminator search starts after the previous match.
+    let nextGt = -1;
 
-    while (buffer.length > 0) {
+    while (pos < len) {
       if (eatNextNewline) {
-        if (buffer === '\r') break;
+        if (buffer.charCodeAt(pos) === 13 && pos + 1 === len) break;
         eatNextNewline = false;
-        if (buffer.startsWith('\r\n')) {
-          buffer = buffer.slice(2);
+        if (buffer.startsWith('\r\n', pos)) {
+          pos += 2;
           continue;
         }
-        if (buffer.startsWith('\n')) {
-          buffer = buffer.slice(1);
+        if (buffer.charCodeAt(pos) === 10) {
+          pos += 1;
           continue;
         }
       }
 
-      if (activeTag) {
-        const closeTag = `</${activeTag}>`;
-        const closeIdx = buffer.toLowerCase().indexOf(closeTag);
-        if (closeIdx !== -1) {
-          buffer = buffer.slice(closeIdx + closeTag.length);
-          activeTag = null;
+      if (activeCloseRe) {
+        activeCloseRe.lastIndex = pos;
+        const closeMatch = activeCloseRe.exec(buffer);
+        if (closeMatch) {
+          pos = closeMatch.index + closeMatch[0].length;
+          activeCloseRe = null;
+          activeCloseLen = 0;
           eatNextNewline = true;
           continue;
         }
         // Keep only enough tail to detect a split closing tag across chunks.
-        const keep = closeTag.length;
-        if (buffer.length > keep) {
-          buffer = buffer.slice(buffer.length - keep);
+        if (len - pos > activeCloseLen) {
+          pos = len - activeCloseLen;
         }
         break;
       }
 
       if (fenceChar) {
-        const nlIdx = buffer.indexOf('\n');
+        const nlIdx = buffer.indexOf('\n', pos);
         if (nlIdx === -1) {
-          // Wait only if it looks like a partial closing fence at line start
+          const rest = buffer.slice(pos);
           const partialCloseRe = fenceChar === '~'
             ? /^[ \t]*~{1,16}[ \t\r]*$/
             : /^[ \t]*`{1,16}[ \t\r]*$/;
-          if (atLineStart && partialCloseRe.test(buffer)) break;
-          out += buffer;
-          updateFenceTracker(buffer);
-          buffer = '';
+          if (atLineStart && partialCloseRe.test(rest)) break;
+          parts.push(rest);
+          updateFenceTracker(rest);
+          pos = len;
           break;
         }
-        const line = buffer.slice(0, nlIdx + 1);
-        out += line;
+        const line = buffer.slice(pos, nlIdx + 1);
+        parts.push(line);
         updateFenceTracker(line);
-        buffer = buffer.slice(nlIdx + 1);
+        pos = nlIdx + 1;
         continue;
       }
 
-      const ltIdx = buffer.indexOf('<');
+      const ltIdx = buffer.indexOf('<', pos);
       if (ltIdx === -1) {
-        // Hold tiny trailing partial fence at line start so ``` or ~~~ isn't missed across chunks.
         const lastNl = buffer.lastIndexOf('\n');
-        const tailStart = lastNl === -1 ? 0 : lastNl + 1;
+        const tailStart = lastNl < pos ? pos : lastNl + 1;
         const tailPart = buffer.slice(tailStart);
-        if ((lastNl !== -1 || atLineStart) && /^[ \t]*(?:`{1,16}|~{1,16})[^\n]*$/.test(tailPart) && tailPart.length <= 64) {
-          const safe = buffer.slice(0, tailStart);
+        if (tailPart.length <= 64 && (lastNl >= pos || atLineStart) && /^[ \t]*(?:`{1,16}|~{1,16})[^\n]*$/.test(tailPart)) {
+          const safe = buffer.slice(pos, tailStart);
           if (safe) {
-            out += safe;
+            parts.push(safe);
             updateFenceTracker(safe);
           }
-          buffer = tailPart;
+          pos = tailStart;
           break;
         }
-        out += buffer;
-        updateFenceTracker(buffer);
-        buffer = '';
+        const rest = buffer.slice(pos);
+        parts.push(rest);
+        updateFenceTracker(rest);
+        pos = len;
         break;
       }
 
-      if (ltIdx > 0) {
-        const prefix = buffer.slice(0, ltIdx);
-        // Check if a code fence opens inside `prefix` before `<`.
+      if (ltIdx > pos) {
+        const prefix = buffer.slice(pos, ltIdx);
         const fenceMatch = prefix.match(/(?:^|\n)[ \t]*(?:`{3,}|~{3,})[^\n]*\n?/);
         if (fenceMatch) {
-          const cutEnd = fenceMatch.index + fenceMatch[0].length;
-          const beforeAndFence = buffer.slice(0, cutEnd);
-          out += beforeAndFence;
+          const cutEnd = pos + fenceMatch.index + fenceMatch[0].length;
+          const beforeAndFence = buffer.slice(pos, cutEnd);
+          parts.push(beforeAndFence);
           updateFenceTracker(beforeAndFence);
-          buffer = buffer.slice(cutEnd);
+          pos = cutEnd;
           continue;
         }
-        out += prefix;
+        parts.push(prefix);
         updateFenceTracker(prefix);
-        buffer = buffer.slice(ltIdx);
+        pos = ltIdx;
         continue;
       }
 
-      // buffer starts with '<'
-      const gtIdx = buffer.indexOf('>');
-      if (gtIdx === -1) {
-        if (couldBeLeakedTagPrefix(buffer)) {
+      // buffer[pos] === '<'
+      if (nextGt < pos) {
+        nextGt = buffer.indexOf('>', pos);
+        if (nextGt === -1) nextGt = len;
+      }
+      if (nextGt === len) {
+        const fragment = buffer.slice(pos);
+        if (fragment.length > 64 && LEAKED_TAG_OPEN_RE.test(fragment)) {
+          if (fragment.length <= MAX_PENDING_HEADER) {
+            headerParts = [fragment];
+            headerLength = fragment.length;
+            pos = len;
+            break;
+          }
+          // Bound incomplete headers. Suppress confirmed tool XML without
+          // retaining the payload. A plain parameter still needs name=.
+          const tag = fragment.match(LEAKED_TAG_OPEN_RE)[1].toLowerCase();
+          if (tag !== 'parameter' || /\bname\s*=/i.test(fragment)) {
+            startLeak(tag);
+            pos = len;
+            break;
+          }
+        }
+        if (couldBeLeakedTagPrefix(fragment)) {
           // Wait for more bytes to decide if this is a leaked tag.
           break;
         }
-        // Not a leaked tag prefix; emit '<' and move on.
-        out += '<';
-        updateFenceTracker('<');
-        buffer = buffer.slice(1);
+        parts.push('<');
+        atLineStart = false;
+        pos++;
         continue;
       }
 
-      const candidateTag = buffer.slice(0, gtIdx + 1);
+      const candidateTag = buffer.slice(pos, nextGt + 1);
       const openMatch = candidateTag.match(LEAKED_TAG_OPEN_RE);
-      if (openMatch && openMatch.index === 0) {
+      if (openMatch) {
         const tagName = openMatch[1].toLowerCase();
         // `<parameter` must carry `name=` so normal prose like `<parameter>` isn't stripped.
         if (tagName === 'parameter' && !/\bname\s*=/i.test(candidateTag)) {
-          out += candidateTag;
+          parts.push(candidateTag);
           updateFenceTracker(candidateTag);
-          buffer = buffer.slice(gtIdx + 1);
+          pos = nextGt + 1;
           continue;
         }
-        detected = true;
-        activeTag = tagName;
-        buffer = buffer.slice(gtIdx + 1);
+        startLeak(tagName);
+        pos = nextGt + 1;
         continue;
       }
 
-      const orphanCloseMatch = candidateTag.match(LEAKED_TAG_CLOSE_ORPHAN_RE);
-      if (orphanCloseMatch && orphanCloseMatch.index === 0) {
+      if (LEAKED_TAG_CLOSE_ORPHAN_RE.test(candidateTag)) {
         detected = true;
-        buffer = buffer.slice(gtIdx + 1);
+        pos = nextGt + 1;
         eatNextNewline = true;
         continue;
       }
 
-      // Ordinary '<...>' text (e.g. HTML/generics/URL): emit '<' and continue scanning.
-      out += '<';
-      updateFenceTracker('<');
-      buffer = buffer.slice(1);
+      // Leave the following text to the usual Markdown fence tracker.
+      parts.push('<');
+      atLineStart = false;
+      pos++;
     }
 
-    return out;
+    buffer = pos >= len ? '' : buffer.slice(pos);
+    if (parts.length === 0) return '';
+    return parts.length === 1 ? parts[0] : parts.join('');
   }
 
   function flush() {
-    if (activeTag) {
+    if (activeCloseRe) {
       buffer = '';
-      activeTag = null;
+      activeCloseRe = null;
+      activeCloseLen = 0;
       return '';
     }
-    const rest = buffer;
+    const rest = headerParts ? headerParts.join('') : buffer;
+    headerParts = null;
     buffer = '';
     if (rest) updateFenceTracker(rest);
     return rest;
