@@ -20,11 +20,11 @@ test('the panel follows host language changes without losing unsaved paths or hi
     if (key) staticText.push(node);
   }
   let locale = { uiLocale: 'ja', locale: 'zh-CN' };
-  let dispatch;
+  let dispatch, posted;
   const env = vm.createContext({
     document: { documentElement: {}, querySelectorAll: () => staticText, getElementById: id => nodes.get(id) },
-    BroadcastChannel: class { addEventListener(_, fn) { dispatch = data => fn({ data }); } postMessage() {} },
-    window: { addEventListener() {} }, setInterval() {}, clearInterval() {},
+    BroadcastChannel: class { addEventListener(_, fn) { dispatch = data => fn({ data }); } postMessage(msg) { posted = msg; } },
+    window: { addEventListener() {} }, setInterval() {}, clearInterval() {}, setTimeout() {}, clearTimeout() {},
     fetch: async url => {
       assert.ok(['/app-context', '/wake'].includes(url));
       if (url === '/app-context' && !locale) throw new Error('offline');
@@ -78,4 +78,21 @@ test('the panel follows host language changes without losing unsaved paths or hi
   dispatch({ type: 'language-changed' });
   await settle();
   assert.equal(env.document.documentElement.lang, 'en');
+  function clickReload(expected) {
+    nodes.get('reload').click();
+    assert.equal(posted.type, 'reload');
+    assert.equal(posted.confirmRestoredState, expected);
+    dispatch({type: 'setting-result', ok: true, requestId: posted.requestId});
+  }
+  clickReload(false);
+  dispatch({ type: 'view', observed: 4, lastEventName: 'did-turn-end',
+    counterStatus: { source: 'observation-only', error: 'COUNTER_RECEIVER_CORRUPT' },
+    deliveryMessage: { key: 'awaitingDelivery' } });
+  assert.match(nodes.get('delivery').textContent, /COUNTER_RECEIVER_CORRUPT/);
+  assert.match(nodes.get('events').textContent, /Received: 4/);
+  assert.match(nodes.get('events').textContent, /did-turn-end/);
+  assert.match(nodes.get('reload').textContent, /confirm restored state/i);
+  clickReload(true);
+  nodes.get('reload').textContent = 'Reload';
+  clickReload(false);
 });

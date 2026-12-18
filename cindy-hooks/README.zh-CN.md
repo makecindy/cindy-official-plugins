@@ -36,3 +36,13 @@ fs.appendFileSync('events.log', event.hostEvent + '\n');
 ```
 
 每次投递时，命令从标准输入读取一个 UTF-8 JSON 对象。订阅 `HarnessEvent` 可接收 Cindy 观察到的 Codex、Claude Code 或 Pi 引擎事件，`TaskStateChanged` 对应任务状态更新，`SelectedSessionChanged` 表示 Cindy 前台当前选中会话发生变化。
+
+## 升级后提示暂停投递
+
+如果首次升级时内置接收器的 `state.json` 已损坏，且还没有可信的计数账本 `producer-counters.json`，面板会继续采样，暂停所有 Hook 命令。此时状态为 `observation-only`，错误码为 `COUNTER_RECEIVER_CORRUPT`。WebView 中的序号可能落后于接收端，单凭这些序号恢复投递可能重复触发动作。插件将损坏的原始字节保存在 `state.json.pre-ledger-corrupt` 中。
+
+请使用本次安装的备份，并核实其中的数据涵盖**每个接收端**（含自定义命令）已收到的最高任务版本、会话选择序号及轮次历史。无法核实时请保持暂停。还原可信账本 `producer-counters.json` 后，若 `revisionHigh` 和 `selectionSeq` 均为正数，插件会自动恢复投递。如果只还原 `state.json`，请在核实后点击**确认已恢复可信状态并重载**。
+
+恢复后，插件以当前状态的快照重新开始投递。暂停期间观察到的事件不会补发为命令。
+
+状态目录在 Windows 上为 `%LOCALAPPDATA%\Cindy-Hooks`，在 macOS 上为 `~/Library/Application Support/Cindy-Hooks`，在 Linux 上为 `$XDG_STATE_HOME/cindy-hooks`（默认为 `~/.local/state/cindy-hooks`）。

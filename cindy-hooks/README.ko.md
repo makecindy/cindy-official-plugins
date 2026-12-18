@@ -36,3 +36,13 @@ fs.appendFileSync('events.log', event.hostEvent + '\n');
 ```
 
 명령은 이벤트가 전달될 때마다 표준 입력으로 UTF-8 JSON 객체 하나를 받습니다. `HarnessEvent`를 구독하면 Cindy가 관찰한 Codex, Claude Code, Pi의 엔진 이벤트를 받습니다. `TaskStateChanged`는 작업 상태 변경을, `SelectedSessionChanged`는 Cindy에서 선택한 대화가 바뀌었음을 알립니다.
+
+## 업그레이드 후 전달이 일시 중지된 경우
+
+처음 업그레이드할 때 내장 수신기의 `state.json`이 손상되어 있고 검증된 카운터 원장 `producer-counters.json`이 아직 없으면, 패널은 상태 수집을 계속하고 모든 훅 명령 전달을 일시 중지합니다. 이때 상태는 `observation-only`, 오류 코드는 `COUNTER_RECEIVER_CORRUPT`입니다. WebView의 순번은 수신기가 이미 처리한 순번보다 낮을 수 있어 그것만으로 전달을 재개하면 같은 동작이 반복될 수 있습니다. 손상된 파일의 원본 바이트는 `state.json.pre-ledger-corrupt`에 보존됩니다.
+
+이 설치 환경에서 저장한 백업을 사용하세요. 사용자 지정 명령을 포함한 **모든 수신기**가 이미 받은 작업 리비전의 최댓값, 선택 순번 및 턴 기록이 백업에 포함되어 있는지 확인할 수 없으면 전달을 일시 중지한 상태로 두세요. 신뢰할 수 있는 `producer-counters.json`을 복원하면 `revisionHigh`와 `selectionSeq`가 모두 양수일 때 자동으로 전달을 재개합니다. `state.json`만 복원했다면 해당 기록을 확인한 뒤 **복원된 상태 확인 후 다시 읽기**를 선택하세요.
+
+복원 후에는 현재 상태의 스냅샷부터 전달을 재개합니다. 일시 중지 중에 관찰한 이벤트는 명령으로 다시 전달하지 않습니다.
+
+상태 디렉터리는 Windows에서 `%LOCALAPPDATA%\Cindy-Hooks`, macOS에서 `~/Library/Application Support/Cindy-Hooks`, Linux에서 `$XDG_STATE_HOME/cindy-hooks`(기본값 `~/.local/state/cindy-hooks`)입니다.

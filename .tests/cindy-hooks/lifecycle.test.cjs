@@ -6,14 +6,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const vm = require('node:vm');
-const { execFileSync } = require('node:child_process');
-const { setImmediate: tick } = require('node:timers/promises');
+const { execFileSync, spawn } = require('node:child_process');
+const { createInterface } = require('node:readline');
+const { once } = require('node:events');
+const { setImmediate: tick, setTimeout: delay } = require('node:timers/promises');
 
 const plugin = path.resolve(__dirname, '../../cindy-hooks');
 const start = 100000;
 
-async function openPage({ storage = new Map(), dispatch, configPath = '', runtime = {}, ids = ['A'] } = {}) {
-  let nextSeq = 0, receive, panel;
+async function openPage({ storage = new Map(), request, configPath = '', runtime = {}, ids = ['A'] } = {}) {
+  let nextSeq = 0, receive, panel, status;
   const packets = [], timers = new Map();
   const api = (name, args) => {
     if (name === 'list_history_devices') return { ok: true, devices: [{ deviceId: 'local', local: true, available: true }] };
@@ -24,12 +26,17 @@ async function openPage({ storage = new Map(), dispatch, configPath = '', runtim
   };
   const ctx = vm.createContext({
     cindy: {
-      onHostMessage(fn) { receive = fn; }, send() {},
+      onHostMessage(fn) { receive = fn; }, send(msg) { status = msg.result; },
       host: { async call(_, name, args) { return { content: [{ type: 'text', text: JSON.stringify(api(name, args)) }] }; } },
       node: { async request({method, params}) {
+        if (method === 'dispatch') packets.push(params.event);
+        if (request) return {ok: true, result: await request(method, params)};
         if (method === 'config_status') return {ok: true, result: {ok: true, configPath}};
-        packets.push(params.event);
-        return {ok: true, result: dispatch ? dispatch(params) : {ok: true, delivered: 1}};
+        if (method === 'counter_open') return {ok: true, result: {
+          ok: true, producerId: 'unit', revisionHigh: Number(params.revisionHigh), selectionSeq: Number(params.selectionSeq),
+          receiverSessions: [],
+        }};
+        return {ok: true, result: {ok: true, delivered: 1}};
       } },
     },
     BroadcastChannel: class { constructor() { panel = this; } postMessage() {} },
@@ -44,23 +51,45 @@ async function openPage({ storage = new Map(), dispatch, configPath = '', runtim
   });
   vm.runInContext(fs.readFileSync(path.join(plugin, 'main.js'), 'utf8'), ctx);
   await receive({type: 'tool-call', tool: 'hooks_status'});
-  await tick();
+  assert.ok(vm.runInContext('poller', ctx), 'poller did not start: ' + vm.runInContext('counterStatus.error', ctx));
+  async function settled() {
+    await tick();
+    if (!request) return;
+    const deadline = Date.now() + 30000;
+    while (!vm.runInContext('poller && !poller.inFlight && !sending && !outbox.length', ctx)) {
+      assert.ok(Date.now() < deadline, 'page did not finish polling and delivering');
+      await delay(10);
+    }
+  }
+  await settled();
   async function push(name, data) {
     await receive({type: 'event', seq: ++nextSeq, name, data});
-    await tick();
+    await settled();
   }
   const task = () => packets.filter(p => p.hook_event_name === 'TaskStateChanged' && p.session_id === 'A');
   return {
+    packets,
+    async status() {
+      await receive({type: 'tool-call', tool: 'hooks_status'});
+      return status;
+    },
+    async fireTimers() {
+      for (const [id, timer] of [...timers]) {
+        if (timers.delete(id)) await timer.fn();
+      }
+      await settled();
+    },
     select: sessionId => push('did-session-switched', {sessionId}),
     notify: (phase, changedAtMs, fields = {}, sessionId = 'A') => push('did-task-state-changed', {sessionId,
       state: {changedAtMs, activity: {phase, startedAtMs: start, turnGeneration: 4, ...fields}}}),
-    async sample(fields) { Object.assign(runtime, fields); await panel.onmessage({data: {type: 'refresh'}}); await tick(); },
+    async sample(fields) { Object.assign(runtime, fields); await panel.onmessage({data: {type: 'refresh'}}); await settled(); },
+    async reload(fields = {}) { await panel.onmessage({data: {type: 'reload', ...fields}}); await settled(); },
     task, changes: () => task().filter(p => p.kind === 'change').map(p => p.change),
     stopPolling: () => vm.runInContext('poller.stop()', ctx),
     async retry() {
       const next = [...timers.entries()].sort((a, b) => a[1].ms - b[1].ms)[0];
       assert.ok(next, 'a repair is scheduled');
-      timers.delete(next[0]); next[1].fn(); await tick();
+      timers.delete(next[0]); next[1].fn(); await settled();
     },
   };
 }
@@ -140,11 +169,8 @@ test('a failed foreground switch holds split background commands until the switc
   ]));
   const configPath = path.join(dir, 'hooks.json');
   fs.writeFileSync(configPath, JSON.stringify({hooks: routes}));
-  const dispatch = params => JSON.parse(execFileSync(process.execPath, [path.join(plugin, 'node/worker.cjs')], {
-    input: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'dispatch', params}) + '\n',
-    encoding: 'utf8', timeout: 20000, windowsHide: true,
-  })).result;
-  const page = await openPage({configPath, dispatch, ids: ['A', 'B']});
+  const worker = openWorker(t, dir);
+  const page = await openPage({configPath, request: worker.request, ids: ['A', 'B']});
   await page.select('A');
   page.stopPolling();
   await page.notify('needs-interaction', start + 1, {interactionKind: 'permission'}, 'B');
@@ -159,3 +185,249 @@ test('a failed foreground switch holds split background commands until the switc
   assert.ok(!trace.some(r => r.foreground === 'A' && r.id === 'A' && r.state === 'completed'));
   assert.deepEqual(trace.filter(r => r.id === 'A' && r.change === 'complete').map(r => r.foreground), ['B']);
 });
+function openWorker(t, dir) {
+  const bridge = path.join(dir, 'worker-bridge.cjs');
+  fs.writeFileSync(bridge, `
+    const {spawn} = require('node:child_process');
+    const path = require('node:path');
+    global.__CINDY_NODE__ = {spawnEntry(entry, args) {
+      return spawn(process.execPath, [path.join(process.env.PLUGIN_UNDER_TEST, entry), ...args], {windowsHide: true});
+    }};
+  `);
+  const worker = spawn(process.execPath, ['--require', bridge, path.join(plugin, 'node/worker.cjs')], {
+    windowsHide: true, env: { ...process.env, USERPROFILE: dir, HOME: dir, LOCALAPPDATA: dir, XDG_STATE_HOME: dir,
+      PLUGIN_UNDER_TEST: plugin, NODE_OPTIONS: fs.existsSync(path.join(dir, 'trace.cjs'))
+        ? '--require "' + path.join(dir, 'trace.cjs').replaceAll('\\', '/') + '"' : '' },
+  });
+  let id = 0;
+  const pending = new Map();
+  createInterface({input: worker.stdout}).on('line', line => {
+    const response = JSON.parse(line);
+    pending.get(response.id)?.resolve(response.result);
+    pending.delete(response.id);
+  });
+  const closed = once(worker, 'close').then(() => {
+    for (const {reject} of pending.values()) reject(new Error('worker exited before replying'));
+    pending.clear();
+  });
+  function stop() { worker.stdin.end(); return closed; }
+  t.after(stop);
+  return {stop, request(method, params) {
+    return new Promise((resolve, reject) => {
+      pending.set(++id, {resolve, reject});
+      worker.stdin.write(JSON.stringify({id, method, params}) + '\n');
+    });
+  }};
+}
+
+for (const restore of ['state', 'ledger']) {
+  test('a first upgrade with a damaged receiver observes until trusted ' + restore + ' is restored', async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-first-upgrade-'));
+    t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+    const { stateFilename } = require('../../cindy-hooks/node/paths.cjs');
+    const file = await stateFilename(true, {home: dir, env: {LOCALAPPDATA: dir, XDG_STATE_HOME: dir}});
+    const ledger = path.join(path.dirname(file), 'producer-counters.json');
+    const oldTurn = new Date(start).toISOString();
+    const row = {revision: 87, turnId: oldTurn, state: 'completed', needsSnapshot: false};
+    const original = Buffer.from(JSON.stringify({
+      selectionSeq: 91, selectedSessionId: 'A', selectionStatus: 'selected',
+      view: row, sessions: [['A', row]],
+    }));
+    fs.writeFileSync(file, original);
+    const worker = openWorker(t, dir);
+    let savedLedger;
+    if (restore === 'ledger') {
+      const valid = await worker.request('counter_open', {configPath: '', revisionHigh: null, selectionSeq: null});
+      assert.deepEqual([valid.ok, valid.revisionHigh, valid.selectionSeq], [true, 87, 91]);
+      savedLedger = fs.readFileSync(ledger);
+      fs.unlinkSync(ledger);
+    }
+    const damaged = Buffer.from('{"sessions":[["A",');
+    fs.writeFileSync(file, damaged);
+    const storage = new Map(restore === 'ledger' ? [['revision-high', '2'], ['selection-seq', '1']] : []);
+    const ordering = () => ['revision-high', 'selection-seq', 'local-turn-cursors-v1'].map(k => storage.get(k));
+    const initialOrdering = ordering();
+    const configPath = path.join(dir, 'hooks.json'), trace = path.join(dir, 'events.jsonl');
+    const registration = [{hooks: [{type: 'command', command: process.execPath, args: ['-e',
+      "const f=require('node:fs'); f.appendFileSync('events.jsonl', f.readFileSync(0,'utf8')+'\\n')"]}]}];
+    fs.writeFileSync(configPath, JSON.stringify({hooks: Object.fromEntries(
+      ['TaskStateChanged', 'SelectedSessionChanged', 'HarnessEvent'].map(name => [name, registration])
+    )}));
+    const runtime = {phase: 'completed'};
+    const boot = worker => openPage({configPath, runtime, storage, request: worker.request});
+    let page = await boot(worker);
+    await page.select('A');
+    await page.notify('completed', start + 10);
+    await page.sample({});
+    const status = await page.status();
+    assert.deepEqual([status.taskCount, status.selected, status.state], [1, 'A', 'completed']);
+    assert.equal(status.counterStatus.source, 'observation-only');
+    assert.equal(status.counterStatus.error, 'COUNTER_RECEIVER_CORRUPT');
+    assert.ok(status.observed > 0);
+    assert.equal(page.packets.length, 0);
+    assert.equal(fs.existsSync(trace), false);
+    assert.equal(fs.existsSync(ledger), false);
+    assert.deepEqual(fs.readFileSync(file), damaged);
+    const marker = file + '.pre-ledger-corrupt';
+    assert.deepEqual(fs.readFileSync(marker), damaged);
+    assert.deepEqual(ordering(), initialOrdering);
+
+    // Removing damaged state between boots must not reinitialize counters for old consumers.
+    await worker.stop();
+    fs.unlinkSync(file);
+    page = await boot(openWorker(t, dir));
+    await page.select('A');
+    await page.notify('completed', start + 10);
+    assert.equal((await page.status()).counterStatus.source, 'observation-only');
+    assert.deepEqual(ordering(), initialOrdering);
+    assert.equal(page.packets.length, 0);
+    assert.equal(fs.existsSync(trace), false);
+    assert.equal(fs.existsSync(ledger), false);
+    assert.deepEqual(fs.readFileSync(marker), damaged);
+
+    // Web seeds cannot fill in an ordering stream missing from the disk evidence.
+    for (const [revision, selection] of [[0, 0], [87, 0], [0, 91]]) {
+      const candidate = restore === 'ledger'
+        ? { ...JSON.parse(savedLedger), revisionHigh: revision, selectionSeq: selection }
+        : { selectionSeq: selection, selectedSessionId: null, selectionStatus: 'unknown',
+          view: { state: 'unknown', turnId: null }, sessions: revision ? [['A', row]] : [] };
+      const target = restore === 'ledger' ? ledger : file;
+      const bytes = JSON.stringify(candidate);
+      fs.writeFileSync(target, bytes);
+      await page.reload({confirmRestoredState: true});
+      assert.equal((await page.status()).counterStatus.source, 'observation-only', String([revision, selection]));
+      assert.deepEqual(ordering(), initialOrdering);
+      assert.equal(page.packets.length, 0);
+      assert.equal(fs.existsSync(trace), false);
+      assert.equal(fs.readFileSync(target, 'utf8'), bytes);
+      assert.deepEqual(fs.readFileSync(marker), damaged);
+    }
+
+    if (restore === 'state') {
+      fs.writeFileSync(file, original);
+      await page.sample({});
+      await page.reload(); // A generic Reload request has no recovery confirmation.
+      assert.equal((await page.status()).counterStatus.source, 'observation-only');
+      assert.equal(page.packets.length, 0);
+      assert.equal(fs.existsSync(trace), false);
+      assert.equal(fs.existsSync(ledger), false);
+      await page.reload({confirmRestoredState: true});
+    } else {
+      fs.writeFileSync(ledger, savedLedger);
+      await page.fireTimers(); // No user interaction for automatic recovery.
+    }
+    const deadline = Date.now() + 15000;
+    while (!page.task().some(p => p.state === 'completed') || !fs.existsSync(trace)) {
+      assert.ok(Date.now() < deadline, 'recovery did not publish a fresh task snapshot');
+      await delay(20);
+    }
+    await page.sample({});
+    assert.ok(page.packets.every(p => p.kind === 'snapshot'), 'quarantined events must never reach dispatch');
+    await page.notify('completed', start + 10);
+    const receipts = () => fs.readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse);
+    const recovered = receipts();
+    assert.ok(recovered.some(p => p.hook_event_name === 'SelectedSessionChanged' && p.session_id === 'A'));
+    assert.ok(recovered.filter(p => p.kind !== 'observation').every(p =>
+      p.kind === 'snapshot' && (p.revision === undefined || p.revision > 87) &&
+      (p.selectionSeq === undefined || p.selectionSeq > 91)));
+    const later = {turnGeneration: 5, startedAtMs: start + 1000};
+    await page.notify('running', start + 1001, later);
+    await page.notify('running', start + 1001, later);
+    assert.deepEqual(receipts().filter(p => p.kind === 'change').map(p => p.change), ['start']);
+    assert.deepEqual(fs.readFileSync(marker), damaged);
+  });
+}
+
+for (const legacy of [true, false]) {
+  for (const sampleFirst of [true, false]) {
+    test((legacy ? 'published v1' : 'bundled receiver') + ' resumes trusted counts and handles ' +
+      (sampleFirst ? 'snapshot-first' : 'notification-first') + ' starts', async t => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-upgrade-'));
+      t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+      const stateDir = process.platform === 'darwin' ? path.join(dir, 'Library', 'Application Support', 'Cindy-Hooks')
+        : path.join(dir, process.platform === 'win32' ? 'Cindy-Hooks' : 'cindy-hooks');
+      fs.mkdirSync(stateDir, {recursive: true});
+      const stateFile = path.join(stateDir, legacy ? 'receiver-state.json' : 'state.json');
+      let receiver = path.join(plugin, 'node/receive.cjs'), configPath = '';
+      if (legacy) {
+        fs.cpSync(path.join(__dirname, 'fixtures/published-v1'), path.join(dir, 'example'), {recursive: true});
+        receiver = path.join(dir, 'example/receiver.mjs');
+        const registration = [{hooks: [{type: 'command', command: process.execPath,
+          args: ['./example/receiver.mjs', '${stateFile}']}]}];
+        configPath = path.join(dir, 'hooks.json');
+        fs.writeFileSync(configPath, JSON.stringify({hooks: {
+          TaskStateChanged: registration, SelectedSessionChanged: registration,
+        }}));
+      }
+      const traceFile = path.join(dir, 'receipts.jsonl');
+      // Observe the v1 program's actual decision, including a deduplicated null action.
+      fs.writeFileSync(path.join(dir, 'trace.cjs'), `
+        if (require('node:path').basename(process.argv[1]) === 'receiver.mjs') {
+          const log = console.log;
+          console.log = line => {
+            require('node:fs').appendFileSync(${JSON.stringify(traceFile)}, line + '\\n');
+            log(line);
+          };
+        }
+      `);
+      const oldId = new Date(start).toISOString();
+      const seed = {v: 1, hook_event_name: 'SelectedSessionChanged', kind: 'snapshot',
+        session_id: 'A', revision: 80, selectionSeq: 40, turnId: oldId, state: 'running'};
+      const deliver = packet => execFileSync(process.execPath, [receiver, stateFile], {
+        input: JSON.stringify(packet), encoding: 'utf8', windowsHide: true,
+      });
+      deliver(seed);
+      const complete = { ...seed, hook_event_name: 'TaskStateChanged', kind: 'change',
+        revision: 81, state: 'completed', change: 'complete' };
+      delete complete.selectionSeq;
+      const before = deliver(complete);
+      if (legacy) assert.equal(JSON.parse(before).action, 'complete');
+      const view = () => {
+        const disk = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+        const row = new Map(disk.sessions).get('A');
+        return {revision: row.revision, selection: disk.selectionSeq, foreground: disk.selectedSessionId,
+          state: legacy ? row.view.state : row.state, turn: legacy ? row.view.turnId : row.turnId};
+      };
+      const actions = [];
+      const runtime = {started_at: undefined}; // Only generation 4 is known at upgrade time.
+      const storage = new Map([['local-turn-cursors-v1', JSON.stringify([['A', {
+        lastTurn: {id: '4', gen: 4, start: null}, confirmed: {id:'4', state:'running'}, highGen: 4,
+      }]])]]);
+      async function boot(web) {
+        const worker = openWorker(t, dir);
+        const page = await openPage({configPath, runtime, storage: web, request: async (method, params) => {
+          const result = await worker.request(method, params);
+          if (method === 'dispatch' && result.delivered && params.event.kind === 'change') actions.push(params.event.change);
+          return result;
+        }});
+        return {worker, page};
+      }
+      let {worker, page} = await boot(storage);
+      await page.select('A');
+      let current = view();
+      assert.deepEqual([current.state, current.turn], ['completed', oldId]);
+      assert.ok(current.revision > 81 && current.selection > 40);
+      await worker.stop();
+      ({worker, page} = await boot(new Map())); // New worker and empty WebView; only disk survives.
+      await page.select('A');
+      await page.sample({started_at: oldId});
+      await page.notify('completed', start + 100);
+      const restored = view();
+      assert.deepEqual([restored.state, restored.turn], ['completed', oldId]);
+      assert.ok(restored.revision > current.revision && restored.selection > current.selection);
+      assert.deepEqual(actions, []);
+      const newStart = start + 1000;
+      const next = {started_at: new Date(newStart).toISOString(), turn_generation: 5};
+      if (sampleFirst) await page.sample(next);
+      await page.notify('running', newStart + 10, {turnGeneration: 5, startedAtMs: newStart});
+      if (!sampleFirst) await page.sample(next);
+      assert.deepEqual(actions, ['start']);
+      assert.deepEqual([view().foreground, view().state], ['A', 'running']);
+      if (legacy) {
+        const receipts = fs.readFileSync(traceFile, 'utf8').trim().split('\n').map(JSON.parse);
+        assert.deepEqual(receipts.map(r => r.action).filter(Boolean), sampleFirst ? [] : ['start']);
+      }
+      await worker.stop();
+    });
+  }
+}
