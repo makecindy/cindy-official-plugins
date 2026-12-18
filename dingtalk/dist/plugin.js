@@ -2591,6 +2591,7 @@ const DingtalkFollow = (() => {
         });
       }
       await stopStream();
+      self = { id: '', at: 0 };
     },
     _poll: poll,
     _setPollMs: (ms) => { pollMs = ms; },

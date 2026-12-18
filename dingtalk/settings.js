@@ -132,7 +132,12 @@
       }
       if (!a.isDefault && a.status !== 'expired') {
         mini(t('makeDefault'), function () {
-          void fetch('/oauth/' + KEY + '/default', { method: 'POST', body: JSON.stringify({ accountId: a.id }) }).then(load);
+          void (async function () {
+            // Follow-ups run on the current default account; stop them while its token still applies.
+            await ask('account-changed', {}, 8000);
+            await fetch('/oauth/' + KEY + '/default', { method: 'POST', body: JSON.stringify({ accountId: a.id }) });
+            await load();
+          })();
         });
       }
       mini(t('reauth'), function () { void connect(); });

@@ -125,10 +125,18 @@ test('a failed schedule cancels the new subscription, and a host without maxRuns
   assert.ok(legacy.hostCalls.some(({ tool, args }) => tool === 'schedule_delete' && args.id === 'sched-legacy'));
 });
 
-test('changing the DingTalk account pauses every active follow-up', async () => {
+test('changing the DingTalk account pauses every active follow-up and forgets who the user was', async () => {
   const app = followRuntime();
-  await app.session('follow_card', { chat_id: 'cid-group', goal: 'Wait' });
+  const profileLookups = () => app.nodeRequests.filter(({ method, params }) => method === 'mcp/call' && params.name === 'get_current_user_profile').length;
+  const first = await app.session('follow_card', { chat_id: 'cid-group', goal: 'Wait' });
+  app.queue.push(message({ messageId: 'msg-before', chatId: 'cid-group', subId: 'sub-cid-group' }));
+  await app.session('follow_read_replies', { card_id: first.card_id });
+  assert.equal(profileLookups(), 1);
   assert.deepEqual(await app.settings('account-changed'), { ok: true });
   assert.equal((await app.session('follow_settings')).cards[0].stage, 'paused');
   assert.ok(app.nodeRequests.some(({ method }) => method === 'event/cancel'));
+  const second = await app.session('follow_card', { chat_id: 'cid-group', goal: 'Wait again' });
+  app.queue.push(message({ messageId: 'msg-after', chatId: 'cid-group', subId: 'sub-cid-group' }));
+  await app.session('follow_read_replies', { card_id: second.card_id });
+  assert.equal(profileLookups(), 2);
 });

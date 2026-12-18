@@ -1,6 +1,7 @@
 import './dingtalk/wire.test.mjs';
 import './dingtalk/runtime.test.mjs';
 import './dingtalk/follow.test.mjs';
+import './dingtalk/pages.test.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
