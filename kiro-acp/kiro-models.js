@@ -301,7 +301,7 @@ function formatEnrichedDescription(baseDesc, catalogEntry) {
       parts.push(`${rateStr}${unit}`);
     }
   }
-  const cleanedBase = clean(baseDesc);
+  const cleanedBase = text(baseDesc, MAX_TEXT);
   if (cleanedBase) parts.push(cleanedBase);
   const joined = parts.join(' · ').trim();
   return joined ? joined.slice(0, MAX_TEXT) : undefined;
