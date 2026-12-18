@@ -1,0 +1,5 @@
+{
+  "name": "OpenCode",
+  "description": "ローカルにインストールされた OpenCode CLI（opencode acp）で Cindy タスクを実行します。ゼロトークンの高速モデル検出と 200 モデル上限向けプロバイダー絞り込みに対応（マーケット版 opencode-acp とは別プラグイン）。",
+  "whenToUse": "ローカルの OpenCode CLI（cindy-opencode-acp、マーケット版 opencode-acp とは別）を使って Cindy タスクを実行するときに使用します。"
+}

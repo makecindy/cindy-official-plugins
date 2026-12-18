@@ -1,0 +1,5 @@
+{
+  "name": "OpenCode",
+  "description": "로컬에 설치된 OpenCode CLI(opencode acp)로 Cindy 작업을 실행합니다. 토큰 소모 없는 빠른 모델 탐색과 200개 모델 제한을 위한 공급자별 필터링을 지원합니다(마켓플레이스 opencode-acp와 별개).",
+  "whenToUse": "로컬 OpenCode CLI 하네스(cindy-opencode-acp, opencode-acp와 별개)로 Cindy 작업을 실행할 때 사용합니다."
+}

@@ -1,0 +1,5 @@
+{
+  "name": "OpenCode (自研)",
+  "description": "使用本机安装的 OpenCode CLI（opencode acp）运行 Cindy 任务，支持秒级零 token 模型探测与按供应商勾选过滤以适配 200 个模型上限（区别于市场版 opencode-acp）。",
+  "whenToUse": "需要通过本机 OpenCode CLI（自研版 cindy-opencode-acp，区别于市场版 opencode-acp）执行 Cindy 任务时使用。"
+}

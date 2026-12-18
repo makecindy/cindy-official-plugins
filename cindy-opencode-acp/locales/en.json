@@ -1,0 +1,5 @@
+{
+  "name": "OpenCode",
+  "description": "Run Cindy tasks with the local OpenCode CLI (opencode acp), featuring fast zero-token model discovery and provider filtering for Cindy's 200-model limit (distinct from marketplace opencode-acp).",
+  "whenToUse": "Use when running Cindy tasks with the local OpenCode CLI harness (cindy-opencode-acp, distinct from opencode-acp)."
+}
