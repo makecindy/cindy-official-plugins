@@ -2279,6 +2279,18 @@ test('publishing another community version never ends the follow-up of a review 
   assert.equal(changes.phase, 'needs_changes');
   assert.equal(changes.review.snapshot, 's2');
   assert.equal(changes.final, false);
+  // The watched review ends later: its result is reported once, then following stops.
+  assert.deepEqual(waiting.watch, { snapshot: 's2' });
+  assert.equal(F.needsReview(status('reviewing'), waiting), true);
+  const done = status('approved');
+  done.application = null;
+  const approved = F.observe(done, discuss('approved', 'done', 1, { snapshot: 's2', state: 'approved' }), 's3', waiting);
+  assert.equal(approved.phase, 'approved');
+  assert.equal(approved.review.snapshot, 's2');
+  assert.equal(approved.final, true);
+  // Without a watched review, an old finished one is not reported against the new community build.
+  const stale = F.observe(done, discuss('approved', 'done', 1, { snapshot: 's2', state: 'approved' }), 's3', { watch: null });
+  assert.equal(stale.phase, 'community');
   // Nothing else is under review: publishing is the end point, as before.
   const alone = F.observe(st('passed', { recommended: true, game: { community } }), null, 's3');
   assert.equal(alone.phase, 'community');

@@ -190,7 +190,7 @@ function needsReview(st, previous, applicationId) {
   const g = st?.game || {};
   const app = st?.application;
   return ACTIVE_APP.has(app?.status) || (app && app.snapshot === st.latest?.id) ||
-    !!previous?.review?.applicationId || applicationId != null ||
+    !!previous?.review?.applicationId || !!previous?.watch || applicationId != null ||
     g.recommended === true || g.recommendationPaused === true || !!g.candidate;
 }
 
@@ -198,7 +198,7 @@ function needsReview(st, previous, applicationId) {
  * 平台状态 → 这次送审走到哪一步。
  * st：taptap-play status --json；rv：taptap-play recommend status --json（没有进行中的评审时为 null）
  */
-function observe(st, rv, released) {
+function observe(st, rv, released, prevObs) {
   const game = st?.game || {};
   // A selected historical build can go live while another test is the newest upload.
   const latest = released && (released === game.community?.snapshot || released === game.live || released === game.candidate?.snapshot)
@@ -227,7 +227,11 @@ function observe(st, rv, released) {
     review,
   };
   // 社区版发布和原来那条还在进行的评审是两件事：发布新版不能结束对原评审的跟进。
-  const prior = community && result && result.snapshot !== snap && ACTIVE_STAGE.has(result.stage) ? result : null;
+  // 上一轮看到另一版在评审时记下它（watch），之后它通过、被驳回或撤回也要汇报一次，再结束跟进。
+  const watched = prevObs?.watch || null;
+  const prior = community && result && result.snapshot !== snap && result.stage !== 'none' && result.stage !== 'unknown' &&
+    (ACTIVE_STAGE.has(result.stage) || (watched && result.snapshot === watched.snapshot)) ? result : null;
+  base.watch = prior && ACTIVE_STAGE.has(prior.stage) ? { snapshot: prior.snapshot } : null;
   const at = (phase, extra) => ({ ...base, ...extra, phase, final: FINAL.has(phase) && !(phase === 'community' && (prior || base.replace)) });
   if (game.status === 'removed') return at('removed');
   if (trial && check === 'passed') return at('test_ready');
@@ -248,7 +252,7 @@ function observe(st, rv, released) {
   };
   if (review && review.stage !== 'none') return reviewPhase(review);
   // 原评审要作者处理时照常叫醒；排队或评审中则继续跟进，社区版状态不变。
-  if (prior && ['needs_changes', 'awaiting_decision'].includes(prior.stage)) return reviewPhase(prior, { review: prior });
+  if (prior && !['queued', 'reviewing', 'changes_requested'].includes(prior.stage)) return reviewPhase(prior, { review: prior });
   if (community && !(live && game.recommended)) return at('community');
   if (!snap) return at('none');
   if (live) return at(game.recommended ? 'approved' : 'live');
