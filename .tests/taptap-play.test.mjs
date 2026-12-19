@@ -2241,3 +2241,49 @@ test('delayed submission hands back only the original CLI request when the exact
     } finally { await h.close(); }
   }
 });
+
+test('试玩快捷入口仅绑定 open_phone，恢复和停止只更新同任务的预览卡', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-shortcut-'));
+  const worker = startWorker(tmp);
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const cards = [];
+  let dispatch;
+  const boot = () => vm.runInNewContext(plugin, { URL, cindy: {
+    request: strictHostRequest,
+    send: async msg => { if (msg.type === 'card-update') cards.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => ({ ok: true, result: await worker.request(method, params) }) },
+  } });
+  const call = (tool, callId, session_id = 'a', args = {}) =>
+    dispatch({ type: 'tool-call', tool, callId, args: { openBrowser: false, session_context: localSessionContext({ workdir: tmp, session_id }), ...args } });
+  try {
+    fs.writeFileSync(path.join(tmp, 'game.json'), JSON.stringify({ title: 'A & "B"' }));
+    boot();
+    await call('preview_game', 'a1');
+    assert.equal((cards[0].html.match(/data-ghost-task-shortcut=/g) || []).length, 1);
+    assert.match(cards[0].html, /data-ghost-action="open_phone" data-ghost-task-shortcut="gamepad" data-ghost-task-shortcut-title="A &amp; &quot;B&quot;"/);
+    await call('preview_game', 'b1', 'b');
+    boot();
+    await call('preview_game', 'a2');
+    assert.equal(cards.at(-1).callId, 'a1');
+    assert.equal(cards.at(-1).sourceCallId, 'a2');
+    boot();
+    await call('stop_preview', 'a3');
+    assert.deepEqual(cards.map(c => c.callId), ['a1', 'b1', 'a1', 'a1']);
+    assert.equal(cards.at(-1).sourceCallId, 'a3');
+    assert.equal(cards.at(-1).state, 'done');
+    assert.doesNotMatch(cards.at(-1).html, /data-ghost-task-shortcut|data-ghost-action/);
+    await dispatch({ type: 'event', name: 'card-action', actionId: 'stop_server', callId: 'b1' });
+    assert.equal(cards.at(-1).callId, 'b1');
+    assert.equal(cards.at(-1).state, 'done');
+    assert.doesNotMatch(cards.at(-1).html, /data-ghost-task-shortcut|data-ghost-action/);
+    await call('preview_game', 'a4');
+    assert.equal(cards.at(-1).callId, 'a4');
+    await call('stop_preview', 'a5', 'a', { all: true });
+    assert.equal(cards.at(-1).sourceCallId, 'a5');
+    assert.doesNotMatch(cards.at(-1).html, /data-ghost-task-shortcut/);
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
