@@ -127,6 +127,10 @@ Full definitions live in `.greptile/config.json`:
 
 ## Hard gates before commit / 提交前必查
 
+- Create manual worktrees (including baseline/candidate checkouts) only under
+  `<main checkout>/.cindy-worktrees/<short-name>`; never in sibling directories,
+  `~/Library`, or system temp. Reuse existing ones; add `.worktree-keep` to keep
+  one long-term.
 - Do not lower `ghost.json.version` below `main`. Manual patch bumps are
   optional for routine updates (`.github/scripts/package-plugin.sh`
   auto-computes a strictly increasing patch version on `main` when unchanged;
