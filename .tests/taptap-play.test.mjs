@@ -2389,6 +2389,67 @@ test('publishing another community version never ends the follow-up of a review 
   assert.equal(alone.final, true);
 });
 
+
+test('开发期实测引导：preview/check/verify 返回 devPlayHint，指向预览试玩而不是公开发布', async t => {
+  const ghost = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'ghost.json'), 'utf8'));
+  const skill = fs.readFileSync(path.join(PLUGIN, 'skills/taptap-play/SKILL.md'), 'utf8');
+  assert.match(ghost.tools.find(tool => tool.name === 'publish_game').description, /public community version/i);
+  assert.doesNotMatch(skill, /private test build|Safe to use during development|safe during development/i);
+  assert.match(skill, /gameplay screenshot.*set_cover|set_cover.*gameplay screenshot/i);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'taptap-play-dev-hint-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const cli = path.join(PLUGIN, 'node/taptap-play.mjs');
+  execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp });
+  const params = { workdir: tmp, dir: 'game' };
+  const failedBrowser = path.join(tmp, 'failed-browser.mjs');
+  fs.writeFileSync(failedBrowser, `export const chromium = { async launch() { throw new Error('browser unavailable'); } };`);
+  const worker = startWorker(tmp, cli, {
+    TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json'),
+    TAPTAP_PLAY_TOKEN: '',
+    XD_GAMES_TOKEN: '',
+    XD_QUALITY_PLAYWRIGHT: failedBrowser,
+    XD_QUALITY_BROWSER: process.execPath,
+  });
+
+  try {
+    const preview = await worker.request('preview/start', params);
+    assert.match(preview.devPlayHint, /试玩.*publish_game.*公开社区版/);
+    assert.doesNotMatch(preview.devPlayHint, /私密测试版/);
+
+    const coverRes = await worker.request('game/check', params);
+    assert.equal(coverRes.ok, false);
+    assert.deepEqual(coverRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.cover']);
+    assert.match(coverRes.devPlayHint, /set_cover/);
+    assert.doesNotMatch(coverRes.devPlayHint, /publish_game/);
+    assert.ok(coverRes.next.includes(coverRes.devPlayHint));
+
+    const coverPath = path.join(tmp, 'game', 'cover.webp');
+    fs.writeFileSync(coverPath, TEST_COVER);
+    const okRes = await worker.request('game/check', params);
+    assert.equal(okRes.ok, true);
+    assert.match(okRes.devPlayHint, /试玩.*publish_game.*公开社区版/);
+    assert.doesNotMatch(okRes.devPlayHint, /私密测试版/);
+    assert.ok(okRes.next.includes(okRes.devPlayHint));
+
+    const verifyRes = await worker.request('game/verify', params);
+    assert.equal(verifyRes.check.ok, true);
+    assert.equal(verifyRes.browser.used, false);
+    assert.equal(verifyRes.files.shots, null);
+    assert.match(verifyRes.devPlayHint, /未完成浏览器试玩.*试玩.*publish_game.*公开社区版/);
+    assert.doesNotMatch(verifyRes.devPlayHint, /私密测试版|未发现阻断|截图|set_cover/);
+
+    fs.unlinkSync(coverPath);
+    fs.unlinkSync(path.join(tmp, 'game', 'index.html'));
+    const blockedRes = await worker.request('game/check', params);
+    assert.equal(blockedRes.ok, false);
+    assert.ok(blockedRes.issues.some(issue => issue.id === 'manifest.missing_entry' && issue.level === 'block'));
+    assert.equal(blockedRes.devPlayHint, undefined);
+  } finally {
+    await worker.close();
+  }
+});
+
 test('试玩快捷入口仅绑定 open_phone，恢复和停止只更新同任务的预览卡', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-shortcut-'));
   const worker = startWorker(tmp);
