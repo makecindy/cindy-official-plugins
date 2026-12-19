@@ -45,16 +45,11 @@ async function syncFromRepo(REPO) {
 
   const outFile = path.join(PLUGIN_DIR, 'node', 'taptap-play.mjs');
   const { code, version, modules } = packCli();
-  // Publishing a game in Cindy doesn't authorize a public Wish Board reply.
-  // Keep the standalone CLI's explicit --wish flow, but never inherit a saved wish on publish.
-  const implicitWish = 'const source = opts.wish ?? proj.wishId;';
-  if (code.split(implicitWish).length !== 2) {
-    throw new Error('Review the bundled CLI publish consent boundary before syncing this version.');
-  }
-  const pluginCli = code.replace(implicitWish, 'const source = opts.wish;')
-    .replace('publish --json --message "<approved reply>"', 'publish --json --wish <approved wish ID> --message "<approved reply>"');
-  fs.writeFileSync(outFile, pluginCli, { mode: 0o755 });
-  console.log(`Synced node/taptap-play.mjs (${version}, ${modules.length} modules, ${Buffer.byteLength(pluginCli)} bytes)`);
+  fs.writeFileSync(outFile, code, { mode: 0o755 });
+  console.log(`Synced node/taptap-play.mjs (${version}, ${modules.length} modules, ${Buffer.byteLength(code)} bytes)`);
+
+  const cover = packCli({ entry: path.join(cliDir, 'lib', 'cover.mjs'), commonJS: true });
+  fs.writeFileSync(path.join(PLUGIN_DIR, 'node', 'cover.cjs'), cover.code);
 
   // The entry has to sit inside tools/cli so its relative imports resolve; it is removed right after packing.
   const entry = path.join(cliDir, '.taptap-play-plugin-host.mjs');

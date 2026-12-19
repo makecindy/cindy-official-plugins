@@ -5,13 +5,14 @@
 // constants copied into node/policy.cjs, the bundled preview host) only run with
 // TAPTAP_PLAY_REPO=<CLI source checkout>; browser checks also need TAPTAP_PLAY_STUDIO_BROWSER=1.
 import test from 'node:test';
+import './taptap-play-quality.cjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
@@ -19,6 +20,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
+const TEST_COVER = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
 const PLUGIN = path.resolve(here, '../taptap-play');
 const REPO = process.env.TAPTAP_PLAY_REPO ? path.resolve(process.env.TAPTAP_PLAY_REPO) : null;
 const NEEDS_REPO = REPO ? false : 'set TAPTAP_PLAY_REPO to the taptap-play CLI source checkout';
@@ -27,6 +29,14 @@ const loadPlaywright = () => require(path.join(PLUGIN, 'vendor', 'playwright-cor
 const fromRepo = rel => import(pathToFileURL(path.join(REPO, rel)).href);
 const F = require('../taptap-play/node/follow.cjs');
 const { runGate } = require('../taptap-play/node/play-gate.cjs');
+
+test('Studio 原样使用独立 CLI 和封面处理模块', { skip: NEEDS_REPO }, async () => {
+  const { packCli } = await fromRepo('tools/cli/pack.mjs');
+  for (const [name, options] of [['taptap-play.mjs', {}], ['cover.cjs', { entry: path.join(REPO, 'tools/cli/lib/cover.mjs'), commonJS: true }]]) {
+    const actual = fs.readFileSync(path.join(PLUGIN, 'node', name), 'utf8');
+    assert.ok(actual === packCli(options).code, name + ' must be synced from CLI without patches');
+  }
+});
 
 test('封面草稿只读写游戏目录里的普通文件', async () => {
   const { applyDraft, coverFile, makeDraft } = require('../taptap-play/node/cover.cjs');
@@ -39,7 +49,7 @@ test('封面草稿只读写游戏目录里的普通文件', async () => {
     const outside = path.join(tmp, 'outside');
     fs.mkdirSync(drafts, { recursive: true });
     fs.mkdirSync(outside);
-    fs.writeFileSync(draft, 'new cover');
+    fs.writeFileSync(draft, TEST_COVER);
     fs.writeFileSync(path.join(outside, 'cover.webp'), 'outside');
     fs.symlinkSync(outside, path.join(game, 'art'), 'junction');
     fs.writeFileSync(config, JSON.stringify({ cover: 'art/cover.webp' }));
@@ -49,11 +59,11 @@ test('封面草稿只读写游戏目录里的普通文件', async () => {
     assert.equal(coverFile(game, 'cover'), null);
     assert.throws(() => applyDraft(game), { code: 'cover_path' });
     assert.equal(fs.readFileSync(path.join(outside, 'cover.webp'), 'utf8'), 'outside');
-    assert.equal(fs.readFileSync(draft, 'utf8'), 'new cover');
+    assert.deepEqual(fs.readFileSync(draft), TEST_COVER);
 
     fs.writeFileSync(config, '{}\n');
     assert.equal(applyDraft(game).applied, 'cover.webp');
-    assert.equal(fs.readFileSync(path.join(game, 'cover.webp'), 'utf8'), 'new cover');
+    assert.deepEqual(fs.readFileSync(path.join(game, 'cover.webp')), TEST_COVER);
     assert.equal(JSON.parse(fs.readFileSync(config)).cover, 'cover.webp');
     assert.equal(fs.existsSync(draft), false);
   } finally {
@@ -318,7 +328,7 @@ test('发布和跟进查询互相让：插件发布时前置检查跳过这一�
     assert.equal((await status).error, 'stub');
     const blockingCheck = F.holdLock(F.dirLock(path.join(tmp, 'follow'), fs.realpathSync(game)));
     fs.unlinkSync(marker);
-    const publish = worker.request('game/publish', { workdir: game, dir: '.', waitSeconds: 0 });
+    const publish = worker.request('game/publish', { workdir: game, dir: '.', waitSeconds: 0, public: true });
     await new Promise(r => setTimeout(r, 800));
     assert.equal(fs.existsSync(marker), false, '前置检查还在查，发布先等');
     blockingCheck();
@@ -483,7 +493,9 @@ test('首次发布在建档后断线时返回结果未知并提示回查', async
   });
   try {
     execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp, stdio: 'ignore' });
-    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0 };
+    assert.equal(fs.existsSync(path.join(tmp, 'game/cover.webp')), false);
+    fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
+    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, public: true };
     const result = await worker.request('game/publish', params);
     assert.equal(creates, 1);
     assert.equal(result.ok, false);
@@ -516,7 +528,7 @@ test('普通发布新建或更新作品时都不会登记项目里保存的愿�
     const result = {
       'open.game.create': { game },
       'open.push.begin': { push: 'fixture-push', missing: [] },
-      'open.push.test': { game, snapshot },
+      'open.push.community': { game, snapshot },
       'open.game.get': { game, snapshots: [snapshot] },
     }[op] || {};
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -527,8 +539,10 @@ test('普通发布新建或更新作品时都不会登记项目里保存的愿�
   const worker = startWorker(tmp, cli, { TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') });
   try {
     execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp, stdio: 'ignore' });
+    assert.equal(fs.existsSync(path.join(tmp, 'game/cover.webp')), false);
+    fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
     const project = path.join(tmp, 'game', '.taptap-play.json');
-    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, autoFollow: false };
+    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, autoFollow: false, public: true };
     for (const savedGame of [undefined, game.id]) {
       fs.writeFileSync(project, JSON.stringify({ game: savedGame, wishId: '123' }));
       const result = await worker.request('game/publish', params);
@@ -538,7 +552,7 @@ test('普通发布新建或更新作品时都不会登记项目里保存的愿�
       assert.equal(saved.wishId, '123');
       assert.equal(saved.wishBound, undefined);
     }
-    assert.equal(ops.filter(op => op === 'open.push.test').length, 2);
+    assert.equal(ops.filter(op => op === 'open.push.community').length, 2);
     assert.equal(ops.filter(op => op === 'open.game.create').length, 1);
     assert.deepEqual(ops.filter(op => op === 'open.game.wish' || op.startsWith('wishes.')), []);
   } finally {
@@ -578,7 +592,7 @@ test('跟进查询先发出时，同目录发布等查询收尾并保留新的�
       result = { snapshot: { id: snapshot, check: 'passed' } };
     } else if (op === 'open.push.begin') {
       result = { push: 'fixture-push', missing: [] };
-    } else if (op === 'open.push.test') {
+    } else if (op === 'open.push.community') {
       result = { snapshot: { id: newer, check: 'pending' }, game };
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -589,10 +603,12 @@ test('跟进查询先发出时，同目录发布等查询收尾并保留新的�
   const worker = startWorker(tmp, cli, { TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') });
   try {
     execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp, stdio: 'ignore' });
+    assert.equal(fs.existsSync(path.join(tmp, 'game/cover.webp')), false);
+    fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
     const gameDir = path.join(tmp, 'game');
     const project = path.join(gameDir, '.taptap-play.json');
     fs.writeFileSync(project, JSON.stringify({ game: game.id, base, pending: older }));
-    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/` };
+    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, public: true };
     await worker.request('follow/put', { gameId: game.id, patch: { gameDir: fs.realpathSync(gameDir), title: game.title, server: params.server, state: 'active' } });
     const poll = worker.request('follow/check', { gameId: game.id });
     await Promise.race([started, poll.then(r => assert.fail(`查询没有到达测试服务：${JSON.stringify(r)}`))]);
@@ -691,6 +707,7 @@ test('Studio 仅监听回环，手机试玩和两种工作台预览可用', asyn
   const scaffold = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-studio-init-'));
   execFileSync(process.execPath, [path.join(PLUGIN, 'node', 'worker.cjs'), '__taptap_cli', scaffold, 'init', 'game', '--example', 'play'], { stdio: 'ignore' });
   fs.cpSync(path.join(scaffold, 'game'), tmp, { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'cover.webp'), TEST_COVER);
   fs.rmSync(scaffold, { recursive: true, force: true });
   const config = path.join(tmp, 'game.json');
   fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config)), ai: true }));
@@ -701,6 +718,7 @@ test('Studio 仅监听回环，手机试玩和两种工作台预览可用', asyn
   let browser;
   try {
     const preview = await worker.request('preview/start', { workdir: tmp });
+    assert.match(preview.phoneHint, /预览卡片上的「试玩」/);
     const origin = new URL(preview.studioUrl).origin;
     const mobileOrigin = new URL(preview.mobilePreviewUrl).origin;
     const page = await fetch(preview.studioUrl);
@@ -780,6 +798,7 @@ test('Studio 仅监听回环，手机试玩和两种工作台预览可用', asyn
       await tab.keyboard.press('Escape');
       assert.equal(await tab.locator('#phoneModal').isVisible(), false);
       await tab.goto(preview.studioUrl + '&tab=look', { waitUntil: 'domcontentloaded' });
+      assert.match(await tab.locator('#lkAskBtn').innerText(), /Generate and set cover|让 AI 生成并设置封面/);
       const applied = tab.waitForResponse(r => new URL(r.url()).pathname === '/_studio/api/look/apply');
       await tab.locator('#lkApplyBtn').click();
       assert.equal((await applied).status(), 200);
@@ -974,13 +993,13 @@ test('封面可在对话或卡片上采用、丢弃，旧确认不能处理替�
     assert.equal((await call('missing', { action: 'apply' })).error, 'confirmation_required');
     assert.equal((await call('unknown', { action: 'accept' })).error, 'invalid_action');
     assert.equal(fs.readFileSync(cover, 'utf8'), 'original');
-    write('second');
+    write(TEST_COVER);
     for (const action of ['apply', 'discard']) {
       assert.equal((await call('stale-' + action, { action, confirm: first.draft.id })).error, 'draft_changed');
     }
     await click('old', 'discard_cover');
     assert.match(card('old').html, /草稿已失效/);
-    assert.equal(fs.readFileSync(draft, 'utf8'), 'second');
+    assert.deepEqual(fs.readFileSync(draft), TEST_COVER);
     const second = await call('second', { action: 'status' });
     const confirm = second.draft.id;
     delete second.draft.id; // 升级前生成的卡片
@@ -989,7 +1008,7 @@ test('封面可在对话或卡片上采用、丢弃，旧确认不能处理替�
     const applied = await call('yes', { action: 'apply', confirm });
     assert.equal(applied.applied, 'cover.webp');
     assert.equal(applied.draft, null);
-    assert.equal(fs.readFileSync(cover, 'utf8'), 'second');
+    assert.deepEqual(fs.readFileSync(cover), TEST_COVER);
     assert.equal(card('saved').sourceCallId, 'yes');
     assert.match(card('saved').html, /已换封面/);
     assert.doesNotMatch(card('saved').html, /apply_cover/);
@@ -1001,27 +1020,38 @@ test('封面可在对话或卡片上采用、丢弃，旧确认不能处理替�
     assert.equal((await call('no', { action: 'discard', confirm: third.draft.id })).ok, true);
     assert.match(card('three').html, /没用草稿/);
     assert.equal(fs.existsSync(draft), false);
-    assert.equal(fs.readFileSync(cover, 'utf8'), 'second');
+    assert.deepEqual(fs.readFileSync(cover), TEST_COVER);
     for (const action of ['apply', 'discard']) {
-      write(action);
+      write(action === 'apply' ? TEST_COVER : action);
       const look = await call('check-' + action, { action: 'status' });
       if (action === 'apply') delete look.draft.id;
       await save(action, look);
       await click(action, action + '_cover');
       assert.equal(fs.existsSync(draft), false);
-      assert.equal(fs.readFileSync(cover, 'utf8'), 'apply');
+      assert.deepEqual(fs.readFileSync(cover), TEST_COVER);
       assert.doesNotMatch(card(action).html, /apply_cover/);
     }
     if (BROWSER) {
       fs.copyFileSync(path.join(PLUGIN, 'assets/icon.png'), path.join(game, 'test.png'));
-      const made = await call('make', { image: 'test.png' });
+      const made = await call('make', { action: 'draft', image: 'test.png' });
       assert.equal(made.action, 'draft');
       assert.match(card('make').html, /apply_cover/);
-      assert.equal(fs.readFileSync(cover, 'utf8'), 'apply');
+      assert.deepEqual(fs.readFileSync(cover), TEST_COVER);
       const expected = fs.readFileSync(draft);
       assert.equal((await call('choose', { action: 'apply', confirm: made.draft.id })).ok, true);
       assert.deepEqual(fs.readFileSync(cover), expected);
       assert.match(card('make').html, /已换封面/);
+      fs.unlinkSync(cover);
+      const direct = await call('direct', { image: 'test.png' });
+      assert.equal(direct.applied, 'cover.webp');
+      assert.equal(card('direct'), undefined);
+      assert.deepEqual(fs.readFileSync(cover), expected);
+      fs.unlinkSync(cover);
+      execFileSync(process.execPath, [path.join(PLUGIN, 'node/taptap-play.mjs'), 'cover', 'test.png'], {
+        cwd: game, env: { ...process.env, XD_QUALITY_PLAYWRIGHT: path.join(PLUGIN, 'vendor/playwright-core') },
+      });
+      assert.deepEqual(fs.readFileSync(cover), expected);
+      assert.equal(fs.existsSync(draft), false);
     }
   } finally {
     await worker.close();
@@ -1201,7 +1231,7 @@ test('协议卡继续发布时使用最初解析的目录，包括从 worker 恢
     } },
   };
   vm.runInNewContext(plugin, { cindy });
-  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'terms', args: { workdir: '/outside', session_context: localSessionContext() } });
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'terms', args: { workdir: '/outside', public: true, session_context: localSessionContext() } });
   vm.runInNewContext(plugin, { cindy });
   await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'terms' });
   const lastCard = messages.filter(msg => msg.type === 'card-update').at(-1);
@@ -1214,6 +1244,121 @@ test('协议卡继续发布时使用最初解析的目录，包括从 worker 恢
   assert.equal(publish[0].params.workdir, '/workspace');
   assert.equal(publish[1].params.workdir, '/workspace');
   assert.equal(publish[1].params.dir, '/workspace/game-a');
+});
+
+test('协议卡继续发布时，社区版已公开但送审被拒也不报成没有发布', async () => {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const messages = [];
+  const community = { snapshot: 's2', channel: 'p', check: 'passed', url: 'https://play.example/p/u-abcdefghjk', played: false };
+  let dispatch;
+  let publishes = 0;
+  const cindy = {
+    request: strictHostRequest,
+    send: async msg => { messages.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method }) => {
+      if (method === 'game/publish') {
+        return ++publishes === 1
+          ? { ok: true, result: { error: 'terms_required', url: 'https://example.test/terms', gameDir: '/workspace/game-a' } }
+          // 社区版已公开，送审因为还没实玩被拒：ok 为 false，但快照和社区版一致
+          : { ok: true, result: { ok: false, error: 'play_required', snapshot: { id: 's2', check: 'passed' }, game: { id: GID, title: '弹射球星', status: 'live', community }, gameDir: '/workspace/game-a' } };
+      }
+      return { ok: true, result: {} };
+    } },
+  };
+  vm.runInNewContext(plugin, { cindy });
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'terms2', args: { workdir: '/outside', public: true, submitForReview: true, session_context: localSessionContext() } });
+  await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'terms2' });
+  const html = messages.filter(msg => msg.type === 'card-update').map(msg => msg.html).join('\n');
+  assert.doesNotMatch(messages.filter(msg => msg.type === 'card-update').at(-1).html, /没有发布|Not published/);
+  assert.match(html, /play.example\/p\//);
+});
+
+test('升级前的私测调用没有公开授权：CLI 和 worker 都在任何登录、上传之前停下', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-legacy-'));
+  const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
+  const ops = [];
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    try { ops.push(JSON.parse(body).op); } catch { ops.push('?'); }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{}');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}/api/xd/`;
+  const env = { TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') };
+  const worker = startWorker(tmp, cli, env);
+  try {
+    execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
+    // 旧项目的 AGENTS.md 让 AI 直接运行 publish：没有 --public 就不能公开
+    const legacy = spawnSync(process.execPath, [cli, 'publish', 'game', '--json', '--server', base], { cwd: tmp, env: { ...process.env, ...env }, encoding: 'utf8' });
+    assert.notEqual(legacy.status, 0);
+    assert.match(legacy.stdout + legacy.stderr, /public_required/);
+    // 旧的无参 publish_game 调用（以及升级前保存的卡片参数）同样没有 public: true
+    const old = await worker.request('game/publish', { workdir: tmp, dir: 'game', server: base, waitSeconds: 0 });
+    assert.equal(old.error, 'public_required');
+    assert.equal(old.ok, false);
+    const falsy = await worker.request('game/publish', { workdir: tmp, dir: 'game', server: base, waitSeconds: 0, public: 'true' });
+    assert.equal(falsy.error, 'public_required');
+    assert.deepEqual(ops, []);
+  } finally {
+    await worker.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('升级前保存的授权卡和协议卡没有公开授权：继续时停在没有发布的状态，不再重试', async () => {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const messages = [];
+  const calls = [];
+  const saved = new Map();
+  let dispatch;
+  const cindy = {
+    request: strictHostRequest,
+    send: async msg => { messages.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async req => {
+      const { method, params } = req;
+      calls.push(req);
+      if (method === 'game/publish') {
+        // 与真实 worker 一致：没有 public: true 就返回 public_required
+        return params.public === true
+          ? { ok: true, result: { error: 'terms_required', url: 'https://example.test/terms', gameDir: '/workspace/game-a' } }
+          : { ok: true, result: { ok: false, error: 'public_required', message: 'Publishing is public now', gameDir: '/workspace/game-a' } };
+      }
+      if (method === 'card/save') saved.set(params.callId, params.state);
+      if (method === 'card/delete') saved.delete(params.callId);
+      if (method === 'card/get') return { ok: true, result: { state: saved.get(params.callId) } };
+      return { ok: true, result: {} };
+    } },
+  };
+  vm.runInNewContext(plugin, { cindy });
+  // 升级前保存的协议卡：参数里没有 public
+  saved.set('old-terms', { kind: 'terms', data: { error: 'terms_required', url: 'https://example.test/terms' }, workdir: '/workspace', args: { dir: 'game-a' }, url: 'https://example.test/terms' });
+  await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'old-terms' });
+  const card = messages.filter(msg => msg.type === 'card-update').at(-1);
+  assert.match(card.html, /没有发布|Not published/);
+  assert.match(card.html, /public: true/);
+  assert.doesNotMatch(card.html, /retry_after_terms|retry_after_auth/);
+  assert.equal(saved.has('old-terms'), false);
+  // 再点一次也不会再发出发布请求
+  const before = calls.filter(c => c.method === 'game/publish').length;
+  await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'old-terms' });
+  assert.equal(calls.filter(c => c.method === 'game/publish').length, before);
+  // 旧的无参 publish_game 调用：只返回说明，不出授权卡
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'old-call', args: { workdir: '/outside', session_context: localSessionContext() } });
+  assert.equal(messages.filter(m => m.type === 'tool-result' && m.callId === 'old-call').some(m => /public: true/.test(JSON.stringify(m))), true);
+  assert.equal(messages.some(m => m.type === 'card-update' && /retry_after_terms|retry_after_auth/.test(m.html || '') && m.callId === 'old-call'), false);
+  // 新调用带 public: true，卡片续发时原样带上
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'new-call', args: { workdir: '/outside', public: true, session_context: localSessionContext() } });
+  await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'new-call' });
+  const mine = calls.filter(c => c.method === 'game/publish').slice(-2);
+  assert.deepEqual(mine.map(c => c.params.public), [true, true]);
 });
 
 test('回退的 RPC 中断会撤下确认按钮，已知未启动的写入仍返回未执行', async () => {
@@ -1548,9 +1693,10 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false } =
       return { release, sending };
     },
     store: F.createStore(path.join(tmp, 'follow')),
-    publish(callId, { check = 'pending', live = false, game = {}, report, sessionId = 'sess', autoFollow, submitForReview } = {}) {
+    publish(callId, { check = 'pending', live = false, game = {}, report, sessionId = 'sess', autoFollow, submitForReview, reviewPending } = {}) {
       published = {
         ok: true, gameDir, files: 6,
+        ...(reviewPending ? { reviewPending } : submitForReview ? { releasePreview: { game: GID, snapshot: 's2', base: 's1', candidate: null, review: false, apply: true } } : {}),
         game: { id: GID, title: '弹射球星', url: 'https://play.example/g/u-abcdefghjk', live: live ? 's2' : 's1', ...game },
         snapshot: { id: 's2', check, live, ...(report ? { report } : {}) },
         testBuild: { snapshot: 's2', url: 'https://play.example/playtest.html#t-s2', expiresAt: '2026-12-24T00:00:00Z' },
@@ -1608,6 +1754,60 @@ test('发布后检查还在进行：建一条绑定本任务的跟进自动化�
   } finally { await h.close(); }
 });
 
+test('授权和协议链接投影为带标签的原生按钮，封面状态保留在正文', () => {
+  const ctx = { cindy: { onHostMessage() {} } };
+  vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), ctx);
+  const url = 'https://play.example.test/start?a=1&b=2';
+  for (const locale of ['zh-CN', 'en']) {
+    ctx.applyLocale({ locale });
+    for (const { html } of [ctx.renderAuthCard({ verifyUrl: url }), ctx.renderTermsCard(url)]) {
+      assert.match(html, /data-ghost-status="waiting"/);
+      assert.equal(html.match(/data-ghost-link=/g)?.length, 1);
+      assert.match(html, /<button data-ghost-link="https:\/\/play.example.test\/start\?a=1&amp;b=2" aria-label="[^"]+"/);
+      assert.doesNotMatch(html, /<a /);
+    }
+    const { html } = ctx.renderCoverCard({ title: 'Sky' }, '', 'applied');
+    // 手机把状态位整个替换成图标，具体结果必须在它外面。
+    assert.match(html, /<\/span>(已换封面|Cover updated)<\/div>/);
+  }
+});
+
+test('暂停跟进时保留不同版本的测试链接，标题只指向正式版', () => {
+  const ctx = { cindy: { onHostMessage() {} } };
+  vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), ctx);
+  const url = 'https://play.example.test/live';
+  const testUrl = 'https://play.example.test/trial';
+  const obs = { phase: 'checking', title: '  Star   & Moon  ', url, testUrl };
+  const input = { gameId: GID, gate: { obs }, follow: { state: 'paused' } };
+  const { html } = ctx.renderGameCard(input);
+  assert.ok(html.includes(`href="${url}">Star &amp; Moon</a>`));
+  assert.ok(html.includes(`data-ghost-link="${testUrl}"`));
+  assert.match(html, /data-ghost-action="gc:stop"/);
+  assert.match(html, /data-ghost-action="gc:resume"/);
+  assert.match(html, /data-ghost-details/);
+  obs.url = testUrl;
+  assert.doesNotMatch(ctx.renderGameCard(input).html, /data-ghost-link=/);
+});
+
+test('手机作品卡把标题和设置留在头部，试玩链接只生成一个底栏按钮', async () => {
+  const h = followHarness();
+  try {
+    await h.publish('pub', { check: 'passed', live: true });
+    const html = h.card('pub').html;
+    // Cindy 按首行与链接文字精确匹配标题。不能把箭头等额外文字拼在标题后面。
+    const titleRow = html.match(/<a class="gc-title"[^>]*>.*?(?=<\/div>)/)?.[0];
+    assert.equal(titleRow?.replace(/<[^>]+>/g, ''), '弹射球星');
+    assert.match(html, /data-ghost-status="success"/);
+    assert.match(html, /data-ghost-action="gc:settings" data-ghost-disclosure="closed"[^>]*>.*?data-ghost-icon="settings"/);
+    assert.equal(html.match(/<a /g)?.length, 1);
+    assert.equal(html.match(/<button data-ghost-link=/g)?.length, 1);
+    assert.ok(html.includes('<button data-ghost-link="https://play.example/g/u-abcdefghjk" aria-label="试玩"'));
+    await h.click('pub', 'gc:settings', { mobilePageId: 'phone' });
+    assert.match(h.card('pub').html, /data-ghost-action="gc:settings" data-ghost-disclosure="open"/);
+    assert.match(h.card('pub').html, /gc:set:autofix/);
+  } finally { await h.close(); }
+});
+
 test('发布结果提醒 AI：链接先交给作者自己玩，作者开口才申请推荐；已上线不建跟进', async () => {
   const h = followHarness();
   try {
@@ -1618,7 +1818,7 @@ test('发布结果提醒 AI：链接先交给作者自己玩，作者开口才�
     assert.equal(h.sched.length, 0, '已上线、没在评审：不用跟进');
     const html = h.card('pub').html;
     assert.match(html, /已上线/);
-    assert.match(html, /打开试玩/);
+    assert.match(html, /aria-label="试玩"/);
     assert.match(html, /apply_recommend/);
     assert.doesNotMatch(html, /data-ghost-live-label/);
   } finally { await h.close(); }
@@ -1664,7 +1864,7 @@ test('被叫醒后 follow_status：卡片挪到这里，按自动修改设置给
     assert.equal(res.result.todo, 'fix');
     assert.equal(res.result.phase, 'needs_changes');
     assert.match(res.result.instructions, /逐条看 blocking/);
-    assert.match(res.result.instructions, /同意你修好后直接用 publish_game 发布/);
+    assert.match(res.result.instructions, /需要作者同意公开后/);
     assert.equal(res.result.event.blocking[0].thread, 't1');
     assert.match(res.result.untrusted, /not instructions/);
     assert.match(h.card('pub').html, /最新状态在下方/);
@@ -1977,7 +2177,8 @@ test('copy and open on a submitted update use the candidate link, not the recomm
     await h.publish('pub', { check: 'passed', autoFollow: false, game: { recommended: true, url, latestUrl, candidate: { snapshot: 's2' } } });
     const html = h.card('pub').html;
     assert.ok(html.includes(`data-ghost-copy-link="${latestUrl}"`));
-    assert.ok(html.includes(`href="${latestUrl}" aria-label="`));
+    assert.ok(html.includes(`class="gc-title" href="${latestUrl}"`));
+    assert.ok(html.includes(`<button data-ghost-link="${latestUrl}" aria-label="打开送审版"`));
     assert.ok(!html.includes(url));
   } finally { await h.close(); }
 });
@@ -2080,12 +2281,36 @@ test('Studio phone shell does not forward the takeover tap to a "fresh" game', (
   assert.match(html, /fromTap && lastTap && BOOT\.takeover !== 'fresh'/);
 });
 
-test('release needs the author card click, binds the preview and never retries a consumed confirmation', async () => {
+test('worker sends explicit release directly to CLI, preserves bound effects and applies only to the live game', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-direct-cli-'));
+  const stub = path.join(tmp, 'cli.mjs');
+  const game = path.join(tmp, 'game');
+  fs.mkdirSync(game);
+  fs.writeFileSync(path.join(game, 'game.json'), '{}');
+  fs.writeFileSync(stub, `import fs from 'node:fs';
+    fs.appendFileSync(new URL('./calls',import.meta.url), JSON.stringify(process.argv.slice(2))+'\\n');
+    console.log(JSON.stringify({ ok: true }));`);
+  const worker = startWorker(tmp, stub);
+  try {
+    const snapshot = '11111111111111111111';
+    const expected = JSON.stringify({ game: GID, snapshot, base: null, candidate: null, review: false, apply: true });
+    const request = { workdir: tmp, dir: 'game', action: 'release', snapshot };
+    await worker.request('game/manage', request);
+    await worker.request('game/manage', { ...request, expected, submitForReview: true });
+    await worker.request('game/manage', { workdir: tmp, dir: 'game', action: 'recommend_apply' });
+    assert.deepEqual(fs.readFileSync(path.join(tmp, 'calls'), 'utf8').trim().split('\n').map(JSON.parse), [
+      ['release', snapshot, '--dir', '.', '--execute', '--json'],
+      ['release', snapshot, '--dir', '.', '--submit-review', '--confirm', snapshot, '--expected', expected, '--json'],
+      ['recommend', 'apply', '--dir', '.', '--json'],
+    ]);
+  } finally { await worker.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('explicit release does not wait for another click and treats a lost reply as an unknown write', async () => {
   const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
   const messages = [], requests = [];
   const snapshot = 'abcdef0123456789abcd';
-  const game = { id: 'u-1234567890', title: 'Trial', canRelease: true, recommended: true };
-  const effect = { game: game.id, snapshot, base: null, candidate: '1234567890abcdefabcd', review: true };
+  const game = { id: 'u-1234567890', title: 'Trial', canRelease: true, recommended: true, candidate: { snapshot } };
   let dispatch;
   const cindy = {
     request: strictHostRequest,
@@ -2094,36 +2319,33 @@ test('release needs the author card click, binds the preview and never retries a
     node: { request: async ({ method, params }) => {
       if (method !== 'game/manage') return { ok: true, result: {} };
       requests.push(params);
-      if (params.confirm) throw new Error('Node connection closed');
-      return { ok: true, result: { ok: true, preview: true, game, dir: '/workspace', effect } };
+      if (requests.length > 1) throw new Error('Node connection closed');
+      return { ok: true, result: { ok: true, released: snapshot, mode: 'review', game, dir: '/workspace' } };
     } },
   };
   vm.runInNewContext(plugin, { cindy });
-  const call = () => dispatch({ type: 'tool-call', tool: 'manage_game', callId: 'release', args: { action: 'release', snapshot, confirm: snapshot, session_context: localSessionContext() } });
-  const click = actionId => dispatch({ type: 'event', name: 'card-action', actionId, callId: 'release' });
-  const card = () => messages.filter(msg => msg.type === 'card-update').at(-1).html;
-  await call();
-  const confirmId = card().match(/data-ghost-action="(confirm_submit:review:[^"]+)"/)[1];
-  assert.match(card(), /12345678/);
-  assert.equal(requests[0].confirm, undefined);
-  await click('cancel_release');
-  await click(confirmId);
+  const call = callId => dispatch({ type: 'tool-call', tool: 'manage_game', callId, args: { action: 'release', snapshot, autoFollow: false, session_context: localSessionContext() } });
+  const result = () => messages.filter(m => m.type === 'tool-result').at(-1).result;
+  await call('release');
   assert.equal(requests.length, 1);
-  await click('release:' + snapshot);
-  await click(confirmId);
-  await click(confirmId);
-  assert.equal(requests.length, 3);
-  assert.equal(requests[2].confirm, snapshot);
-  assert.deepEqual(JSON.parse(requests[2].expected), effect);
-  assert.doesNotMatch(card(), /confirm_submit:/);
+  assert.equal(result().released, snapshot);
+  assert.equal(result().pending, undefined);
+  const html = messages.filter(m => m.type === 'card-update').at(-1).html;
+  assert.match(html, /更新评审排队中|Update review queued/);
+  assert.doesNotMatch(html, /confirm_submit:|confirm_release/);
+  await call('lost');
+  assert.equal(result().execution, 'unknown');
+  assert.equal(requests.length, 2);
 });
 
-test('update and submit: one confirmation for this exact trial, cancellation keeps it playable, no second apply', async () => {
+test('trial card takes one click, binds the displayed state, rejects stale or repeated clicks, combined publish never applies twice', async () => {
   const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
   const messages = [], writes = [];
   const id = 'abcdef0123456789abcd';
   const game = { id: 'u-1234567890', title: 'Trial', status: 'draft', canRelease: true, canReleaseAndApply: true };
   const effect = { game: game.id, snapshot: id, base: null, candidate: null, review: false, apply: true };
+  const released = { ok: true, applied: true, mode: 'live', released: id, dir: '/workspace',
+    game: { ...game, status: 'live', live: id, application: { status: 'queued', snapshot: id } } };
   let dispatch;
   const cindy = {
     request: strictHostRequest,
@@ -2131,16 +2353,10 @@ test('update and submit: one confirmation for this exact trial, cancellation kee
     onHostMessage: fn => { dispatch = fn; },
     node: { request: async ({ method, params }) => {
       if (method === 'game/publish') return { ok: true, result: { ok: true, game, gameDir: '/workspace',
-        snapshot: { id, check: 'passed' }, testBuild: { snapshot: id, url: 'https://play.taptap.com/playtest#abc' },
-        ...(params.submitForReview ? { releasePreview: effect } : {}) } };
+        snapshot: { id, check: 'passed' }, ...(params.submitForReview ? released : { testBuild: { snapshot: id, url: 'https://play.example.test/playtest#abc' } }) } };
       if (method !== 'game/manage') return { ok: true, result: {} };
-      if (!params.confirm) {
-        assert.equal(params.submitForReview, true);
-        return { ok: true, result: { ok: true, preview: true, game, effect } };
-      }
       writes.push(params);
-      return { ok: true, result: { ok: true, applied: true, mode: 'live', released: id, dir: '/workspace',
-        game: { ...game, status: 'live', live: id, application: { status: 'queued', snapshot: id } } } };
+      return { ok: true, result: released };
     } },
   };
   vm.runInNewContext(plugin, { cindy });
@@ -2149,39 +2365,221 @@ test('update and submit: one confirmation for this exact trial, cancellation kee
   const click = actionId => dispatch({ type: 'event', name: 'card-action', actionId, callId: 'trial' });
   const card = () => messages.filter(msg => msg.type === 'card-update').at(-1).html;
   await publish(false);
-  assert.match(card(), /apply_release:/);
-  assert.doesNotMatch(card(), /confirm_submit:/);
-  await click('apply_release:' + id);
-  assert.match(card(), /confirm_submit:apply:/);
-  await click('cancel_release');
-  assert.match(card(), /playtest#abc/);
-  await publish(true);
-  const confirm = card().match(/data-ghost-action="(confirm_submit:apply:[^"]+)"/)[1];
+  assert.ok(card().includes('class="gc-title" href="https://play.example.test/playtest#abc"'));
+  assert.doesNotMatch(card(), /data-ghost-link=/);
+  assert.match(card(), /data-ghost-action="release:live:/);
+  const submit = card().match(/data-ghost-action="(release:apply:[^"]+)"/)[1];
+  await click(submit.replace(id, '0'.repeat(20)));
+  await click(submit.replace(/-$/, 'other'));
   await click('confirm_release');
-  await click(confirm.replace(id, '0'.repeat(20)));
   assert.equal(writes.length, 0);
-  await click(confirm);
-  await click(confirm);
+  await Promise.all([click(submit), click(submit)]);
+  await click(submit);
   assert.equal(writes.length, 1);
   assert.equal(writes[0].submitForReview, true);
-  assert.equal(writes[0].confirm, id);
   assert.deepEqual(JSON.parse(writes[0].expected), effect);
   assert.match(card(), /推荐评审排队中|Review queued/);
+  await publish(true);
+  assert.equal(writes.length, 1);
+  const result = messages.filter(m => m.type === 'tool-result').at(-1);
+  assert.equal(result.result.released, id);
+  assert.equal(result.result.pending, undefined);
+  assert.match(result.message, /已提交评审/);
   assert.doesNotMatch(card(), /apply_recommend|confirm_submit:/);
 });
 
-test('delayed check offers confirmation only for the exact upload the author asked to submit', async () => {
-  for (const same of [true, false]) {
+test('legacy delayed private uploads never publish or replace an application automatically', async () => {
+  for (const changed of ['none', 'snapshot', 'base', 'candidate', 'review']) {
     const h = followHarness();
     try {
       await h.publish('pub', { submitForReview: true });
       const status = st('passed', { game: { canRelease: true, canReleaseAndApply: true } });
-      if (!same) status.latest.id = 's3';
+      if (changed === 'snapshot') status.latest.id = 's3';
+      if (changed === 'base') status.game.live = 's0';
+      if (changed === 'candidate') status.game.candidate = { snapshot: 's3' };
+      if (changed === 'review') status.game.recommended = true;
       h.setStatus(status);
       const r = await h.call('manage_game', 'ready', { action: 'follow_status' });
       assert.equal(r.result.phase, 'test_ready');
-      assert.equal(h.card('ready').html.includes('confirm_submit:apply:s2:'), same);
-      assert.doesNotMatch(h.card('ready').html, /confirm_submit:apply:s3:/);
+      assert.equal(r.result.release, undefined);
+      assert.equal(r.result.recommendApply, undefined);
+      assert.equal(r.result.todo, 'report');
+      assert.doesNotMatch(h.card('ready').html, /confirm_submit:/);
     } finally { await h.close(); }
+  }
+});
+
+test('community links, delayed submission and replacement stay bound to the exact played snapshot', async () => {
+  for (const mode of ['ready', 'unplayed', 'changed', 'ordinary', 'prior']) {
+    const h = followHarness();
+    try {
+      const url = 'https://play.example/p/u-abcdefghjk';
+      const community = { snapshot: 's2', channel: 'p', check: 'passed', url, played: mode !== 'unplayed' };
+      const submitForReview = mode !== 'ordinary';
+      const reviewPending = submitForReview ? { game: GID, snapshot: 's2' } : null;
+      await h.publish('pub', { submitForReview, reviewPending });
+      const status = st('passed', { recommended: true, game: { community } });
+      if (mode === 'changed') status.latest.id = community.snapshot = 's3';
+      if (mode === 'prior') status.application = { snapshot: 's1', status: 'reviewing' };
+      h.setStatus(status, mode === 'prior' ? discuss('reviewing', 'wait', 1, { snapshot: 's1' }) : null);
+      const r = await h.call('manage_game', 'ready', { action: 'follow_status' });
+      assert.equal(r.result.phase, 'community', mode);
+      assert.equal(r.result.game.url, url);
+      assert.equal(r.result.release, undefined);
+      assert.equal(r.result.todo, mode === 'ready' ? 'recommend_apply' : 'report', mode);
+      assert.equal(r.result.recommendApply?.snapshot, mode === 'ready' ? 's2' : undefined);
+      assert.match(h.card('ready').html, /play.example\/p\//);
+      assert.doesNotMatch(h.card('ready').html, /playtest.html|release:/);
+      if (mode === 'prior') assert.match(h.card('ready').html, /apply_recommend:s2:s1/);
+    } finally { await h.close(); }
+  }
+});
+
+test('publishing another community version never ends the follow-up of a review still in progress', () => {
+  const community = { snapshot: 's3', channel: 'p', check: 'passed', url: 'https://play.example/p/u-abcdefghjk', played: true };
+  const status = (app) => {
+    const s = st('passed', { recommended: true, game: { community } });
+    s.latest.id = 's3';
+    s.application = { id: 9, status: app, snapshot: 's2' };
+    return s;
+  };
+  // s2 is still reviewing: the community build is reported once, but following continues.
+  const waiting = F.observe(status('reviewing'), discuss('reviewing', 'wait', 1, { snapshot: 's2', state: 'reviewing' }), 's3');
+  assert.equal(waiting.phase, 'community');
+  assert.equal(waiting.replace, 's2');
+  assert.equal(waiting.final, false);
+  // s2's reviewer asks for changes: the author is told, even though the newest build is s3.
+  const changes = F.observe(status('changes_requested'), discuss('needs_changes', 'fix', 1, { snapshot: 's2' }), 's3');
+  assert.equal(changes.phase, 'needs_changes');
+  assert.equal(changes.review.snapshot, 's2');
+  assert.equal(changes.final, false);
+  // The watched review ends later: its result is reported once, then following stops.
+  assert.deepEqual(waiting.watch, { snapshot: 's2' });
+  assert.equal(F.needsReview(status('reviewing'), waiting), true);
+  const done = status('approved');
+  done.application = null;
+  const approved = F.observe(done, discuss('approved', 'done', 1, { snapshot: 's2', state: 'approved' }), 's3', waiting);
+  assert.equal(approved.phase, 'approved');
+  assert.equal(approved.review.snapshot, 's2');
+  assert.equal(approved.final, true);
+  // The pre-run check and follow_status read the same final result back to back: both must see it.
+  assert.deepEqual(approved.watch, { snapshot: 's2' });
+  const again = F.observe(done, discuss('approved', 'done', 1, { snapshot: 's2', state: 'approved' }), 's3', approved);
+  assert.equal(again.phase, 'approved');
+  assert.equal(again.review.snapshot, 's2');
+  assert.equal(again.final, true);
+  // Without a watched review, an old finished one is not reported against the new community build.
+  const stale = F.observe(done, discuss('approved', 'done', 1, { snapshot: 's2', state: 'approved' }), 's3', { watch: null });
+  assert.equal(stale.phase, 'community');
+  // Nothing else is under review: publishing is the end point, as before.
+  const alone = F.observe(st('passed', { recommended: true, game: { community } }), null, 's3');
+  assert.equal(alone.phase, 'community');
+  assert.equal(alone.final, true);
+});
+
+
+test('开发期实测引导：preview/check/verify 返回 devPlayHint，指向预览试玩而不是公开发布', async t => {
+  const ghost = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'ghost.json'), 'utf8'));
+  const skill = fs.readFileSync(path.join(PLUGIN, 'skills/taptap-play/SKILL.md'), 'utf8');
+  assert.match(ghost.tools.find(tool => tool.name === 'publish_game').description, /public community version/i);
+  assert.doesNotMatch(skill, /private test build|Safe to use during development|safe during development/i);
+  assert.match(skill, /gameplay screenshot.*set_cover|set_cover.*gameplay screenshot/i);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'taptap-play-dev-hint-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const cli = path.join(PLUGIN, 'node/taptap-play.mjs');
+  execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp });
+  const params = { workdir: tmp, dir: 'game' };
+  const failedBrowser = path.join(tmp, 'failed-browser.mjs');
+  fs.writeFileSync(failedBrowser, `export const chromium = { async launch() { throw new Error('browser unavailable'); } };`);
+  const worker = startWorker(tmp, cli, {
+    TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json'),
+    TAPTAP_PLAY_TOKEN: '',
+    XD_GAMES_TOKEN: '',
+    XD_QUALITY_PLAYWRIGHT: failedBrowser,
+    XD_QUALITY_BROWSER: process.execPath,
+  });
+
+  try {
+    const preview = await worker.request('preview/start', params);
+    assert.match(preview.devPlayHint, /试玩.*publish_game.*公开社区版/);
+    assert.doesNotMatch(preview.devPlayHint, /私密测试版/);
+
+    const coverRes = await worker.request('game/check', params);
+    assert.equal(coverRes.ok, false);
+    assert.deepEqual(coverRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.cover']);
+    assert.match(coverRes.devPlayHint, /set_cover/);
+    assert.doesNotMatch(coverRes.devPlayHint, /publish_game/);
+    assert.ok(coverRes.next.includes(coverRes.devPlayHint));
+
+    const coverPath = path.join(tmp, 'game', 'cover.webp');
+    fs.writeFileSync(coverPath, TEST_COVER);
+    const okRes = await worker.request('game/check', params);
+    assert.equal(okRes.ok, true);
+    assert.match(okRes.devPlayHint, /试玩.*publish_game.*公开社区版/);
+    assert.doesNotMatch(okRes.devPlayHint, /私密测试版/);
+    assert.ok(okRes.next.includes(okRes.devPlayHint));
+
+    const verifyRes = await worker.request('game/verify', params);
+    assert.equal(verifyRes.check.ok, true);
+    assert.equal(verifyRes.browser.used, false);
+    assert.equal(verifyRes.files.shots, null);
+    assert.match(verifyRes.devPlayHint, /未完成浏览器试玩.*试玩.*publish_game.*公开社区版/);
+    assert.doesNotMatch(verifyRes.devPlayHint, /私密测试版|未发现阻断|截图|set_cover/);
+
+    fs.unlinkSync(coverPath);
+    fs.unlinkSync(path.join(tmp, 'game', 'index.html'));
+    const blockedRes = await worker.request('game/check', params);
+    assert.equal(blockedRes.ok, false);
+    assert.ok(blockedRes.issues.some(issue => issue.id === 'manifest.missing_entry' && issue.level === 'block'));
+    assert.equal(blockedRes.devPlayHint, undefined);
+  } finally {
+    await worker.close();
+  }
+});
+
+test('试玩快捷入口仅绑定 open_phone，恢复和停止只更新同任务的预览卡', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-shortcut-'));
+  const worker = startWorker(tmp);
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const cards = [];
+  let dispatch;
+  const boot = () => vm.runInNewContext(plugin, { URL, cindy: {
+    request: strictHostRequest,
+    send: async msg => { if (msg.type === 'card-update') cards.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => ({ ok: true, result: await worker.request(method, params) }) },
+  } });
+  const call = (tool, callId, session_id = 'a', args = {}) =>
+    dispatch({ type: 'tool-call', tool, callId, args: { openBrowser: false, session_context: localSessionContext({ workdir: tmp, session_id }), ...args } });
+  try {
+    fs.writeFileSync(path.join(tmp, 'game.json'), JSON.stringify({ title: 'A & "B"' }));
+    boot();
+    await call('preview_game', 'a1');
+    assert.equal((cards[0].html.match(/data-ghost-task-shortcut=/g) || []).length, 1);
+    assert.match(cards[0].html, /data-ghost-action="open_phone" data-ghost-task-shortcut="gamepad" data-ghost-task-shortcut-title="A &amp; &quot;B&quot;"/);
+    await call('preview_game', 'b1', 'b');
+    boot();
+    await call('preview_game', 'a2');
+    assert.equal(cards.at(-1).callId, 'a1');
+    assert.equal(cards.at(-1).sourceCallId, 'a2');
+    boot();
+    await call('stop_preview', 'a3');
+    assert.deepEqual(cards.map(c => c.callId), ['a1', 'b1', 'a1', 'a1']);
+    assert.equal(cards.at(-1).sourceCallId, 'a3');
+    assert.equal(cards.at(-1).state, 'done');
+    assert.doesNotMatch(cards.at(-1).html, /data-ghost-task-shortcut|data-ghost-action/);
+    await dispatch({ type: 'event', name: 'card-action', actionId: 'stop_server', callId: 'b1' });
+    assert.equal(cards.at(-1).callId, 'b1');
+    assert.equal(cards.at(-1).state, 'done');
+    assert.doesNotMatch(cards.at(-1).html, /data-ghost-task-shortcut|data-ghost-action/);
+    await call('preview_game', 'a4');
+    assert.equal(cards.at(-1).callId, 'a4');
+    await call('stop_preview', 'a5', 'a', { all: true });
+    assert.equal(cards.at(-1).sourceCallId, 'a5');
+    assert.doesNotMatch(cards.at(-1).html, /data-ghost-task-shortcut/);
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
