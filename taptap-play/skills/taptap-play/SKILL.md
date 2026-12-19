@@ -11,7 +11,7 @@ Call the plugin with `ghost_call({ ghost_id: "taptap-play", tool: "<tool>", args
 
 Use the bundled CLI's current guide, project AGENTS.md, checks and returned next steps for game design, testing and submission. Studio adds previews, image handoff, status and follow-up. Do not add another approval or require the creator to play first. Act within the requested scope.
 
-- Start with `init_game`. Open `preview_game` once per game. Studio reloads edits automatically. Use `view: "wall"` for all review sizes. On a phone, use **在手机上试玩** on the preview card. Run `verify_game` for the CLI quality report and `check_game` for submission checks.
+- Start with `init_game`. Open `preview_game` once per game. Studio reloads edits automatically. Use `view: "wall"` for all review sizes. On a phone, use **Play** (试玩) on the preview card. Run `verify_game` for the CLI quality report and `check_game` for submission checks.
 - For the required cover, follow the guide. Use `set_cover` with a game-relative image or pass a generated or supplied cindy-media:// image in ghost_call’s top-level attachments. It saves directly. Use `action: "draft"` only for a requested preview. Apply or discard a chosen draft with its exact ID in `confirm`.
 - `publish_game` uploads a test build. Share its test link when ready. For a requested update with review use `submitForReview: true`. For a checked version use `manage_game` with `action: "release"` and `snapshot`, adding `submitForReview` only when requested. For an existing live version use `recommend_apply` only on request. Do not apply twice.
 - Users handle sign-in and creator terms. Never ask for passwords or print tokens. Preview rollback and publish_now and explain their effects before confirmation.

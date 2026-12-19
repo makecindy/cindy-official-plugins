@@ -717,6 +717,7 @@ test('Studio 仅监听回环，手机试玩和两种工作台预览可用', asyn
   let browser;
   try {
     const preview = await worker.request('preview/start', { workdir: tmp });
+    assert.match(preview.phoneHint, /预览卡片上的「试玩」/);
     const origin = new URL(preview.studioUrl).origin;
     const mobileOrigin = new URL(preview.mobilePreviewUrl).origin;
     const page = await fetch(preview.studioUrl);
@@ -1637,6 +1638,60 @@ test('发布后检查还在进行：建一条绑定本任务的跟进自动化�
   } finally { await h.close(); }
 });
 
+test('授权和协议链接投影为带标签的原生按钮，封面状态保留在正文', () => {
+  const ctx = { cindy: { onHostMessage() {} } };
+  vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), ctx);
+  const url = 'https://play.example.test/start?a=1&b=2';
+  for (const locale of ['zh-CN', 'en']) {
+    ctx.applyLocale({ locale });
+    for (const { html } of [ctx.renderAuthCard({ verifyUrl: url }), ctx.renderTermsCard(url)]) {
+      assert.match(html, /data-ghost-status="waiting"/);
+      assert.equal(html.match(/data-ghost-link=/g)?.length, 1);
+      assert.match(html, /<button data-ghost-link="https:\/\/play.example.test\/start\?a=1&amp;b=2" aria-label="[^"]+"/);
+      assert.doesNotMatch(html, /<a /);
+    }
+    const { html } = ctx.renderCoverCard({ title: 'Sky' }, '', 'applied');
+    // 手机把状态位整个替换成图标，具体结果必须在它外面。
+    assert.match(html, /<\/span>(已换封面|Cover updated)<\/div>/);
+  }
+});
+
+test('暂停跟进时保留不同版本的测试链接，标题只指向正式版', () => {
+  const ctx = { cindy: { onHostMessage() {} } };
+  vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), ctx);
+  const url = 'https://play.example.test/live';
+  const testUrl = 'https://play.example.test/trial';
+  const obs = { phase: 'checking', title: '  Star   & Moon  ', url, testUrl };
+  const input = { gameId: GID, gate: { obs }, follow: { state: 'paused' } };
+  const { html } = ctx.renderGameCard(input);
+  assert.ok(html.includes(`href="${url}">Star &amp; Moon</a>`));
+  assert.ok(html.includes(`data-ghost-link="${testUrl}"`));
+  assert.match(html, /data-ghost-action="gc:stop"/);
+  assert.match(html, /data-ghost-action="gc:resume"/);
+  assert.match(html, /data-ghost-details/);
+  obs.url = testUrl;
+  assert.doesNotMatch(ctx.renderGameCard(input).html, /data-ghost-link=/);
+});
+
+test('手机作品卡把标题和设置留在头部，试玩链接只生成一个底栏按钮', async () => {
+  const h = followHarness();
+  try {
+    await h.publish('pub', { check: 'passed', live: true });
+    const html = h.card('pub').html;
+    // Cindy 按首行与链接文字精确匹配标题。不能把箭头等额外文字拼在标题后面。
+    const titleRow = html.match(/<a class="gc-title"[^>]*>.*?(?=<\/div>)/)?.[0];
+    assert.equal(titleRow?.replace(/<[^>]+>/g, ''), '弹射球星');
+    assert.match(html, /data-ghost-status="success"/);
+    assert.match(html, /data-ghost-action="gc:settings" data-ghost-disclosure="closed"[^>]*>.*?data-ghost-icon="settings"/);
+    assert.equal(html.match(/<a /g)?.length, 1);
+    assert.equal(html.match(/<button data-ghost-link=/g)?.length, 1);
+    assert.ok(html.includes('<button data-ghost-link="https://play.example/g/u-abcdefghjk" aria-label="试玩"'));
+    await h.click('pub', 'gc:settings', { mobilePageId: 'phone' });
+    assert.match(h.card('pub').html, /data-ghost-action="gc:settings" data-ghost-disclosure="open"/);
+    assert.match(h.card('pub').html, /gc:set:autofix/);
+  } finally { await h.close(); }
+});
+
 test('发布结果提醒 AI：链接先交给作者自己玩，作者开口才申请推荐；已上线不建跟进', async () => {
   const h = followHarness();
   try {
@@ -1647,7 +1702,7 @@ test('发布结果提醒 AI：链接先交给作者自己玩，作者开口才�
     assert.equal(h.sched.length, 0, '已上线、没在评审：不用跟进');
     const html = h.card('pub').html;
     assert.match(html, /已上线/);
-    assert.match(html, /打开试玩/);
+    assert.match(html, /aria-label="试玩"/);
     assert.match(html, /apply_recommend/);
     assert.doesNotMatch(html, /data-ghost-live-label/);
   } finally { await h.close(); }
@@ -2006,7 +2061,8 @@ test('copy and open on a submitted update use the candidate link, not the recomm
     await h.publish('pub', { check: 'passed', autoFollow: false, game: { recommended: true, url, latestUrl, candidate: { snapshot: 's2' } } });
     const html = h.card('pub').html;
     assert.ok(html.includes(`data-ghost-copy-link="${latestUrl}"`));
-    assert.ok(html.includes(`href="${latestUrl}" aria-label="`));
+    assert.ok(html.includes(`class="gc-title" href="${latestUrl}"`));
+    assert.ok(html.includes(`<button data-ghost-link="${latestUrl}" aria-label="打开送审版"`));
     assert.ok(!html.includes(url));
   } finally { await h.close(); }
 });
@@ -2193,7 +2249,9 @@ test('trial card takes one click, binds the displayed state, rejects stale or re
   const click = actionId => dispatch({ type: 'event', name: 'card-action', actionId, callId: 'trial' });
   const card = () => messages.filter(msg => msg.type === 'card-update').at(-1).html;
   await publish(false);
-  assert.match(card(), /playtest#abc/);
+  assert.ok(card().includes('class="gc-title" href="https://play.example.test/playtest#abc"'));
+  assert.doesNotMatch(card(), /data-ghost-link=/);
+  assert.match(card(), /data-ghost-action="release:live:/);
   const submit = card().match(/data-ghost-action="(release:apply:[^"]+)"/)[1];
   await click(submit.replace(id, '0'.repeat(20)));
   await click(submit.replace(/-$/, 'other'));
