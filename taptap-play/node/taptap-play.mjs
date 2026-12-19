@@ -3854,10 +3854,13 @@ function nextForCheck(check, game, application, latest){
   }
 }
 
+// 作者当前要接着改的版本。隐藏时没有公开的社区版对象，服务端另给 communitySnapshot。
+const headOf = game => game?.community?.snapshot ?? game?.communitySnapshot ?? game?.live ?? null;
+
 // 本地记录的「检查中」快照上线了，就把它记成新的基准；被拒绝就丢掉。只认自己推的快照，别人推的不自动采纳。
 function reconcile(dir, proj, game, snapshots = []){
   const patch = {};
-  if (proj.pending && (game?.community?.snapshot ?? game?.live) === proj.pending) { patch.base = proj.pending; patch.pending = undefined; }
+  if (proj.pending && headOf(game) === proj.pending) { patch.base = proj.pending; patch.pending = undefined; }
   else if (proj.pending) {
     const s = snapshots.find(x => snapId(x) === proj.pending);
     if (s && (checkOf(s) === 'rejected' || checkOf(s) === 'superseded')) patch.pending = undefined;
@@ -4020,7 +4023,7 @@ async function publish(dir, opts, ctx){
     notice = commit.notice || notice;
   }
   const id = snapId(snapshot);
-  proj = updateProject(dir, (gameInfo?.community?.snapshot ?? gameInfo?.live) === id ? { base: id, pending: undefined } : { pending: id });
+  proj = updateProject(dir, headOf(gameInfo) === id ? { base: id, pending: undefined } : { pending: id });
   const waitStarted = Date.now();
   let stopped = 'none';
   if (stopWaiting(checkOf(snapshot))) stopped = checkOf(snapshot) === 'manual' ? 'review' : 'settled';
@@ -4166,7 +4169,7 @@ async function pull(dir, opts, ctx){
   if (!game) throw new CliError('no_project');
   if (!OPEN_GAME_ID_RE.test(game)) throw new CliError('usage', { message: `"${game}" is not a game ID (u- followed by 10 characters).` });
   const g = await client.call('open.game.get', { game });
-  const targetSnapshot = opts.snapshot || g.game?.community?.snapshot;
+  const targetSnapshot = opts.snapshot || g.game?.community?.snapshot || g.game?.communitySnapshot;
   const m = (await client.call('open.snapshot.manifest', { game, ...(targetSnapshot ? { snapshot: targetSnapshot } : {}) })).manifest;
   const files = Array.isArray(m?.files) ? m.files : [];
   fs.mkdirSync(target, { recursive: true });
@@ -4219,7 +4222,7 @@ async function rebase(dir, opts, ctx){
   const client = createClient({ apiUrl: ctx.apiUrl });
   const proj = projectFor(dir, client.apiUrl);
   const g = await client.call('open.game.get', { game: proj.game });
-  const base = g.game?.community?.snapshot ?? g.game?.live ?? null;
+  const base = headOf(g.game);
   updateProject(dir, { base, pending: undefined });
   return { game: publicGame(g.game), base, previous: proj.base ?? null, next: ['Publish when ready: taptap-play publish'] };
 }
