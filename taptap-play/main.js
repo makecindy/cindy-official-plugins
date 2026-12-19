@@ -410,7 +410,7 @@ function gcStatusItems(o, gate) {
   const items = [];
   const r = o.review;
   if (o.live) items.push(gcItem('good', L('已上线', 'Live')));
-  else if (o.phase === 'test_ready') items.push(gcItem('good', o.testUrl && o.testNoExpiry ? L('试玩版已就绪，链接不设到期时间', 'Test build ready, no expiry') : L('试玩版已就绪', 'Test build ready')));
+  else if (o.phase === 'test_ready') items.push(gcItem('good', o.testUrl && o.testNoExpiry ? L('测试版已就绪，链接不设到期时间', 'Test build ready, no expiry') : L('测试版已就绪', 'Test build ready')));
   else if (o.phase === 'check_failed') items.push(gcItem('bad', L('发布检查没通过', 'Failed the publish check')));
   else if (o.phase === 'manual') items.push(gcItem('wait', L('人工审核中', 'In manual review')));
   else if (o.phase === 'superseded') items.push(gcItem('wait', L('已被新版本替换', 'Replaced by a newer version')));
@@ -1428,9 +1428,9 @@ async function handleToolCall(msg) {
         : pending
         ? '已上传，正在等待检查。通过后按 release 原参数调用 manage_game 继续送审，状态有变则停止。'
         : trial && args.submitForReview === true
-        ? '只上传了试玩版，未送审。按 CLI 返回的 next 核对当前状态，不要自动重新提交。'
+        ? '只上传了测试版，未送审。按 CLI 返回的 next 核对当前状态，不要自动重新提交。'
         : trial
-        ? '试玩版不会替换正式版或提交更新评审。作者已要求正式发布时，检查通过后用 release 发布指定快照。'
+        ? '测试版不会替换正式版或提交更新评审。把测试链接交给作者即可；作者明确要求正式发布时，检查通过后用 release 发布指定快照。'
         : r.ok && r.game && !r.game.recommended && !r.game.recommendationPaused
         ? '把链接交给作者。作者没开口前不要调用 recommend_apply。'
         : '';
