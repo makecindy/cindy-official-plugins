@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 3,
+  "id": "miaoquxiang-webxr",
+  "name": "妙趣象 WebXR 创作",
+  "version": "0.8.1",
+  "author": "Meng Jiao",
+  "releaseNotes": "补充 Quest、PICO 等 VR/AR 设备共用的 WebXR 浏览器试玩说明和 HTTPS 部署 Skill。工作台、侧栏及商店文案更新为四语，Windows 上连接的眼镜通过妙趣象 XR 浏览器试玩。",
+  "minCindyVersion": "0.1.146",
+  "description": "用自然语言创作面向 VR/AR 设备的 WebXR 场景。可在 Cindy 中预览，也可用 Quest、PICO 等兼容设备的 WebXR 浏览器打开已部署的 HTTPS 作品。连接兼容雷鸟眼镜的 Windows 电脑可通过妙趣象 XR 浏览器试玩。",
+  "whenToUse": "创建或修改本机 WebXR 教学场景和三维互动作品，保存、撤销或检查构建与运行错误，打开电脑预览，或为 Quest、PICO 等设备准备 HTTPS 部署。",
+  "entry": "main.js",
+  "icon": "assets/icon.png",
+  "command": "XR创作",
+  "locales": { "zh-CN": "locales/zh-CN.json", "en": "locales/en.json", "ja": "locales/ja.json", "ko": "locales/ko.json" },
+  "readme": { "zh-CN": "details.zh-CN.md", "en": "details.md" },
+  "mainView": { "title": "妙趣象 WebXR 创作", "icon": "globe", "html": "workbench.html" },
+  "taskView": { "title": "作品试玩", "html": "task.html" },
+  "agent": { "tasks": true, "hostTools": ["history"] },
+  "showTaskPreferences": false,
+  "pick": true,
+  "workspace": true,
+  "sessionContext": true,
+  "preview": { "hosts": ["127.0.0.1"] },
+  "node": { "entry": "node/worker.cjs", "protocol": "json-rpc-stdio", "lifecycle": "resident" },
+  "tools": [{
+    "name": "project_action",
+    "description": "操作宿主指定的当前本机 WebXR 工程。checkpoint 保存修改前快照，seal 封存本轮改动，build_preview 构建并打开 Cindy 侧栏预览。用户明确要求在 Windows 上连接的兼容眼镜中试玩时，可用 glasses_preview 把构建交给妙趣象 XR 浏览器，用户仍需在网页点击「进入 XR」。diagnostics 读取构建及网页运行错误，undo 恢复最近一轮修改，status 查询状态。工具会写入 .webxr，撤销会恢复或移除本轮涉及的源码文件。",
+    "exposure": "startup",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "operation": { "type": "string", "enum": ["checkpoint", "seal", "build_preview", "glasses_preview", "diagnostics", "undo", "status"] },
+        "checkpointId": { "type": "string", "description": "seal 和 undo 使用本轮 checkpoint 返回的 ID。" }
+      },
+      "required": ["operation"],
+      "additionalProperties": false
+    }
+  }],
+  "skill": {
+    "items": [
+      {
+        "dir": "skills/webxr-author",
+        "name": "webxr-author",
+        "description": "用自然语言新建或修改 WebXR 教学场景、游戏及已有作品。负责选择起点、组合专业 Skill、保存或撤销源码修改，以及交付预览。"
+      },
+      {
+        "dir": "skills/webxr-layout",
+        "name": "webxr-layout",
+        "description": "设计、调整或排查 WebXR 场景的入场摆位、沙盘尺度、参考空间、局部坐标、地面对齐、视场、背景与可读性。"
+      },
+      {
+        "dir": "skills/webxr-interaction",
+        "name": "webxr-interaction",
+        "description": "设计或修复 WebXR 作品的导航、返回、退出、鼠标和 XR 射线点选、悬停、遮挡、物件摆放及交互状态恢复。"
+      },
+      {
+        "dir": "skills/webxr-verify",
+        "name": "webxr-verify",
+        "description": "复验 WebXR 作品的构建、网页、模拟 XR 与眼镜体验。适用于检查可见性、射线命中、进入和退出路径，或排查运行异常并记录验证范围。"
+      }
+    ]
+  }
+}

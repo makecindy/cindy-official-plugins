@@ -63,6 +63,7 @@
 | <img src="./qq-mail/assets/icon.png" width="22" alt=""> | QQ 邮箱 | [`qq-mail`](./qq-mail) | Cindy 安全保存授权码，按需通过 IMAP/SMTP 搜索、阅读、整理和发送 |
 | <img src="./yahoo-mail/assets/icon.png" width="22" alt=""> | Yahoo Mail | [`yahoo-mail`](./yahoo-mail) | Cindy 安全保存应用密码，按需通过 IMAP/SMTP 管理和发送邮件 |
 | <img src="./taptap-maker/assets/icon.png" width="22" alt=""> | TapTap Maker | [`taptap-maker`](./taptap-maker) | 账号连接、项目同步、构建与官方动态工具 |
+| <img src="./miaoquxiang-webxr/assets/icon.png" width="22" alt=""> | 妙趣象 WebXR 创作 | [`miaoquxiang-webxr`](./miaoquxiang-webxr/README.zh-CN.md) | 创作并预览面向 VR/AR 设备的 WebXR 课件与互动场景。通过 HTTPS 发布后，可在 Quest、PICO 等设备的兼容浏览器中打开。自选安装 |
 | <img src="./cindy-simulator/assets/icon.png" width="22" alt=""> | 设备模拟器 | [`cindy-simulator`](./cindy-simulator) | Cindy 官方设备模拟器（基于开源 Baguette），独立设备、侧边栏实时画面与操作；替代已下线的内置模拟器，市场安装 |
 | <img src="./ios-simulator/assets/icon.png" width="22" alt=""> | iOS 模拟器 | [`ios-simulator`](./ios-simulator) | Cindy 主机托管的内嵌工作流；主机授权回退时将原始任务和精确设备交给指定外部工作流；定向灰度 |
 | <img src="./slack/assets/icon.png" width="22" alt=""> | Slack | [`slack`](./slack) | 独立连接一个或多个 Slack 工作区（直接读 Slack 链接、搜索消息与文件、阅读频道/私信/线程、看图、下载或上传附件、发消息与加表情回应），多台电脑可独立使用且不影响 Slack IM 机器人绑定；自选安装 |

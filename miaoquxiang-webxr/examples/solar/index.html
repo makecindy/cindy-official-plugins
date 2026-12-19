@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>太阳系漫游</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#edf5fa;background:#0f1c25;font:16px/1.5 "Microsoft YaHei",system-ui,sans-serif}main{max-width:1120px;margin:auto;padding:clamp(12px,4vw,52px)}header{display:flex;align-items:center;justify-content:space-between;gap:1rem}h1{margin:0;font-size:clamp(1.7rem,4vw,3rem)}p{margin:.4rem 0 1rem}button{font:inherit;color:inherit;background:#243945;border:1px solid #77909e;border-radius:8px;padding:.55rem .9rem;cursor:pointer;white-space:nowrap}button:disabled{opacity:.6}canvas#world{display:block;width:100%;height:clamp(280px,53vh,570px);border-radius:14px;touch-action:manipulation}#feedback{min-height:3rem;padding:.8em 0;border-bottom:2px solid var(--accent,#7fd8dd)}#error{color:#ffbc9e}#error:empty{display:none}
+body{background:#0a101c;color:#eff3ff;font-family:"Microsoft YaHei",system-ui,sans-serif}
+main{max-width:1160px}h1{font-family:"STKaiti","KaiTi",serif;letter-spacing:.08em;font-weight:600}
+#instruction{color:#bccbda;margin:.7rem 0 1.2rem}
+button{background:transparent;border-radius:2rem;border-color:#506071}
+canvas#world{border:1px solid #293c52;border-radius:1rem;cursor:crosshair}
+#feedback{margin-top:1rem;padding:1rem 1.3rem;background:#142032;border:0;border-left:3px solid var(--accent);border-radius:.3rem;color:#fff2d9}
+</style></head><body><main><header><h1 id="title">太阳系漫游</h1><button id="xr" disabled>检测眼镜</button></header><p id="instruction"></p><canvas id="world" aria-label="可点选的三维场景"></canvas><div id="feedback" role="status">还没有选中行星</div><p id="error" role="alert"></p></main>
+<script type="module">import('./viewer.js').catch(error=>{document.querySelector('#error').textContent='场景加载失败 · '+error.message;console.error(error)})</script></body></html>
