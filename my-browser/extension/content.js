@@ -908,14 +908,14 @@
   function tookOver(e){
     if(!e.isTrusted||!openedByCindy||e.target===agentMark)return;
     userClaimed=true;clearOpenedTitle();openedMark?.remove();openedMark=null;
-    for(const type of ['pointerdown','keydown'])document.removeEventListener(type,tookOver,true);
+    for(const type of ['pointerdown','keydown','wheel','touchstart'])document.removeEventListener(type,tookOver,true);
     sendMessage({type:'cindy-user-took-over'}).catch(()=>{});
   }
   async function showOpenedMark(){
     if(disposed||userClaimed)return;
     openedByCindy=true;updateOpenedTitle();
     if(!openedTitleObserver&&document.head){openedTitleObserver=new MutationObserver(updateOpenedTitle);openedTitleObserver.observe(document.head,{subtree:true,childList:true,characterData:true});}
-    for(const type of ['pointerdown','keydown'])document.addEventListener(type,tookOver,{capture:true,signal:lifecycle.signal});
+    for(const type of ['pointerdown','keydown','wheel','touchstart'])document.addEventListener(type,tookOver,{capture:true,signal:lifecycle.signal});
     const copy=await agentStrings();
     if(disposed||userClaimed||openedMark?.isConnected)return;
     openedMark=el('div');openedMark.setAttribute('data-cindy-agent-tab','');
