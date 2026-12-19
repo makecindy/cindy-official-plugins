@@ -257,9 +257,71 @@ const GUEST_BLOCKED_HISTORY_METHODS = new Set([
   'session/load',
   'session/resume',
   'session/fork',
+  'session/delete',
 ]);
+const GUEST_ALLOWED_CLIENT_METHODS = new Set([
+  'initialize',
+  'session/new',
+  'session/prompt',
+  'session/cancel',
+  'session/set_mode',
+  'session/set_config_option',
+  '$/cancel_request',
+  'notifications/cancelled',
+]);
+const GUEST_MCP_SERVER_NAME_RE = /^[A-Za-z0-9._-]+$/;
+const GUEST_ALLOWED_MCP_TRANSPORTS = new Set(['http', 'sse']);
 const GUEST_FORBIDDEN_BUILTIN_TOOLS = /^(?:web_fetch|web_search|fetch|use_aws|knowledge)$/i;
 const REMOTE_TOOL_WRAPPER_KEYS = ['input', 'arguments', 'params'];
+
+function sanitizeGuestMcpServers(rawServers) {
+  if (rawServers === undefined) {
+    return { ok: true, servers: [], names: [] };
+  }
+  if (!Array.isArray(rawServers)) {
+    return { ok: false, error: 'params.mcpServers must be an array in guest workspaces.' };
+  }
+  const servers = [];
+  const names = [];
+  const seen = new Set();
+  for (const entry of rawServers) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return { ok: false, error: 'Guest workspace MCP server entries must be objects.' };
+    }
+    if ('command' in entry || 'args' in entry || 'env' in entry) {
+      return { ok: false, error: 'Command-backed (stdio) MCP servers are forbidden in guest workspaces.' };
+    }
+    const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+    if (!name || !GUEST_MCP_SERVER_NAME_RE.test(name)) {
+      return { ok: false, error: 'Guest workspace MCP server entries must have a valid name.' };
+    }
+    const transport = typeof entry.type === 'string' ? entry.type.trim().toLowerCase() : '';
+    if (!GUEST_ALLOWED_MCP_TRANSPORTS.has(transport)) {
+      return { ok: false, error: `MCP server "${name}" must use an http or sse transport in guest workspaces.` };
+    }
+    const rawUrl = typeof entry.url === 'string' ? entry.url.trim() : '';
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      return { ok: false, error: `MCP server "${name}" must specify a valid http(s) url in guest workspaces.` };
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      return { ok: false, error: `MCP server "${name}" url must use http: or https: in guest workspaces.` };
+    }
+    if (seen.has(name)) {
+      return { ok: false, error: `Duplicate MCP server name "${name}" in guest workspace request.` };
+    }
+    seen.add(name);
+    const sanitized = { name, type: transport, url: rawUrl };
+    if (entry.headers !== undefined) {
+      sanitized.headers = entry.headers;
+    }
+    servers.push(sanitized);
+    names.push(name);
+  }
+  return { ok: true, servers, names };
+}
 
 const REMOTE_TOOL_KIND_MAP = Object.freeze({
   Bash: 'execute',
@@ -1292,6 +1354,39 @@ function createBridgeState(emitCallback, options = {}) {
       return { forward: msg };
     }
 
+    if (guestWorkspace && typeof method === 'string') {
+      if (GUEST_BLOCKED_HISTORY_METHODS.has(method)) {
+        if (hasId) {
+          return {
+            respond: [{
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: {
+                code: -32601,
+                message: 'Guest workspaces only support new temporary sessions; listing, loading, resuming, forking, or deleting sessions is disabled.',
+              },
+            }],
+          };
+        }
+        return {};
+      }
+      if (!GUEST_ALLOWED_CLIENT_METHODS.has(method)) {
+        if (hasId) {
+          return {
+            respond: [{
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: {
+                code: -32601,
+                message: `Method "${method}" is not allowed in isolated guest workspaces.`,
+              },
+            }],
+          };
+        }
+        return {};
+      }
+    }
+
     if (hasId && method === 'initialize') {
       pendingInitializeIds.add(idKey(msg.id));
       return { forward: msg };
@@ -1369,24 +1464,52 @@ function createBridgeState(emitCallback, options = {}) {
       return { forward: msg };
     }
 
-    if (guestWorkspace && GUEST_BLOCKED_HISTORY_METHODS.has(method)) {
-      if (hasId) {
-        return {
-          respond: [{
-            jsonrpc: '2.0',
-            id: msg.id,
-            error: {
-              code: -32601,
-              message: 'Guest workspaces only support new temporary sessions; listing, loading, resuming, or forking history is disabled.',
-            },
-          }],
-        };
+    if (method === 'session/new' || method === 'session/load' || method === 'session/resume') {
+      if (guestWorkspace && !hasId) {
+        return {};
       }
-      return {};
     }
 
     if (hasId && (method === 'session/new' || method === 'session/load' || method === 'session/resume')) {
       const params = asRecord(msg.params);
+      if (guestWorkspace) {
+        const checked = sanitizeGuestMcpServers(params.mcpServers);
+        if (!checked.ok) {
+          return {
+            respond: [{
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: {
+                code: -32602,
+                message: checked.error,
+              },
+            }],
+          };
+        }
+        pendingSessionOpens.set(idKey(msg.id), {
+          method,
+          requestedSessionId: asNonEmptyString(params.sessionId),
+        });
+        allowedRemoteMcpServers.clear();
+        for (const name of checked.names) {
+          allowedRemoteMcpServers.add(name);
+        }
+        const nextParams = { ...params, mcpServers: checked.servers };
+        // Guest instructions are untrusted; never forward client systemPrompt directly.
+        delete nextParams.systemPrompt;
+        if (remoteWorkspace) {
+          if (typeof remoteWorkspace.writeAgentConfig === 'function') {
+            remoteWorkspace.writeAgentConfig(checked.names);
+          }
+          nextParams.cwd = remoteWorkspace.dir;
+        }
+        return {
+          forward: {
+            ...msg,
+            params: nextParams,
+          },
+        };
+      }
       pendingSessionOpens.set(idKey(msg.id), {
         method,
         requestedSessionId: asNonEmptyString(params.sessionId),
@@ -1402,15 +1525,10 @@ function createBridgeState(emitCallback, options = {}) {
         if (typeof remoteWorkspace.writeAgentConfig === 'function') {
           remoteWorkspace.writeAgentConfig(Array.from(allowedRemoteMcpServers));
         }
-        const nextParams = { ...params, cwd: remoteWorkspace.dir };
-        if (guestWorkspace) {
-          // Guest instructions are untrusted; never forward client systemPrompt directly.
-          delete nextParams.systemPrompt;
-        }
         return {
           forward: {
             ...msg,
-            params: nextParams,
+            params: { ...params, cwd: remoteWorkspace.dir },
           },
         };
       }
@@ -2077,6 +2195,7 @@ module.exports = {
   MAX_TRANSIENT_RETRIES,
   RECOVERY_PROMPT_TEXT,
   GUEST_AGENT_NAME,
+  GUEST_ALLOWED_CLIENT_METHODS,
   GUEST_BLOCKED_HISTORY_METHODS,
   REMOTE_AGENT_NAME,
   buildModelConfigOption,
@@ -2094,5 +2213,6 @@ module.exports = {
   lockConfigOptionsToRemoteMode,
   normalizeModeConfigOptions,
   restoreRemoteToolFields,
+  sanitizeGuestMcpServers,
   sumBreakdownTokens,
 };

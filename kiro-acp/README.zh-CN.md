@@ -34,7 +34,7 @@ Ask 模式下，我们用一条 shell 命令验证了审批流程。执行 `slee
 - `kiro-acp.js` + `bridge.js`：Cindy 与 `kiro-cli` 之间的 ACP JSON-RPC 适配层（兼容 V2 与 V3）：合并同步/异步模型目录、映射 `vibe` → `default` 模式、实时翻译 V3 `session_info_update` 与 V2 `_kiro.dev/metadata` 为 `usage_update`、桥接 `/compact` 到 `_kiro/session/compact`、过滤泄出的工具 XML 与瞬时错误重试，并在 `--cindy-remote-workspace` 下以 `cindy-remote` 临时沙箱隔离内置工具（仅开放会话挂载的 `@<mcp>`）。
 - `worker.js` / `resolve-kiro.js` / `kiro-models.js`：检测 `kiro-cli` 可用性、版本与登录态；无 prompt 探测模型、思考深度与工作模式，并结合 `kiro-cli chat --list-models -f json` 补齐上下文窗口大小与倍率信息，同时提供 `usage` / `usageDetail` / `accountStatus` 查询。
 - `main.js`：负责通过 `PUT /harnesses` 上报引擎状态与能力标识（`reportsUsage`、`remoteWorkspace`、`guestWorkspace`、模型与模式列表），响应 `harnesses-refresh-requested`，并与设置页通信刷新额度与检测状态。
-- 跨账号访客（`--cindy-guest-workspace`）模式运行于临时隔离的 `cindy-guest` 沙箱：重定向 `KIRO_HOME` 与 `KIRO_DAEMON_DIR` 以隔离分享者个人配置/技能/MCP，禁用内置本地与网页抓取工具，拦截跨会话历史接口（`session/list`、`session/load`、`session/resume`、`session/fork`），剥离不可信 `systemPrompt`，还原 `cindy_exec` 工具名与顶层参数，并在退出时清理临时目录。同账号仅宿主工具（`--cindy-host-tools-only`）模式保持 fail-closed 拒绝启动。
+- 跨账号访客（`--cindy-guest-workspace`）模式运行于临时隔离的 `cindy-guest` 沙箱：重定向 `KIRO_HOME` 与 `KIRO_DAEMON_DIR` 以隔离分享者个人配置/技能/MCP，禁用内置本地与网页抓取工具，拦截跨会话历史及删除接口（`session/list`、`session/load`、`session/resume`、`session/fork`、`session/delete` 及白名单外的其他 RPC），拒绝命令型（`stdio`）MCP 定义，剥离不可信 `systemPrompt`，还原 `cindy_exec` 工具名与顶层参数，并在退出时清理临时目录。同账号仅宿主工具（`--cindy-host-tools-only`）模式保持 fail-closed 拒绝启动。
 
 ## 常见问题
 
