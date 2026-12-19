@@ -1,0 +1,336 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const accountDir = require('../../kiro-acp/kiro-account-dir.js');
+const entryPath = path.resolve(import.meta.dirname, '..', '..', 'kiro-acp', 'kiro-acp.js');
+const workerPath = path.resolve(import.meta.dirname, '..', '..', 'kiro-acp', 'worker.js');
+
+function startWorker(env) {
+  const child = spawn(process.execPath, [workerPath], {
+    env: { ...process.env, ...env },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let buf = '';
+  const pending = new Map();
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    buf += chunk;
+    let idx;
+    while ((idx = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      const resolver = pending.get(msg.id);
+      if (resolver) {
+        pending.delete(msg.id);
+        resolver(msg);
+      }
+    }
+  });
+  const call = (id, method, params) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`worker timed out on ${method}`)), 10_000);
+    pending.set(id, (msg) => {
+      clearTimeout(timer);
+      resolve(msg);
+    });
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+  const close = () => new Promise((resolve) => {
+    child.once('close', (code) => resolve(code));
+    child.stdin.end();
+  });
+  return { child, call, close };
+}
+
+function runEntry(args, env) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [entryPath, ...args], {
+      env: { ...process.env, ...env },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (c) => { stdout += c; });
+    child.stderr.on('data', (c) => { stderr += c; });
+    child.stdin.end();
+    child.once('close', (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+test('parseAccountDirArg handles absent, valid, missing, and duplicate flags', () => {
+  assert.deepEqual(accountDir.parseAccountDirArg(['node', 'entry.js']), { present: false });
+  assert.deepEqual(
+    accountDir.parseAccountDirArg(['node', 'entry.js', '--cindy-account-dir', '/tmp/acct']),
+    { present: true, accountDir: '/tmp/acct' },
+  );
+  assert.equal(accountDir.parseAccountDirArg(['node', 'entry.js', '--cindy-account-dir']).error !== undefined, true);
+  assert.equal(
+    accountDir.parseAccountDirArg(['node', 'entry.js', '--cindy-account-dir', '/a', '--cindy-account-dir', '/b']).error !== undefined,
+    true,
+  );
+});
+
+test('accountDirProblem validates absolute readable/writable directories', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-acct-valid-'));
+  const file = path.join(dir, 'not-a-dir');
+  fs.writeFileSync(file, 'x');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  assert.equal(accountDir.accountDirProblem(''), 'account directory path is empty');
+  assert.equal(accountDir.accountDirProblem('relative/path'), 'account directory must be an absolute path');
+  assert.equal(accountDir.accountDirProblem('/tmp/bad\npath'), 'account directory path is invalid');
+  assert.match(accountDir.accountDirProblem(path.join(dir, 'missing')), /not accessible/);
+  assert.equal(accountDir.accountDirProblem(file), 'account directory path is not a directory');
+  assert.equal(accountDir.accountDirProblem(dir), null);
+});
+
+test('buildAccountEnv redirects Kiro/XDG/Windows dirs and strips host credential overrides', () => {
+  const posixEnv = accountDir.buildAccountEnv(
+    '/accounts/a',
+    { PATH: '/usr/bin', KIRO_API_KEY: 'secret-host-key', KIRO_TEST_DB_PATH: '/host/db.sqlite3' },
+    { platform: 'darwin' },
+  );
+  assert.equal(posixEnv.HOME, '/accounts/a');
+  assert.equal(posixEnv.KIRO_HOME, '/accounts/a/.kiro');
+  assert.equal(posixEnv.KIRO_DATA_DIR, '/accounts/a/kiro-data');
+  assert.equal(posixEnv.KIRO_DAEMON_DIR, '/accounts/a/daemon');
+  assert.equal(posixEnv.XDG_DATA_HOME, '/accounts/a/xdg-data');
+  assert.equal(posixEnv.XDG_CONFIG_HOME, '/accounts/a/xdg-config');
+  assert.equal(posixEnv.XDG_STATE_HOME, '/accounts/a/xdg-state');
+  assert.equal(posixEnv.XDG_CACHE_HOME, '/accounts/a/xdg-cache');
+  assert.equal(posixEnv.KIRO_API_KEY, undefined);
+  assert.equal(posixEnv.KIRO_TEST_DB_PATH, undefined);
+  assert.equal(posixEnv.PATH, '/usr/bin');
+
+  const winEnv = accountDir.buildAccountEnv(
+    'C:\\Cindy\\acct',
+    { PATH: 'C:\\Windows', HOMEDRIVE: 'C:', HOMEPATH: '\\Users\\me', kiro_api_key: 'secret' },
+    { platform: 'win32' },
+  );
+  assert.equal(winEnv.USERPROFILE, 'C:\\Cindy\\acct');
+  assert.equal(winEnv.APPDATA, 'C:\\Cindy\\acct\\AppData\\Roaming');
+  assert.equal(winEnv.LOCALAPPDATA, 'C:\\Cindy\\acct\\AppData\\Local');
+  assert.equal(winEnv.HOMEDRIVE, undefined);
+  assert.equal(winEnv.HOMEPATH, undefined);
+  assert.equal(winEnv.kiro_api_key, undefined);
+  assert.equal(winEnv.KIRO_API_KEY, undefined);
+});
+
+test('kiro-acp.js fails closed with exit 77 for invalid or unverified accountDir and isolates valid accountDir', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-entry-acct-'));
+  const bin = path.join(dir, 'bin');
+  const hostHome = path.join(dir, 'host-home');
+  const acct = path.join(dir, 'acct-a');
+  const unverified = path.join(dir, 'acct-unverified');
+  const invoked = path.join(dir, 'invoked');
+  const envLog = path.join(dir, 'env.json');
+  for (const d of [bin, hostHome, acct, unverified]) fs.mkdirSync(d, { recursive: true });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  fs.writeFileSync(path.join(bin, 'kiro-cli'), [
+    '#!/bin/sh',
+    `touch "${invoked}"`,
+    `node -e 'const fs=require("node:fs"); fs.writeFileSync(${JSON.stringify(envLog)}, JSON.stringify({ HOME: process.env.HOME, KIRO_HOME: process.env.KIRO_HOME, KIRO_DATA_DIR: process.env.KIRO_DATA_DIR, KIRO_DAEMON_DIR: process.env.KIRO_DAEMON_DIR, KIRO_API_KEY: process.env.KIRO_API_KEY || null }));'`,
+    'exit 0',
+    '',
+  ].join('\n'), { mode: 0o755 });
+
+  const env = { HOME: hostHome, PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`, KIRO_API_KEY: 'host-secret' };
+
+  const missing = await runEntry(['--cindy-account-dir', path.join(dir, 'does-not-exist')], env);
+  assert.equal(missing.code, 77);
+  assert.match(missing.stderr, /Refusing to fall back/);
+  assert.equal(fs.existsSync(invoked), false);
+
+  const dup = await runEntry(['--cindy-account-dir', acct, '--cindy-account-dir', unverified], env);
+  assert.equal(dup.code, 77);
+  assert.equal(fs.existsSync(invoked), false);
+
+  accountDir.markIsolationUnverified(unverified);
+  const unv = await runEntry(['--cindy-account-dir', unverified], env);
+  assert.equal(unv.code, 77);
+  assert.match(unv.stderr, /not been verified/i);
+  assert.equal(fs.existsSync(invoked), false);
+
+  const ok = await runEntry(['--cindy-account-dir', acct], env);
+  assert.equal(ok.code, 0);
+  const seen = JSON.parse(fs.readFileSync(envLog, 'utf8'));
+  assert.equal(seen.HOME, acct);
+  assert.equal(seen.KIRO_HOME, path.join(acct, '.kiro'));
+  assert.equal(seen.KIRO_DATA_DIR, path.join(acct, 'kiro-data'));
+  assert.equal(seen.KIRO_DAEMON_DIR, path.join(acct, 'daemon'));
+  assert.equal(seen.KIRO_API_KEY, null);
+});
+
+test('worker isolates accounts A/B, verifies login writes into accountDir, and refuses fallback', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-worker-multi-'));
+  const bin = path.join(dir, 'bin');
+  const hostHome = path.join(dir, 'host-home');
+  const acctA = path.join(dir, 'acct-a');
+  const acctB = path.join(dir, 'acct-b');
+  const acctLeak = path.join(dir, 'acct-leak');
+  for (const d of [bin, hostHome, acctA, acctB, acctLeak]) fs.mkdirSync(d, { recursive: true });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  fs.writeFileSync(path.join(bin, 'kiro-cli'), [
+    '#!/bin/sh',
+    'if [ "$1" = "--version" ]; then echo "kiro-cli 3.11.1"; exit 0; fi',
+    'store="$HOME/Library/Application Support/kiro-cli"',
+    'if [ "$1" = "login" ]; then',
+    '  if [ "$HOME" = "' + acctLeak + '" ]; then exit 0; fi',
+    '  mkdir -p "$store"',
+    '  if [ "$HOME" = "' + acctA + '" ]; then echo "acctA@example.test" > "$store/auth.mock"; fi',
+    '  if [ "$HOME" = "' + acctB + '" ]; then echo "acctB@example.test" > "$store/auth.mock"; fi',
+    '  exit 0',
+    'fi',
+    'if [ "$1" = "whoami" ]; then',
+    '  if [ -f "$store/auth.mock" ]; then',
+    '    email=$(cat "$store/auth.mock")',
+    '    printf \'{"email":"%s"}\\n\' "$email"; exit 0',
+    '  fi',
+    '  if [ "$HOME" = "' + hostHome + '" ]; then',
+    '    printf \'{"email":"default@example.test"}\\n\'; exit 0',
+    '  fi',
+    '  echo "Not logged in" >&2; exit 1',
+    'fi',
+    'if [ "$1" = "chat" ]; then',
+    '  if [ "$HOME" = "' + acctA + '" ]; then',
+    '    printf "Estimated Usage | resets on 2027-01-01 | KIRO PRO\\nCredits (100 of 1000 covered in plan), 10.0%%\\n"',
+    '  elif [ "$HOME" = "' + acctB + '" ]; then',
+    '    printf "Estimated Usage | resets on 2027-02-01 | KIRO FREE\\nCredits (25 of 100 covered in plan), 25.0%%\\n"',
+    '  else',
+    '    printf "Estimated Usage | resets on 2027-03-01 | KIRO HOST\\nCredits (50 of 500 covered in plan), 10.0%%\\n"',
+    '  fi',
+    '  exit 0',
+    'fi',
+    'exit 0',
+    '',
+  ].join('\n'), { mode: 0o755 });
+
+  const worker = startWorker({ HOME: hostHome, PATH: `${bin}:/usr/bin:/bin` });
+  t.after(() => worker.close());
+
+  // Invalid accountDir never falls back to default.
+  assert.equal((await worker.call(1, 'accountStatus', { accountDir: path.join(dir, 'missing') })).result, null);
+  assert.equal((await worker.call(2, 'usage', { accountDir: path.join(dir, 'missing') })).result, null);
+  assert.equal((await worker.call(3, 'usageDetail', { accountDir: path.join(dir, 'missing') })).result.error, 'invalid-account-dir');
+
+  // Unsigned-in isolated dir reports signed-out even though hostHome is signed in.
+  assert.deepEqual((await worker.call(4, 'accountStatus', { accountDir: acctA })).result, { state: 'signed-out' });
+
+  // Login that exits 0 without writing into accountDir fails and keeps unverified marker.
+  const leakLogin = await worker.call(5, 'accountLogin', { harnessId: 'kiro', methodId: 'kiro-cli', accountDir: acctLeak });
+  assert.equal(leakLogin.result.ok, false);
+  assert.match(leakLogin.result.message, /isolated account directory/i);
+  assert.equal(accountDir.isIsolationUnverified(acctLeak), true);
+  assert.deepEqual((await worker.call(6, 'accountStatus', { accountDir: acctLeak })).result, { state: 'signed-out' });
+
+  // Valid isolated logins for A and B succeed and keep separate identities, plans, and caches.
+  assert.deepEqual((await worker.call(7, 'accountLogin', { harnessId: 'kiro', methodId: 'kiro-cli', accountDir: acctA })).result, { ok: true });
+  assert.deepEqual((await worker.call(8, 'accountLogin', { harnessId: 'kiro', methodId: 'kiro-cli', accountDir: acctB })).result, { ok: true });
+
+  const usageA = await worker.call(9, 'usageDetail', { accountDir: acctA });
+  const usageB = await worker.call(10, 'usageDetail', { accountDir: acctB });
+  const usageHost = await worker.call(11, 'usageDetail', {});
+  assert.equal(usageA.result.detail.plan, 'KIRO PRO');
+  assert.equal(usageB.result.detail.plan, 'KIRO FREE');
+  assert.equal(usageHost.result.detail.plan, 'KIRO HOST');
+
+  const statusA = await worker.call(12, 'accountStatus', { accountDir: acctA });
+  const statusB = await worker.call(13, 'accountStatus', { accountDir: acctB });
+  assert.equal(statusA.result.identity.email, 'acctA@example.test');
+  assert.equal(statusA.result.plan, 'KIRO PRO');
+  assert.equal(statusB.result.identity.email, 'acctB@example.test');
+  assert.equal(statusB.result.plan, 'KIRO FREE');
+  assert.notEqual(statusA.result.fingerprint, statusB.result.fingerprint);
+});
+
+test('worker accountLoginCancel stops a hanging login cleanly', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-worker-cancel-'));
+  const bin = path.join(dir, 'bin');
+  const hostHome = path.join(dir, 'host-home');
+  const acct = path.join(dir, 'acct');
+  const started = path.join(dir, 'started');
+  for (const d of [bin, hostHome, acct]) fs.mkdirSync(d, { recursive: true });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  fs.writeFileSync(path.join(bin, 'kiro-cli'), [
+    '#!/bin/sh',
+    'if [ "$1" = "--version" ]; then echo "kiro-cli 3.11.1"; exit 0; fi',
+    'if [ "$1" = "login" ]; then',
+    `  touch "${started}"`,
+    '  sleep 30',
+    '  exit 0',
+    'fi',
+    'exit 0',
+    '',
+  ].join('\n'), { mode: 0o755 });
+
+  const worker = startWorker({ HOME: hostHome, PATH: `${bin}:/usr/bin:/bin` });
+  t.after(() => worker.close());
+
+  const loginPromise = worker.call(1, 'accountLogin', { harnessId: 'kiro', methodId: 'kiro-cli', accountDir: acct });
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(started)) {
+    if (Date.now() >= deadline) throw new Error('mock login did not start');
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  const cancelRes = await worker.call(2, 'accountLoginCancel', { harnessId: 'kiro', accountDir: acct });
+  assert.deepEqual(cancelRes.result, { ok: true });
+  const loginRes = await loginPromise;
+  assert.deepEqual(loginRes.result, { ok: false, error: 'cancelled' });
+  assert.equal(accountDir.isIsolationUnverified(acct), true);
+});
+
+test('worker accountLoginCancel also cancels during the final whoami verification', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-worker-cancel-verify-'));
+  const bin = path.join(dir, 'bin');
+  const hostHome = path.join(dir, 'host-home');
+  const acct = path.join(dir, 'acct');
+  const verifying = path.join(dir, 'verifying');
+  for (const d of [bin, hostHome, acct]) fs.mkdirSync(d, { recursive: true });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  fs.writeFileSync(path.join(bin, 'kiro-cli'), [
+    '#!/bin/sh',
+    'if [ "$1" = "--version" ]; then echo "kiro-cli 3.11.1"; exit 0; fi',
+    'store="$HOME/Library/Application Support/kiro-cli"',
+    'if [ "$1" = "login" ]; then',
+    '  mkdir -p "$store"',
+    '  echo "acct@example.test" > "$store/auth.mock"',
+    '  exit 0',
+    'fi',
+    'if [ "$1" = "whoami" ]; then',
+    `  touch "${verifying}"`,
+    '  sleep 30',
+    '  echo \'{"email":"acct@example.test"}\'',
+    '  exit 0',
+    'fi',
+    'exit 0',
+    '',
+  ].join('\n'), { mode: 0o755 });
+
+  const worker = startWorker({ HOME: hostHome, PATH: `${bin}:/usr/bin:/bin` });
+  t.after(() => worker.close());
+
+  const loginPromise = worker.call(1, 'accountLogin', { harnessId: 'kiro', methodId: 'kiro-cli', accountDir: acct });
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(verifying)) {
+    if (Date.now() >= deadline) throw new Error('mock whoami verification did not start');
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  const cancelRes = await worker.call(2, 'accountLoginCancel', { harnessId: 'kiro', accountDir: acct });
+  assert.deepEqual(cancelRes.result, { ok: true });
+  const loginRes = await loginPromise;
+  assert.deepEqual(loginRes.result, { ok: false, error: 'cancelled' });
+  assert.equal(accountDir.isIsolationUnverified(acct), true);
+});
