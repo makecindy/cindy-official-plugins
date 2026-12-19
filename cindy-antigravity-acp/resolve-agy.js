@@ -50,6 +50,8 @@ function cmdArg(arg) {
 }
 /** How Cindy starts agy: session settings (no paid credits), ACP mode, no telemetry. */
 const ACP_ARGS = Object.freeze(['--settings', SESSION_SETTINGS, 'acp', '--disable-telemetry']);
+const GATEWAY_DATA_DIR = 'antigravity-cli-cindy-gateway';
+const GATEWAY_ARGS = Object.freeze([...ACP_ARGS, '--app-data-dir', GATEWAY_DATA_DIR]);
 const HOST_ROUTED_ACP_ARGS = Object.freeze([
   '--settings',
   HOST_ROUTED_SESSION_SETTINGS,
@@ -68,7 +70,7 @@ const HOST_ROUTED_ACP_ARGS = Object.freeze([
 function acpArgsFor(options) {
   const hostModelRoute = options && options.hostModelRoute;
   const accountDir = options && options.accountDir;
-  let args = hostModelRoute ? HOST_ROUTED_ACP_ARGS : ACP_ARGS;
+  let args = hostModelRoute?.gateway ? GATEWAY_ARGS : hostModelRoute ? HOST_ROUTED_ACP_ARGS : ACP_ARGS;
   if (!hostModelRoute && accountDir) {
     const problem = accountDirProblem(accountDir, options);
     if (problem) {
@@ -462,12 +464,18 @@ function childEnv(agyPath, options) {
     const upper = key.toUpperCase();
     if (upper === 'PATH') continue;
     if (HOST_PROXY_ENV_NAMES.has(upper)) continue;
-    if (hostModelRoute && (upper === 'GEMINI_API_KEY' || upper === 'GOOGLE_GEMINI_BASE_URL')) continue;
+    if (hostModelRoute &&
+        (upper.startsWith('AGY_LLM_GATEWAY_') || upper === 'GEMINI_API_KEY' || upper === 'GOOGLE_GEMINI_BASE_URL')) continue;
     if (accountDir && upper === 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE') continue;
     if (accountHome && (upper === 'HOME' || upper === 'ANTIGRAVITY_HOME' || (ctx.win && upper === 'USERPROFILE'))) continue;
     out[key] = value;
   }
-  if (hostModelRoute) {
+  if (hostModelRoute?.gateway) {
+    out.AGY_LLM_GATEWAY_URL = hostModelRoute.proxyUrl;
+    out.AGY_LLM_GATEWAY_API_KEY = hostModelRoute.proxyToken;
+    out.AGY_LLM_GATEWAY_WIRE_PROTOCOL = 'genai';
+    out.AGY_LLM_GATEWAY_MODELS = hostModelRoute.modelId;
+  } else if (hostModelRoute) {
     out.GEMINI_API_KEY = hostModelRoute.proxyToken;
     out.GOOGLE_GEMINI_BASE_URL = hostModelRoute.proxyUrl;
   } else if (accountDir) {
@@ -764,6 +772,7 @@ async function detectAgy(options) {
 }
 
 module.exports = {
+  GATEWAY_DATA_DIR,
   ACP_ARGS,
   HOST_ROUTED_ACP_ARGS,
   HOST_ROUTED_SESSION_SETTINGS,

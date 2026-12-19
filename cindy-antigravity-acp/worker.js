@@ -52,6 +52,7 @@ const { listModels, readModelSession, rememberModelSession } = require('./agy-mo
 const account = require('./agy-account.js');
 const { readUsageReport, defaultUsageRetry, defaultStatusRetry } = require('./agy-usage.js');
 
+const { gatewayMode, saveGatewayMode, managedGatewayPresent } = require('./gateway-mode.js');
 const HARNESS_ID = 'agy';
 /** Cindy waits 26 s for accountStatus; answer "unknown" before that rather than not at all. */
 const ACCOUNT_STATUS_DEADLINE_MS = 20_000;
@@ -125,6 +126,11 @@ function clearAccountCaches() {
   signedInAccountDirs.clear();
 }
 
+async function detectWithGateway(locale) {
+  const result = await detectAgy({ locale });
+  return { ...result, gatewayMode: gatewayMode(), systemSettings: managedGatewayPresent() };
+}
+
 async function applyCustomPath(params) {
   if (maintenanceActive) return { ok: false, error: 'busy' };
   const locale = typeof params.locale === 'string' ? params.locale : undefined;
@@ -146,7 +152,7 @@ async function applyCustomPath(params) {
     account.cancelLogin();
     await pendingLogin.catch(() => {});
   }
-  const detection = await detectAgy({ locale });
+  const detection = await detectWithGateway(locale);
   return { ok: true, customPath: saved.customPath, detection };
 }
 
@@ -248,15 +254,13 @@ const handlers = {
     let read = usageReads.get(key);
     if (!read) {
       read = (async () => {
-        if (!accountDir) {
-          // The provider page can request status and usage concurrently. Share its silent ACP
-          // check before starting /usage.
-          const status = await withDeadline(handlers.accountStatus(params), 10000, undefined);
-          if (usageReads.get(key) !== read) return null;
-          if (status === undefined && preview) throw new UsageTimeout();
-          // A verification check already ran /usage for this status read.
-          if (status?.state !== 'signed-in' || status.verification) return null;
-        }
+        // The provider page can request status and usage concurrently. Share its silent ACP
+        // check before starting /usage.
+        const status = await withDeadline(handlers.accountStatus(params), 10000, undefined);
+        if (usageReads.get(key) !== read) return null;
+        if (status === undefined && preview) throw new UsageTimeout();
+        // A verification check already ran /usage for this status read.
+        if (status?.state !== 'signed-in' || status.verification || status.plan === account.GATEWAY_PLAN) return null;
         const report = await readUsageReport({
           ...(accountDir ? { accountDir } : {}),
           ...(preview ? { onUsage(usage) {
@@ -280,7 +284,10 @@ const handlers = {
   },
   async detect(params) {
     const locale = params && typeof params.locale === 'string' ? params.locale : undefined;
-    return detectAgy({ locale });
+    return detectWithGateway(locale);
+  },
+  saveGatewayMode(params) {
+    return saveGatewayMode(params?.mode);
   },
   setCustomPath(params) {
     if (!params || typeof params.path !== 'string') return { ok: false, error: 'not-absolute' };
@@ -329,7 +336,8 @@ const handlers = {
             defaultStatusRetry.fail(signedOut, timeoutDelay);
             if (signedOut) rememberedPlans.delete('');
           }
-          if (result && result.state === 'signed-out') verificationUrls.delete(key);
+          if (result?.plan === account.GATEWAY_PLAN) rememberedPlans.delete(key);
+          if (result?.state === 'signed-out' || result?.plan === account.GATEWAY_PLAN) verificationUrls.delete(key);
           const verificationUrl = result && result.state === 'signed-in' ? verificationUrls.get(key) : undefined;
           return verificationUrl ? { ...result, verification: { url: verificationUrl } } : result;
         })

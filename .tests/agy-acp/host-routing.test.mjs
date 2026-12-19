@@ -3,11 +3,12 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { describe, test } from 'node:test';
 
 const require = createRequire(import.meta.url);
-const pluginRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../cindy-antigravity-acp');
+const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../cindy-antigravity-acp');
 const {
   HOST_PROXY_CONTEXT_WINDOW_ENV,
   HOST_PROXY_MAX_OUTPUT_TOKENS_ENV,
@@ -17,6 +18,7 @@ const {
   HOST_PROXY_URL_ENV,
   HOST_ROUTED_APP_DATA_DIR_NAME,
   HOST_ROUTING_EXIT_CODE,
+  createHostRoutingRelay,
   parseHostModelRouteEnv,
   projectConfigOptionsForHostModel,
   selectAgyTemplateModel,
@@ -56,6 +58,14 @@ let currentModel = 'gemini-3.1-pro';
 let authenticated = false;
 const logIdx = process.argv.indexOf('--log-file');
 const logFile = logIdx >= 0 ? process.argv[logIdx + 1] : null;
+if (process.env.AGY_LLM_GATEWAY_URL && process.env.AGY_LLM_GATEWAY_API_KEY && logFile) {
+  authenticated = true;
+  currentModel = process.env.AGY_LLM_GATEWAY_MODELS;
+  fs.appendFileSync(logFile, 'I1214 13:01:00.123456 197 auth.go:187] ChainedAuth: authenticated via gateway (effective: gateway)\\n');
+  if (process.env.FAKE_GATEWAY_FALLBACK) {
+    fs.appendFileSync(logFile, 'I1214 13:01:01.312649 197 model_discovery.go:176] [ModelConfig] Resolving models from Tier 4 (Built-in default catalog fallback)\\n');
+  }
+}
 const modelsOption = () => ({
   id: 'model',
   name: 'Model',
@@ -190,13 +200,16 @@ process.stdin.on('data', (chunk) => {
   }
 });
 `;
-  fs.writeFileSync(scriptPath, `#!/usr/bin/env node\n${jsBody}`, { mode: 0o755 });
+  if (process.platform === 'win32') {
+    fs.writeFileSync(scriptPath + '.cjs', jsBody);
+    fs.writeFileSync(scriptPath + '.cmd', `@echo off\r\n"${process.execPath}" "%~dp0agy.cjs" %*\r\n`);
+  } else fs.writeFileSync(scriptPath, `#!/usr/bin/env node\n${jsBody}`, { mode: 0o755 });
   return { dir, binDir, homeDir, recordFile };
 }
 
 function startEntry(env, extraArgs = []) {
   const child = spawn(process.execPath, [path.join(pluginRoot, 'agy-acp.js'), ...extraArgs], {
-    env,
+    env: process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot, USERPROFILE: env.HOME, ...env } : env,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stderr = '';
@@ -543,4 +556,200 @@ describe('cindy-antigravity-acp host model routing', () => {
       assert.equal(exited.code, HOST_ROUTING_EXIT_CODE);
     }
   });
+});
+
+test('Host-routed Gateway launches keep per-connection temporary keys and models isolated', () => {
+  const base = {
+    PATH: '/usr/bin', HOME: '/tmp/test-home', GOOGLE_GEMINI_BASE_URL: 'https://old.example.test',
+    GEMINI_API_KEY: 'stale', AGY_LLM_GATEWAY_HEADERS: 'stale', agy_llm_gateway_api_key: 'stale',
+    [HOST_PROXY_TOKEN_ENV]: 'stale',
+  };
+  for (const id of ['a', 'b']) {
+    const hostModelRoute = { gateway: true, proxyUrl: 'http://127.0.0.1:5000/' + id, proxyToken: 'temporary-' + id, modelId: 'gemini-' + id };
+    const env = childEnv('/usr/bin/agy', { platform: 'linux', env: base, hostModelRoute });
+    assert.equal(env.AGY_LLM_GATEWAY_URL, hostModelRoute.proxyUrl);
+    assert.equal(env.AGY_LLM_GATEWAY_API_KEY, hostModelRoute.proxyToken);
+    assert.equal(env.AGY_LLM_GATEWAY_MODELS, hostModelRoute.modelId);
+    assert.equal(env.AGY_LLM_GATEWAY_WIRE_PROTOCOL, 'genai');
+    for (const key of ['GOOGLE_GEMINI_BASE_URL', 'GEMINI_API_KEY', 'agy_llm_gateway_api_key', 'AGY_LLM_GATEWAY_HEADERS', HOST_PROXY_TOKEN_ENV]) {
+      assert.equal(env[key], undefined);
+    }
+    const args = acpArgsFor({ hostModelRoute });
+    assert.ok(args.includes('antigravity-cli-cindy-gateway'));
+    assert.equal(args.join(' ').includes(hostModelRoute.proxyToken), false);
+  }
+  assert.equal(base.GEMINI_API_KEY, 'stale');
+});
+
+test('Gateway requires confirmed authentication, exact model and session before a prompt', () => {
+  const modelId = 'gemini-4-neon';
+  const config = currentValue => [{ type: 'select', id: 'model', currentValue, options: [{ value: currentValue }] }];
+  const open = model => ({ id: 1, result: { sessionId: 'one', configOptions: config(model) } });
+  const prompt = { id: 2, method: 'session/prompt', params: { sessionId: 'one' } };
+  const gateway = auth => createHostRoutingRelay({ gateway: true, modelId }, () => auth);
+  assert.ok(gateway(false).handleSessionOpenResponse(open(modelId)).message.error);
+  let confirmed = true;
+  const relay = createHostRoutingRelay({ gateway: true, modelId }, () => confirmed);
+  assert.ok(relay.handleSessionOpenResponse(open('gemini-3.1-pro-preview')).message.error);
+  assert.ok(relay.handleClientRequest(prompt).toClient.error);
+  assert.ok(relay.handleSessionOpenResponse(open(modelId)).message.result);
+  assert.equal(relay.handleClientRequest(prompt), null);
+  confirmed = false;
+  assert.ok(relay.handleClientRequest(prompt).toClient.error);
+  confirmed = true;
+  assert.ok(relay.handleClientRequest(prompt).toClient.error);
+  assert.ok(relay.handleSessionOpenResponse(open(modelId)).message.result);
+  assert.ok(relay.handleClientRequest({ id: 3, method: 'session/set_config_option', params: { configId: 'model', value: 'other' } }).toClient.error);
+  relay.handleNotification({ params: { sessionId: 'one', update: { sessionUpdate: 'config_option_update', configOptions: config('other') } } });
+  assert.ok(relay.handleClientRequest(prompt).toClient.error);
+});
+
+test('Gateway accepts only the current load or resume notification for the same session', () => {
+  const modelId = 'gemini-4-neon';
+  const config = value => [{ type: 'select', id: 'model', currentValue: value, options: [{ value }] }];
+  for (const method of ['session/load', 'session/resume']) {
+    let auth = true;
+    const relay = createHostRoutingRelay({ gateway: true, modelId }, () => auth);
+    const request = (id, op = method) => relay.handleClientRequest({ id, method: op, params: { sessionId: 'one' } });
+    const update = (sessionId, value) => relay.handleNotification({
+      method: 'session/update', params: { sessionId, update: { sessionUpdate: 'config_option_update', configOptions: config(value) } },
+    });
+    const finish = (id, result = {}) => relay.handleSessionOpenResponse({ id, result }, 'one').message;
+    request(1);
+    assert.ok(request(99).toClient.error);
+    update('one', modelId);
+    assert.ok(request(2, 'session/prompt').toClient.error);
+    assert.ok(finish(1).result);
+    assert.equal(request(3, 'session/prompt'), null);
+    request(4);
+    assert.ok(request(5, 'session/prompt').toClient.error);
+    update('two', modelId);
+    assert.ok(finish(4).error);
+    request(6);
+    update('one', modelId);
+    update('one', 'other');
+    assert.ok(finish(6).error);
+    request(7);
+    update('one', modelId);
+    assert.ok(finish(7, { configOptions: [] }).error);
+    request(8);
+    update('one', modelId);
+    auth = false;
+    assert.ok(finish(8).error);
+    auth = true;
+    request(9);
+    update('one', modelId);
+    request(10, 'session/close');
+    request(11);
+    assert.ok(finish(9).error);
+    assert.ok(finish(11).error);
+    request(12);
+    update('one', modelId);
+    assert.ok(finish(12, { sessionId: 'two' }).error);
+  }
+});
+
+test('Gateway catalog timeout cannot silently replace a requested model with a built-in default', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-gateway-catalog-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const taskLog = path.join(dir, 'task.log');
+  const fallback = 'I1214 13:01:01.312649 197 model_discovery.go:176] [ModelConfig] Resolving models from Tier 4 (Built-in default catalog fallback)\n';
+  const failed = 'W1214 13:01:01.312312 197 model_discovery.go:161] [ModelConfig] Tier 3 gateway discovery failed: deadline exceeded\n';
+  const configOptions = [{ category: 'model', id: 'model', type: 'select', currentValue: 'default-model', options: [{ value: 'default-model', name: 'Default' }] }];
+  for (const method of ['session/new', 'session/load', 'session/resume']) {
+    for (const [log, blocked] of [[failed + fallback, true], [fallback, false], [failed, false], ['untrusted ' + failed + fallback, false]]) {
+      fs.writeFileSync(taskLog, log);
+      const relay = accountErrorRelay(Date.now, { taskLog });
+      relay.request({ jsonrpc: '2.0', id: 10, method, params: {} });
+      const reply = relay.response({ jsonrpc: '2.0', id: 10, result: { sessionId: 'one', configOptions } });
+      if (blocked) assert.equal(reply.error?.data?._meta?.cindy?.kind, 'network-error');
+      else assert.ok(reply.result);
+    }
+  }
+});
+
+test('authentication mode is per plugin instance and cannot change a saved address or key', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-gateway-mode-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const { gatewayMode, saveGatewayMode } = require(path.join(pluginRoot, 'gateway-mode.js'));
+  const env = { HOME: dir, XDG_CONFIG_HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir, CINDY_GHOST_ID: 'test-a' };
+  const other = { ...env, CINDY_GHOST_ID: 'test-b' };
+  assert.equal(gatewayMode(env), 'api');
+  assert.equal(saveGatewayMode('gateway', env).ok, true);
+  assert.equal(gatewayMode(env), 'gateway');
+  assert.equal(gatewayMode(other), 'gateway');
+  assert.equal(gatewayMode(other, 'separate-installation'), 'api');
+  assert.equal(saveGatewayMode('unsupported', env).ok, false);
+  assert.equal(gatewayMode(env), 'gateway');
+  assert.equal(saveGatewayMode('api', env).ok, true);
+  assert.equal(gatewayMode(env), 'api');
+});
+
+test('Managed Gateway blocks failed discovery and allows a fresh catalog on retry', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-gateway-retry-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const taskLog = path.join(dir, 'task.log');
+  const gatewayUrl = 'http://127.0.0.1:4321';
+  const auth = 'I1214 13:01:00.123456 197 auth.go:187] ChainedAuth: authenticated via gateway (effective: gateway)\r\n';
+  const prefix = '1214 13:01:01.312649 197 model_discovery.go:155] [ModelConfig] ';
+  const discovery = 'I' + prefix + 'Resolving models from Tier 3 (Gateway discovery at ' + gatewayUrl + ', wireProtocol: genai)\r\n';
+  const failed = 'W' + prefix + 'Tier 3 gateway discovery failed: deadline exceeded\r\n';
+  const fallback = 'I' + prefix + 'Resolving models from Tier 4 (Built-in default catalog fallback)\r\n';
+  const open = log => {
+    fs.writeFileSync(taskLog, log);
+    const relay = accountErrorRelay(Date.now, { taskLog });
+    relay.request({ jsonrpc: '2.0', id: 1, method: 'session/new', params: {} });
+    return relay.response({ jsonrpc: '2.0', id: 1, result: { sessionId: 'one' } });
+  };
+  assert.ok(open(auth + discovery).result);
+  assert.ok(open(auth + fallback).error);
+  assert.ok(open(auth + discovery + 'x'.repeat(300000) + '\n' + auth + fallback).error);
+  assert.ok(open(auth + discovery + failed).error);
+  assert.ok(open(auth + discovery + fallback).error);
+  assert.ok(open(auth + discovery + failed + fallback + discovery).result);
+});
+
+test('Gateway revokes the selected model on missing options and checks nonstandard model option IDs', () => {
+  const modelId = 'gemini-4-neon';
+  const relay = createHostRoutingRelay({ gateway: true, modelId }, () => true);
+  const sessionId = 'one';
+  const configOptions = [{ category: 'model', type: 'select', id: 'choice', currentValue: modelId, options: [{ value: modelId }] }];
+  assert.ok(relay.handleSessionOpenResponse({ id: 1, result: { sessionId, configOptions } }).message.result);
+  const change = { method: 'session/set_config_option', params: { sessionId, configId: 'choice', value: 'other' } };
+  assert.ok(relay.handleClientRequest(change)?.toClient.error);
+  relay.handleNotification({ params: { sessionId, update: { sessionUpdate: 'config_option_update', configOptions: [] } } });
+  assert.ok(relay.handleClientRequest({ method: 'session/prompt', params: { sessionId } })?.toClient.error);
+});
+
+test('Gateway entry sends prompts only after host authentication and never after a same-ID catalog fallback', async t => {
+  const { saveGatewayMode } = require(path.join(pluginRoot, 'gateway-mode.js'));
+  for (const fallback of [false, true]) {
+    const fx = makeFakeAgy(t);
+    const env = {
+      PATH: fx.binDir + path.delimiter + process.env.PATH,
+      HOME: fx.homeDir, XDG_CONFIG_HOME: fx.dir, LOCALAPPDATA: fx.dir, ProgramData: fx.dir,
+      FAKE_AGY_RECORD: fx.recordFile,
+      FAKE_GATEWAY_FALLBACK: fallback ? '1' : '',
+      [HOST_PROXY_URL_ENV]: 'http://127.0.0.1:43210',
+      [HOST_PROXY_TOKEN_ENV]: 'ephemeral-test-token',
+      [HOST_PROXY_PROTOCOL_ENV]: 'google-generative-ai',
+      [HOST_PROXY_MODEL_ENV]: 'gemini-4-neon',
+    };
+    assert.equal(saveGatewayMode('gateway', env).ok, true);
+    const proc = startEntry(env);
+    try {
+      assert.ok((await proc.rpc('initialize', { protocolVersion: 1, clientCapabilities: {} })).result);
+      const opened = await proc.rpc('session/new', { cwd: fx.dir, mcpServers: [] });
+      assert.equal(Boolean(opened.error), fallback);
+      const resumed = await proc.rpc('session/resume', { sessionId: 'sess-1', cwd: fx.dir, mcpServers: [] });
+      assert.equal(Boolean(resumed.error), fallback);
+      const answer = await proc.rpc('session/prompt', { sessionId: 'sess-1', prompt: [{ type: 'text', text: 'test' }] });
+      if (fallback) assert.ok(answer.error);
+      else assert.equal(answer.result.stopReason, 'end_turn');
+      const sent = JSON.parse(fs.readFileSync(fx.recordFile, 'utf8')).requests;
+      assert.equal(sent.filter(r => r.method === 'session/prompt').length, fallback ? 0 : 1);
+    } finally {
+      await proc.close();
+    }
+  }
 });
