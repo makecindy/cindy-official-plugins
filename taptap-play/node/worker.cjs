@@ -820,7 +820,7 @@ async function handlePreviewStart(params) {
     mobilePoster: srv.mobileCoverPath(),
     remoteWallUrl: `http://127.0.0.1:${srv.shellPort}/_mv/wall.html`,
     phoneHint: '用户在手机上时，请他点预览卡片上的「试玩」：Cindy 会经自己的通道把游戏传到手机打开，不需要同一网络，也不用扫码。不要让用户扫码或手动输入本机地址。',
-    testBuildHint: '除了本地预览，开发过程中也可以随时调用 publish_game 上传私密测试版，把 TapTap Play 测试链接交给作者在手机、线上真实环境或转发他人实测（不公开上架、不替换正式版、不影响评审，随时可撤销）。',
+    devPlayHint: '开发过程中需要在手机或给别人实测时，用预览卡片上的「试玩」；不要为此调用 publish_game，它会公开社区版，只在作者明确要求公开时才用。',
   };
 }
 
@@ -913,11 +913,11 @@ async function handleCover(params) {
 
 function devTestHintForCheck(res) {
   if (res && res.ok) {
-    return '静态检查已通过。开发过程中也可以随时调用 publish_game 上传私密测试版，把 TapTap Play 测试链接发给作者实测（不公开上架、不替换正式版、不影响评审，随时可撤销）。';
+    return '静态检查已通过。需要实测时用预览卡片上的「试玩」；只有作者明确要求公开时才调用 publish_game（它会公开社区版）。';
   }
   const blocks = Array.isArray(res?.issues) ? res.issues.filter(i => i && i.level === 'block') : [];
   if (blocks.length > 0 && blocks.every(i => i.id === 'config.cover')) {
-    return '开发早期还没画正式封面时，可先用实机截图（如 verify_game 截图）调用 set_cover，即可立刻用 publish_game 生成私密 TapTap Play 测试链接；正式发布前再换精绘封面。';
+    return '开发早期还没画正式封面时，可先用实机截图（如 verify_game 截图）调用 set_cover；正式发布前再换精绘封面。';
   }
   return '';
 }
@@ -925,10 +925,10 @@ function devTestHintForCheck(res) {
 async function handleCheck(params) {
   const gameDir = resolveGameDir(params.workdir, params.dir);
   const res = await runCli(['check', '.'], { cwd: gameDir, timeoutMs: 30000 });
-  const testBuildHint = devTestHintForCheck(res);
+  const devPlayHint = devTestHintForCheck(res);
   const next = Array.isArray(res?.next) ? res.next.slice() : [];
-  if (testBuildHint && !next.includes(testBuildHint)) next.push(testBuildHint);
-  return { ...res, gameDir, ...(testBuildHint ? { testBuildHint } : {}), ...(next.length ? { next } : {}) };
+  if (devPlayHint && !next.includes(devPlayHint)) next.push(devPlayHint);
+  return { ...res, gameDir, ...(devPlayHint ? { devPlayHint } : {}), ...(next.length ? { next } : {}) };
 }
 
 // 作者自己作品的最新评论和游玩数据（taptap-play stats）。只读：不改文件，也不向平台写入。
@@ -1102,9 +1102,8 @@ function runQuality(gameDir, { quick = false } = {}) {
     const played = result.browser?.used && result.sizes.some(size => !size.skipped);
     const needsFixes = result.check?.ok === false || result.observations.some(observation => observation.level === 'fix');
     const playStatus = played ? '' : '本次未完成浏览器试玩。';
-    const publishWhen = needsFixes ? '修完报告中的问题后，' : '开发过程中';
     const coverHint = played && result.files?.shots ? '尚未设置封面时，可用本次试玩截图调用 set_cover。' : '';
-    result.testBuildHint = `${playStatus}${publishWhen}也可以调用 publish_game 上传私密测试版，把 TapTap Play 测试链接发给作者实测（不公开上架、不影响正式版与评审）。${coverHint}`;
+    result.devPlayHint = `${playStatus}${needsFixes ? '修完报告中的问题后再看。' : ''}需要实测时用预览卡片上的「试玩」；只有作者明确要求公开时才调用 publish_game（它会公开社区版）。${coverHint}`;
     qualityCache.set(key, { fingerprint, quick, result });
     try {
       const saved = { ...(readPluginState().quality || {}) };
@@ -1171,6 +1170,8 @@ async function handlePublish(params) {
   const waitSec = params.waitSeconds == null ? null : Math.min(180, Math.max(0, Number(params.waitSeconds)));
   const args = ['publish', '.', '--no-wish'];
   if (waitSec !== null) args.push('--wait', String(waitSec));
+  // 公开授权必须由调用方明确给出：旧调用、旧项目说明和升级前保存的授权卡都没有它，CLI 会在上传前拒绝。
+  if (params.public === true) args.push('--public');
   if (params.submitForReview === true) args.push('--submit-review');
   if (params.force) args.push('--force');
   const timeoutMs = ((waitSec ?? 180) + 45) * 1000;
@@ -1178,11 +1179,13 @@ async function handlePublish(params) {
   if (res.error === 'authorization_pending' && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
   }
-  if (res.ok && res.game?.url) {
+  const uploaded = res.snapshot?.id || res.snapshot;
+  if (uploaded && res.game?.community?.snapshot === uploaded) {
+    res.execution = 'executed';
     try {
       const st = readPluginState();
       const fp = contentFingerprint(key);
-      writePluginState({ published: { ...(st.published || {}), [key]: { fingerprint: fp, snapshot: res.snapshot?.id || null, at: new Date().toISOString() } } });
+      writePluginState({ published: { ...(st.published || {}), [key]: { fingerprint: fp, snapshot: uploaded, at: new Date().toISOString() } } });
       // 发布后，缓存里的自检结果不再算「有没发布的改动」（内存和落盘两份都改）
       const mem = qualityCache.get(key);
       if (mem && mem.fingerprint === fp) mem.result = { ...mem.result, unpublishedChanges: false };
@@ -1280,6 +1283,8 @@ async function handleManage(params) {
       break;
     case 'recommend_apply':
       args = ['recommend', 'apply', '--dir', '.'];
+      if (params.snapshot) args.push('--snapshot', snapArg(params.snapshot));
+      if (params.replace) args.push('--replace', snapArg(params.replace));
       extra.quality = qualityHint(cwd);
       break;
     case 'recommend_status': {

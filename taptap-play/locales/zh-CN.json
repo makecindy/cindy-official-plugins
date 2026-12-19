@@ -1,7 +1,7 @@
 {
   "name": "TapTap Play 创作工作台",
-  "description": "免 Git 在 Cindy 里做游戏：按评审尺寸预览、开发过程中随时上传私密测试版生成 TapTap Play 测试链接、用 taptap-play CLI 本地自检、发布与管理版本、逐条跟进推荐评审，并查看玩家评论和游玩数据。",
-  "whenToUse": "需要按 TapTap Play 评审尺寸预览 HTML5 小游戏、在开发过程中上传私密测试版并生成 TapTap Play 测试链接供手机或他人实测、制作或选用游戏封面、跑可选的本地自检（taptap-play quality）、免 Git 发布、对比或回退版本、申请推荐并跟进评审，或查看自己作品的最新玩家评论和运营数据时找我。 仓库管理员查询 TapTap Play 审核服务器、排查审核缓慢或恢复节点。",
+  "description": "免 Git 在 Cindy 里做游戏：按评审尺寸预览、用 taptap-play CLI 本地自检、发布到 TapTap Play、分享社区版链接、管理版本、逐条跟进推荐评审，并查看玩家评论和游玩数据。",
+  "whenToUse": "需要按 TapTap Play 评审尺寸预览 HTML5 小游戏、制作或选用游戏封面、跑可选的本地自检（taptap-play quality）、免 Git 发布、分享社区版链接、对比或回退版本、申请推荐并跟进评审，或查看自己作品的最新玩家评论和运营数据时找我。 仓库管理员查询 TapTap Play 审核服务器、排查审核缓慢或恢复节点。",
   "tools": {
     "init_game": {
       "description": "生成可直接预览的项目，不附带封面。提交前补上本作图片。",
@@ -105,7 +105,7 @@
       }
     },
     "publish_game": {
-      "description": "上传私密测试版并返回 TapTap Play 测试链接。开发过程中可随时调用：不会公开上架、不替换正式版、不影响评审，存档独立且随时可撤销。仅在作者明确要求正式发布并送审时才传 submitForReview（检查通过后直接提交，无需再次确认）。",
+      "description": "仅在作者要求公开时使用。基础检查通过后社区版即公开。私下预览请用 preview_game。",
       "parameters": {
         "/properties/dir": {
           "title": "游戏目录",
@@ -113,7 +113,7 @@
         },
         "/properties/force": {
           "title": "强制发布",
-          "description": "即使本地基准快照落后于线上也强制发布（默认 false）。"
+          "description": "本地版本落后于公开社区版时仍强制发布。"
         },
         "/properties/waitSeconds": {
           "title": "等待检查秒数",
@@ -127,9 +127,13 @@
           "title": "自动跟进",
           "description": "作品有进行中的推荐或更新评审时，带着新版本继续跟进（默认 true）。"
         },
+        "/properties/public": {
+          "title": "公开发布",
+          "description": "必填。只有作者明确要求公开社区版时才传 true；不传则不会上传任何内容。"
+        },
         "/properties/submitForReview": {
           "title": "同时送审",
-          "description": "按作者要求发布并申请推荐，已推荐游戏直接提交更新评审。"
+          "description": "仅在作者要求时申请推荐或提交更新评审，需先实玩本次社区版。"
         }
       }
     },
@@ -163,7 +167,7 @@
       }
     },
     "manage_game": {
-      "description": "guide 读取 CLI 创作标准。release 直接发布指定的已检查快照，recommend_apply 申请推荐线上版，follow_status 返回下一步。用 history、diff 和 playtest 管理版本。回退和强制立即上线仍需预览确认。",
+      "description": "guide 读取创作标准，follow_status 返回下一步。实玩后用 recommend_apply 提交指定社区版快照。release 仅用于旧私测版。回退和立即上线仍需预览确认。",
       "parameters": {
         "/properties/action": {
           "title": "操作",
@@ -175,7 +179,7 @@
         },
         "/properties/snapshot": {
           "title": "快照 ID",
-          "description": "快照 ID（完整 20 位或前几位）：release、rollback、playtest_history（不设到期时间）、playtest_history_revoke（撤销历史链接）必填。"
+          "description": "申请推荐、旧版发布、回退及历史链接所用的完整快照 ID。"
         },
         "/properties/gameId": {
           "title": "游戏 ID",
@@ -195,7 +199,7 @@
         },
         "/properties/autoFix": {
           "title": "自动修改",
-          "description": "用于 follow_start / follow_autofix：评审要求修改时，在本任务里叫醒 AI 修改并重新发布（默认 true）；false 时 AI 只告诉作者、等作者决定。"
+          "description": "在本地修改，公开前先给作者看。关闭后只报告意见。"
         },
         "/properties/confirm": {
           "title": "确认",
@@ -251,11 +255,15 @@
         },
         "/properties/submitForReview": {
           "title": "同时送审",
-          "description": "按作者要求发布并申请推荐，已推荐游戏直接提交更新评审。"
+          "description": "仅在作者要求时申请推荐或提交更新评审，需先实玩本次社区版。"
         },
         "/properties/expected": {
           "title": "原发布状态",
           "description": "延迟送审时原样传入 follow_status.release 中的 expected、snapshot 和 submitForReview。"
+        },
+        "/properties/replace": {
+          "title": "原送审快照",
+          "description": "仅在作者要求替换进行中的评审时，传入原送审版的完整快照 ID。"
         }
       }
     },

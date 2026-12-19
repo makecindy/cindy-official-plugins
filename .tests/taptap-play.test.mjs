@@ -11,7 +11,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
@@ -327,7 +327,7 @@ test('发布和跟进查询互相让：插件发布时前置检查跳过这一�
     assert.equal((await status).error, 'stub');
     const blockingCheck = F.holdLock(F.dirLock(path.join(tmp, 'follow'), fs.realpathSync(game)));
     fs.unlinkSync(marker);
-    const publish = worker.request('game/publish', { workdir: game, dir: '.', waitSeconds: 0 });
+    const publish = worker.request('game/publish', { workdir: game, dir: '.', waitSeconds: 0, public: true });
     await new Promise(r => setTimeout(r, 800));
     assert.equal(fs.existsSync(marker), false, '前置检查还在查，发布先等');
     blockingCheck();
@@ -494,7 +494,7 @@ test('首次发布在建档后断线时返回结果未知并提示回查', async
     execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp, stdio: 'ignore' });
     assert.equal(fs.existsSync(path.join(tmp, 'game/cover.webp')), false);
     fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
-    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0 };
+    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, public: true };
     const result = await worker.request('game/publish', params);
     assert.equal(creates, 1);
     assert.equal(result.ok, false);
@@ -527,7 +527,7 @@ test('普通发布新建或更新作品时都不会登记项目里保存的愿�
     const result = {
       'open.game.create': { game },
       'open.push.begin': { push: 'fixture-push', missing: [] },
-      'open.push.test': { game, snapshot },
+      'open.push.community': { game, snapshot },
       'open.game.get': { game, snapshots: [snapshot] },
     }[op] || {};
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -541,7 +541,7 @@ test('普通发布新建或更新作品时都不会登记项目里保存的愿�
     assert.equal(fs.existsSync(path.join(tmp, 'game/cover.webp')), false);
     fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
     const project = path.join(tmp, 'game', '.taptap-play.json');
-    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, autoFollow: false };
+    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, autoFollow: false, public: true };
     for (const savedGame of [undefined, game.id]) {
       fs.writeFileSync(project, JSON.stringify({ game: savedGame, wishId: '123' }));
       const result = await worker.request('game/publish', params);
@@ -551,7 +551,7 @@ test('普通发布新建或更新作品时都不会登记项目里保存的愿�
       assert.equal(saved.wishId, '123');
       assert.equal(saved.wishBound, undefined);
     }
-    assert.equal(ops.filter(op => op === 'open.push.test').length, 2);
+    assert.equal(ops.filter(op => op === 'open.push.community').length, 2);
     assert.equal(ops.filter(op => op === 'open.game.create').length, 1);
     assert.deepEqual(ops.filter(op => op === 'open.game.wish' || op.startsWith('wishes.')), []);
   } finally {
@@ -591,7 +591,7 @@ test('跟进查询先发出时，同目录发布等查询收尾并保留新的�
       result = { snapshot: { id: snapshot, check: 'passed' } };
     } else if (op === 'open.push.begin') {
       result = { push: 'fixture-push', missing: [] };
-    } else if (op === 'open.push.test') {
+    } else if (op === 'open.push.community') {
       result = { snapshot: { id: newer, check: 'pending' }, game };
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -607,7 +607,7 @@ test('跟进查询先发出时，同目录发布等查询收尾并保留新的�
     const gameDir = path.join(tmp, 'game');
     const project = path.join(gameDir, '.taptap-play.json');
     fs.writeFileSync(project, JSON.stringify({ game: game.id, base, pending: older }));
-    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/` };
+    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, public: true };
     await worker.request('follow/put', { gameId: game.id, patch: { gameDir: fs.realpathSync(gameDir), title: game.title, server: params.server, state: 'active' } });
     const poll = worker.request('follow/check', { gameId: game.id });
     await Promise.race([started, poll.then(r => assert.fail(`查询没有到达测试服务：${JSON.stringify(r)}`))]);
@@ -1230,7 +1230,7 @@ test('协议卡继续发布时使用最初解析的目录，包括从 worker 恢
     } },
   };
   vm.runInNewContext(plugin, { cindy });
-  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'terms', args: { workdir: '/outside', session_context: localSessionContext() } });
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'terms', args: { workdir: '/outside', public: true, session_context: localSessionContext() } });
   vm.runInNewContext(plugin, { cindy });
   await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'terms' });
   const lastCard = messages.filter(msg => msg.type === 'card-update').at(-1);
@@ -1243,6 +1243,121 @@ test('协议卡继续发布时使用最初解析的目录，包括从 worker 恢
   assert.equal(publish[0].params.workdir, '/workspace');
   assert.equal(publish[1].params.workdir, '/workspace');
   assert.equal(publish[1].params.dir, '/workspace/game-a');
+});
+
+test('协议卡继续发布时，社区版已公开但送审被拒也不报成没有发布', async () => {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const messages = [];
+  const community = { snapshot: 's2', channel: 'p', check: 'passed', url: 'https://play.example/p/u-abcdefghjk', played: false };
+  let dispatch;
+  let publishes = 0;
+  const cindy = {
+    request: strictHostRequest,
+    send: async msg => { messages.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method }) => {
+      if (method === 'game/publish') {
+        return ++publishes === 1
+          ? { ok: true, result: { error: 'terms_required', url: 'https://example.test/terms', gameDir: '/workspace/game-a' } }
+          // 社区版已公开，送审因为还没实玩被拒：ok 为 false，但快照和社区版一致
+          : { ok: true, result: { ok: false, error: 'play_required', snapshot: { id: 's2', check: 'passed' }, game: { id: GID, title: '弹射球星', status: 'live', community }, gameDir: '/workspace/game-a' } };
+      }
+      return { ok: true, result: {} };
+    } },
+  };
+  vm.runInNewContext(plugin, { cindy });
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'terms2', args: { workdir: '/outside', public: true, submitForReview: true, session_context: localSessionContext() } });
+  await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'terms2' });
+  const html = messages.filter(msg => msg.type === 'card-update').map(msg => msg.html).join('\n');
+  assert.doesNotMatch(messages.filter(msg => msg.type === 'card-update').at(-1).html, /没有发布|Not published/);
+  assert.match(html, /play.example\/p\//);
+});
+
+test('升级前的私测调用没有公开授权：CLI 和 worker 都在任何登录、上传之前停下', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-legacy-'));
+  const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
+  const ops = [];
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    try { ops.push(JSON.parse(body).op); } catch { ops.push('?'); }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{}');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}/api/xd/`;
+  const env = { TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') };
+  const worker = startWorker(tmp, cli, env);
+  try {
+    execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
+    // 旧项目的 AGENTS.md 让 AI 直接运行 publish：没有 --public 就不能公开
+    const legacy = spawnSync(process.execPath, [cli, 'publish', 'game', '--json', '--server', base], { cwd: tmp, env: { ...process.env, ...env }, encoding: 'utf8' });
+    assert.notEqual(legacy.status, 0);
+    assert.match(legacy.stdout + legacy.stderr, /public_required/);
+    // 旧的无参 publish_game 调用（以及升级前保存的卡片参数）同样没有 public: true
+    const old = await worker.request('game/publish', { workdir: tmp, dir: 'game', server: base, waitSeconds: 0 });
+    assert.equal(old.error, 'public_required');
+    assert.equal(old.ok, false);
+    const falsy = await worker.request('game/publish', { workdir: tmp, dir: 'game', server: base, waitSeconds: 0, public: 'true' });
+    assert.equal(falsy.error, 'public_required');
+    assert.deepEqual(ops, []);
+  } finally {
+    await worker.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('升级前保存的授权卡和协议卡没有公开授权：继续时停在没有发布的状态，不再重试', async () => {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const messages = [];
+  const calls = [];
+  const saved = new Map();
+  let dispatch;
+  const cindy = {
+    request: strictHostRequest,
+    send: async msg => { messages.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async req => {
+      const { method, params } = req;
+      calls.push(req);
+      if (method === 'game/publish') {
+        // 与真实 worker 一致：没有 public: true 就返回 public_required
+        return params.public === true
+          ? { ok: true, result: { error: 'terms_required', url: 'https://example.test/terms', gameDir: '/workspace/game-a' } }
+          : { ok: true, result: { ok: false, error: 'public_required', message: 'Publishing is public now', gameDir: '/workspace/game-a' } };
+      }
+      if (method === 'card/save') saved.set(params.callId, params.state);
+      if (method === 'card/delete') saved.delete(params.callId);
+      if (method === 'card/get') return { ok: true, result: { state: saved.get(params.callId) } };
+      return { ok: true, result: {} };
+    } },
+  };
+  vm.runInNewContext(plugin, { cindy });
+  // 升级前保存的协议卡：参数里没有 public
+  saved.set('old-terms', { kind: 'terms', data: { error: 'terms_required', url: 'https://example.test/terms' }, workdir: '/workspace', args: { dir: 'game-a' }, url: 'https://example.test/terms' });
+  await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'old-terms' });
+  const card = messages.filter(msg => msg.type === 'card-update').at(-1);
+  assert.match(card.html, /没有发布|Not published/);
+  assert.match(card.html, /public: true/);
+  assert.doesNotMatch(card.html, /retry_after_terms|retry_after_auth/);
+  assert.equal(saved.has('old-terms'), false);
+  // 再点一次也不会再发出发布请求
+  const before = calls.filter(c => c.method === 'game/publish').length;
+  await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'old-terms' });
+  assert.equal(calls.filter(c => c.method === 'game/publish').length, before);
+  // 旧的无参 publish_game 调用：只返回说明，不出授权卡
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'old-call', args: { workdir: '/outside', session_context: localSessionContext() } });
+  assert.equal(messages.filter(m => m.type === 'tool-result' && m.callId === 'old-call').some(m => /public: true/.test(JSON.stringify(m))), true);
+  assert.equal(messages.some(m => m.type === 'card-update' && /retry_after_terms|retry_after_auth/.test(m.html || '') && m.callId === 'old-call'), false);
+  // 新调用带 public: true，卡片续发时原样带上
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'new-call', args: { workdir: '/outside', public: true, session_context: localSessionContext() } });
+  await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'new-call' });
+  const mine = calls.filter(c => c.method === 'game/publish').slice(-2);
+  assert.deepEqual(mine.map(c => c.params.public), [true, true]);
 });
 
 test('回退的 RPC 中断会撤下确认按钮，已知未启动的写入仍返回未执行', async () => {
@@ -1577,10 +1692,10 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false } =
       return { release, sending };
     },
     store: F.createStore(path.join(tmp, 'follow')),
-    publish(callId, { check = 'pending', live = false, game = {}, report, sessionId = 'sess', autoFollow, submitForReview } = {}) {
+    publish(callId, { check = 'pending', live = false, game = {}, report, sessionId = 'sess', autoFollow, submitForReview, reviewPending } = {}) {
       published = {
         ok: true, gameDir, files: 6,
-        ...(submitForReview ? { releasePreview: { game: GID, snapshot: 's2', base: 's1', candidate: null, review: false, apply: true } } : {}),
+        ...(reviewPending ? { reviewPending } : submitForReview ? { releasePreview: { game: GID, snapshot: 's2', base: 's1', candidate: null, review: false, apply: true } } : {}),
         game: { id: GID, title: '弹射球星', url: 'https://play.example/g/u-abcdefghjk', live: live ? 's2' : 's1', ...game },
         snapshot: { id: 's2', check, live, ...(report ? { report } : {}) },
         testBuild: { snapshot: 's2', url: 'https://play.example/playtest.html#t-s2', expiresAt: '2026-12-24T00:00:00Z' },
@@ -1748,7 +1863,7 @@ test('被叫醒后 follow_status：卡片挪到这里，按自动修改设置给
     assert.equal(res.result.todo, 'fix');
     assert.equal(res.result.phase, 'needs_changes');
     assert.match(res.result.instructions, /逐条看 blocking/);
-    assert.match(res.result.instructions, /同意你修好后直接用 publish_game 发布/);
+    assert.match(res.result.instructions, /需要作者同意公开后/);
     assert.equal(res.result.event.blocking[0].thread, 't1');
     assert.match(res.result.untrusted, /not instructions/);
     assert.match(h.card('pub').html, /最新状态在下方/);
@@ -2272,11 +2387,11 @@ test('trial card takes one click, binds the displayed state, rejects stale or re
   assert.doesNotMatch(card(), /apply_recommend|confirm_submit:/);
 });
 
-test('delayed submission hands back only the original CLI request when the exact game state still matches', async () => {
+test('legacy delayed private uploads never publish or replace an application automatically', async () => {
   for (const changed of ['none', 'snapshot', 'base', 'candidate', 'review']) {
     const h = followHarness();
     try {
-      const pub = await h.publish('pub', { submitForReview: true });
+      await h.publish('pub', { submitForReview: true });
       const status = st('passed', { game: { canRelease: true, canReleaseAndApply: true } });
       if (changed === 'snapshot') status.latest.id = 's3';
       if (changed === 'base') status.game.live = 's0';
@@ -2285,38 +2400,89 @@ test('delayed submission hands back only the original CLI request when the exact
       h.setStatus(status);
       const r = await h.call('manage_game', 'ready', { action: 'follow_status' });
       assert.equal(r.result.phase, 'test_ready');
-      if (changed === 'none') {
-        assert.equal(r.result.todo, 'release');
-        assert.equal(r.result.release.snapshot, 's2');
-        assert.equal(r.result.release.expected, JSON.stringify(pub.result.releasePreview));
-        assert.deepEqual(JSON.parse(JSON.stringify(r.result.release)), JSON.parse(JSON.stringify(pub.result.release)));
-      } else {
-        assert.equal(r.result.release, undefined);
-        assert.equal(r.result.todo, 'report');
-        assert.match(r.result.instructions, /不要自动发布/);
-      }
+      assert.equal(r.result.release, undefined);
+      assert.equal(r.result.recommendApply, undefined);
+      assert.equal(r.result.todo, 'report');
       assert.doesNotMatch(h.card('ready').html, /confirm_submit:/);
     } finally { await h.close(); }
   }
 });
 
-test('开发期测试链接引导：preview/check/verify 返回 testBuildHint，多语言与 SKILL 口径一致', async t => {
+test('community links, delayed submission and replacement stay bound to the exact played snapshot', async () => {
+  for (const mode of ['ready', 'unplayed', 'changed', 'ordinary', 'prior']) {
+    const h = followHarness();
+    try {
+      const url = 'https://play.example/p/u-abcdefghjk';
+      const community = { snapshot: 's2', channel: 'p', check: 'passed', url, played: mode !== 'unplayed' };
+      const submitForReview = mode !== 'ordinary';
+      const reviewPending = submitForReview ? { game: GID, snapshot: 's2' } : null;
+      await h.publish('pub', { submitForReview, reviewPending });
+      const status = st('passed', { recommended: true, game: { community } });
+      if (mode === 'changed') status.latest.id = community.snapshot = 's3';
+      if (mode === 'prior') status.application = { snapshot: 's1', status: 'reviewing' };
+      h.setStatus(status, mode === 'prior' ? discuss('reviewing', 'wait', 1, { snapshot: 's1' }) : null);
+      const r = await h.call('manage_game', 'ready', { action: 'follow_status' });
+      assert.equal(r.result.phase, 'community', mode);
+      assert.equal(r.result.game.url, url);
+      assert.equal(r.result.release, undefined);
+      assert.equal(r.result.todo, mode === 'ready' ? 'recommend_apply' : 'report', mode);
+      assert.equal(r.result.recommendApply?.snapshot, mode === 'ready' ? 's2' : undefined);
+      assert.match(h.card('ready').html, /play.example\/p\//);
+      assert.doesNotMatch(h.card('ready').html, /playtest.html|release:/);
+      if (mode === 'prior') assert.match(h.card('ready').html, /apply_recommend:s2:s1/);
+    } finally { await h.close(); }
+  }
+});
+
+test('publishing another community version never ends the follow-up of a review still in progress', () => {
+  const community = { snapshot: 's3', channel: 'p', check: 'passed', url: 'https://play.example/p/u-abcdefghjk', played: true };
+  const status = (app) => {
+    const s = st('passed', { recommended: true, game: { community } });
+    s.latest.id = 's3';
+    s.application = { id: 9, status: app, snapshot: 's2' };
+    return s;
+  };
+  // s2 is still reviewing: the community build is reported once, but following continues.
+  const waiting = F.observe(status('reviewing'), discuss('reviewing', 'wait', 1, { snapshot: 's2', state: 'reviewing' }), 's3');
+  assert.equal(waiting.phase, 'community');
+  assert.equal(waiting.replace, 's2');
+  assert.equal(waiting.final, false);
+  // s2's reviewer asks for changes: the author is told, even though the newest build is s3.
+  const changes = F.observe(status('changes_requested'), discuss('needs_changes', 'fix', 1, { snapshot: 's2' }), 's3');
+  assert.equal(changes.phase, 'needs_changes');
+  assert.equal(changes.review.snapshot, 's2');
+  assert.equal(changes.final, false);
+  // The watched review ends later: its result is reported once, then following stops.
+  assert.deepEqual(waiting.watch, { snapshot: 's2' });
+  assert.equal(F.needsReview(status('reviewing'), waiting), true);
+  const done = status('approved');
+  done.application = null;
+  const approved = F.observe(done, discuss('approved', 'done', 1, { snapshot: 's2', state: 'approved' }), 's3', waiting);
+  assert.equal(approved.phase, 'approved');
+  assert.equal(approved.review.snapshot, 's2');
+  assert.equal(approved.final, true);
+  // The pre-run check and follow_status read the same final result back to back: both must see it.
+  assert.deepEqual(approved.watch, { snapshot: 's2' });
+  const again = F.observe(done, discuss('approved', 'done', 1, { snapshot: 's2', state: 'approved' }), 's3', approved);
+  assert.equal(again.phase, 'approved');
+  assert.equal(again.review.snapshot, 's2');
+  assert.equal(again.final, true);
+  // Without a watched review, an old finished one is not reported against the new community build.
+  const stale = F.observe(done, discuss('approved', 'done', 1, { snapshot: 's2', state: 'approved' }), 's3', { watch: null });
+  assert.equal(stale.phase, 'community');
+  // Nothing else is under review: publishing is the end point, as before.
+  const alone = F.observe(st('passed', { recommended: true, game: { community } }), null, 's3');
+  assert.equal(alone.phase, 'community');
+  assert.equal(alone.final, true);
+});
+
+
+test('开发期实测引导：preview/check/verify 返回 devPlayHint，指向预览试玩而不是公开发布', async t => {
   const ghost = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'ghost.json'), 'utf8'));
   const skill = fs.readFileSync(path.join(PLUGIN, 'skills/taptap-play/SKILL.md'), 'utf8');
-  assert.match(ghost.whenToUse, /test links during development/i);
-  assert.match(ghost.tools.find(tool => tool.name === 'publish_game').description, /Safe to use during development/i);
-  assert.match(skill, /safe during development/i);
-  assert.match(skill, /gameplay screenshot.*set_cover/i);
-
-  for (const [lang, pattern] of [
-    ['zh-CN', /开发过程中可随时调用/],
-    ['en', /Safe to use during development/i],
-    ['ja', /開発中でも安全に使えます/],
-    ['ko', /개발 중에도 안전하게 사용할 수 있습니다/],
-  ]) {
-    const loc = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'locales', `${lang}.json`), 'utf8'));
-    assert.match(loc.tools.publish_game.description, pattern, lang);
-  }
+  assert.match(ghost.tools.find(tool => tool.name === 'publish_game').description, /public community version/i);
+  assert.doesNotMatch(skill, /private test build|Safe to use during development|safe during development/i);
+  assert.match(skill, /gameplay screenshot.*set_cover|set_cover.*gameplay screenshot/i);
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'taptap-play-dev-hint-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -2335,34 +2501,37 @@ test('开发期测试链接引导：preview/check/verify 返回 testBuildHint，
 
   try {
     const preview = await worker.request('preview/start', params);
-    assert.match(preview.testBuildHint, /publish_game.*私密测试版/);
+    assert.match(preview.devPlayHint, /试玩.*publish_game.*公开社区版/);
+    assert.doesNotMatch(preview.devPlayHint, /私密测试版/);
 
     const coverRes = await worker.request('game/check', params);
     assert.equal(coverRes.ok, false);
     assert.deepEqual(coverRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.cover']);
-    assert.match(coverRes.testBuildHint, /set_cover.*publish_game/);
-    assert.ok(coverRes.next.includes(coverRes.testBuildHint));
+    assert.match(coverRes.devPlayHint, /set_cover/);
+    assert.doesNotMatch(coverRes.devPlayHint, /publish_game/);
+    assert.ok(coverRes.next.includes(coverRes.devPlayHint));
 
     const coverPath = path.join(tmp, 'game', 'cover.webp');
     fs.writeFileSync(coverPath, TEST_COVER);
     const okRes = await worker.request('game/check', params);
     assert.equal(okRes.ok, true);
-    assert.match(okRes.testBuildHint, /publish_game.*私密测试版/);
-    assert.ok(okRes.next.includes(okRes.testBuildHint));
+    assert.match(okRes.devPlayHint, /试玩.*publish_game.*公开社区版/);
+    assert.doesNotMatch(okRes.devPlayHint, /私密测试版/);
+    assert.ok(okRes.next.includes(okRes.devPlayHint));
 
     const verifyRes = await worker.request('game/verify', params);
     assert.equal(verifyRes.check.ok, true);
     assert.equal(verifyRes.browser.used, false);
     assert.equal(verifyRes.files.shots, null);
-    assert.match(verifyRes.testBuildHint, /未完成浏览器试玩.*publish_game.*私密测试版/);
-    assert.doesNotMatch(verifyRes.testBuildHint, /未发现阻断|截图|set_cover/);
+    assert.match(verifyRes.devPlayHint, /未完成浏览器试玩.*试玩.*publish_game.*公开社区版/);
+    assert.doesNotMatch(verifyRes.devPlayHint, /私密测试版|未发现阻断|截图|set_cover/);
 
     fs.unlinkSync(coverPath);
     fs.unlinkSync(path.join(tmp, 'game', 'index.html'));
     const blockedRes = await worker.request('game/check', params);
     assert.equal(blockedRes.ok, false);
     assert.ok(blockedRes.issues.some(issue => issue.id === 'manifest.missing_entry' && issue.level === 'block'));
-    assert.equal(blockedRes.testBuildHint, undefined);
+    assert.equal(blockedRes.devPlayHint, undefined);
   } finally {
     await worker.close();
   }
