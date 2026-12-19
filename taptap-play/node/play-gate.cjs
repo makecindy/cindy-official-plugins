@@ -90,7 +90,7 @@ async function runGate({ gameId, store = F.createStore(), runCli = spawnCli, now
     // 部分平台响应撤回后没有讨论详情；status 若仍带申请，就保留它的终态和理由。
     const result = rv?.application || (rv && !failed(rv) && rv.stage !== 'none') ? rv
       : rv && st.application ? { application: st.application } : null;
-    obs = F.observe(st, result, rec.releasedSnapshot);
+    obs = F.observe(st, result, rec.releasedSnapshot, prev?.obs);
     ({ wake, gate } = F.decide(obs, prev, current, now, { observeOnly, ack }));
     gate.observationId = randomUUID();
     store.putGate(gameId, { ...gate, followStartedAt });
