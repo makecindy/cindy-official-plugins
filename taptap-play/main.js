@@ -140,11 +140,14 @@ const STATUS_COLOR = { success: '#16a34a', failure: '#dc2626', waiting: '#d97706
 const CARD_BUTTON = 'display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;max-width:100%;padding:6px 11px;border-radius:8px;font:inherit;font-size:13px;line-height:18px;cursor:pointer;';
 const CARD_SECONDARY = 'border:1px solid var(--border-default,rgba(128,128,128,.32));color:inherit;--bg:transparent;--hover:color-mix(in srgb,transparent,currentColor 7%)';
 
-function btn(id, label, { primary = false, pending = '', toggle } = {}) {
+function btn(id, label, { primary = false, pending = '', toggle, taskShortcut } = {}) {
   const style = primary
     ? 'border:0;--bg:var(--text-primary,#18181b);--hover:color-mix(in srgb,var(--text-primary) 88%,transparent);color:var(--surface,#fff);font-weight:600'
     : CARD_SECONDARY;
-  return `<button data-ghost-action="${id}" aria-label="${esc(label)}"${primary ? ' data-ghost-primary' : ''}${pending ? ` data-ghost-pending-label="${esc(pending)}"` : ''}${toggle ? ` data-ghost-toggle="${toggle}"` : ''} style="${CARD_BUTTON}${style}">${esc(label)}</button>`;
+  const shortcut = taskShortcut
+    ? ` data-ghost-task-shortcut="${esc(taskShortcut.icon)}" data-ghost-task-shortcut-title="${esc(taskShortcut.title || label)}"`
+    : '';
+  return `<button data-ghost-action="${id}"${shortcut} aria-label="${esc(label)}"${primary ? ' data-ghost-primary' : ''}${pending ? ` data-ghost-pending-label="${esc(pending)}"` : ''}${toggle ? ` data-ghost-toggle="${toggle}"` : ''} style="${CARD_BUTTON}${style}">${esc(label)}</button>`;
 }
 
 function linkBtn(url, label, style = CARD_BUTTON + CARD_SECONDARY) {
@@ -228,13 +231,24 @@ function sendCard(callId, c, extra = {}) {
 // 同一任务里每款游戏只留一张预览卡（作品卡见 placeGameCard）
 const liveCards = new Map(); // `${sessionId}|${gameDir}|preview` → callId
 
+async function finishPreviewCard(id, st, sourceCallId) {
+  const key = `${st.sessionId}|${st.data.gameDir}|preview`;
+  if (liveCards.get(key) === id) liveCards.delete(key);
+  cardState.delete(id);
+  await sendCard(id, card({ title: st.data.title || st.data.gameId, meta: L('本地预览已停止', 'Local preview stopped') }),
+    { state: 'done', ...(sourceCallId ? { sourceCallId } : {}) });
+}
+
 function renderPreviewCard(data, _unused, note) {
   const mode = data.runtimeMode === 'mock-sdk' ? L('第一方 SDK 预览', 'First-party SDK preview') : L('开放发布沙盒', 'Open publishing sandbox');
   return card({
     title: data.title || data.gameId,
     meta: L(`本地预览 · ${mode} · 改代码自动刷新`, `Local preview · ${mode} · reloads when code changes`),
     actions: [
-      btn('open_phone', L('试玩', 'Play'), { primary: true, pending: L('正在打开…', 'Opening…') }),
+      btn('open_phone', L('试玩', 'Play'), {
+        primary: true, pending: L('正在打开…', 'Opening…'),
+        taskShortcut: { icon: 'gamepad', title: data.title || data.gameId },
+      }),
       btn('open_wall', L('5 种尺寸', '5 sizes')),
       btn('stop_server', L('停止预览', 'Stop')),
     ],
@@ -1274,16 +1288,19 @@ async function handleToolCall(msg) {
     }
 
     if (tool === 'preview_game') {
-      const r = await nodeCall('preview/start', { ...args, workdir }, callId, 20000);
+      const { previewCards = [], ...r } = await nodeCall('preview/start', { ...args, workdir, sessionId }, callId, 20000);
       if (r.gameDir && sessionId) lookSessions.set(r.gameDir, sessionId);
       // 同一任务里的同一款游戏只发一张卡。显式调用预览可以再次打开或切换右侧栏。
       if (args.openBrowser !== false) await openSidebar(r.studioUrl, sessionId);
       const key = `${sessionId}|${r.gameDir}|preview`;
-      const existing = liveCards.get(key);
-      if (existing && cardState.has(existing)) {
-        const st = cardState.get(existing);
+      const existing = liveCards.get(key) || previewCards.at(-1);
+      const st = existing && await cardState.load(existing);
+      if (st?.kind === 'preview') {
+        const refresh = !liveCards.has(key) || st.data.title !== r.title || st.data.gameId !== r.gameId;
+        liveCards.set(key, existing);
         st.data = { ...st.data, ...r };
         cardState.set(existing, st);
+        if (refresh) await sendCard(existing, renderPreviewCard(st.data), { sourceCallId: callId });
         const { qrPngBase64: _o, ...cleanAgain } = r;
         return replyResult(callId, true, { ...cleanAgain, card: 'existing', note: '这款游戏的预览卡已经在对话里，没有再插新卡；工作台会自动刷新，不需要再调用 preview_game。' });
       }
@@ -1355,7 +1372,15 @@ async function handleToolCall(msg) {
     }
 
     if (tool === 'stop_preview') {
-      const r = await nodeCall('preview/stop', { ...args, workdir }, callId, 15000);
+      const { previewCards = [], ...r } = await nodeCall('preview/stop', { ...args, workdir, sessionId }, callId, 15000);
+      // 只有同任务内的工具调用可重新打开旧卡。重启后从持久化记录找回，内存补上尚未落盘的卡。
+      const ids = new Set([...previewCards, ...liveCards.values()]);
+      await Promise.all([...ids].map(async id => {
+        const st = await cardState.load(id);
+        if (st?.kind === 'preview' && st.sessionId === sessionId && (args.all || st.data.gameDir === r.gameDir)) {
+          await finishPreviewCard(id, st, callId);
+        }
+      }));
       return replyResult(callId, true, r);
     }
 
@@ -1573,39 +1598,38 @@ async function handleCardAction(msg) {
         const note = opened?.ok
           ? L('已在你点按钮的设备上打开 · 改了代码再点一次', 'Opened on the device you clicked from · click again after code changes')
           : L(`没能在这台设备上打开（${opened?.errorCode || opened?.message || '未知原因'}），请把两台设备上的 Cindy 都更新到最新版`, `Could not open it on this device (${opened?.errorCode || opened?.message || 'unknown reason'}). Update Cindy on both devices`);
-        await sendCard(callId, renderPreviewCard(st.data, null, note));
+        if (cardState.get(callId) === st) await sendCard(callId, renderPreviewCard(st.data, null, note));
         return;
       }
       if (actionId === 'open_phone') {
         const opened = await openSidebar(st.data.studioUrl, sessionId || st.sessionId);
         const note = opened?.ok ? L('已在右侧栏打开 · 在手机上点会在手机上打开', 'Opened in the sidebar · tap on your phone to open it there') : L('无法打开右侧栏，请直接打开 ', 'Could not open the sidebar. Open directly: ') + st.data.studioUrl;
-        await sendCard(callId, renderPreviewCard(st.data, null, note));
+        if (cardState.get(callId) === st) await sendCard(callId, renderPreviewCard(st.data, null, note));
         return;
       }
       if (actionId === 'open_single') {
         const opened = await openSidebar(st.data.studioUrl, sessionId || st.sessionId);
         const note = opened?.ok ? L('已在右侧栏打开', 'Opened in the sidebar') : L('无法聚焦右侧栏，请直接打开 ', 'Could not focus the sidebar. Open directly: ') + st.data.studioUrl;
-        await sendCard(callId, renderPreviewCard(st.data, st.qrUrl, note));
+        if (cardState.get(callId) === st) await sendCard(callId, renderPreviewCard(st.data, st.qrUrl, note));
         return;
       }
       if (actionId === 'open_wall') {
         st.data.view = 'wall';
         const opened = await openSidebar(st.data.wallUrl, sessionId || st.sessionId);
         const note = opened?.ok ? L('已在右侧栏打开评审 5 尺寸', 'Opened the 5 review sizes in the sidebar') : L('请直接打开 ', 'Open directly: ') + st.data.wallUrl;
-        await sendCard(callId, renderPreviewCard(st.data, st.qrUrl, note));
+        if (cardState.get(callId) === st) await sendCard(callId, renderPreviewCard(st.data, st.qrUrl, note));
         return;
       }
       if (actionId === 'open_mocksdk') {
         st.data.runtimeMode = 'mock-sdk';
         const opened = await openSidebar(st.data.mockSdkUrl, sessionId || st.sessionId);
         const note = opened?.ok ? L('已切换到第一方 SDK 预览（成就、榜单只对平台自有作品开放）。', 'Switched to the first-party SDK preview (achievements and leaderboards are only for the platform\'s own games).') : L('请直接打开 ', 'Open directly: ') + st.data.mockSdkUrl;
-        await sendCard(callId, renderPreviewCard(st.data, st.qrUrl, note));
+        if (cardState.get(callId) === st) await sendCard(callId, renderPreviewCard(st.data, st.qrUrl, note));
         return;
       }
       if (actionId === 'stop_server') {
         await nodeCall('preview/stop', { workdir: st.workdir, dir: cardGameDir(st) }, undefined, 10000);
-        cardState.delete(callId);
-        await sendCard(callId, card({ title: st.data.title || st.data.gameId, meta: L('本地预览已停止', 'Local preview stopped') }));
+        await finishPreviewCard(callId, st);
         return;
       }
     }

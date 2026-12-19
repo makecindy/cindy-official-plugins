@@ -25,7 +25,7 @@
       }
     },
     "preview_game": {
-      "description": "Start or reuse the local TapTap Play Studio and open it in Cindy's right sidebar. Single-device presets or a wall of the five review sizes (320x568, 390x844, 430x932, 626x890, 890x626), the production sandbox (same headers as games.tap.dev), the platform safe area, English toggle, a card button that opens the game on the user's phone through Cindy (no shared network needed) and a one-click local self-check. The default sandbox also previews the leaderboards, achievements, friend goals and multiplayer a game declares in game.json (through xd-play.js, simulated on this computer, same as taptap-play dev). A separate mode previews the first-party SDK v2 used only by the platform's own games.",
+      "description": "Start or reuse the local TapTap Play Studio and open it in Cindy's right sidebar. Single-device presets or a wall of the five review sizes (320x568, 390x844, 430x932, 626x890, 890x626), the production sandbox (same headers as games.tap.dev), the platform safe area, English toggle, a card button that opens the game on the user's phone through Cindy (no shared network needed) and a one-click local self-check. The default sandbox also previews the leaderboards, achievements, friend goals and multiplayer a game declares in game.json (through xd-play.js, simulated on this computer, same as taptap-play dev). A separate mode previews the first-party SDK v2 used only by the platform's own games. On supported phones, tap the gamepad in the task header or choose Play on phone from More. The preview card also works on older clients.",
       "parameters": {
         "/properties/dir": {
           "title": "Game Directory",
