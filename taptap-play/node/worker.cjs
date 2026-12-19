@@ -1157,11 +1157,13 @@ async function handlePublish(params) {
   if (res.error === 'authorization_pending' && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
   }
-  if (res.ok && res.game?.url) {
+  const uploaded = res.snapshot?.id || res.snapshot;
+  if (uploaded && res.game?.community?.snapshot === uploaded) {
+    res.execution = 'executed';
     try {
       const st = readPluginState();
       const fp = contentFingerprint(key);
-      writePluginState({ published: { ...(st.published || {}), [key]: { fingerprint: fp, snapshot: res.snapshot?.id || null, at: new Date().toISOString() } } });
+      writePluginState({ published: { ...(st.published || {}), [key]: { fingerprint: fp, snapshot: uploaded, at: new Date().toISOString() } } });
       // 发布后，缓存里的自检结果不再算「有没发布的改动」（内存和落盘两份都改）
       const mem = qualityCache.get(key);
       if (mem && mem.fingerprint === fp) mem.result = { ...mem.result, unpublishedChanges: false };
@@ -1259,6 +1261,8 @@ async function handleManage(params) {
       break;
     case 'recommend_apply':
       args = ['recommend', 'apply', '--dir', '.'];
+      if (params.snapshot) args.push('--snapshot', snapArg(params.snapshot));
+      if (params.replace) args.push('--replace', snapArg(params.replace));
       extra.quality = qualityHint(cwd);
       break;
     case 'recommend_status': {

@@ -1,7 +1,7 @@
 {
   "name": "TapTap Play Studio",
-  "description": "Git なしで Cindy でゲームを作成：審査サイズでプレビュー、taptap-play CLI でセルフチェック、TapTap Play に公開、テストリンクの共有、バージョン管理、おすすめ審査の追跡、プレイヤーのコメントとプレイデータの確認。",
-  "whenToUse": "HTML5 ゲームを TapTap Play の審査サイズでプレビューする、カバーを作成・選択する、任意のセルフチェック（taptap-play quality）を実行する、Git なしで公開する、テストリンクを共有する、バージョンを比較・ロールバックする、おすすめを申請して審査を追跡する、または公開済みゲームの最新のプレイヤーコメント・フィードバック・プレイデータ（表示、プレイ、プレイヤー数、プレイ時間、いいね）を確認するときに使います。 リポジトリ管理者として審査サーバーを管理する。",
+  "description": "Git なしで Cindy でゲームを作成：審査サイズでプレビュー、taptap-play CLI でセルフチェック、TapTap Play に公開、コミュニティ版リンクの共有、バージョン管理、おすすめ審査の追跡、プレイヤーのコメントとプレイデータの確認。",
+  "whenToUse": "HTML5 ゲームを TapTap Play の審査サイズでプレビューする、カバーを作成・選択する、任意のセルフチェック（taptap-play quality）を実行する、Git なしで公開する、コミュニティ版リンクを共有する、バージョンを比較・ロールバックする、おすすめを申請して審査を追跡する、または公開済みゲームの最新のプレイヤーコメント・フィードバック・プレイデータ（表示、プレイ、プレイヤー数、プレイ時間、いいね）を確認するときに使います。 リポジトリ管理者として審査サーバーを管理する。",
   "tools": {
     "init_game": {
       "description": "表紙なしでプレビューできるプロジェクトを作成。提出前に専用の画像を設定してください。",
@@ -105,7 +105,7 @@
       }
     },
     "publish_game": {
-      "description": "テスト版をアップロードしてリンクを返します。審査も依頼されたら submitForReview を指定。チェック後に再確認なしで提出します。",
+      "description": "作者が希望した場合のみ使用。基本チェック後にコミュニティ版を公開。非公開での確認には preview_game を使用。",
       "parameters": {
         "/properties/dir": {
           "title": "ゲームフォルダ",
@@ -113,7 +113,7 @@
         },
         "/properties/force": {
           "title": "強制公開",
-          "description": "ローカルの基準スナップショットがオンラインより古くても強制的に公開します（既定は false）。"
+          "description": "公開コミュニティ版より古い場合も強制公開。"
         },
         "/properties/waitSeconds": {
           "title": "チェック待機秒数",
@@ -129,7 +129,7 @@
         },
         "/properties/submitForReview": {
           "title": "同時に審査を申請",
-          "description": "依頼時に公開とおすすめ申請を同時に実行。掲載中のゲームは更新審査に提出。"
+          "description": "希望時のみ、おすすめや更新の審査を申請。先にこの版をプレイしてください。"
         }
       }
     },
@@ -163,7 +163,7 @@
       }
     },
     "manage_game": {
-      "description": "guide で CLI の制作基準を表示。release は指定したチェック済みの版を直接公開、recommend_apply は公開版を申請、follow_status は次の操作を表示。rollback と publish_now は確認が必要です。",
+      "description": "guide は制作基準、follow_status は次の操作を表示。プレイ後に recommend_apply でコミュニティ版を指定。release は旧非公開版専用。rollback と publish_now は事前確認が必要です。",
       "parameters": {
         "/properties/action": {
           "title": "操作",
@@ -175,7 +175,7 @@
         },
         "/properties/snapshot": {
           "title": "スナップショット ID",
-          "description": "スナップショット ID（完全な 20 桁または先頭数桁）：release、rollback、playtest_history（有効期限なし）、playtest_history_revoke（履歴リンクの取り消し）では必須。"
+          "description": "おすすめ申請、旧版公開、復元、履歴リンク用の完全なスナップショット ID。"
         },
         "/properties/gameId": {
           "title": "ゲーム ID",
@@ -195,7 +195,7 @@
         },
         "/properties/autoFix": {
           "title": "自動修正",
-          "description": "follow_start / follow_autofix 用：審査で修正を求められたら、このタスクで AI を起こして修正・再公開します（既定は true）。false なら AI は作者に伝えて判断を待ちます。"
+          "description": "ローカルで修正し公開前に作者へ提示。オフなら報告のみ。"
         },
         "/properties/confirm": {
           "title": "確認",
@@ -251,11 +251,15 @@
         },
         "/properties/submitForReview": {
           "title": "同時に審査を申請",
-          "description": "依頼時に公開とおすすめ申請を同時に実行。掲載中のゲームは更新審査に提出。"
+          "description": "希望時のみ、おすすめや更新の審査を申請。先にこの版をプレイしてください。"
         },
         "/properties/expected": {
           "title": "保存した公開状態",
           "description": "審査待ちの再開時は follow_status.release の expected、snapshot、submitForReview をそのまま指定。"
+        },
+        "/properties/replace": {
+          "title": "審査中の版",
+          "description": "作者が差し替えを依頼した場合のみ、審査中の版の完全なスナップショット ID を指定。"
         }
       }
     },

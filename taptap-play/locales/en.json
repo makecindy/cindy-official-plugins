@@ -1,6 +1,6 @@
 {
   "name": "TapTap Play Studio",
-  "description": "Build, preview at TapTap Play review sizes, self-check with the taptap-play CLI, publish without Git, share test links, manage versions, follow recommendation reviews item by item, and read player comments and play data for your games.",
+  "description": "Build, preview at TapTap Play review sizes, self-check with the taptap-play CLI, publish without Git, share community links, manage versions, follow recommendation reviews item by item, and read player comments and play data for your games.",
   "whenToUse": "Create, preview, check, publish and manage TapTap Play games, covers, versions, recommendations, comments and stats. Manage TapTap Play review servers as a repository administrator.",
   "tools": {
     "init_game": {
@@ -105,7 +105,7 @@
       }
     },
     "publish_game": {
-      "description": "Upload a test build and return its link. When the author asks for review too, use submitForReview. The CLI proceeds after checks without another prompt.",
+      "description": "Publish the public community version after basic checks only when authorized. For private previews use preview_game.",
       "parameters": {
         "/properties/dir": {
           "title": "Game Directory",
@@ -113,7 +113,7 @@
         },
         "/properties/force": {
           "title": "Force Publish",
-          "description": "Force push even if local base snapshot is behind live (default false)."
+          "description": "Force publishing behind the latest community version."
         },
         "/properties/waitSeconds": {
           "title": "Wait For Check (seconds)",
@@ -129,7 +129,7 @@
         },
         "/properties/submitForReview": {
           "title": "Submit for review",
-          "description": "When requested, release and apply together or submit a recommended game for update review."
+          "description": "Submit this version for recommendation or update review only on request and after play."
         }
       }
     },
@@ -163,7 +163,7 @@
       }
     },
     "manage_game": {
-      "description": "guide returns CLI creation standards. release publishes the requested checked snapshot directly. recommend_apply submits the live version. follow_status returns the next action. Use history, diff and playtest for versions. Preview rollback and publish_now before confirming.",
+      "description": "Use guide for standards and follow_status for next steps. Use recommend_apply with the exact community snapshot after play. Use release only for legacy private builds. Preview rollback and publish_now first.",
       "parameters": {
         "/properties/action": {
           "title": "Action",
@@ -175,7 +175,7 @@
         },
         "/properties/snapshot": {
           "title": "Snapshot ID",
-          "description": "Snapshot ID: required for release, rollback, playtest_history (no expiry) and playtest_history_revoke."
+          "description": "Full snapshot ID for recommend_apply, legacy release, rollback or history links."
         },
         "/properties/gameId": {
           "title": "Game ID",
@@ -195,7 +195,7 @@
         },
         "/properties/autoFix": {
           "title": "Auto Fix",
-          "description": "For follow_start / follow_autofix: when reviewers request changes, wake the AI in this task to fix and republish (default true). false = the AI only tells the author and waits."
+          "description": "Fix locally and show the author before publishing. Disable to report only."
         },
         "/properties/confirm": {
           "title": "Confirm",
@@ -251,11 +251,15 @@
         },
         "/properties/submitForReview": {
           "title": "Submit for review",
-          "description": "When requested, release and apply together or submit a recommended game for update review."
+          "description": "Submit this version for recommendation or update review only on request and after play."
         },
         "/properties/expected": {
           "title": "Saved release effect",
           "description": "For delayed release copy expected, snapshot and submitForReview from follow_status.release exactly."
+        },
+        "/properties/replace": {
+          "title": "Existing review snapshot",
+          "description": "Only when replacing an active review on request, pass its original full snapshot ID."
         }
       }
     },

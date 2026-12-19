@@ -30,9 +30,9 @@ const ERROR_BACKOFF = [2 * MIN, 5 * MIN, 15 * MIN, 30 * MIN];
 // 同一条申请最多自动修改几轮（安全上限）。同一条意见改了还在，CLI 到第 3 轮就转成 ask_author
 const MAX_AUTO_FIX_ROUNDS = 5;
 // 走到这些阶段，这次送审就结束了：自动化删掉，卡片停在结果上
-const FINAL = new Set(['test_ready', 'live', 'approved', 'rejected', 'withdrawn', 'removed', 'hidden', 'none']);
+const FINAL = new Set(['community', 'test_ready', 'live', 'approved', 'rejected', 'withdrawn', 'removed', 'hidden', 'none']);
 // 作者该知道的节点：进入时叫醒一次，让 AI 把卡片挪到最新处并说一句
-const REPORT = new Set(['test_ready', 'manual', 'live', 'approved', 'rejected', 'ask_author', 'removed']);
+const REPORT = new Set(['community', 'test_ready', 'manual', 'live', 'approved', 'rejected', 'ask_author', 'removed']);
 const GAME_ID_RE = /^u-[A-Za-z0-9]{10}$/;
 const LEGACY_STAGE = { queued: 'queued', reviewing: 'reviewing', changes_requested: 'needs_changes', approved: 'approved', rejected: 'rejected', withdrawn: 'withdrawn', none: 'none' };
 const LEGACY_ACTION = { queued: 'wait', reviewing: 'wait', changes_requested: 'fix', approved: 'done', rejected: 'ask_author', withdrawn: 'idle', none: 'idle' };
@@ -199,24 +199,27 @@ function needsReview(st, previous, applicationId) {
 function observe(st, rv, released) {
   const game = st?.game || {};
   // A selected historical build can go live while another test is the newest upload.
-  const latest = released && (released === game.live || released === game.candidate?.snapshot)
+  const latest = released && (released === game.community?.snapshot || released === game.live || released === game.candidate?.snapshot)
     ? { id: released, check: 'passed' } : st?.latest || null;
   const snap = latest?.id || null;
   const check = latest?.check || null;
   const live = !!snap && game.live === snap;
   // A confirmed release target is never a plain test build: once it was sent, keep reading its review
   // outcome even after an update review rejected and dropped the candidate.
-  const trial = !released && game.canRelease && snap && !live && snap !== game.candidate?.snapshot;
-  const review = !trial && rv && !rv.error ? summarize(rv) : null;
+  const community = snap && game.community?.snapshot === snap ? game.community : null;
+  const trial = !community && !released && game.canRelease && snap && !live && snap !== game.candidate?.snapshot;
+  const result = !trial && rv && !rv.error ? summarize(rv) : null;
+  const review = result && (!('community' in game) || result.snapshot === snap) ? result : null;
+  const active = ACTIVE_APP.has(st.application?.status) ? st.application : ACTIVE_APP.has(result?.stage) ? result : null;
   const base = {
-    title: str(game.title, 200), url: str(game.url, 500), gameStatus: game.status || null,
+    title: str(game.title, 200), community, replace: active && active.snapshot !== snap ? active.snapshot : null, url: str(community?.url || game.url, 500), gameStatus: game.status || null,
     snapshot: snap, check, live, liveSnapshot: game.live || null,
     recommended: game.recommended === true, recommendationPaused: game.recommendationPaused === true,
-    candidateUrl: snap && snap === game.candidate?.snapshot && !live ? str(game.latestUrl, 500) : null,
+    candidateUrl: snap && snap === game.candidate?.snapshot && !live ? str(community?.url || (!('community' in game) && game.latestUrl), 500) : null,
     canReleaseAndApply: game.canReleaseAndApply === true && ['draft', 'live'].includes(game.status),
     candidate: game.candidate?.snapshot || null, canPublishNow: game.canPublishNow === true,
     testNoExpiry: st?.testBuild?.snapshot === snap && st.testBuild?.expiresAt === null,
-    testUrl: st?.testBuild?.snapshot === snap ? str(st.testBuild.url, 500) : null,
+    testUrl: !community && st?.testBuild?.snapshot === snap ? str(st.testBuild.url, 500) : null,
     rules: (latest?.report?.rules || []).filter(r => r.level === 'block' || r.definite).slice(0, 10)
       .map(r => ({ id: String(r.id || ''), ...(r.path ? { path: String(r.path) } : {}), message: String(r.message || r.id || '').slice(0, 400) })),
     review,
@@ -239,6 +242,7 @@ function observe(st, rv, released) {
     if (['queued', 'reviewing', 'awaiting_decision', 'review_failed', 'approved', 'rejected', 'withdrawn'].includes(s)) return at(s);
     return at('unknown');
   }
+  if (community && !(live && game.recommended)) return at('community');
   if (!snap) return at('none');
   if (live) return at(game.recommended ? 'approved' : 'live');
   // 过了检查但没上线：已推荐作品的新版本在等更新评审（还没查到申请时按检查中看）

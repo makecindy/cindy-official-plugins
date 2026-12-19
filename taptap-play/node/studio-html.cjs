@@ -567,10 +567,10 @@ function renderZh(studioToken, feedOrigin, mockOrigin) {
     <div class="pane" data-pane="versions">
       <div class="card">
         <div class="card-head">
-          <strong>测试链接</strong>
+          <strong>试玩链接</strong>
           <button class="mini" id="verReloadBtn" type="button">${icon('reload', 12)}刷新</button>
         </div>
-        <div id="verTest" class="stack"><div class="empty">发布过的作品会在这里显示当前版本的测试链接。</div></div>
+        <div id="verTest" class="stack"><div class="empty">发布过的作品会在这里显示当前版本的试玩链接。</div></div>
       </div>
       <div class="card">
         <div class="card-head"><strong>版本历史</strong><small id="verLive"></small></div>
@@ -1229,23 +1229,27 @@ el('pfFullBtn').onclick = () => runQualityCheck(false);
 el('pfQuickBtn').onclick = () => runQualityCheck(true);
 studioApi('/_studio/api/quality?cached=1').then(x => x.json()).then(r => { if (r && r.cached) renderQuality(r); }).catch(() => {});
 
-// ── 版本：测试链接、历史、对比 ─────────────────────
+// ── 版本：试玩链接、历史、对比 ─────────────────────
 const CHECK_ZH = { pending: '检查中', running: '检查中', passed: '已过检查', manual: '等人工复核', superseded: '已被替换', rejected: '没过检查' };
 const VER_ERR = {
-  no_project: '这个游戏还没发布过。发布后这里会显示测试链接和版本历史。',
+  no_project: '这个游戏还没发布过。发布后这里会显示试玩链接和版本历史。',
   auth_required: '还没连接 TapTap Play 账号。在对话里让 AI 发布一次，按卡片完成授权。',
   login_required: '还没连接 TapTap Play 账号。在对话里让 AI 发布一次，按卡片完成授权。',
   token_invalid: '账号授权过期了。在对话里让 AI 重新登录。',
   authorization_pending: '账号授权还没完成，请在授权卡片上确认。',
   history_unavailable: '平台还没开放版本历史，发布和回退照常可用。',
-  playtest_unavailable: '平台还没开放测试链接，发布照常可用。',
+  playtest_unavailable: '平台还没开放试玩链接，发布照常可用。',
   network_error: '连不上 TapTap Play，检查网络后点刷新。',
 };
 const cliErr = r => r && r.ok === false ? (VER_ERR[r.error] || r.message || r.error || '读取失败') : '';
 const SKIP_NOTE = { binary: '图片等二进制文件不能逐行对比，看上面的大小变化；要细看就让 AI 把两个版本都拉下来。', too_big: '文件超过 200 KB，这里不逐行显示；要细看就让 AI 把两个版本都拉下来对比。', too_long: '改动太多，这里显示不下；要细看就让 AI 把两个版本都拉下来对比。' };
 function fmtTime(t) { if (!t) return ''; const d = new Date(t); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + d.toTimeString().slice(0, 5); }
 function renderTestBuild(tb, note) {
-  if (!tb) return '<div class="empty">' + esc(note || '当前没有测试链接。') + '</div>';
+  if (tb && tb.url && (tb.channel === 'p' || tb.channel === 'g')) {
+    return '<a class="link" href="' + esc(tb.url) + '" target="_blank" rel="noopener">' + esc(tb.url) + '</a>' +
+      '<div class="hint">' + (tb.channel === 'g' ? '当前推荐版' : '公开社区版') + ' · ' + esc(shortId(tb.snapshot)) + '</div>';
+  }
+  if (!tb) return '<div class="empty">' + esc(note || '当前没有试玩链接。') + '</div>';
   return '<a class="link" href="' + esc(tb.url) + '" target="_blank" rel="noopener">' + esc(tb.url) + '</a>' +
     '<div class="hint">版本 ' + esc(shortId(tb.snapshot)) + (tb.check ? ' · ' + esc(CHECK_ZH[tb.check] || tb.check) : '') + (tb.expiresAt ? ' · ' + fmtTime(tb.expiresAt) + ' 过期' : tb.expiresAt === null ? ' · 不设到期时间' : '') + '。拿到链接的人能玩这一版，不用等推荐评审，也不会出现在信息流。</div>';
 }

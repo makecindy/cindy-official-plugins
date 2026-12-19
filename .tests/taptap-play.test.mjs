@@ -527,7 +527,7 @@ test('普通发布新建或更新作品时都不会登记项目里保存的愿�
     const result = {
       'open.game.create': { game },
       'open.push.begin': { push: 'fixture-push', missing: [] },
-      'open.push.test': { game, snapshot },
+      'open.push.community': { game, snapshot },
       'open.game.get': { game, snapshots: [snapshot] },
     }[op] || {};
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -551,7 +551,7 @@ test('普通发布新建或更新作品时都不会登记项目里保存的愿�
       assert.equal(saved.wishId, '123');
       assert.equal(saved.wishBound, undefined);
     }
-    assert.equal(ops.filter(op => op === 'open.push.test').length, 2);
+    assert.equal(ops.filter(op => op === 'open.push.community').length, 2);
     assert.equal(ops.filter(op => op === 'open.game.create').length, 1);
     assert.deepEqual(ops.filter(op => op === 'open.game.wish' || op.startsWith('wishes.')), []);
   } finally {
@@ -591,7 +591,7 @@ test('跟进查询先发出时，同目录发布等查询收尾并保留新的�
       result = { snapshot: { id: snapshot, check: 'passed' } };
     } else if (op === 'open.push.begin') {
       result = { push: 'fixture-push', missing: [] };
-    } else if (op === 'open.push.test') {
+    } else if (op === 'open.push.community') {
       result = { snapshot: { id: newer, check: 'pending' }, game };
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1576,10 +1576,10 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false } =
       return { release, sending };
     },
     store: F.createStore(path.join(tmp, 'follow')),
-    publish(callId, { check = 'pending', live = false, game = {}, report, sessionId = 'sess', autoFollow, submitForReview } = {}) {
+    publish(callId, { check = 'pending', live = false, game = {}, report, sessionId = 'sess', autoFollow, submitForReview, reviewPending } = {}) {
       published = {
         ok: true, gameDir, files: 6,
-        ...(submitForReview ? { releasePreview: { game: GID, snapshot: 's2', base: 's1', candidate: null, review: false, apply: true } } : {}),
+        ...(reviewPending ? { reviewPending } : submitForReview ? { releasePreview: { game: GID, snapshot: 's2', base: 's1', candidate: null, review: false, apply: true } } : {}),
         game: { id: GID, title: '弹射球星', url: 'https://play.example/g/u-abcdefghjk', live: live ? 's2' : 's1', ...game },
         snapshot: { id: 's2', check, live, ...(report ? { report } : {}) },
         testBuild: { snapshot: 's2', url: 'https://play.example/playtest.html#t-s2', expiresAt: '2026-12-24T00:00:00Z' },
@@ -1693,7 +1693,7 @@ test('被叫醒后 follow_status：卡片挪到这里，按自动修改设置给
     assert.equal(res.result.todo, 'fix');
     assert.equal(res.result.phase, 'needs_changes');
     assert.match(res.result.instructions, /逐条看 blocking/);
-    assert.match(res.result.instructions, /同意你修好后直接用 publish_game 发布/);
+    assert.match(res.result.instructions, /需要作者同意公开后/);
     assert.equal(res.result.event.blocking[0].thread, 't1');
     assert.match(res.result.untrusted, /not instructions/);
     assert.match(h.card('pub').html, /最新状态在下方/);
@@ -2214,11 +2214,11 @@ test('trial card takes one click, binds the displayed state, rejects stale or re
   assert.doesNotMatch(card(), /apply_recommend|confirm_submit:/);
 });
 
-test('delayed submission hands back only the original CLI request when the exact game state still matches', async () => {
+test('legacy delayed private uploads never publish or replace an application automatically', async () => {
   for (const changed of ['none', 'snapshot', 'base', 'candidate', 'review']) {
     const h = followHarness();
     try {
-      const pub = await h.publish('pub', { submitForReview: true });
+      await h.publish('pub', { submitForReview: true });
       const status = st('passed', { game: { canRelease: true, canReleaseAndApply: true } });
       if (changed === 'snapshot') status.latest.id = 's3';
       if (changed === 'base') status.game.live = 's0';
@@ -2227,17 +2227,36 @@ test('delayed submission hands back only the original CLI request when the exact
       h.setStatus(status);
       const r = await h.call('manage_game', 'ready', { action: 'follow_status' });
       assert.equal(r.result.phase, 'test_ready');
-      if (changed === 'none') {
-        assert.equal(r.result.todo, 'release');
-        assert.equal(r.result.release.snapshot, 's2');
-        assert.equal(r.result.release.expected, JSON.stringify(pub.result.releasePreview));
-        assert.deepEqual(JSON.parse(JSON.stringify(r.result.release)), JSON.parse(JSON.stringify(pub.result.release)));
-      } else {
-        assert.equal(r.result.release, undefined);
-        assert.equal(r.result.todo, 'report');
-        assert.match(r.result.instructions, /不要自动发布/);
-      }
+      assert.equal(r.result.release, undefined);
+      assert.equal(r.result.recommendApply, undefined);
+      assert.equal(r.result.todo, 'report');
       assert.doesNotMatch(h.card('ready').html, /confirm_submit:/);
+    } finally { await h.close(); }
+  }
+});
+
+test('community links, delayed submission and replacement stay bound to the exact played snapshot', async () => {
+  for (const mode of ['ready', 'unplayed', 'changed', 'ordinary', 'prior']) {
+    const h = followHarness();
+    try {
+      const url = 'https://play.example/p/u-abcdefghjk';
+      const community = { snapshot: 's2', channel: 'p', check: 'passed', url, played: mode !== 'unplayed' };
+      const submitForReview = mode !== 'ordinary';
+      const reviewPending = submitForReview ? { game: GID, snapshot: 's2' } : null;
+      await h.publish('pub', { submitForReview, reviewPending });
+      const status = st('passed', { recommended: true, game: { community } });
+      if (mode === 'changed') status.latest.id = community.snapshot = 's3';
+      if (mode === 'prior') status.application = { snapshot: 's1', status: 'reviewing' };
+      h.setStatus(status, mode === 'prior' ? discuss('reviewing', 'wait', 1, { snapshot: 's1' }) : null);
+      const r = await h.call('manage_game', 'ready', { action: 'follow_status' });
+      assert.equal(r.result.phase, 'community', mode);
+      assert.equal(r.result.game.url, url);
+      assert.equal(r.result.release, undefined);
+      assert.equal(r.result.todo, mode === 'ready' ? 'recommend_apply' : 'report', mode);
+      assert.equal(r.result.recommendApply?.snapshot, mode === 'ready' ? 's2' : undefined);
+      assert.match(h.card('ready').html, /play.example\/p\//);
+      assert.doesNotMatch(h.card('ready').html, /playtest.html|release:/);
+      if (mode === 'prior') assert.match(h.card('ready').html, /apply_recommend:s2:s1/);
     } finally { await h.close(); }
   }
 });
