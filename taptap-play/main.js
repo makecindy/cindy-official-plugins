@@ -1029,6 +1029,9 @@ function pendingReview(r, args) {
   return null;
 }
 
+// 不变量：公开社区版必须带明确的公开授权（public: true）。没有它的调用（升级前的私测调用、旧项目说明、升级前保存的授权/协议卡）一律在上传前停下。
+const publicRequiredNote = () => L('发布现在会公开社区版。这次请求没有明确的公开授权（可能来自升级前的私测调用或旧的授权卡），所以没有上传、也没有公开。作者明确要求公开后，再用 public: true 重新发布；只想测试请用预览卡片上的「试玩」。', 'Publishing now makes the community version public. This request carried no explicit public authorization (it may come from a pre-upgrade private-test call or an old sign-in card), so nothing was uploaded or made public. Once the author explicitly asks to go public, publish again with public: true; to just test, use Play on the preview card.');
+
 // 不变量：上传的快照已经是公开的社区版，就算发布成功，不管随后送审那一步是否被拒（例如还没实玩）。
 // 所有读取 game/publish 结果的入口都用这一个判断，避免已公开的版本被报成发布失败。
 function publishedCommunity(r) {
@@ -1423,6 +1426,7 @@ async function handleToolCall(msg) {
 
     if (tool === 'publish_game') {
       const r = await nodeCall('game/publish', { ...args, workdir }, callId, 330000);
+      if (r.error === 'public_required') return replyResult(callId, false, { ...r, message: publicRequiredNote() });
       if (r.error === 'authorization_pending' && r.verifyUrl) {
         const qrUrl = null;
         cardState.set(callId, { kind: 'auth', retryTool: 'publish', data: r, qrUrl, workdir, args, sessionId });
@@ -1525,6 +1529,12 @@ function showUnconfirmedWrite(callId, result) {
 // 授权或协议卡上点了「继续」：接着发布，卡片换成对应的下一步（协议 / 发布结果）
 async function continuePublish(callId, st, sessionId, doneNote) {
   const r = await nodeCall('game/publish', { ...st.args, workdir: st.workdir, dir: cardGameDir(st) }, undefined, 330000);
+  if (r.error === 'public_required') {
+    // 升级前保存的授权或协议卡没有公开授权：停在安全状态，不上传，也不再继续。
+    cardState.delete(callId);
+    await sendCard(callId, card({ title: L('TapTap Play 发布', 'TapTap Play publish'), status: 'failure', statusLabel: L('没有发布', 'Not published'), meta: doneNote || '', callout: [publicRequiredNote()], note: L('需要公开时，在对话里明确告诉 AI「公开发布」。', 'To go public, tell the AI explicitly to publish publicly in the chat.') }));
+    return;
+  }
   if (r.error === 'terms_required' && r.url) {
     const was = st.kind;
     Object.assign(st, { kind: 'terms', data: r, url: r.url });

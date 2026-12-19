@@ -11,7 +11,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
@@ -327,7 +327,7 @@ test('发布和跟进查询互相让：插件发布时前置检查跳过这一�
     assert.equal((await status).error, 'stub');
     const blockingCheck = F.holdLock(F.dirLock(path.join(tmp, 'follow'), fs.realpathSync(game)));
     fs.unlinkSync(marker);
-    const publish = worker.request('game/publish', { workdir: game, dir: '.', waitSeconds: 0 });
+    const publish = worker.request('game/publish', { workdir: game, dir: '.', waitSeconds: 0, public: true });
     await new Promise(r => setTimeout(r, 800));
     assert.equal(fs.existsSync(marker), false, '前置检查还在查，发布先等');
     blockingCheck();
@@ -494,7 +494,7 @@ test('首次发布在建档后断线时返回结果未知并提示回查', async
     execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp, stdio: 'ignore' });
     assert.equal(fs.existsSync(path.join(tmp, 'game/cover.webp')), false);
     fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
-    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0 };
+    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, public: true };
     const result = await worker.request('game/publish', params);
     assert.equal(creates, 1);
     assert.equal(result.ok, false);
@@ -541,7 +541,7 @@ test('普通发布新建或更新作品时都不会登记项目里保存的愿�
     assert.equal(fs.existsSync(path.join(tmp, 'game/cover.webp')), false);
     fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
     const project = path.join(tmp, 'game', '.taptap-play.json');
-    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, autoFollow: false };
+    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, autoFollow: false, public: true };
     for (const savedGame of [undefined, game.id]) {
       fs.writeFileSync(project, JSON.stringify({ game: savedGame, wishId: '123' }));
       const result = await worker.request('game/publish', params);
@@ -607,7 +607,7 @@ test('跟进查询先发出时，同目录发布等查询收尾并保留新的�
     const gameDir = path.join(tmp, 'game');
     const project = path.join(gameDir, '.taptap-play.json');
     fs.writeFileSync(project, JSON.stringify({ game: game.id, base, pending: older }));
-    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/` };
+    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, public: true };
     await worker.request('follow/put', { gameId: game.id, patch: { gameDir: fs.realpathSync(gameDir), title: game.title, server: params.server, state: 'active' } });
     const poll = worker.request('follow/check', { gameId: game.id });
     await Promise.race([started, poll.then(r => assert.fail(`查询没有到达测试服务：${JSON.stringify(r)}`))]);
@@ -1230,7 +1230,7 @@ test('协议卡继续发布时使用最初解析的目录，包括从 worker 恢
     } },
   };
   vm.runInNewContext(plugin, { cindy });
-  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'terms', args: { workdir: '/outside', session_context: localSessionContext() } });
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'terms', args: { workdir: '/outside', public: true, session_context: localSessionContext() } });
   vm.runInNewContext(plugin, { cindy });
   await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'terms' });
   const lastCard = messages.filter(msg => msg.type === 'card-update').at(-1);
@@ -1266,11 +1266,98 @@ test('协议卡继续发布时，社区版已公开但送审被拒也不报成�
     } },
   };
   vm.runInNewContext(plugin, { cindy });
-  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'terms2', args: { workdir: '/outside', submitForReview: true, session_context: localSessionContext() } });
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'terms2', args: { workdir: '/outside', public: true, submitForReview: true, session_context: localSessionContext() } });
   await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'terms2' });
   const html = messages.filter(msg => msg.type === 'card-update').map(msg => msg.html).join('\n');
   assert.doesNotMatch(messages.filter(msg => msg.type === 'card-update').at(-1).html, /没有发布|Not published/);
   assert.match(html, /play.example\/p\//);
+});
+
+test('升级前的私测调用没有公开授权：CLI 和 worker 都在任何登录、上传之前停下', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-legacy-'));
+  const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
+  const ops = [];
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    try { ops.push(JSON.parse(body).op); } catch { ops.push('?'); }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{}');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}/api/xd/`;
+  const env = { TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') };
+  const worker = startWorker(tmp, cli, env);
+  try {
+    execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp, stdio: 'ignore' });
+    fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
+    // 旧项目的 AGENTS.md 让 AI 直接运行 publish：没有 --public 就不能公开
+    const legacy = spawnSync(process.execPath, [cli, 'publish', 'game', '--json', '--server', base], { cwd: tmp, env: { ...process.env, ...env }, encoding: 'utf8' });
+    assert.notEqual(legacy.status, 0);
+    assert.match(legacy.stdout + legacy.stderr, /public_required/);
+    // 旧的无参 publish_game 调用（以及升级前保存的卡片参数）同样没有 public: true
+    const old = await worker.request('game/publish', { workdir: tmp, dir: 'game', server: base, waitSeconds: 0 });
+    assert.equal(old.error, 'public_required');
+    assert.equal(old.ok, false);
+    const falsy = await worker.request('game/publish', { workdir: tmp, dir: 'game', server: base, waitSeconds: 0, public: 'true' });
+    assert.equal(falsy.error, 'public_required');
+    assert.deepEqual(ops, []);
+  } finally {
+    await worker.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('升级前保存的授权卡和协议卡没有公开授权：继续时停在没有发布的状态，不再重试', async () => {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const messages = [];
+  const calls = [];
+  const saved = new Map();
+  let dispatch;
+  const cindy = {
+    request: strictHostRequest,
+    send: async msg => { messages.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async req => {
+      const { method, params } = req;
+      calls.push(req);
+      if (method === 'game/publish') {
+        // 与真实 worker 一致：没有 public: true 就返回 public_required
+        return params.public === true
+          ? { ok: true, result: { error: 'terms_required', url: 'https://example.test/terms', gameDir: '/workspace/game-a' } }
+          : { ok: true, result: { ok: false, error: 'public_required', message: 'Publishing is public now', gameDir: '/workspace/game-a' } };
+      }
+      if (method === 'card/save') saved.set(params.callId, params.state);
+      if (method === 'card/delete') saved.delete(params.callId);
+      if (method === 'card/get') return { ok: true, result: { state: saved.get(params.callId) } };
+      return { ok: true, result: {} };
+    } },
+  };
+  vm.runInNewContext(plugin, { cindy });
+  // 升级前保存的协议卡：参数里没有 public
+  saved.set('old-terms', { kind: 'terms', data: { error: 'terms_required', url: 'https://example.test/terms' }, workdir: '/workspace', args: { dir: 'game-a' }, url: 'https://example.test/terms' });
+  await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'old-terms' });
+  const card = messages.filter(msg => msg.type === 'card-update').at(-1);
+  assert.match(card.html, /没有发布|Not published/);
+  assert.match(card.html, /public: true/);
+  assert.doesNotMatch(card.html, /retry_after_terms|retry_after_auth/);
+  assert.equal(saved.has('old-terms'), false);
+  // 再点一次也不会再发出发布请求
+  const before = calls.filter(c => c.method === 'game/publish').length;
+  await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'old-terms' });
+  assert.equal(calls.filter(c => c.method === 'game/publish').length, before);
+  // 旧的无参 publish_game 调用：只返回说明，不出授权卡
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'old-call', args: { workdir: '/outside', session_context: localSessionContext() } });
+  assert.equal(messages.filter(m => m.type === 'tool-result' && m.callId === 'old-call').some(m => /public: true/.test(JSON.stringify(m))), true);
+  assert.equal(messages.some(m => m.type === 'card-update' && /retry_after_terms|retry_after_auth/.test(m.html || '') && m.callId === 'old-call'), false);
+  // 新调用带 public: true，卡片续发时原样带上
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'new-call', args: { workdir: '/outside', public: true, session_context: localSessionContext() } });
+  await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'new-call' });
+  const mine = calls.filter(c => c.method === 'game/publish').slice(-2);
+  assert.deepEqual(mine.map(c => c.params.public), [true, true]);
 });
 
 test('回退的 RPC 中断会撤下确认按钮，已知未启动的写入仍返回未执行', async () => {

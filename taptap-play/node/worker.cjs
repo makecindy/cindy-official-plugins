@@ -1170,6 +1170,8 @@ async function handlePublish(params) {
   const waitSec = params.waitSeconds == null ? null : Math.min(180, Math.max(0, Number(params.waitSeconds)));
   const args = ['publish', '.', '--no-wish'];
   if (waitSec !== null) args.push('--wait', String(waitSec));
+  // 公开授权必须由调用方明确给出：旧调用、旧项目说明和升级前保存的授权卡都没有它，CLI 会在上传前拒绝。
+  if (params.public === true) args.push('--public');
   if (params.submitForReview === true) args.push('--submit-review');
   if (params.force) args.push('--force');
   const timeoutMs = ((waitSec ?? 180) + 45) * 1000;

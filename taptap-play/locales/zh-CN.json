@@ -127,6 +127,10 @@
           "title": "自动跟进",
           "description": "作品有进行中的推荐或更新评审时，带着新版本继续跟进（默认 true）。"
         },
+        "/properties/public": {
+          "title": "公开发布",
+          "description": "必填。只有作者明确要求公开社区版时才传 true；不传则不会上传任何内容。"
+        },
         "/properties/submitForReview": {
           "title": "同时送审",
           "description": "仅在作者要求时申请推荐或提交更新评审，需先实玩本次社区版。"

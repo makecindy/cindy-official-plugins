@@ -8,7 +8,7 @@
   "whenToUse": "Create, preview, check, publish and manage TapTap Play games, covers, versions, recommendations, comments and stats. Manage TapTap Play review servers as a repository administrator.",
   "version": "0.12.0",
   "author": "zqchris",
-  "releaseNotes": "Publish directly to the community after basic checks. Play the public version before requesting recommendation or replacing a submission. Open a game preview from the gamepad in the mobile task header or from More on supported Cindy clients. Stopping the preview removes its shortcut. Older clients can still use the preview card.",
+  "releaseNotes": "Publish directly to the community after basic checks, only on an explicit public request (old private-test calls and saved cards stop without uploading). Play the public version before requesting recommendation or replacing a submission. Open a game preview from the gamepad in the mobile task header or from More on supported Cindy clients. Stopping the preview removes its shortcut. Older clients can still use the preview card.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
@@ -260,6 +260,11 @@
             "type": "boolean",
             "title": "Auto Follow",
             "description": "If the game has a recommendation or update review in progress, keep following it with the new version (default true)."
+          },
+          "public": {
+            "type": "boolean",
+            "title": "Publish publicly",
+            "description": "Required. Pass true only when the author explicitly asked to publish the community version publicly. Without it nothing is uploaded."
           },
           "submitForReview": {
             "type": "boolean",

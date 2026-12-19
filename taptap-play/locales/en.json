@@ -127,6 +127,10 @@
           "title": "Auto Follow",
           "description": "If the game has a recommendation or update review in progress, keep following it with the new version (default true)."
         },
+        "/properties/public": {
+          "title": "Publish publicly",
+          "description": "Required. Pass true only when the author explicitly asked to publish the community version publicly. Without it nothing is uploaded."
+        },
         "/properties/submitForReview": {
           "title": "Submit for review",
           "description": "Submit this version for recommendation or update review only on request and after play."
