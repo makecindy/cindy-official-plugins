@@ -5,6 +5,7 @@
 // constants copied into node/policy.cjs, the bundled preview host) only run with
 // TAPTAP_PLAY_REPO=<CLI source checkout>; browser checks also need TAPTAP_PLAY_STUDIO_BROWSER=1.
 import test from 'node:test';
+import './taptap-play-quality.cjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
