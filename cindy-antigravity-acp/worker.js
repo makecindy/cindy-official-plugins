@@ -163,6 +163,8 @@ function runAccountLogin(accountDir, timeoutMs) {
   };
   const run = Promise.resolve(account.login(options, () => {
     reply({ jsonrpc: '2.0', method: 'progress', params: { stage: 'waiting-for-browser' } });
+  }, (id) => {
+    reply({ jsonrpc: '2.0', method: 'login-recovery', params: { id } });
   })).then((result) => {
     if (result && result.ok) {
       if (result.tier && typeof result.tier.name === 'string' && result.tier.name.trim()) {
@@ -362,6 +364,9 @@ const handlers = {
     const error = ACCOUNT_LOGIN_ERRORS.has(rawError) ? rawError : 'failed';
     const message = cleanLoginMessage(result && result.detail);
     return { ok: false, error, ...(message ? { message } : {}) };
+  },
+  recoverLogin(params) {
+    return account.recoverLogin(params?.id);
   },
   async accountLoginCancel(params) {
     if (params && params.harnessId !== undefined && params.harnessId !== HARNESS_ID) return { ok: true };
