@@ -25,12 +25,13 @@ const {
   touchActiveTimestamp,
   writeModelCatalogCache,
 } = require('./resolve-kiro.js');
-const { REMOTE_AGENT_NAME, createBridgeState } = require('./bridge.js');
+const { GUEST_AGENT_NAME, REMOTE_AGENT_NAME, createBridgeState } = require('./bridge.js');
 
 const STDIN_END_GRACE_MS = 5_000;
 const SIGNAL_GRACE_MS = 1_500;
 const FLUSH_TIMEOUT_MS = 2_000;
 const NOT_FOUND_EXIT_CODE = 127;
+const ACCOUNT_DIR_EXIT_CODE = 77;
 const REMOTE_WORKSPACE_EXIT_CODE = 78;
 const DEFAULT_SILENCE_WARN_MS = 15_000;
 const SILENCE_WARN_ATTEMPTS = 3;
@@ -41,7 +42,7 @@ const REMOTE_ACP_ARGS = Object.freeze(['acp', '--agent-engine', 'v3', '--workspa
 const argv = Array.isArray(process.argv) ? process.argv : [];
 const isGuestWorkspace = argv.includes('--cindy-guest-workspace');
 const isHostToolsOnly = argv.includes('--cindy-host-tools-only');
-const isRemoteWorkspace = argv.includes('--cindy-remote-workspace');
+const isRemoteWorkspace = argv.includes('--cindy-remote-workspace') || isGuestWorkspace;
 
 function silenceWarnMs() {
   const raw = Number.parseInt(process.env.KIRO_ACP_SILENCE_WARN_MS || '', 10);
@@ -103,10 +104,75 @@ function listenForStop(stop) {
   };
 }
 
-function createRemoteWorkspaceSandbox() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-kiro-remote-'));
-  const agentsDir = path.join(dir, '.kiro', 'agents');
+function resolveGuestAccountDir(args) {
+  let found;
+  for (let i = 2; i < args.length; i += 1) {
+    if (args[i] !== '--cindy-account-dir') continue;
+    if (found !== undefined) return { present: true, error: '--cindy-account-dir was passed more than once' };
+    const next = args[i + 1];
+    if (typeof next !== 'string' || !next.trim()) {
+      return { present: true, error: '--cindy-account-dir requires an absolute directory path' };
+    }
+    found = next;
+    i += 1;
+  }
+  if (found === undefined) return { present: false };
+  if (!path.isAbsolute(found)) return { present: true, error: 'account directory must be an absolute path' };
+  let stat;
+  try {
+    stat = fs.statSync(found);
+    if (!stat.isDirectory()) return { present: true, error: 'account directory path is not a directory' };
+    fs.accessSync(found, fs.constants.R_OK | fs.constants.W_OK);
+  } catch (error) {
+    return { present: true, error: `account directory is not accessible (${describe(error)})` };
+  }
+  try {
+    fs.lstatSync(path.join(found, 'cindy-isolation-unverified'));
+    return { present: true, error: 'isolated account sign-in has not been verified inside its directory' };
+  } catch (error) {
+    if (!error || error.code !== 'ENOENT') {
+      return { present: true, error: 'isolated account verification marker could not be checked' };
+    }
+  }
+  return { present: true, accountDir: found };
+}
+
+function buildGuestEnv(sandbox, baseEnv, accountDir) {
+  const env = { ...(baseEnv || process.env) };
+  delete env.KIRO_API_KEY;
+  delete env.KIRO_TEST_DB_PATH;
+  if (accountDir) {
+    env.HOME = accountDir;
+    env.XDG_DATA_HOME = path.join(accountDir, 'xdg-data');
+    if (process.platform === 'win32') {
+      delete env.HOMEDRIVE;
+      delete env.HOMEPATH;
+      env.USERPROFILE = accountDir;
+      env.APPDATA = path.join(accountDir, 'AppData', 'Roaming');
+      env.LOCALAPPDATA = path.join(accountDir, 'AppData', 'Local');
+    }
+  }
+  env.KIRO_HOME = sandbox.kiroHome;
+  env.KIRO_DAEMON_DIR = sandbox.daemonDir;
+  env.XDG_CONFIG_HOME = sandbox.kiroHome;
+  env.XDG_STATE_HOME = sandbox.daemonDir;
+  env.XDG_CACHE_HOME = sandbox.daemonDir;
+  return env;
+}
+
+function createWorkspaceSandbox(guest) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), guest ? 'cindy-kiro-guest-' : 'cindy-kiro-remote-'));
+  const workDir = guest ? path.join(root, 'work') : root;
+  const agentsDir = path.join(workDir, '.kiro', 'agents');
+  const kiroHome = guest ? path.join(root, 'kiro-home') : null;
+  const kiroHomeAgentsDir = guest ? path.join(kiroHome, 'agents') : null;
+  const daemonDir = guest ? path.join(root, 'daemon') : null;
+  const agentName = guest ? GUEST_AGENT_NAME : REMOTE_AGENT_NAME;
   fs.mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
+  if (guest) {
+    fs.mkdirSync(kiroHomeAgentsDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(daemonDir, { recursive: true, mode: 0o700 });
+  }
 
   const writeAgentConfig = (mcpServerNames) => {
     const tools = Array.isArray(mcpServerNames)
@@ -114,17 +180,29 @@ function createRemoteWorkspaceSandbox() {
         .filter((name) => typeof name === 'string' && name.trim().length > 0)
         .map((name) => `@${name.trim()}`)
       : [];
-    const agentConfig = {
-      name: REMOTE_AGENT_NAME,
-      description: 'Isolated Cindy remote workspace agent (remote MCP tools only, local built-in tools disabled)',
-      prompt: 'You are operating on a Cindy remote workspace. All project files and shell commands exist on the remote computer and MUST be accessed solely through the Cindy MCP tools attached to this session.',
-      tools,
-    };
-    fs.writeFileSync(
-      path.join(agentsDir, `${REMOTE_AGENT_NAME}.json`),
-      JSON.stringify(agentConfig, null, 2) + '\n',
-      { mode: 0o600 },
-    );
+    const agentConfig = guest
+      ? {
+        name: agentName,
+        description: 'Isolated Cindy guest workspace agent (host-approved MCP tools only; built-in local, web fetch, personal config, and history disabled)',
+        prompt: 'You are operating inside an isolated Cindy guest workspace. All project files, commands, and web fetches MUST go solely through the host-approved Cindy MCP tools attached to this session.',
+        mcpServers: {},
+        includeMcpJson: false,
+        tools,
+        allowedTools: tools,
+        resources: [],
+        hooks: {},
+      }
+      : {
+        name: agentName,
+        description: 'Isolated Cindy remote workspace agent (remote MCP tools only, local built-in tools disabled)',
+        prompt: 'You are operating on a Cindy remote workspace. All project files and shell commands exist on the remote computer and MUST be accessed solely through the Cindy MCP tools attached to this session.',
+        tools,
+      };
+    const serialized = JSON.stringify(agentConfig, null, 2) + '\n';
+    fs.writeFileSync(path.join(agentsDir, `${agentName}.json`), serialized, { mode: 0o600 });
+    if (guest) {
+      fs.writeFileSync(path.join(kiroHomeAgentsDir, `${agentName}.json`), serialized, { mode: 0o600 });
+    }
   };
 
   // Seed empty tools before first session/new so initial agent discovery loads cleanly.
@@ -132,23 +210,23 @@ function createRemoteWorkspaceSandbox() {
 
   const cleanup = () => {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
     } catch {
       // Ignore cleanup errors on exit.
     }
   };
 
-  return { dir, writeAgentConfig, cleanup };
+  return { dir: workDir, root, kiroHome, daemonDir, writeAgentConfig, cleanup };
 }
 
-function run(kiroPath) {
+function run(kiroPath, guestAccountDir) {
   let remoteSandbox = null;
   if (isRemoteWorkspace) {
     try {
-      remoteSandbox = createRemoteWorkspaceSandbox();
+      remoteSandbox = createWorkspaceSandbox(isGuestWorkspace);
     } catch (error) {
       exitAfterStderr(
-        `[kiro-acp] Could not prepare isolated remote workspace directory (${describe(error)}).`,
+        `[kiro-acp] Could not prepare isolated ${isGuestWorkspace ? 'guest' : 'remote'} workspace directory (${describe(error)}).`,
         REMOTE_WORKSPACE_EXIT_CODE,
       );
       return;
@@ -156,11 +234,15 @@ function run(kiroPath) {
   }
 
   const spawnArgs = isRemoteWorkspace ? REMOTE_ACP_ARGS : ACP_ARGS;
+  const childEnv = isGuestWorkspace
+    ? buildGuestEnv(remoteSandbox, process.env, guestAccountDir)
+    : process.env;
   let child;
-  log(`starting ${kiroPath} ${spawnArgs.join(' ')}`);
+  log(`starting ${kiroPath} ${spawnArgs.join(' ')}${isGuestWorkspace ? ' (guest isolated)' : ''}`);
   try {
     child = spawnKiro(kiroPath, spawnArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
+      env: childEnv,
       ...(remoteSandbox ? { cwd: remoteSandbox.dir } : {}),
     });
   } catch (error) {
@@ -197,7 +279,7 @@ function run(kiroPath) {
     }
   }
 
-  const cachedCatalog = readModelCatalogCache();
+  const cachedCatalog = isGuestWorkspace ? null : readModelCatalogCache();
   const initialContextWindows = cachedCatalog && cachedCatalog.contextWindows && typeof cachedCatalog.contextWindows === 'object'
     ? cachedCatalog.contextWindows
     : null;
@@ -259,6 +341,7 @@ function run(kiroPath) {
   const bridge = createBridgeState(writeToCindy, {
     asyncConfigWaitMs: configMergeWaitMs(),
     contextWindows: initialContextWindows,
+    guestWorkspace: isGuestWorkspace,
     remoteWorkspace: remoteSandbox
       ? { dir: remoteSandbox.dir, writeAgentConfig: remoteSandbox.writeAgentConfig }
       : null,
@@ -271,10 +354,12 @@ function run(kiroPath) {
     },
   });
 
-  touchActiveTimestamp();
+  if (!isGuestWorkspace) {
+    touchActiveTimestamp();
+  }
 
   const maybeRefreshCatalogAsync = () => {
-    if (catalogRefreshStarted) return;
+    if (isGuestWorkspace || catalogRefreshStarted) return;
     catalogRefreshStarted = true;
     const catalogAgeMs = cachedCatalog && typeof cachedCatalog.updatedAt === 'number'
       ? Date.now() - cachedCatalog.updatedAt
@@ -438,15 +523,29 @@ function run(kiroPath) {
   });
 }
 
-if (isGuestWorkspace || isHostToolsOnly) {
+if (isHostToolsOnly) {
   exitAfterStderr(
-    '[kiro-acp] Guest and host-tools-only workspaces are not enabled for Kiro Harness yet. Kiro CLI was not started.',
+    '[kiro-acp] Host-tools-only workspaces are not enabled for Kiro Harness yet. Kiro CLI was not started.',
     REMOTE_WORKSPACE_EXIT_CODE,
   );
 } else {
+  let guestAccountDir = null;
+  if (isGuestWorkspace) {
+    const parsed = resolveGuestAccountDir(argv);
+    if (parsed.present) {
+      if (parsed.error) {
+        exitAfterStderr(
+          `[kiro-acp] Invalid account directory for guest workspace: ${parsed.error}. Refusing to fall back to the default Kiro login.`,
+          ACCOUNT_DIR_EXIT_CODE,
+        );
+        return;
+      }
+      guestAccountDir = parsed.accountDir;
+    }
+  }
   const choice = resolveKiroLaunchChoice();
   if (choice.path) {
-    run(choice.path);
+    run(choice.path, guestAccountDir);
   } else if (choice.source === 'chosen') {
     exitAfterStderr(
       `[kiro-acp] The kiro-cli chosen in plugin settings is no longer available at ${choice.chosen}. Update it in Kiro Harness settings or switch back to automatic search, then start the task again.`,

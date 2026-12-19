@@ -184,6 +184,7 @@
     if (entry.available) {
       entry.reportsUsage = true;
       entry.remoteWorkspace = true;
+      entry.guestWorkspace = true;
     }
     if (entry.available && models && models.length) entry.models = models;
     if (entry.available && modes && modes.length) {
