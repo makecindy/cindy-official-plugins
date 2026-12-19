@@ -1015,6 +1015,13 @@ function pendingReview(r, args) {
   return null;
 }
 
+// 不变量：上传的快照已经是公开的社区版，就算发布成功，不管随后送审那一步是否被拒（例如还没实玩）。
+// 所有读取 game/publish 结果的入口都用这一个判断，避免已公开的版本被报成发布失败。
+function publishedCommunity(r) {
+  const id = r?.snapshot?.id || r?.snapshot;
+  return !!(r?.game && (r.ok || (id && r.game.community?.snapshot === id)));
+}
+
 async function afterPublish(callId, r, base) {
   const gameId = r.game?.id || null;
   const st = { kind: 'game', gameId, data: r, pubAt: new Date().toISOString(), workdir: base.workdir, args: base.args, sessionId: base.sessionId, ui: {} };
@@ -1404,7 +1411,7 @@ async function handleToolCall(msg) {
         return replyResult(callId, false, r, '首次发布请先点击卡片链接同意创作者协议。');
       }
       let follow = null;
-      if (r.game && (r.ok || (r.snapshot && r.game.community?.snapshot === r.snapshot))) follow = await afterPublish(callId, r, { workdir, args, sessionId });
+      if (publishedCommunity(r)) follow = await afterPublish(callId, r, { workdir, args, sessionId });
       const { qrGamePngBase64: _omit1, qrAuthPngBase64: _omit2, ...clean } = r;
       if (follow) clean.follow = followSummary(follow);
       if (r.ok && r.snapshot?.check === 'rejected') {
@@ -1504,7 +1511,7 @@ async function continuePublish(callId, st, sessionId, doneNote) {
     await sendCard(callId, renderAuthCard(r, null, L('网页端尚未点确认，请先完成授权再点继续。', 'Not confirmed on the web page yet. Finish signing in, then tap continue.'), false));
     return;
   }
-  if (r.ok && r.game) {
+  if (publishedCommunity(r)) {
     const sid = sessionId || st.sessionId;
     await afterPublish(callId, r, { workdir: st.workdir, args: st.args, sessionId: sid });
     Object.assign(st, cardState.get(callId) || {});

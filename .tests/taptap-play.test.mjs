@@ -1245,6 +1245,34 @@ test('协议卡继续发布时使用最初解析的目录，包括从 worker 恢
   assert.equal(publish[1].params.dir, '/workspace/game-a');
 });
 
+test('协议卡继续发布时，社区版已公开但送审被拒也不报成没有发布', async () => {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const messages = [];
+  const community = { snapshot: 's2', channel: 'p', check: 'passed', url: 'https://play.example/p/u-abcdefghjk', played: false };
+  let dispatch;
+  let publishes = 0;
+  const cindy = {
+    request: strictHostRequest,
+    send: async msg => { messages.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method }) => {
+      if (method === 'game/publish') {
+        return ++publishes === 1
+          ? { ok: true, result: { error: 'terms_required', url: 'https://example.test/terms', gameDir: '/workspace/game-a' } }
+          // 社区版已公开，送审因为还没实玩被拒：ok 为 false，但快照和社区版一致
+          : { ok: true, result: { ok: false, error: 'play_required', snapshot: { id: 's2', check: 'passed' }, game: { id: GID, title: '弹射球星', status: 'live', community }, gameDir: '/workspace/game-a' } };
+      }
+      return { ok: true, result: {} };
+    } },
+  };
+  vm.runInNewContext(plugin, { cindy });
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'terms2', args: { workdir: '/outside', submitForReview: true, session_context: localSessionContext() } });
+  await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId: 'terms2' });
+  const html = messages.filter(msg => msg.type === 'card-update').map(msg => msg.html).join('\n');
+  assert.doesNotMatch(messages.filter(msg => msg.type === 'card-update').at(-1).html, /没有发布|Not published/);
+  assert.match(html, /play.example\/p\//);
+});
+
 test('回退的 RPC 中断会撤下确认按钮，已知未启动的写入仍返回未执行', async () => {
   const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
   const messages = [];
