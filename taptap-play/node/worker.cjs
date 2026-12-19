@@ -819,7 +819,7 @@ async function handlePreviewStart(params) {
     mobilePreviewUrl: `http://127.0.0.1:${srv.shellPort}/_m/index.html`,
     mobilePoster: srv.mobileCoverPath(),
     remoteWallUrl: `http://127.0.0.1:${srv.shellPort}/_mv/wall.html`,
-    phoneHint: '用户在手机上时，请他点预览卡片上的「在手机上试玩」：Cindy 会经自己的通道把游戏传到手机打开，不需要同一网络，也不用扫码。不要让用户扫码或手动输入本机地址。',
+    phoneHint: '用户在手机上时，请他点预览卡片上的「试玩」：Cindy 会经自己的通道把游戏传到手机打开，不需要同一网络，也不用扫码。不要让用户扫码或手动输入本机地址。',
   };
 }
 

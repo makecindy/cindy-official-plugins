@@ -127,19 +127,28 @@ async function openSidebar(url, sessionId) {
 // 原则：卡片只放用户要看或要点的东西，说明文字交给 AI 的回复。
 // 手机端不跑卡片 HTML，只收文字和原生按钮，所以：按钮都带 aria-label（文字不会再重复成一行），
 // 状态用 data-ghost-status、问题用 data-ghost-callout、跟进中用 data-ghost-live-label，
-// 外链用 <a href>（声明了 card.externalLinks，手机显示成「打开 域名」，不再把网址塞进正文）。
+// 标题链接用 <a href>，独立外链用带 aria-label 的 data-ghost-link 按钮，手机只显示一次。
+const CARD_CSS = '<style>*{box-sizing:border-box}' +
+  'button{font:inherit;color:inherit;margin:0;padding:0;border:0;background:var(--bg,transparent);cursor:pointer;-webkit-user-select:none;user-select:none;transition:background-color var(--motion-fast,120ms) var(--motion-ease-out,ease-out)}' +
+  'button:hover:not(:disabled){background:var(--hover,var(--bg,transparent))}button:disabled{cursor:default;opacity:.5}' +
+  'button:focus-visible,a:focus-visible{outline:2px solid var(--focus-ring,#417cdd);outline-offset:2px}' +
+  'a{color:inherit;text-decoration:none}a:hover{text-decoration:underline;text-underline-offset:2px}' +
+  '@keyframes gcspin{to{transform:rotate(360deg)}}</style>';
 const CARD_FONT = "font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif";
 const STATUS_COLOR = { success: '#16a34a', failure: '#dc2626', waiting: '#d97706', running: '#2563eb', queued: '#71717a', cancelled: '#71717a', skipped: '#71717a' };
 
+const CARD_BUTTON = 'display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;max-width:100%;padding:6px 11px;border-radius:8px;font:inherit;font-size:13px;line-height:18px;cursor:pointer;';
+const CARD_SECONDARY = 'border:1px solid var(--border-default,rgba(128,128,128,.32));color:inherit;--bg:transparent;--hover:color-mix(in srgb,transparent,currentColor 7%)';
+
 function btn(id, label, { primary = false, pending = '', toggle } = {}) {
   const style = primary
-    ? 'border:0;background:var(--text-primary,#18181b);color:var(--surface,#fff);font-weight:600'
-    : 'border:1px solid rgba(128,128,128,.32);background:transparent;color:inherit';
-  return `<button data-ghost-action="${id}" aria-label="${esc(label)}"${primary ? ' data-ghost-primary' : ''}${pending ? ` data-ghost-pending-label="${esc(pending)}"` : ''}${toggle ? ` data-ghost-toggle="${toggle}"` : ''} style="padding:6px 11px;border-radius:8px;${style};cursor:pointer;font-size:12px;line-height:1.3">${esc(label)}</button>`;
+    ? 'border:0;--bg:var(--text-primary,#18181b);--hover:color-mix(in srgb,var(--text-primary) 88%,transparent);color:var(--surface,#fff);font-weight:600'
+    : CARD_SECONDARY;
+  return `<button data-ghost-action="${id}" aria-label="${esc(label)}"${primary ? ' data-ghost-primary' : ''}${pending ? ` data-ghost-pending-label="${esc(pending)}"` : ''}${toggle ? ` data-ghost-toggle="${toggle}"` : ''} style="${CARD_BUTTON}${style}">${esc(label)}</button>`;
 }
 
-function linkBtn(url, label) {
-  return `<a href="${esc(url)}" aria-label="${esc(label)}" style="display:inline-block;padding:6px 11px;border-radius:8px;border:1px solid rgba(128,128,128,.32);color:inherit;text-decoration:none;font-size:12px;line-height:1.3">${esc(label)} ↗</a>`;
+function linkBtn(url, label, style = CARD_BUTTON + CARD_SECONDARY) {
+  return `<button data-ghost-link="${esc(url)}" aria-label="${esc(label)}" style="${style}">${esc(label)}<span data-ghost-icon="external-link" aria-hidden="true" style="display:inline-flex;flex:none;width:13px;height:13px;color:var(--text-tertiary)">↗</span></button>`;
 }
 
 function card({ title, status, statusLabel, meta, live, callout = [], actions = [], note }) {
@@ -148,8 +157,9 @@ function card({ title, status, statusLabel, meta, live, callout = [], actions = 
   const dot = live
     ? `<span style="position:relative;display:inline-block;width:6px;height:6px;margin-right:5px;vertical-align:1px"><span data-ghost-live style="position:absolute;inset:0;border-radius:50%;background:${color}"></span><span style="position:absolute;inset:0;border-radius:50%;background:${color}"></span></span>`
     : `<span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${color};margin-right:5px;vertical-align:1px"></span>`;
+  // 手机用状态位换成原生图标，只把圆点放进去，保留「已换封面」等具体结果。
   const pill = status
-    ? `<span data-ghost-status="${status}" style="flex:none;font-size:11px;font-weight:600;color:${color};white-space:nowrap"><span style="display:none"> · </span>${dot}${esc(statusLabel || '')}</span>`
+    ? `<div style="font-size:12px;color:${color};max-width:100%"><span data-ghost-status="${status}">${statusLabel ? dot : ''}</span>${esc(statusLabel || '')}</div>`
     : '';
   const lines = callout.filter(Boolean).slice(0, 4);
   const acts = actions.filter(Boolean);
@@ -160,21 +170,21 @@ function card({ title, status, statusLabel, meta, live, callout = [], actions = 
   const labelOf = a => (/aria-label="([^"]*)"/.exec(a) || [])[1] || '';
   let btnRows = 0;
   for (let i = 0, x = 0; i < acts.length; i++) {
-    const w = units(labelOf(acts[i]), 0.52) * 12 + 24 + (acts[i].startsWith('<a') ? 14 : 0);
+    const w = units(labelOf(acts[i]), 0.52) * 13 + 24 + (acts[i].includes('data-ghost-link=') ? 19 : 0);
     if (!btnRows || x + 6 + w > 330) { btnRows += 1; x = w; } else x += 6 + w;
   }
-  const height = 44 + (meta ? 18 * textRows(meta, 27) : 0) + (live ? 20 : 0) + (lines.length ? calloutRows * 17.5 + 22 : 0) + (btnRows ? 10 + btnRows * 30 + (btnRows - 1) * 6 : 0) + (note ? 8 + 17.5 * textRows(note, 27) : 0);
+  const height = 44 + (meta ? 18 * textRows(meta, 27) : 0) + (live ? 20 : 0) + (lines.length ? calloutRows * 17.5 + 22 : 0) + (btnRows ? 10 + btnRows * 32 + (btnRows - 1) * 6 : 0) + (note ? 8 + 17.5 * textRows(note, 27) : 0);
   return {
     height: Math.round(height),
-    html: `<div style="padding:12px 14px;${CARD_FONT};font-size:13px;line-height:1.45">
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
-      <strong style="font-size:14px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(title)}</strong>${pill}
+    html: CARD_CSS + `<div style="padding:12px 14px;color:var(--text-primary);overflow-wrap:anywhere;${CARD_FONT};font-size:13px;line-height:1.45">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px">
+      <div style="font-size:14px;font-weight:600;min-width:0">${esc(title)}</div>${pill}
     </div>
-    ${meta ? `<div style="font-size:12px;opacity:.62;margin-top:1px">${esc(meta)}</div>` : ''}
-    ${live ? `<div data-ghost-live-label="${esc(live)}" style="font-size:12px;opacity:.62;margin-top:2px">${esc(live)}</div>` : ''}
+    ${meta ? `<div style="font-size:12px;color:var(--text-secondary);margin-top:1px">${esc(meta)}</div>` : ''}
+    ${live ? `<div data-ghost-live-label="${esc(live)}" style="font-size:12px;color:var(--text-secondary);margin-top:2px">${esc(live)}</div>` : ''}
     ${lines.length ? `<div data-ghost-callout style="margin-top:8px;padding:7px 10px;border-radius:8px;background:rgba(128,128,128,.1);font-size:12px">${lines.map(l => `<div style="overflow-wrap:anywhere">${esc(l)}</div>`).join('')}</div>` : ''}
     ${acts.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">${acts.join('')}</div>` : ''}
-    ${note ? `<div style="font-size:12px;opacity:.66;margin-top:8px">${esc(note)}</div>` : ''}
+    ${note ? `<div style="font-size:12px;color:var(--text-secondary);margin-top:8px">${esc(note)}</div>` : ''}
   </div>`,
   };
 }
@@ -224,9 +234,9 @@ function renderPreviewCard(data, _unused, note) {
     title: data.title || data.gameId,
     meta: L(`本地预览 · ${mode} · 改代码自动刷新`, `Local preview · ${mode} · reloads when code changes`),
     actions: [
-      btn('open_phone', L('在手机上试玩', 'Play on phone'), { primary: true, pending: L('正在打开…', 'Opening…') }),
-      btn('open_wall', L('评审 5 尺寸', '5 review sizes')),
-      btn('stop_server', L('停止预览', 'Stop preview')),
+      btn('open_phone', L('试玩', 'Play'), { primary: true, pending: L('正在打开…', 'Opening…') }),
+      btn('open_wall', L('5 种尺寸', '5 sizes')),
+      btn('stop_server', L('停止预览', 'Stop')),
     ],
     note,
   });
@@ -236,8 +246,9 @@ function renderAuthCard(data, _unused, note, done) {
   if (done) return card({ title: L('TapTap Play 账号', 'TapTap Play account'), status: 'success', statusLabel: L('已连接', 'Connected'), meta: note });
   return card({
     title: L('连接 TapTap Play 账号', 'Connect your TapTap Play account'),
+    status: 'waiting',
     meta: data.userCode ? L(`确认码 ${data.userCode} · 在网页上点一次确认`, `Code ${data.userCode} · confirm once on the web page`) : L('在网页上点一次确认', 'Confirm once on the web page'),
-    actions: [linkBtn(data.verifyUrl, L('打开授权页', 'Open sign-in page')), btn('retry_after_auth', L('我已确认，继续', 'I confirmed, continue'), { primary: true, pending: L('正在检查…', 'Checking…') })],
+    actions: [linkBtn(data.verifyUrl, L('打开授权页', 'Sign in')), btn('retry_after_auth', L('已确认，继续', 'Continue'), { primary: true, pending: L('正在检查…', 'Checking…') })],
     note,
   });
 }
@@ -245,7 +256,8 @@ function renderAuthCard(data, _unused, note, done) {
 function renderTermsCard(url, note) {
   return card({
     title: L('首次发布需同意创作者协议', 'Accept the creator agreement before your first publish'),
-    actions: [linkBtn(url, L('打开协议', 'Open agreement')), btn('retry_after_terms', L('我已同意，继续发布', 'I accepted, publish'), { primary: true, pending: L('正在发布…', 'Publishing…') })],
+    status: 'waiting',
+    actions: [linkBtn(url, L('打开协议', 'Agreement')), btn('retry_after_terms', L('已同意，发布', 'Publish'), { primary: true, pending: L('正在发布…', 'Publishing…') })],
     note,
   });
 }
@@ -258,12 +270,6 @@ const GC_GREEN = 'light-dark(#2ea043,#3fb950)';
 const GC_BLUE = '#417cdd';
 const GC_RED = 'var(--error-fg,#d93025)';
 const GC_HOVER = 'color-mix(in srgb,transparent,var(--text-primary) 7%)';
-const GC_CSS = '<style>*{box-sizing:border-box}' +
-  'button{font:inherit;color:inherit;margin:0;padding:0;border:0;background:var(--bg,transparent);cursor:pointer;-webkit-user-select:none;user-select:none;transition:background-color var(--motion-fast,120ms) var(--motion-ease-out,ease-out)}' +
-  'button:hover:not(:disabled){background:var(--hover,var(--bg,transparent))}button:disabled{cursor:default;opacity:.5}' +
-  'button:focus-visible,a:focus-visible{outline:2px solid var(--focus-ring,#417cdd);outline-offset:2px}' +
-  'a{color:inherit;text-decoration:none}a.gc-title:hover{text-decoration:underline;text-underline-offset:2px}' +
-  '@keyframes gcspin{to{transform:rotate(360deg)}}</style>';
 const GC_FONT = 'font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif';
 const GC_PILL = 'display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:9999px;font-size:13px;font-weight:500;white-space:nowrap;';
 const GC_CHIP = '--bg:var(--surface-chip);--hover:color-mix(in srgb,var(--surface-chip),var(--text-primary) 8%);color:var(--text-primary);';
@@ -272,9 +278,6 @@ const GC_SEP = '<span style="color:var(--text-tertiary)"> · </span>';
 
 function gcButton(action, label, { primary = false, pending = '' } = {}) {
   return `<button data-ghost-action="${action}" aria-label="${esc(label)}"${primary ? ' data-ghost-primary' : ''}${pending ? ` data-ghost-pending-label="${esc(pending)}"` : ''} style="${GC_PILL}${primary ? GC_CTA : GC_CHIP}">${esc(label)}</button>`;
-}
-function gcLink(url, label) {
-  return `<a href="${esc(url)}" aria-label="${esc(label)}" style="${GC_PILL}${GC_CHIP}background:var(--surface-chip)">${esc(label)}<span data-ghost-icon="external-link" aria-hidden="true" style="display:inline-flex;width:13px;height:13px;font-size:12px;line-height:13px;color:var(--text-tertiary)">↗</span></a>`;
 }
 function gcChip(label, tone) {
   const icon = tone === 'pending'
@@ -294,12 +297,12 @@ function gcFollowingPill() {
 }
 function gcItem(tone, label) {
   const dot = tone === 'good' ? `background:${GC_GREEN}` : tone === 'bad' ? `background:${GC_RED}` : 'border:1.5px solid var(--text-tertiary)';
-  return `<div style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap${tone === 'good' ? ';color:var(--text-primary)' : ''}"><span style="flex:none;width:7px;height:7px;border-radius:50%;${dot}"></span>${esc(label)}</div>`;
+  return `<div style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere${tone === 'good' ? ';color:var(--text-primary)' : ''}"><span style="flex:none;width:7px;height:7px;border-radius:50%;${dot}"></span>${esc(label)}</div>`;
 }
 // 头部状态图标：播放三角。上线 / 通过为绿色，没通过为红色，其余次级色
-function gcTile(tone) {
-  const color = tone === 'good' ? GC_GREEN : tone === 'bad' ? GC_RED : 'var(--text-secondary)';
-  return `<div style="display:grid;flex:none;place-items:center;width:20px;height:20px;margin-top:1px;color:${color}"><span style="position:relative;display:block;width:16px;height:16px">` +
+function gcTile(status) {
+  const color = status === 'success' ? GC_GREEN : status === 'failure' ? GC_RED : 'var(--text-secondary)';
+  return `<div data-ghost-status="${status}" style="display:grid;flex:none;place-items:center;width:20px;height:20px;margin-top:1px;color:${color}"><span style="position:relative;display:block;width:16px;height:16px">` +
     '<span style="position:absolute;inset:0;border:1.6px solid currentColor;border-radius:50%"></span>' +
     '<span style="position:absolute;left:6.4px;top:4.6px;width:0;height:0;border-left:5px solid currentColor;border-top:3.4px solid transparent;border-bottom:3.4px solid transparent"></span></span></div>';
 }
@@ -308,11 +311,11 @@ function gcGear(open) {
   for (let i = 0; i < 8; i++) teeth += `<span style="position:absolute;left:6.8px;top:0.6px;width:2.4px;height:2.8px;border-radius:0.6px;background:currentColor;transform-origin:1.2px 7.4px;transform:rotate(${i * 45}deg)"></span>`;
   const glyph = `<span data-ghost-icon="settings" style="position:relative;display:block;width:16px;height:16px">${teeth}<span style="position:absolute;left:2.6px;top:2.6px;width:10.8px;height:10.8px;border:1.6px solid currentColor;border-radius:50%"></span><span style="position:absolute;left:5.6px;top:5.6px;width:4.8px;height:4.8px;border:1.6px solid currentColor;border-radius:50%"></span></span>`;
   const label = open ? L('收起设置', 'Hide settings') : L('跟进设置', 'Follow-up settings');
-  return `<button data-ghost-action="gc:settings" aria-label="${esc(label)}" style="display:grid;flex:none;align-self:flex-start;place-items:center;width:32px;height:32px;border-radius:9999px;color:${open ? `var(--text-primary);--bg:${GC_HOVER}` : 'var(--text-tertiary)'};--hover:${GC_HOVER}">${glyph}</button>`;
+  return `<button data-ghost-action="gc:settings" data-ghost-disclosure="${open ? 'open' : 'closed'}" aria-label="${esc(label)}" style="display:grid;flex:none;align-self:flex-start;place-items:center;width:32px;height:32px;margin-top:-5px;border-radius:9999px;color:${open ? `var(--text-primary);--bg:${GC_HOVER}` : 'var(--text-tertiary)'};--hover:${GC_HOVER}">${glyph}</button>`;
 }
 function gcCopy(url) {
   if (!/^https:\/\//.test(url || '')) return '';
-  return `<button data-ghost-copy-link="${esc(url)}" aria-label="${esc(L('复制链接', 'Copy link'))}" style="display:none;flex:none;align-items:center;justify-content:center;width:24px;height:24px;border-radius:4px;color:var(--text-tertiary);--hover:${GC_HOVER}">` +
+  return `<button data-ghost-copy-link="${esc(url)}" aria-label="${esc(L('复制链接', 'Copy link'))}" style="display:none;flex:none;align-items:center;justify-content:center;width:32px;height:32px;margin:-5px 0;border-radius:4px;color:var(--text-tertiary);--hover:${GC_HOVER}">` +
     '<span data-ghost-icon="copy" style="position:relative;display:block;width:14px;height:14px"><span style="position:absolute;left:5px;top:5px;width:8px;height:8px;border:1.4px solid currentColor;border-radius:2px"></span><span style="position:absolute;left:1px;top:1px;width:8px;height:8px;border-top:1.4px solid currentColor;border-left:1.4px solid currentColor;border-top-left-radius:2px"></span></span></button>';
 }
 function gcToggle(action, label, hint, on) {
@@ -380,6 +383,16 @@ function gameView(v) {
   // 同一版本：status 不一定带测试版链接，沿用发布结果里的（没过检查的不给）
   if (o === gateObs && pubObs && !o.testUrl && pubObs.testUrl && o.snapshot === pubObs.snapshot && !o.live && o.phase !== 'check_failed') o = { ...o, testUrl: pubObs.testUrl, testNoExpiry: pubObs.testNoExpiry };
   return { ...v, o };
+}
+
+// 当前评审状态优先于已上线的旧版本。手机用这个状态位把设置放回标题栏。
+function gcStatus(o) {
+  const stage = o.review?.stage;
+  if (isFix(o) || o.phase === 'rejected' || stage === 'rejected' || stage === 'needs_changes') return 'failure';
+  if (stage === 'queued') return 'queued';
+  if (stage === 'reviewing' || o.phase === 'checking') return 'running';
+  if (stage === 'awaiting_decision' || stage === 'review_failed') return 'waiting';
+  return o.live || o.phase === 'approved' || o.phase === 'test_ready' ? 'success' : 'waiting';
 }
 
 function gcStatusItems(o, gate) {
@@ -456,23 +469,23 @@ function renderGameCard(input) {
   const { o, follow, gate, ui = {} } = v;
   const fs0 = follow?.state || null;
   const following = fs0 === 'active';
-  const title = o.title || follow?.title || v.pub?.game?.title || v.gameId || L('作品', 'Game');
+  const title = String(o.title || follow?.title || v.pub?.game?.title || v.gameId || L('作品', 'Game')).replace(/\s+/g, ' ').trim();
   const url = o.phase === 'test_ready' ? o.testUrl || '' : o.candidateUrl || o.url || follow?.url || v.pub?.game?.url || '';
-  const tone = o.phase === 'check_failed' || o.phase === 'rejected' || o.review?.stage === 'needs_changes' ? 'bad'
-    : o.live || o.phase === 'approved' ? 'good' : '';
-  const titleHtml = /^https:\/\//.test(url)
+  const linkedTitle = /^https:\/\//.test(url);
+  const titleHtml = linkedTitle
     ? `<a class="gc-title" href="${esc(url)}">${esc(title)}</a>`
     : esc(title);
   const snapId = String(o.snapshot || '').slice(0, 8);
   const files = Number(v.pub?.files) > 0 ? Number(v.pub.files) : 0;
   const meta = ['TapTap Play', snapId ? L(`快照 ${snapId}`, `Snapshot ${snapId}`) : '', files ? L(`${files} 个文件`, `${files} file${files === 1 ? '' : 's'}`) : '',
     gate?.checkedAt && following ? L(`${shortTime(gate.checkedAt)} 看过`, `checked ${shortTime(gate.checkedAt)}`) : ''].filter(Boolean).map(esc);
-  const header = `<div style="display:flex;align-items:flex-start;gap:10px;padding:14px 12px 0 16px">${gcTile(tone)}` +
+  const header = `<div style="display:flex;align-items:flex-start;gap:10px;padding:14px 12px 0 16px">${gcTile(gcStatus(o))}` +
     '<div style="flex:1;min-width:0"><div style="display:flex;align-items:center;gap:2px;min-width:0">' +
-    `<span style="min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:15px;line-height:22px;font-weight:600">${titleHtml}</span>` +
-    (/^https:\/\//.test(url) ? '<span data-ghost-icon="external-link" aria-hidden="true" style="display:inline-flex;flex:none;margin:0 2px 0 4px;width:13px;height:13px;font-size:12px;line-height:13px;color:var(--text-tertiary)">↗</span>' : '') +
+    `<span style="min-width:0;overflow-wrap:anywhere;font-size:15px;line-height:22px;font-weight:600">${titleHtml}</span>` +
+    // 标题必须与链接文字一致。箭头由宿主填充，额外的 ↗ 文本会让手机把标题链接再画成按钮。
+    (linkedTitle ? '<span data-ghost-icon="external-link" aria-hidden="true" style="display:inline-flex;flex:none;margin:0 2px 0 4px;width:13px;height:13px;font-size:12px;line-height:13px;color:var(--text-tertiary)"></span>' : '') +
     gcCopy(url) + '</div>' +
-    `<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;line-height:18px;color:var(--text-secondary)">${meta.join(GC_SEP)}</div></div>` +
+    `<div style="overflow-wrap:anywhere;font-size:12px;line-height:18px;color:var(--text-secondary)">${meta.join(GC_SEP)}</div></div>` +
     (v.gameId ? gcGear(!!ui.settingsOpen) : '') + '</div>';
 
   const items = gcStatusItems(o, following || fs0 === 'paused' ? gate : null);
@@ -498,14 +511,10 @@ function renderGameCard(input) {
     else if (fs0 === 'ended') left = gcChip(L('跟进已结束', 'Following ended'), 'done');
     const openReview = o.review && !['none', 'withdrawn', 'rejected', 'approved'].includes(o.review.stage);
     if (!ui.pending) {
-      if (o.community?.url) acts.push(gcLink(o.community.url, o.recommended && o.live ? L('打开推荐版', 'Play recommended version') : L('打开社区版', 'Play community version')));
-      else if (o.live && url) acts.push(gcLink(url, L('打开试玩', 'Play')));
-      else if (o.candidateUrl) acts.push(gcLink(o.candidateUrl, L('打开送审版', 'Play submitted build')));
-      else if (o.testUrl) acts.push(gcLink(o.testUrl, L('打开测试版', 'Open test build')));
       if (o.community && !(o.live && o.recommended) && !openReview) {
         const label = o.replace ? L('替换送审版', 'Replace submission') : o.recommended || o.recommendationPaused ? L('提交更新评审', 'Submit update') : L('申请推荐', 'Apply for recommendation');
         acts.push(gcButton(esc(communityAction(o)), label, { pending: L('正在提交…', 'Submitting…') }));
-      } else if (!o.community && o.live && !o.recommended && !o.recommendationPaused && !openReview && !following) acts.push(gcButton('apply_recommend', L('申请推荐', 'Apply for recommendation'), { pending: L('正在提交…', 'Submitting…') }));
+      } else if (!o.community && o.live && !o.recommended && !o.recommendationPaused && !openReview && !following) acts.push(gcButton('apply_recommend', L('申请推荐', 'Apply for featuring'), { pending: L('正在提交…', 'Submitting…') }));
       if (o.phase === 'test_ready') {
         const review = o.recommended || o.recommendationPaused;
         const pending = L('正在提交…', 'Submitting…');
@@ -514,15 +523,28 @@ function renderGameCard(input) {
       }
       if (o.canPublishNow && o.candidate && o.snapshot === o.candidate && !o.live) acts.push(gcButton('publish_now', L('立即上线…', 'Go live now…')));
       if (following && ((isFix(o) && follow.autoFix === false) || o.phase === 'ask_author')) acts.push(gcButton('gc:fix', L('让 AI 修改', 'Let AI fix it'), { primary: true, pending: L('正在交给 AI…', 'Handing to AI…') }));
-      if (following) acts.push(gcButton('gc:pause', L('暂停跟进', 'Pause follow-up'), { pending: L('正在暂停…', 'Pausing…') }));
-      else if (fs0 === 'paused') acts.push(gcButton('gc:stop', L('停止跟进', 'Stop following'), { pending: L('正在停止…', 'Stopping…') }), gcButton('gc:resume', L('继续跟进', 'Resume follow-up'), { primary: true, pending: L('正在继续…', 'Resuming…') }));
+      if (following) acts.push(gcButton('gc:pause', L('暂停跟进', 'Pause'), { pending: L('正在暂停…', 'Pausing…') }));
+      else if (fs0 === 'paused') acts.push(gcButton('gc:stop', L('停止跟进', 'Stop'), { pending: L('正在停止…', 'Stopping…') }), gcButton('gc:resume', L('继续跟进', 'Resume'), { primary: true, pending: L('正在继续…', 'Resuming…') }));
       else if (fs0 === 'unbound') acts.push(gcButton('gc:bind', L('在这个任务里跟进', 'Follow in this task'), { primary: true, pending: L('正在开启…', 'Starting…') }));
       else if (fs0 === 'failed') acts.push(gcButton('gc:resume', L('重试', 'Retry'), { primary: true, pending: L('正在开启…', 'Starting…') }));
       else if (v.gameId && !FINAL_PHASES.has(o.phase) && o.phase !== 'superseded') acts.push(gcButton('gc:follow', L('跟进', 'Follow'), { primary: true, pending: L('正在开启…', 'Starting…') }));
+
+      // 优先保留不同版本的链接。已有两项操作时，同一版本从标题进入即可。
+      const communityUrl = o.community?.url;
+      const playUrl = communityUrl || (o.live ? url : o.candidateUrl || o.testUrl);
+      if (playUrl && (!linkedTitle || playUrl !== url || acts.length < 2)) {
+        const label = communityUrl ? (o.recommended && o.live ? L('推荐版', 'Recommended') : L('社区版', 'Community'))
+          : o.live ? L('试玩', 'Play') : o.candidateUrl ? L('打开送审版', 'Play submission')
+          : acts.length >= 2 ? L('测试版', 'Test') : L('打开测试版', 'Test');
+        acts.unshift(linkBtn(playUrl, label, GC_PILL + GC_CHIP));
+      }
     }
   }
-  const footer = left || acts.length
-    ? `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 16px 14px">${left}<span style="flex:1 1 0"></span>${acts.join('')}</div>`
+  const buttons = acts.length
+    ? `<div${acts.length > 2 ? ' data-ghost-details' : ''} style="display:flex;min-width:0;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-left:auto">${acts.join('')}</div>`
+    : '';
+  const footer = left || buttons
+    ? `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 16px 14px">${left}${buttons}</div>`
     : '<div style="height:14px"></div>';
   const body = header + statusArea + footer + (ui.settingsOpen && v.gameId ? gcSettingsPanel(v) : '');
   // 声明高度宁低勿高：宿主按实际内容量高只会往上调
@@ -530,7 +552,7 @@ function renderGameCard(input) {
   const height = 54 + (rows ? 8 + rows * 18 : 0) + (left || acts.length ? 58 : 14) + (ui.settingsOpen && v.gameId ? 170 : 0);
   return {
     height,
-    html: GC_CSS + `<div data-ghost-placement="turn-end" data-ghost-width="full" style="overflow:hidden;border:1px solid var(--border-default);border-radius:12px;background:var(--surface-elevated);color:var(--text-primary);${GC_FONT};font-size:14px;line-height:1.5">${body}</div>`,
+    html: CARD_CSS + `<div data-ghost-placement="turn-end" data-ghost-width="full" style="overflow:hidden;border:1px solid var(--border-default);border-radius:12px;background:var(--surface-elevated);color:var(--text-primary);${GC_FONT};font-size:14px;line-height:1.5">${body}</div>`,
   };
 }
 
@@ -575,9 +597,9 @@ function renderCoverCard(data, note = '', done = '') {
     statusLabel: L('等你确认', 'Needs your OK'),
     meta: L(`封面草稿${size ? ' · ' + size : ''} · 也可以直接说「就用这张」或「不要这张」`, `Cover draft${size ? ' · ' + size : ''} · You can also say “Use this one” or “Discard it”.`),
     actions: [
-      btn('apply_cover', L('用这张做封面', 'Use as cover'), { primary: true, pending: L('正在写入…', 'Saving…') }),
+      btn('apply_cover', L('用作封面', 'Use'), { primary: true, pending: L('正在写入…', 'Saving…') }),
       btn('discard_cover', L('不用', 'Discard')),
-      data.studioUrl ? btn('open_look', L('在 Studio 里看', 'View in Studio')) : '',
+      data.studioUrl ? btn('open_look', L('看效果', 'Studio')) : '',
     ],
     note,
   });
@@ -1609,7 +1631,7 @@ async function handleCardAction(msg) {
     if (st.kind === 'auth' && actionId === 'retry_after_auth') {
       const who = await nodeCall('game/manage', { workdir: st.workdir, action: 'whoami', server: st.args?.server }, undefined, 25000);
       if (who.error === 'authorization_pending') {
-        await sendCard(callId, renderAuthCard(st.data, st.qrUrl, L('网页端尚未点确认，请先点上方绿色按钮完成授权后再试。', 'Not confirmed on the web page yet. Open the sign-in page above, confirm, then try again.'), false));
+        await sendCard(callId, renderAuthCard(st.data, st.qrUrl, L('请先打开授权页，在网页上确认后再继续。', 'Not confirmed on the web page yet. Sign in and confirm on the web page, then try again.'), false));
         return;
       }
       if (who.ok && st.retryTool === 'publish') {
@@ -1666,7 +1688,7 @@ async function handleCardAction(msg) {
       }
       if (id === 'gc:pause' && rec) {
         await pauseFollow(rec);
-        await show(L('已暂停：自动化保留着，点「继续跟进」接着跟。', 'Paused. The automation is kept; tap "Resume follow-up" to continue.'));
+        await show(L('已暂停：自动化保留着，点「继续跟进」接着跟。', 'Paused. The automation is kept; tap "Resume" to continue.'));
         return;
       }
       if (id === 'gc:stop' && rec) {
