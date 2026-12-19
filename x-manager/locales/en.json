@@ -1,13 +1,16 @@
 {
   "name": "X Manager",
-  "description": "Search X (Twitter) and post to it. Search runs through xAI's x_search server-side tool with automatic fallback between a Grok subscription (OAuth) and an xAI API key; posting uses the official X API v2 with your own developer app. Usage figures are the real numbers the APIs report, not estimates.",
-  "whenToUse": "Use me to search X / Twitter for sentiment, discussions, trends, or an account's recent posts, or to publish a post / reply as the user. Call x_status first to see which credentials and routes are ready before choosing between this plugin and a browser.",
+  "description": "Search X and preview or publish posts, replies and MP4 videos from a specified connected account.",
+  "whenToUse": "For X or Twitter search, account status, developer balance, or publishing posts, replies and MP4 videos, check x_status first. Preview before posting.",
   "tools": {
     "x_status": {
-      "description": "Report readiness: whether the Grok subscription OAuth is connected, whether an xAI API key is saved, whether the X API is connected, which route x_search will take, plus this month's call counts and the actual billed cost xAI reports. Call it first whenever you are unsure the plugin can run; the advice field states the next step (including switching to a browser on x.com when nothing is configured). It costs nothing by itself; with probe set to true it also sends two free, non-token authentication and connectivity checks.",
+      "description": "List connected accounts, search routes and monthly usage. Local by default. Use credits_for only if asked for the balance.",
       "parameters": {
         "/properties/probe": {
           "description": "Whether to also run a free authentication and connectivity check (it hits the account/catalog endpoint to confirm the credential is accepted and the network is reachable). Defaults to false, which only reads local credential state. Note: it can NOT prove that search is permitted — xAI's subscription-tier 403 gate only triggers on an actual search request, so the only way to confirm is to run a real x_search. Pass true when the user reports search failures, to rule out credential and network causes first."
+        },
+        "/properties/credits_for": {
+          "description": "Connected @handle to query the paying developer app’s USD balance."
         }
       }
     },
@@ -35,13 +38,22 @@
       }
     },
     "x_post": {
-      "description": "Publish a post, or reply to a post, as the user on X (official API v2). This is an outbound write: show the user the exact final copy and get explicit approval before calling, never rewrite and publish on your own, and never treat publishing as the default action. It requires the X API account to be connected in the Plugins panel under X Manager; if it is not, you get structured guidance on where to configure it — do not publish through any other channel instead.",
+      "description": "Local preview by default. Supply one MP4 through ghost_call attachments. Show the author, exact copy, reply target and video for explicit user approval. Only then repeat the same inputs and attachments with preview_id and publish=true. Never fall back to the default account or browser.",
       "parameters": {
         "/properties/text": {
-          "description": "The post body. X's limit is 280 **weighted** characters (CJK characters count as 2 each, so an all-Chinese post caps out around 140; links count as a fixed length). The plugin only validates a **lower-bound estimate**: exceeding the lower bound is rejected outright and that bound is returned; staying under it does not guarantee X will accept the post — X is the authority, and its own wording is returned when it rejects. It must be the final copy the user already approved."
+          "description": "Full copy with blank lines and links. Get approval before publishing. Standard posts allow 280 weighted characters."
         },
         "/properties/reply_to_id": {
           "description": "The id of the post to reply to (digits only, taken from the end of the post URL). Only pass it when the user explicitly wants a reply."
+        },
+        "/properties/account": {
+          "description": "Author @handle from x_status.posting_accounts."
+        },
+        "/properties/publish": {
+          "description": "True only after the user approves this preview."
+        },
+        "/properties/preview_id": {
+          "description": "Identifier returned for the identical preview."
         }
       }
     }

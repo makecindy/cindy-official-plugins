@@ -1,13 +1,16 @@
 {
   "name": "X Manager",
-  "description": "在 X(Twitter)上搜舆情、发帖。搜索经 xAI 的 x_search 服务端工具,Grok 订阅 OAuth 与 xAI API key 双通道自动降级;发帖走 X 官方 API v2(需你自备 developer app)。用量取 API 回报的真实数字,不做估算。",
-  "whenToUse": "需要搜 X / Twitter 上的舆情、讨论、风向,查某个账号最近说了什么、某话题近几天的走势,或需要以用户身份在 X 上发帖 / 回帖时找我。先调 x_status 看凭证与路由是否就绪,再决定用我还是改用浏览器。",
+  "description": "搜索 X 动态，指定已授权账号预览和发布文字、回复或 MP4 视频。",
+  "whenToUse": "搜索 X / Twitter 的舆情、趋势和账号动态，查询开发者余额，指定账号预览或发布帖子、回复和 MP4 视频。先用 x_status 核对账号和可用通道。",
   "tools": {
     "x_status": {
-      "description": "查询本插件的就绪状态:Grok 订阅 OAuth 是否已连接、xAI API key 是否已保存、X 官方 API 是否已连接,当前 x_search 会走哪条路由,以及本月的调用次数与 xAI 回报的真实计费额。不确定能不能用时先调它,返回的 advice 字段给出下一步建议(全部不可用时会建议改用浏览器直接访问 x.com)。本身不产生 API 费用;probe 为 true 时会多打两个不计 token 的认证与连通性检查。",
+      "description": "列出账号与搜索通道、每月用量。默认只读本地状态。仅用户要求查余额时传 credits_for。",
       "parameters": {
         "/properties/probe": {
           "description": "是否额外打一次免费的认证与连通性检查(打账号/目录端点,确认凭证能过、网络通)。默认 false,只看本地凭证状态。注意:它**不能**证明搜索一定被放行——xAI 的订阅档位 403 门禁只在真正的搜索请求上才触发,要确认只能真跑一次 x_search。用户抱怨搜索失败时传 true,可先排除掉凭证与网络这两类原因。"
+        },
+        "/properties/credits_for": {
+          "description": "查询 X 开发者应用美元余额所用的已授权 @用户名。"
         }
       }
     },
@@ -35,13 +38,22 @@
       }
     },
     "x_post": {
-      "description": "以用户的 X 账号身份发一条帖子或回复某条帖子(X 官方 API v2)。这是外发写操作:调用前必须把最终文案原样给用户看并拿到明确同意,不要自行润色后直接发,也不要把「已发布」当成默认动作。需要用户已在「插件」面板的 X Manager 里连接 X API 账号;未连接时返回结构化指引说明去哪配,不要改用其它方式代发。",
+      "description": "默认仅本地预览。MP4 通过 ghost_call 顶层 attachments 传入一条。先展示账号、完整文案、回复目标和视频，用户明确同意后用相同内容、附件和 preview_id 传 publish=true 才可外发。禁止自动改用默认账号或网页。",
       "parameters": {
         "/properties/text": {
-          "description": "帖子正文。X 的上限是 280 **加权**字符(中日韩字符每个算 2,所以纯中文约 140 字;链接按固定长度计)。插件只做**下限估算**校验:下限都超了会直接拒绝并返回该下限值;没超也不代表 X 一定接受——最终以 X 的判定为准,被 X 拒时会返回它的原话。必须是用户已经确认过的最终文案。"
+          "description": "完整正文，保留用户的空行和链接。仅在发布前需要确认，普通帖子上限 280 个加权字符。"
         },
         "/properties/reply_to_id": {
           "description": "要回复的帖子 id(纯数字字符串,取自帖子 URL 末段)。只有用户明确要回帖时传。"
+        },
+        "/properties/account": {
+          "description": "实际署名的 @用户名，来自 x_status.posting_accounts。"
+        },
+        "/properties/publish": {
+          "description": "仅用户确认本次预览后设为 true。"
+        },
+        "/properties/preview_id": {
+          "description": "同一份预览返回的标识。"
         }
       }
     }
