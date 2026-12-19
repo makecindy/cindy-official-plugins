@@ -231,7 +231,8 @@ function observe(st, rv, released, prevObs) {
   const watched = prevObs?.watch || null;
   const prior = community && result && result.snapshot !== snap && result.stage !== 'none' && result.stage !== 'unknown' &&
     (ACTIVE_STAGE.has(result.stage) || (watched && result.snapshot === watched.snapshot)) ? result : null;
-  base.watch = prior && ACTIVE_STAGE.has(prior.stage) ? { snapshot: prior.snapshot } : null;
+  // 终态也保留绑定：前置检查和 follow_status 会连续读同一结果，到跟进结束才清除。
+  base.watch = prior ? { snapshot: prior.snapshot } : null;
   const at = (phase, extra) => ({ ...base, ...extra, phase, final: FINAL.has(phase) && !(phase === 'community' && (prior || base.replace)) });
   if (game.status === 'removed') return at('removed');
   if (trial && check === 'passed') return at('test_ready');

@@ -2288,6 +2288,12 @@ test('publishing another community version never ends the follow-up of a review 
   assert.equal(approved.phase, 'approved');
   assert.equal(approved.review.snapshot, 's2');
   assert.equal(approved.final, true);
+  // The pre-run check and follow_status read the same final result back to back: both must see it.
+  assert.deepEqual(approved.watch, { snapshot: 's2' });
+  const again = F.observe(done, discuss('approved', 'done', 1, { snapshot: 's2', state: 'approved' }), 's3', approved);
+  assert.equal(again.phase, 'approved');
+  assert.equal(again.review.snapshot, 's2');
+  assert.equal(again.final, true);
   // Without a watched review, an old finished one is not reported against the new community build.
   const stale = F.observe(done, discuss('approved', 'done', 1, { snapshot: 's2', state: 'approved' }), 's3', { watch: null });
   assert.equal(stale.phase, 'community');
