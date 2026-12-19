@@ -1,0 +1,430 @@
+{
+  "schemaVersion": 3,
+  "minCindyVersion": "0.1.192",
+  "id": "cindy-android-lite",
+  "command": "cindy-android-lite",
+  "name": "轻量安卓模拟器",
+  "description": "无需 Android SDK，在浏览器中运行和测试 arm64 APK，首次使用需下载约 1.29 GB 的镜像。",
+  "whenToUse": "明确要求轻量安卓、Lightweight Android、Wasm 或 wasmdroid 时使用。先用 devices 查看本插件的设备。普通安卓 AVD、苹果模拟器和真机使用设备模拟器插件。",
+  "version": "0.2.0",
+  "kind": "chip",
+  "entry": "main.js",
+  "author": "Cindy",
+  "node": {
+    "entry": "node/worker.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 3600
+  },
+  "preview": {
+    "hosts": [
+      "127.0.0.1"
+    ]
+  },
+  "settingsHtml": "manage.html",
+  "mainView": {
+    "preferredIcon": "tablet-smartphone",
+    "html": "manage.html"
+  },
+  "locales": {
+    "zh-CN": "locales/zh-CN.json",
+    "en": "locales/en.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "tools": [
+    {
+      "name": "environment",
+      "description": "查看镜像、下载进度和内存配置，不会自动下载。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "devices",
+      "description": "列出轻量安卓设备及状态，操作前用此处的 udid。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "device",
+      "description": "管理轻量安卓。create 可传 name，其余需 udid。优先复用已有设备。delete 需用户明确授权。 默认在系统浏览器打开。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "create",
+              "boot",
+              "shutdown",
+              "restart",
+              "rename",
+              "delete",
+              "resources"
+            ]
+          },
+          "udid": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "browser": {
+            "type": "string",
+            "enum": [
+              "system",
+              "preview"
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "viewer",
+      "description": "打开或重新连接轻量安卓画面，运行时请保留该页签。 默认在系统浏览器打开。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "udid": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "open"
+            ]
+          },
+          "browser": {
+            "type": "string",
+            "enum": [
+              "system",
+              "preview"
+            ]
+          }
+        },
+        "required": [
+          "udid",
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "app",
+      "description": "install 传 arm64 APK 绝对路径 appPath，open_url 传 url，其余传包名 bundleId。安装后用 info 核对。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "udid": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "install",
+              "launch",
+              "info",
+              "terminate",
+              "uninstall",
+              "open_url"
+            ]
+          },
+          "appPath": {
+            "type": "string"
+          },
+          "bundleId": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "showViewer": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "udid",
+          "action"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "screenshot",
+      "description": "截取当前画面并返回图片。 默认返回缩略图，fullResolution 可取原图。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "udid": {
+            "type": "string"
+          },
+          "fullResolution": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "udid"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "describe_ui",
+      "description": "读取安卓界面元素和中心坐标。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "udid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "udid"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "tap",
+      "description": "按截图像素坐标 x/y 或 text、id、role 点击。 缩略图坐标请同时传 imageWidth，界面树坐标直接使用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "udid": {
+            "type": "string"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "text": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "observe": {
+            "type": "string",
+            "enum": [
+              "screenshot"
+            ]
+          },
+          "imageWidth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4096
+          }
+        },
+        "required": [
+          "udid"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "swipe",
+      "description": "从起点滑到终点，坐标为 [x,y]，duration 单位秒。 缩略图坐标请同时传 imageWidth，界面树坐标直接使用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "udid": {
+            "type": "string"
+          },
+          "from": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "duration": {
+            "type": "number"
+          },
+          "imageWidth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4096
+          }
+        },
+        "required": [
+          "udid",
+          "from",
+          "to"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "press",
+      "description": "按安卓系统键。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "udid": {
+            "type": "string"
+          },
+          "button": {
+            "type": "string",
+            "enum": [
+              "home",
+              "back",
+              "enter",
+              "delete",
+              "power",
+              "lock",
+              "volume-up",
+              "volume-down",
+              "app-switcher",
+              "pull-down-to-notification-center"
+            ]
+          }
+        },
+        "required": [
+          "udid",
+          "button"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "type_text",
+      "description": "向已聚焦的输入框输入文本。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "udid": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "udid",
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "logs",
+      "description": "按进程、级别、时间和正则过滤安卓日志。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "udid": {
+            "type": "string"
+          },
+          "process": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "debug",
+              "info",
+              "default",
+              "error"
+            ]
+          },
+          "match": {
+            "type": "string"
+          },
+          "last_seconds": {
+            "type": "number"
+          },
+          "limit": {
+            "type": "number"
+          },
+          "crashes": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "udid"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "wait_for",
+      "description": "等待启动、界面元素或日志，timeout 单位秒。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "udid": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "log": {
+            "type": "string"
+          },
+          "gone": {
+            "type": "boolean"
+          },
+          "timeout": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "udid"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "import_media",
+      "description": "将指定绝对路径的图片或视频导入轻量安卓。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "udid": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "udid",
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+:root { color-scheme: light dark; font: 14px/1.55 system-ui, sans-serif; --line: color-mix(in srgb, CanvasText 16%, transparent); }
+body { margin: 0; background: Canvas; color: CanvasText; }
+main { max-width: 620px; margin: auto; padding: clamp(14px, 5vw, 32px); }
+header, form, .device { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+h1, h2 { margin: 0; line-height: 1.3; font-weight: 600; }
+h1 { flex: 1; font-size: 21px; }
+h2 { font-size: 16px; margin-bottom: 12px; }
+p, small { color: color-mix(in srgb, CanvasText 74%, transparent); }
+section, footer { border-top: 1px solid var(--line); padding: 20px 0; }
+.device { padding: 10px 0; }
+.device div, input[type=text], #name { flex: 1; min-width: 100px; overflow-wrap: anywhere; }
+small { display: block; }
+button, input { color: inherit; font: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; background: transparent; }
+button, summary { cursor: pointer; }
+button:hover { background: color-mix(in srgb, CanvasText 7%, transparent); }
+button.primary { background: #2166c2; color: white; }
+button:disabled { opacity: .5; cursor: default; }
+progress { width: 100%; }
+label { display: block; margin: 16px 0; }
+form { margin-top: 16px; }
+pre { white-space: pre-wrap; font: inherit; font-size: 12px; }
+pre, #message { overflow-wrap: anywhere; }
