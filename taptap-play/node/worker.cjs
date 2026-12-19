@@ -916,7 +916,7 @@ function devTestHintForCheck(res) {
     return '静态检查已通过。开发过程中也可以随时调用 publish_game 上传私密测试版，把 TapTap Play 测试链接发给作者实测（不公开上架、不替换正式版、不影响评审，随时可撤销）。';
   }
   const blocks = Array.isArray(res?.issues) ? res.issues.filter(i => i && i.level === 'block') : [];
-  if (blocks.length > 0 && blocks.every(i => i.code === 'config.cover')) {
+  if (blocks.length > 0 && blocks.every(i => i.id === 'config.cover')) {
     return '开发早期还没画正式封面时，可先用实机截图（如 verify_game 截图）调用 set_cover，即可立刻用 publish_game 生成私密 TapTap Play 测试链接；正式发布前再换精绘封面。';
   }
   return '';
@@ -1099,10 +1099,12 @@ function runQuality(gameDir, { quick = false } = {}) {
     const result = shapeQuality(q, { key, fingerprint, quick, srv, durationMs: Date.now() - t0 });
     const published = readPluginState().published?.[key];
     result.unpublishedChanges = published ? published.fingerprint !== fingerprint : null;
-    const fixCount = (result.observations || []).filter(o => o.level === 'fix').length;
-    result.testBuildHint = fixCount === 0
-      ? '自检未发现阻断问题。开发过程中也可以直接调用 publish_game 上传私密测试版，把 TapTap Play 测试链接发给作者在真机或线上环境实测（不公开上架、不影响正式版与评审）；尚未设封面时，可先用本次实机截图调 set_cover。'
-      : '修完上述问题后，开发阶段也可以直接调用 publish_game 上传私密测试版把 TapTap Play 测试链接发给作者实测（不公开上架、不影响正式版与评审）。';
+    const played = result.browser?.used && result.sizes.some(size => !size.skipped);
+    const needsFixes = result.check?.ok === false || result.observations.some(observation => observation.level === 'fix');
+    const playStatus = played ? '' : '本次未完成浏览器试玩。';
+    const publishWhen = needsFixes ? '修完报告中的问题后，' : '开发过程中';
+    const coverHint = played && result.files?.shots ? '尚未设置封面时，可用本次试玩截图调用 set_cover。' : '';
+    result.testBuildHint = `${playStatus}${publishWhen}也可以调用 publish_game 上传私密测试版，把 TapTap Play 测试链接发给作者实测（不公开上架、不影响正式版与评审）。${coverHint}`;
     qualityCache.set(key, { fingerprint, quick, result });
     try {
       const saved = { ...(readPluginState().quality || {}) };
