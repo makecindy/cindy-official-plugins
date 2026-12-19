@@ -8,7 +8,7 @@
   "whenToUse": "Create, preview, check, publish and manage TapTap Play games, covers, versions, recommendations, comments and stats. Manage TapTap Play review servers as a repository administrator.",
   "version": "0.12.0",
   "author": "zqchris",
-  "releaseNotes": "Publish directly to the community after basic checks. Play the public version before requesting recommendation or replacing a submission.",
+  "releaseNotes": "Publish directly to the community after basic checks. Play the public version before requesting recommendation or replacing a submission. Open a game preview from the gamepad in the mobile task header or from More on supported Cindy clients. Stopping the preview removes its shortcut. Older clients can still use the preview card.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
@@ -87,7 +87,7 @@
     },
     {
       "name": "preview_game",
-      "description": "Start or reuse the local TapTap Play Studio and open it in Cindy's right sidebar. Single-device presets or a wall of the five review sizes (320x568, 390x844, 430x932, 626x890, 890x626), the production sandbox (same headers as games.tap.dev), the platform safe area, English toggle, a card button that opens the game on the user's phone through Cindy (no shared network needed) and a one-click local self-check. The default sandbox also previews the leaderboards, achievements, friend goals and multiplayer a game declares in game.json (through xd-play.js, simulated on this computer, same as taptap-play dev). A separate mode previews the first-party SDK v2 used only by the platform's own games.",
+      "description": "Start or reuse the local TapTap Play Studio and open it in Cindy's right sidebar. Single-device presets or a wall of the five review sizes (320x568, 390x844, 430x932, 626x890, 890x626), the production sandbox (same headers as games.tap.dev), the platform safe area, English toggle, a card button that opens the game on the user's phone through Cindy (no shared network needed) and a one-click local self-check. The default sandbox also previews the leaderboards, achievements, friend goals and multiplayer a game declares in game.json (through xd-play.js, simulated on this computer, same as taptap-play dev). A separate mode previews the first-party SDK v2 used only by the platform's own games. On supported phones, tap the gamepad in the task header or choose Play on phone from More. The preview card also works on older clients.",
       "parameters": {
         "type": "object",
         "properties": {

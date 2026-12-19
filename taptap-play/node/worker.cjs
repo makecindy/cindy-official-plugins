@@ -1391,9 +1391,15 @@ rl.on('line', async line => {
     } else if (req.method === 'follow/check') {
       result = await handleFollowCheck(p.gameId, p.ack === true);
     } else if (req.method === 'game/init') result = await handleInit(p);
-    else if (req.method === 'preview/start') result = await handlePreviewStart(p);
-    else if (req.method === 'preview/stop') result = handlePreviewStop(p);
-    else if (req.method === 'game/check') result = await handleCheck(p);
+    else if (req.method === 'preview/start' || req.method === 'preview/stop') {
+      result = req.method === 'preview/start' ? await handlePreviewStart(p) : handlePreviewStop(p);
+      if (p.sessionId) {
+        result.previewCards = Object.entries(readPluginState().cards || {})
+          .filter(([, st]) => st.kind === 'preview' && st.sessionId === p.sessionId &&
+            (st.data.gameDir === result.gameDir || (req.method === 'preview/stop' && p.all)))
+          .map(([id]) => id);
+      }
+    } else if (req.method === 'game/check') result = await handleCheck(p);
     else if (req.method === 'game/stats') result = await handleStats(p);
     else if (req.method === 'game/cover') result = await handleCover(p);
     else if (req.method === 'upload/chunk') result = handleUploadChunk(p);
