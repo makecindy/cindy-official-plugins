@@ -383,79 +383,88 @@ const handlers = {
       }
     }
 
-    const loginState = { key, child: null, cancelled: false };
+    const loginState = { key, child: null, probeChild: null, cancelled: false, timedOut: false };
     activeLogin = loginState;
     observeUsageScope(key, null, null);
 
-    let child;
     try {
-      child = spawnKiro(choice.path, ['login'], {
-        stdio: ['ignore', 'pipe', 'pipe'],
+      let child;
+      try {
+        child = spawnKiro(choice.path, ['login'], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env,
+          cwd: accountDir || os.tmpdir(),
+        });
+      } catch (error) {
+        return { ok: false, error: 'failed', message: cleanLoginMessage(error && error.message) || 'Could not start kiro-cli login.' };
+      }
+      loginState.child = child;
+      trackChild(child);
+
+      const exit = await new Promise((resolve) => {
+        let stderrBuf = '';
+        let settled = false;
+        const done = (result) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(result);
+        };
+        const timer = setTimeout(() => {
+          loginState.timedOut = true;
+          stopLoginChild(child);
+        }, ACCOUNT_LOGIN_TIMEOUT_MS);
+        if (typeof timer.unref === 'function') timer.unref();
+        child.stderr.on('data', (chunk) => {
+          if (stderrBuf.length < 4096) stderrBuf += String(chunk);
+        });
+        child.stdout.resume();
+        child.on('error', (error) => done({ code: null, stderr: error && error.message ? error.message : String(error) }));
+        child.on('close', (code) => done({ code, stderr: stderrBuf }));
+      });
+
+      if (loginState.cancelled) return { ok: false, error: 'cancelled' };
+      if (loginState.timedOut) return { ok: false, error: 'timeout', message: 'Sign-in timed out.' };
+      if (exit.code !== 0) {
+        const message = cleanLoginMessage(exit.stderr);
+        return { ok: false, error: 'failed', ...(message ? { message } : {}) };
+      }
+
+      if (accountDir) {
+        const afterSnapshot = snapshotIsolatedStoreFiles(accountDir);
+        if (!hasUpdatedIsolatedStoreFile(beforeSnapshot, afterSnapshot)) {
+          return {
+            ok: false,
+            error: 'failed',
+            message: 'kiro-cli did not store sign-in state inside the isolated account directory.',
+          };
+        }
+      }
+
+      const auth = await probeAuthStatus(choice.path, {
         env,
-        cwd: accountDir || os.tmpdir(),
+        onSpawn: (probeChild) => {
+          loginState.probeChild = probeChild;
+          trackChild(probeChild);
+        },
       });
-    } catch (error) {
-      if (activeLogin === loginState) activeLogin = null;
-      return { ok: false, error: 'failed', message: cleanLoginMessage(error && error.message) || 'Could not start kiro-cli login.' };
-    }
-    loginState.child = child;
-    trackChild(child);
-
-    const exit = await new Promise((resolve) => {
-      let stderrBuf = '';
-      let settled = false;
-      const done = (result) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(result);
-      };
-      const timer = setTimeout(() => {
-        loginState.timedOut = true;
-        stopLoginChild(child);
-      }, ACCOUNT_LOGIN_TIMEOUT_MS);
-      if (typeof timer.unref === 'function') timer.unref();
-      child.stderr.on('data', (chunk) => {
-        if (stderrBuf.length < 4096) stderrBuf += String(chunk);
-      });
-      child.stdout.resume();
-      child.on('error', (error) => done({ code: null, stderr: error && error.message ? error.message : String(error) }));
-      child.on('close', (code) => done({ code, stderr: stderrBuf }));
-    });
-
-    if (activeLogin === loginState) activeLogin = null;
-    if (loginState.cancelled) return { ok: false, error: 'cancelled' };
-    if (loginState.timedOut) return { ok: false, error: 'timeout', message: 'Sign-in timed out.' };
-    if (exit.code !== 0) {
-      const message = cleanLoginMessage(exit.stderr);
-      return { ok: false, error: 'failed', ...(message ? { message } : {}) };
-    }
-
-    if (accountDir) {
-      const afterSnapshot = snapshotIsolatedStoreFiles(accountDir);
-      if (!hasUpdatedIsolatedStoreFile(beforeSnapshot, afterSnapshot)) {
+      if (loginState.cancelled) return { ok: false, error: 'cancelled' };
+      if (!auth || auth.state !== 'signed-in') {
         return {
           ok: false,
           error: 'failed',
-          message: 'kiro-cli did not store sign-in state inside the isolated account directory.',
+          message: 'Sign-in could not be verified inside the isolated account directory.',
         };
       }
-    }
 
-    const auth = await probeAuthStatus(choice.path, { env, onSpawn: trackChild });
-    if (!auth || auth.state !== 'signed-in') {
-      return {
-        ok: false,
-        error: 'failed',
-        message: 'Sign-in could not be verified inside the isolated account directory.',
-      };
+      if (accountDir) {
+        clearIsolationUnverified(accountDir);
+      }
+      observeUsageScope(key, choice.path, auth);
+      return { ok: true };
+    } finally {
+      if (activeLogin === loginState) activeLogin = null;
     }
-
-    if (accountDir) {
-      clearIsolationUnverified(accountDir);
-    }
-    observeUsageScope(key, choice.path, auth);
-    return { ok: true };
   },
   async accountLoginCancel(params) {
     if (params && params.harnessId !== undefined && params.harnessId !== HARNESS_ID) return { ok: true };
@@ -464,6 +473,7 @@ const handlers = {
     if (key && activeLogin.key !== key) return { ok: true };
     activeLogin.cancelled = true;
     stopLoginChild(activeLogin.child);
+    stopLoginChild(activeLogin.probeChild);
     return { ok: true };
   },
   async setKiroPath(params) {

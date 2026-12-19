@@ -290,3 +290,47 @@ test('worker accountLoginCancel stops a hanging login cleanly', async (t) => {
   assert.deepEqual(loginRes.result, { ok: false, error: 'cancelled' });
   assert.equal(accountDir.isIsolationUnverified(acct), true);
 });
+
+test('worker accountLoginCancel also cancels during the final whoami verification', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-worker-cancel-verify-'));
+  const bin = path.join(dir, 'bin');
+  const hostHome = path.join(dir, 'host-home');
+  const acct = path.join(dir, 'acct');
+  const verifying = path.join(dir, 'verifying');
+  for (const d of [bin, hostHome, acct]) fs.mkdirSync(d, { recursive: true });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  fs.writeFileSync(path.join(bin, 'kiro-cli'), [
+    '#!/bin/sh',
+    'if [ "$1" = "--version" ]; then echo "kiro-cli 3.11.1"; exit 0; fi',
+    'store="$HOME/Library/Application Support/kiro-cli"',
+    'if [ "$1" = "login" ]; then',
+    '  mkdir -p "$store"',
+    '  echo "acct@example.test" > "$store/auth.mock"',
+    '  exit 0',
+    'fi',
+    'if [ "$1" = "whoami" ]; then',
+    `  touch "${verifying}"`,
+    '  sleep 30',
+    '  echo \'{"email":"acct@example.test"}\'',
+    '  exit 0',
+    'fi',
+    'exit 0',
+    '',
+  ].join('\n'), { mode: 0o755 });
+
+  const worker = startWorker({ HOME: hostHome, PATH: `${bin}:/usr/bin:/bin` });
+  t.after(() => worker.close());
+
+  const loginPromise = worker.call(1, 'accountLogin', { harnessId: 'kiro', methodId: 'kiro-cli', accountDir: acct });
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(verifying)) {
+    if (Date.now() >= deadline) throw new Error('mock whoami verification did not start');
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  const cancelRes = await worker.call(2, 'accountLoginCancel', { harnessId: 'kiro', accountDir: acct });
+  assert.deepEqual(cancelRes.result, { ok: true });
+  const loginRes = await loginPromise;
+  assert.deepEqual(loginRes.result, { ok: false, error: 'cancelled' });
+  assert.equal(accountDir.isIsolationUnverified(acct), true);
+});
