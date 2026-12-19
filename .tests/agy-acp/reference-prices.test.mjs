@@ -129,6 +129,13 @@ describe('cindy-antigravity-acp model reference prices', () => {
       outputPerMtok: 15,
       cacheReadPerMtok: 0.15,
     });
+    assert.deepEqual(referencePriceForModel('gemini-helium'), {
+      currency: 'USD',
+      inputPerMtok: 1.5,
+      outputPerMtok: 7.5,
+      cacheReadPerMtok: 0.075,
+    });
+    assert.deepEqual(referencePriceForModel('google/gemini-helium'), referencePriceForModel('gemini-4-hydrogen'));
     assert.deepEqual(referencePriceForModel('  Google/Gemini-4-Neon '), referencePriceForModel('gemini-4-neon'));
     assert.deepEqual(referencePriceForModel('anthropic/claude-opus-5-5'), {
       currency: 'USD',
