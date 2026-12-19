@@ -31,9 +31,10 @@ Ask 模式下，我们用一条 shell 命令验证了审批流程。执行 `slee
 
 ## 实现结构
 
-- `kiro-acp.js` + `bridge.js`：Cindy 与 `kiro-cli` 之间的 ACP JSON-RPC 适配层（兼容 V2 与 V3）：合并同步/异步模型目录、映射 `vibe` → `default` 模式、实时翻译 V3 `session_info_update` 与 V2 `_kiro.dev/metadata` 为 `usage_update`、桥接 `/compact` 到 `_kiro/session/compact`、过滤泄出的工具 XML 与瞬时错误重试，并在 `--cindy-remote-workspace` 下以 `cindy-remote` 临时沙箱隔离内置工具（仅开放会话挂载的 `@<mcp>`）。
-- `worker.js` / `resolve-kiro.js` / `kiro-models.js`：检测 `kiro-cli` 可用性、版本与登录态；无 prompt 探测模型、思考深度与工作模式，并结合 `kiro-cli chat --list-models -f json` 补齐上下文窗口大小与倍率信息，同时提供 `usage` / `usageDetail` / `accountStatus` 查询。
-- `main.js`：负责通过 `PUT /harnesses` 上报引擎状态与能力标识（`reportsUsage`、`remoteWorkspace`、模型与模式列表），响应 `harnesses-refresh-requested`，并与设置页通信刷新额度与检测状态。
+- `kiro-acp.js` + `bridge.js`：Cindy 与 `kiro-cli` 之间的 ACP JSON-RPC 适配层（兼容 V2 与 V3）：合并同步/异步模型目录、映射 `vibe` → `default` 模式、实时翻译 V3 `session_info_update` 与 V2 `_kiro.dev/metadata` 为 `usage_update`、桥接 `/compact` 到 `_kiro/session/compact`、过滤泄出的工具 XML 与瞬时错误重试，在 `--cindy-remote-workspace` 下以 `cindy-remote` 临时沙箱隔离内置工具（仅开放会话挂载的 `@<mcp>`），并在 `--cindy-account-dir` 下强制目录隔离、严禁回退默认登录。
+- `kiro-account-dir.js`：维护按账号隔离的子目录（`HOME`、`KIRO_HOME`、`KIRO_DATA_DIR`、`KIRO_DAEMON_DIR`、Linux XDG 目录及 Windows `USERPROFILE`/`APPDATA`/`LOCALAPPDATA`），剥离宿主环境变量 `KIRO_API_KEY` / `KIRO_TEST_DB_PATH`，并通过纯元数据快照校验隔离登录。
+- `worker.js` / `resolve-kiro.js` / `kiro-models.js`：检测 `kiro-cli` 可用性、版本与登录态；无 prompt 探测模型、思考深度与工作模式，并结合 `kiro-cli chat --list-models -f json` 补齐上下文窗口大小与倍率信息，同时提供按 `accountDir` 隔离的 `usage` / `usageDetail` / `accountStatus` / `accountLogin` / `accountLoginCancel` 查询。
+- `main.js`：负责通过 `PUT /harnesses` 上报引擎状态与能力标识（`reportsUsage`、`remoteWorkspace`、`accounts`、模型与模式列表），响应 `harnesses-refresh-requested`，并与设置页通信刷新额度与检测状态。
 - 跨账号访客（`--cindy-guest-workspace`）与仅宿主工具（`--cindy-host-tools-only`）模式默认 fail-closed 拒绝启动。
 
 ## 常见问题

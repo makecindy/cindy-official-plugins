@@ -34,6 +34,13 @@
   var PATH_METHODS = { set: 'setKiroPath', clear: 'clearKiroPath' };
   var PATH_ERRORS = ['invalid-path', 'not-found', 'not-kiro', 'not-executable', 'not-runnable', 'store-failed'];
 
+  var ACCOUNT_METHOD_ID = 'kiro-cli';
+  var ACCOUNT_METHOD_LABELS = {
+    'zh-CN': 'Kiro CLI 登录',
+    en: 'Kiro CLI sign-in',
+    ja: 'Kiro CLI サインイン',
+    ko: 'Kiro CLI 로그인',
+  };
   var SIGN_IN_MESSAGES = {
     'zh-CN': 'kiro-cli 尚未登录。请先在终端运行 `kiro-cli login`（或 `kiro-cli login --use-device-flow`）完成登录后重新检测。',
     en: 'kiro-cli is not signed in. Run `kiro-cli login` (or `kiro-cli login --use-device-flow`) in a terminal, then check again.',
@@ -184,6 +191,13 @@
     if (entry.available) {
       entry.reportsUsage = true;
       entry.remoteWorkspace = true;
+      entry.accounts = {
+        methods: [{
+          id: ACCOUNT_METHOD_ID,
+          label: ACCOUNT_METHOD_LABELS[locale] || ACCOUNT_METHOD_LABELS.en,
+          kind: 'browser',
+        }],
+      };
     }
     if (entry.available && models && models.length) entry.models = models;
     if (entry.available && modes && modes.length) {
