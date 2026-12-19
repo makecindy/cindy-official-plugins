@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 3,
+  "id": "cindy-opencode-acp",
+  "name": "OpenCode",
+  "description": "Run Cindy tasks with the local OpenCode CLI (opencode acp), featuring fast zero-token model discovery and provider filtering for Cindy's 200-model limit (distinct from marketplace opencode-acp).",
+  "version": "0.2.0",
+  "releaseNotes": "Add safe third-party subscription quota lookup (OpenCode Go, Kimi Code, Zhipu GLM, MiniMax, and toggleable GitHub Copilot internal API) via read-only local SQLite credentials with 5s per-provider timeout degradation and settings page controls.",
+  "minCindyVersion": "0.1.170",
+  "icon": "assets/icon.png",
+  "readme": {
+    "en": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "entry": "main.js",
+  "launch": "resident",
+  "settingsHtml": "settings.html",
+  "node": {
+    "entry": "node/worker.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 30,
+    "entries": [
+      "node/opencode-acp.cjs"
+    ],
+    "inheritEnv": true
+  },
+  "network": {
+    "hosts": [
+      "opencode.ai",
+      "api.kimi.com",
+      "api.kimi.ai",
+      "open.bigmodel.cn",
+      "api.z.ai",
+      "api.minimaxi.com",
+      "api.minimax.io",
+      "api.github.com"
+    ]
+  },
+  "harnesses": [
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "description": "Runs Cindy tasks with the OpenCode CLI (opencode acp) installed on this computer, with provider filtering for Cindy's 200-model limit.",
+      "protocol": "acp",
+      "entry": "node/opencode-acp.cjs",
+      "locales": {
+        "zh-CN": {
+          "name": "OpenCode (自研)",
+          "description": "使用本机安装的 OpenCode CLI（opencode acp）运行 Cindy 任务，支持按供应商勾选过滤以适配 200 个模型上限。"
+        },
+        "ja": {
+          "name": "OpenCode",
+          "description": "このコンピューターにインストールされた OpenCode CLI（opencode acp）でタスクを実行します（プロバイダー別フィルタリング対応）。"
+        },
+        "ko": {
+          "name": "OpenCode",
+          "description": "이 컴퓨터에 설치된 OpenCode CLI(opencode acp)로 작업을 실행합니다(공급자별 필터링 지원)."
+        }
+      }
+    }
+  ],
+  "whenToUse": "Use when running Cindy tasks with the local OpenCode CLI harness (cindy-opencode-acp, distinct from opencode-acp)."
+}
