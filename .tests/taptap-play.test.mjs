@@ -2299,3 +2299,58 @@ test('delayed submission hands back only the original CLI request when the exact
     } finally { await h.close(); }
   }
 });
+
+test('开发期测试链接引导：preview/check 返回 testBuildHint，多语言与 SKILL 口径一致', async t => {
+  const ghost = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'ghost.json'), 'utf8'));
+  const skill = fs.readFileSync(path.join(PLUGIN, 'skills/taptap-play/SKILL.md'), 'utf8');
+  assert.match(ghost.whenToUse, /test links during development/i);
+  assert.match(ghost.tools.find(tool => tool.name === 'publish_game').description, /Safe to use during development/i);
+  assert.match(skill, /safe during development/i);
+  assert.match(skill, /gameplay screenshot.*set_cover/i);
+
+  for (const [lang, pattern] of [
+    ['zh-CN', /开发过程中可随时调用/],
+    ['en', /Safe to use during development/i],
+    ['ja', /開発中でも安全に使えます/],
+    ['ko', /개발 중에도 안전하게 사용할 수 있습니다/],
+  ]) {
+    const loc = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'locales', `${lang}.json`), 'utf8'));
+    assert.match(loc.tools.publish_game.description, pattern, lang);
+  }
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'taptap-play-dev-hint-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(tmp, 'game.json'), JSON.stringify({ title: 'Demo', cover: 'cover.webp' }));
+  fs.writeFileSync(path.join(tmp, 'index.html'), '<!doctype html><title>Demo</title>');
+  const stub = path.join(tmp, '.stub-cli.mjs');
+  fs.writeFileSync(stub, `
+    const mode = process.env.STUB_CHECK_MODE || 'ok';
+    if (mode === 'cover') {
+      console.log(JSON.stringify({ ok: false, issues: [{ code: 'config.cover', level: 'block', message: 'missing cover' }] }));
+    } else {
+      console.log(JSON.stringify({ ok: true, next: [] }));
+    }
+  `);
+
+  const workerOk = startWorker(tmp, stub, { STUB_CHECK_MODE: 'ok' });
+  try {
+    const preview = await workerOk.request('preview/start', { workdir: tmp });
+    assert.match(preview.testBuildHint, /publish_game.*私密测试版/);
+    const okRes = await workerOk.request('game/check', { workdir: tmp });
+    assert.equal(okRes.ok, true);
+    assert.match(okRes.testBuildHint, /publish_game.*私密测试版/);
+    assert.ok(okRes.next.includes(okRes.testBuildHint));
+  } finally {
+    await workerOk.close();
+  }
+
+  const workerCover = startWorker(tmp, stub, { STUB_CHECK_MODE: 'cover' });
+  try {
+    const covRes = await workerCover.request('game/check', { workdir: tmp });
+    assert.equal(covRes.ok, false);
+    assert.match(covRes.testBuildHint, /set_cover.*publish_game/);
+    assert.ok(covRes.next.includes(covRes.testBuildHint));
+  } finally {
+    await workerCover.close();
+  }
+});

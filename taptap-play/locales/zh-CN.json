@@ -1,7 +1,7 @@
 {
   "name": "TapTap Play 创作工作台",
-  "description": "免 Git 在 Cindy 里做游戏：按评审尺寸预览、用 taptap-play CLI 本地自检、发布到 TapTap Play、分享测试链接、管理版本、逐条跟进推荐评审，并查看玩家评论和游玩数据。",
-  "whenToUse": "需要按 TapTap Play 评审尺寸预览 HTML5 小游戏、制作或选用游戏封面、跑可选的本地自检（taptap-play quality）、免 Git 发布、分享测试链接、对比或回退版本、申请推荐并跟进评审，或查看自己作品的最新玩家评论和运营数据时找我。 仓库管理员查询 TapTap Play 审核服务器、排查审核缓慢或恢复节点。",
+  "description": "免 Git 在 Cindy 里做游戏：按评审尺寸预览、开发过程中随时上传私密测试版生成 TapTap Play 测试链接、用 taptap-play CLI 本地自检、发布与管理版本、逐条跟进推荐评审，并查看玩家评论和游玩数据。",
+  "whenToUse": "需要按 TapTap Play 评审尺寸预览 HTML5 小游戏、在开发过程中上传私密测试版并生成 TapTap Play 测试链接供手机或他人实测、制作或选用游戏封面、跑可选的本地自检（taptap-play quality）、免 Git 发布、对比或回退版本、申请推荐并跟进评审，或查看自己作品的最新玩家评论和运营数据时找我。 仓库管理员查询 TapTap Play 审核服务器、排查审核缓慢或恢复节点。",
   "tools": {
     "init_game": {
       "description": "生成可直接预览的项目，不附带封面。提交前补上本作图片。",
@@ -105,7 +105,7 @@
       }
     },
     "publish_game": {
-      "description": "上传试玩版并返回链接。作者要求更新并送审时传 submitForReview，CLI 检查通过后直接提交，无需再次确认。",
+      "description": "上传私密测试版并返回 TapTap Play 测试链接。开发过程中可随时调用：不会公开上架、不替换正式版、不影响评审，存档独立且随时可撤销。仅在作者明确要求正式发布并送审时才传 submitForReview（检查通过后直接提交，无需再次确认）。",
       "parameters": {
         "/properties/dir": {
           "title": "游戏目录",

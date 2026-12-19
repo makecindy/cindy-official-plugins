@@ -3,9 +3,9 @@
   "minCindyVersion": "0.1.188",
   "id": "taptap-play",
   "name": "TapTap Play Studio",
-  "description": "Build, preview at TapTap Play review sizes, self-check with the taptap-play CLI, publish without Git, share test links, manage versions, follow recommendation reviews item by item, and read player comments and play data for your games.",
+  "description": "Build, preview at TapTap Play review sizes, upload private TapTap Play test links during development, self-check with the taptap-play CLI, publish without Git, manage versions, follow recommendation reviews item by item, and read player comments and play data for your games.",
   "icon": "assets/icon.png",
-  "whenToUse": "Create, preview, check, publish and manage TapTap Play games, covers, versions, recommendations, comments and stats. Manage TapTap Play review servers as a repository administrator.",
+  "whenToUse": "Create, preview, self-check, upload private TapTap Play test links during development, publish and manage TapTap Play games, covers, versions, recommendations, comments and stats. Manage TapTap Play review servers as a repository administrator.",
   "version": "0.11.0",
   "author": "zqchris",
   "releaseNotes": "Set a custom cover directly or preview a draft. Projects start without a placeholder. Requested releases and reviews proceed after checks without another click.",
@@ -41,7 +41,7 @@
     "items": [
       {
         "name": "taptap-play",
-        "description": "Preview, self-check, publish, share test links, manage versions, follow TapTap Play recommendation reviews and read player comments and play data without Git.",
+        "description": "Preview, self-check, upload private TapTap Play test links during development, publish without Git, manage versions, follow recommendation reviews and read player comments and play data.",
         "dir": "skills/taptap-play"
       }
     ]
@@ -232,7 +232,7 @@
     },
     {
       "name": "publish_game",
-      "description": "Upload a test build and return its link. When the author asks for review too, use submitForReview. The CLI proceeds after checks without another prompt.",
+      "description": "Upload a private test build and return a TapTap Play test link. Safe to use during development: it does not go public, replace the live version, or affect reviews, uses isolated saves, and can be revoked anytime. Only pass submitForReview when the author explicitly asks to release and submit for review.",
       "parameters": {
         "type": "object",
         "properties": {
