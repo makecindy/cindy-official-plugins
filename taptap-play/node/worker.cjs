@@ -1,8 +1,10 @@
 'use strict';
 
 // 子进程模式：Cindy 正式包关了 RunAsNode，worker 不能用 process.execPath 再起 Node。
-// 改由宿主代启本入口（ghost.json node.childSpawn），带 __taptap_cli 标记时只跑一次 CLI 就退出。
-if (process.argv[2] === '__taptap_cli') {
+// 宿主代启本入口，每个子进程只跑一次 CLI。只有 __taptap_quality 从标准输入接收自检浏览器地址。
+if (process.argv[2] === '__taptap_cli' || process.argv[2] === '__taptap_quality') {
+  const pooled = process.argv[2] === '__taptap_quality';
+  if (pooled && process.argv[4] !== 'quality') throw Error('Invalid self-check command');
   const cliDir = process.argv[3];
   const cliBin = require('node:path').join(__dirname, 'taptap-play.mjs');
   try { if (cliDir) process.chdir(cliDir); } catch {}
@@ -11,7 +13,8 @@ if (process.argv[2] === '__taptap_cli') {
   const pw = require('node:path').join(__dirname, '..', 'vendor', 'playwright-core');
   if (!process.env.XD_QUALITY_PLAYWRIGHT && require('node:fs').existsSync(pw)) process.env.XD_QUALITY_PLAYWRIGHT = pw;
   process.argv = [process.argv[0], cliBin, ...process.argv.slice(4)];
-  import(require('node:url').pathToFileURL(cliBin).href).catch(err => {
+  const ready = pooled ? require('./quality-browser.cjs').connectClient(process.stdin) : Promise.resolve();
+  ready.then(() => import(require('node:url').pathToFileURL(cliBin).href)).catch(err => {
     process.stderr.write(String(err && err.stack || err) + '\n');
     process.exit(1);
   });
@@ -238,44 +241,71 @@ function diag(line) {
 }
 
 // 起一个 CLI 子进程：在 Cindy 里走宿主代启（spawnEntry），普通 Node（测试、命令行）直接 spawn
+const { QualityBrowsers, browserPath } = require('./quality-browser.cjs');
+const qualityBrowsers = new QualityBrowsers({ log: diag });
+
 async function spawnCliProcess(cliArgs, dir, timeoutMs) {
+  const exe = cliArgs[0] === 'quality' && browserPath();
+  if (!exe) return runChild(cliArgs, dir, timeoutMs);
+  return qualityBrowsers.run(fs.realpathSync(dir), exe, timeoutMs,
+    lease => runChild(cliArgs, dir, timeoutMs, lease));
+}
+
+async function runChild(cliArgs, dir, timeoutMs, lease) {
   const host = globalThis.__CINDY_NODE__;
+  const mode = lease ? '__taptap_quality' : '__taptap_cli';
   let child;
   if (host && typeof host.spawnEntry === 'function' && !process.env.TAPTAP_PLAY_CLI_BIN) {
-    child = await host.spawnEntry('node/worker.cjs', ['__taptap_cli', dir, ...cliArgs]);
+    child = await host.spawnEntry('node/worker.cjs', [mode, dir, ...cliArgs]);
   } else {
     const env = { ...process.env };
     if (!env.XD_QUALITY_PLAYWRIGHT && fs.existsSync(VENDOR_PLAYWRIGHT)) env.XD_QUALITY_PLAYWRIGHT = VENDOR_PLAYWRIGHT;
-    child = spawn(process.execPath, [CLI_BIN, ...cliArgs], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const argv = lease ? [__filename, mode, dir, ...cliArgs] : [CLI_BIN, ...cliArgs];
+    child = spawn(process.execPath, argv, { cwd: dir, env, stdio: [lease ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
   }
   return new Promise(resolve => {
-    const out = []; const errOut = [];
-    let done = false; let timedOut = false; let exitTimer = null;
+    const out = [], errOut = [];
+    let done = false, exitTimer, parsedTimer, timer;
+    const kill = () => { try { child.kill('SIGKILL'); } catch {} };
     const finish = (code, signal) => {
       if (done) return;
       done = true;
-      clearTimeout(timer); clearTimeout(exitTimer);
+      clearTimeout(timer); clearTimeout(exitTimer); clearTimeout(parsedTimer);
+      lease?.signal.removeEventListener('abort', abort);
+      const timedOut = signal === 'timeout';
       resolve({ code: typeof code === 'number' ? code : (timedOut ? 'timeout' : 1), signal: signal || null, timedOut,
         stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(errOut).toString('utf8') });
     };
-    const timer = setTimeout(() => { timedOut = true; try { child.kill('SIGKILL'); } catch {} finish(null, 'timeout'); }, timeoutMs);
-    try { child.stdin && child.stdin.end && child.stdin.end(); } catch {}
-    // --json 只在最后输出一份完整 JSON：读到能解析的结果就算完成。宿主代启的子进程不一定及时报告退出
-    let parsedTimer = null;
+    const abort = () => { if (!done) { finish(null, 'cancelled'); kill(); } };
+    const expire = () => { if (!done) { finish(null, 'timeout'); kill(); } };
     const onOut = b => {
+      if (done) return;
       out.push(Buffer.from(b));
       if (parsedTimer) return;
       const t = Buffer.concat(out).toString('utf8').trim();
       if (!t.endsWith('}')) return;
       try { JSON.parse(t); } catch { return; }
-      parsedTimer = setTimeout(() => { finish(0, 'json'); try { child.kill(); } catch {} }, 500);
+      parsedTimer = setTimeout(() => { if (!done) { finish(0, 'json'); try { child.kill(); } catch {} } }, 500);
     };
     if (child.stdout) child.stdout.on('data', onOut);
-    if (child.stderr) child.stderr.on('data', b => errOut.push(Buffer.from(b)));
+    if (child.stderr) child.stderr.on('data', b => { if (!done) errOut.push(Buffer.from(b)); });
     child.on('close', (code, signal) => finish(code, signal));
-    // 宿主代启的子进程不一定有 close：exit 后稍等，让最后一段 stdout 中继完
-    child.on('exit', (code, signal) => { exitTimer = setTimeout(() => finish(code, signal), 400); });
-    if (typeof child.on === 'function') child.on('error', e => { errOut.push(Buffer.from(String(e && e.message || e))); finish(1); });
+    child.on('exit', (code, signal) => { if (!done) exitTimer = setTimeout(() => finish(code, signal), 400); });
+    child.on('error', e => { errOut.push(Buffer.from(String(e && e.message || e))); finish(1); });
+    const ms = lease ? lease.deadline - Date.now() : timeoutMs;
+    if (ms <= 0) return expire();
+    timer = setTimeout(expire, ms);
+    if (lease) {
+      if (lease.signal.aborted) return abort();
+      lease.signal.addEventListener('abort', abort, { once: true });
+      child.stdin?.on?.('error', abort);
+      try {
+        child.stdin.write(JSON.stringify({ endpoint: lease.endpoint, executablePath: lease.executablePath }) + '\n');
+        child.stdin.end();
+      } catch { abort(); }
+    } else {
+      try { child.stdin?.end?.(); } catch {}
+    }
   });
 }
 
@@ -320,6 +350,8 @@ async function runCli(args, { cwd, server, timeoutMs = 180000 } = {}) {
   }
   const text = r.stdout.trim();
   diag(`cli ${args[0]}${args[1] && !String(args[1]).includes('/') ? ' ' + args[1] : ''} ms=${Date.now() - t0} exit=${r.code} out=${text.length} err=${JSON.stringify(r.stderr.slice(0, 300))}`);
+  if (command === 'quality' && r.timedOut) throw new Error(`自检超过 ${Math.round(timeoutMs / 1000)} 秒，已结束本轮自检`);
+  if (command === 'quality' && r.signal === 'cancelled') throw new Error('自检已取消');
   if (text) {
     try {
       const parsed = JSON.parse(text);
@@ -1446,6 +1478,15 @@ function cleanup() {
   for (const s of [...studios.values()]) s.close();
   for (const release of followStarts.values()) { try { release(); } catch {} }
 }
-rl.on('close', () => { cleanup(); process.exit(0); });
-process.once('SIGTERM', () => { cleanup(); process.exit(0); });
-process.once('SIGINT', () => { cleanup(); process.exit(0); });
+let stopping = false;
+async function stopWorker() {
+  if (stopping) return;
+  stopping = true;
+  try {
+    const close = qualityBrowsers.close();
+    cleanup();
+    await close;
+  } finally { process.exit(0); }
+}
+rl.on('close', stopWorker);
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.once(sig, stopWorker);
