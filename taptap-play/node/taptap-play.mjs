@@ -4039,7 +4039,11 @@ async function publish(dir, opts, ctx){
   const retry = applyCommand(id, replace);
   const review = {};
   if (opts.submitReview) {
-    if (st === 'passed' && community) {
+    if (replace && replace !== id) {
+      // 另一版正在评审：发布只公开新版，不替换它。要不要换，必须作者明确选择后再单独申请。
+      review.replaceRequired = { snapshot: replace };
+      next.push(`Snapshot ${replace} is already under review. This publish did not replace it and sent no recommendation request. Only if the author chooses to switch the review to ${id}, run: ${retry}`);
+    } else if (st === 'passed' && community) {
       const existing = g.application || g.game.application;
       if (activeSnapshot(existing) === id || (g.game.recommended && g.game.live === id)) {
         next.push('This version is already under review or recommended. No duplicate request was sent.');

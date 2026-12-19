@@ -2260,3 +2260,27 @@ test('community links, delayed submission and replacement stay bound to the exac
     } finally { await h.close(); }
   }
 });
+
+test('publishing another community version never ends the follow-up of a review still in progress', () => {
+  const community = { snapshot: 's3', channel: 'p', check: 'passed', url: 'https://play.example/p/u-abcdefghjk', played: true };
+  const status = (app) => {
+    const s = st('passed', { recommended: true, game: { community } });
+    s.latest.id = 's3';
+    s.application = { id: 9, status: app, snapshot: 's2' };
+    return s;
+  };
+  // s2 is still reviewing: the community build is reported once, but following continues.
+  const waiting = F.observe(status('reviewing'), discuss('reviewing', 'wait', 1, { snapshot: 's2', state: 'reviewing' }), 's3');
+  assert.equal(waiting.phase, 'community');
+  assert.equal(waiting.replace, 's2');
+  assert.equal(waiting.final, false);
+  // s2's reviewer asks for changes: the author is told, even though the newest build is s3.
+  const changes = F.observe(status('changes_requested'), discuss('needs_changes', 'fix', 1, { snapshot: 's2' }), 's3');
+  assert.equal(changes.phase, 'needs_changes');
+  assert.equal(changes.review.snapshot, 's2');
+  assert.equal(changes.final, false);
+  // Nothing else is under review: publishing is the end point, as before.
+  const alone = F.observe(st('passed', { recommended: true, game: { community } }), null, 's3');
+  assert.equal(alone.phase, 'community');
+  assert.equal(alone.final, true);
+});

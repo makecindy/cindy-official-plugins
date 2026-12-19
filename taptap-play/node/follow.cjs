@@ -183,6 +183,8 @@ function summarize(res) {
 }
 
 const ACTIVE_APP = new Set(['queued', 'reviewing', 'changes_requested']);
+// 评审还在进行、需要继续跟进的阶段（summarize 的 stage 与旧版申请状态）。
+const ACTIVE_STAGE = new Set(['queued', 'reviewing', 'needs_changes', 'awaiting_decision', 'changes_requested']);
 // 一旦看到申请，直到拿到结束状态前都要读评审结果，即使 status 已不再显示进行中的申请。
 function needsReview(st, previous, applicationId) {
   const g = st?.game || {};
@@ -210,7 +212,7 @@ function observe(st, rv, released) {
   const trial = !community && !released && game.canRelease && snap && !live && snap !== game.candidate?.snapshot;
   const result = !trial && rv && !rv.error ? summarize(rv) : null;
   const review = result && (!('community' in game) || result.snapshot === snap) ? result : null;
-  const active = ACTIVE_APP.has(st.application?.status) ? st.application : ACTIVE_APP.has(result?.stage) ? result : null;
+  const active = ACTIVE_APP.has(st.application?.status) ? st.application : ACTIVE_STAGE.has(result?.stage) ? result : null;
   const base = {
     title: str(game.title, 200), community, replace: active && active.snapshot !== snap ? active.snapshot : null, url: str(community?.url || game.url, 500), gameStatus: game.status || null,
     snapshot: snap, check, live, liveSnapshot: game.live || null,
@@ -224,7 +226,9 @@ function observe(st, rv, released) {
       .map(r => ({ id: String(r.id || ''), ...(r.path ? { path: String(r.path) } : {}), message: String(r.message || r.id || '').slice(0, 400) })),
     review,
   };
-  const at = phase => ({ ...base, phase, final: FINAL.has(phase) });
+  // 社区版发布和原来那条还在进行的评审是两件事：发布新版不能结束对原评审的跟进。
+  const prior = community && result && result.snapshot !== snap && ACTIVE_STAGE.has(result.stage) ? result : null;
+  const at = (phase, extra) => ({ ...base, ...extra, phase, final: FINAL.has(phase) && !(phase === 'community' && (prior || base.replace)) });
   if (game.status === 'removed') return at('removed');
   if (trial && check === 'passed') return at('test_ready');
   if (game.status === 'hidden') return at('hidden');
@@ -234,14 +238,17 @@ function observe(st, rv, released) {
     if (check === 'manual') return at('manual');
     if (check === 'rejected') return at('check_failed');
   }
-  if (review && review.stage !== 'none') {
-    if (review.actionReason === 'new_version_checking') return at('checking');
-    if (review.action === 'ask_author' && review.stage !== 'rejected') return at('ask_author');
-    const s = review.stage;
-    if (s === 'needs_changes') return at(review.action === 'fix' ? 'needs_changes' : 'ask_author');
-    if (['queued', 'reviewing', 'awaiting_decision', 'review_failed', 'approved', 'rejected', 'withdrawn'].includes(s)) return at(s);
-    return at('unknown');
-  }
+  const reviewPhase = (rv, extra) => {
+    if (rv.actionReason === 'new_version_checking') return at('checking', extra);
+    if (rv.action === 'ask_author' && rv.stage !== 'rejected') return at('ask_author', extra);
+    const s = rv.stage;
+    if (s === 'needs_changes') return at(rv.action === 'fix' ? 'needs_changes' : 'ask_author', extra);
+    if (['queued', 'reviewing', 'awaiting_decision', 'review_failed', 'approved', 'rejected', 'withdrawn'].includes(s)) return at(s, extra);
+    return at('unknown', extra);
+  };
+  if (review && review.stage !== 'none') return reviewPhase(review);
+  // 原评审要作者处理时照常叫醒；排队或评审中则继续跟进，社区版状态不变。
+  if (prior && ['needs_changes', 'awaiting_decision'].includes(prior.stage)) return reviewPhase(prior, { review: prior });
   if (community && !(live && game.recommended)) return at('community');
   if (!snap) return at('none');
   if (live) return at(game.recommended ? 'approved' : 'live');
