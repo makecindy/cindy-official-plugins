@@ -7,7 +7,7 @@
       "description": "authuser로 계정이 지정된 Gmail 웹 링크를 Cindy 기본 미리보기용으로 읽기 전용 조회하여 본문, 첨부 파일 및 대화 요약을 반환합니다. 기본적으로 읽음 표시하지 않으며 사용자가 명시적으로 열거나 읽음 표시를 요청한 경우에만 markRead:true를 전달하세요. unknown 결과는 먼저 메일함에서 확인하고 무작정 재시도하지 마세요. 답변에는 계정이 포함된 링크를 넣으세요."
     },
     "gmail": {
-      "description": "Gmail 검색·읽기·정리, 첨부 파일 다운로드, 초안 작성·답장·전달·전송을 수행합니다. 작성과 답장은 draft, reply_all(전체 답장, 기본), reply(보낸 사람에게만), forward로 초안을 만들며 답장에는 원문이 자동 인용되고 Cindy 편집 초안 카드가 표시됩니다. get_draft/update_draft/delete_draft로 관리하고 사용자 확인 후 send_draft(10초 취소 유예)로 전송합니다. 쓰기 결과가 unknown이면 먼저 Gmail을 확인하세요. read/read_thread는 읽음 표시하지 않습니다."
+      "description": "Gmail 검색·읽기·정리, 첨부 파일 다운로드, 초안 작성·답장·전달·전송을 수행합니다. 작성과 답장은 draft, reply_all(전체 답장, 기본), reply(보낸 사람에게만), forward로 초안을 만들며 답장에는 원문이 자동 인용되고 Cindy 편집 초안 카드가 표시됩니다. get_draft/update_draft/delete_draft로 관리하고 사용자 확인 후 send_draft(10초 취소 유예)로 전송합니다. 쓰기 결과가 unknown이면 먼저 Gmail을 확인하세요. read/read_thread는 읽음 표시하지 않습니다. 작업 폴더 밖의 스프레드시트 등은 ghost_call 최상위 attachments로 전달하세요. update_draft에서 추가할 때는 attachment_paths를 생략하세요."
     },
     "gmail_accounts": {
       "description": "연결된 Gmail 계정 목록(고정 id, 이메일, 별칭, 인증 상태)을 반환합니다. 여러 계정 중 모호하면 사용자에게 확인하고 다른 도구에는 id를 전달하세요. 별칭은 라벨일 뿐 권한이 아닙니다."

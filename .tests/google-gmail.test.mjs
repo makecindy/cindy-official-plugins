@@ -7,9 +7,8 @@ const read = file => readFileSync(new URL(`../google-gmail/${file}`, import.meta
 test('google-gmail exposes a declarative REST contract with no gog binary dependency', () => {
   const manifest = JSON.parse(read('ghost.json'));
   assert.equal(manifest.schemaVersion, 3);
-  // Cindy 0.1.112 is the first released client with the shared mail flow
-  // and native reader from makecindy/cindy#6404.
-  assert.equal(manifest.minCindyVersion, '0.1.112');
+  assert.equal(manifest.minCindyVersion, '0.1.137', 'Node host.call and handoff storage require Cindy 0.1.137');
+  assert.deepEqual(manifest.agent.hostTools, ['storage']);
   assert.equal(Object.hasOwn(manifest, 'slots'), false);
   assert.equal(Object.hasOwn(manifest, 'manuals'), false);
   assert.equal(manifest.sessionContext, true);
@@ -63,6 +62,7 @@ test('google-gmail exposes a declarative REST contract with no gog binary depend
     assert.equal(Object.hasOwn(gmail.parameters.properties, forbidden), false, forbidden);
   }
   assert.equal(gmail.parameters.properties.attachment_paths.type, 'array');
+  assert.equal(gmail.parameters.properties.cindy_handoff_files.type, 'array');
   assert.equal(gmail.parameters.properties.inline_images.type, 'array');
   assert.match(gmail.parameters.properties.account.description, /Multiple accounts require an explicit choice/);
 

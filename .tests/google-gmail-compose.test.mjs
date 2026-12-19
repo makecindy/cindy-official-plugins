@@ -97,6 +97,20 @@ function rawToPayload(rawBuffer) {
   };
 }
 
+const workbook = Buffer.from('synthetic workbook bytes');
+const grant = {
+  ref: 'handoff:12345678-1234-4123-8123-123456789abc', name: '样例.xlsx', size: workbook.length,
+  sha256: createHash('sha256').update(workbook).digest('hex'),
+  mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+};
+
+function storageResponse(offset, overrides = {}) {
+  const end = Math.min(offset + 12, workbook.length);
+  const result = { ok: true, ...grant, base64: workbook.subarray(offset, end).toString('base64'),
+    nextOffset: end === workbook.length ? null : end, ...overrides };
+  return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+}
+
 function fixture(t, overrides = {}) {
   const workdir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gmail-compose-test-')));
   t.after(() => fs.rmSync(workdir, { recursive: true, force: true }));
@@ -163,6 +177,7 @@ function fixture(t, overrides = {}) {
   });
 
   const ctx = createContext({
+    ...(overrides.host ? { cindy: { host: overrides.host } } : {}),
     __dirname: '/fixture',
     Buffer,
     URLSearchParams,
@@ -503,6 +518,69 @@ print(json.dumps({'subject': str(msg['Subject']), 'headers': {k: str(msg[k]) for
   assert.equal(parsed.parts.find(p => p.name === '账单.pdf').data, invoice.toString('base64'));
   assert.equal(parsed.parts.find(p => p.cid === '<img1@cindy.local>').data, image.toString('base64'));
   assert.ok(parsed.parts.some(p => p.data === other.toString('base64')));
+});
+
+test('authorized handoffs create and append draft files without staging, replacing or sending', async t => {
+  const calls = [];
+  const fixtureData = fixture(t, { rich: true, host: { call: async (server, tool, args) => {
+    calls.push(copy({ server, tool, args }));
+    return storageResponse(args.request.offset);
+  } } });
+  const created = await fixtureData.run({ action: 'draft', to: 'recipient@example.test', subject: 'Sample',
+    body_text: 'Example', cindy_handoff_files: [grant] });
+  assert.equal(created.ok, true, created.message);
+  assert.deepEqual(calls, [0, 12].map(offset => ({ server: 'cindy_helper', tool: 'storage_request',
+    args: { op: 'call', provider: 'handoff', request: { op: 'read', ref: grant.ref, offset } } })));
+  const first = rawToPayload(fixtureData.rawMessages[0]);
+  assert.equal(first.parts[1].filename, grant.name);
+  assert.equal(first.parts[1].body.data, workbook.toString('base64url'));
+  assert.equal(first.parts[1].mimeType, grant.mimeType);
+  const updated = await fixtureData.run({ action: 'update_draft', draft_id: 'draft-test', cindy_handoff_files: [grant] });
+  assert.equal(updated.ok, true, updated.message);
+  const after = rawToPayload(fixtureData.rawMessages[1]);
+  assert.deepEqual(after.parts.slice(1).map(part => part.body.data), [first.parts[1].body.data, workbook.toString('base64url')]);
+  assert.deepEqual(after.parts[0].parts[0], first.parts[0].parts[0]);
+  assert.deepEqual(after.headers.filter(item => ['To', 'Subject'].includes(item.name)), first.headers.filter(item => ['To', 'Subject'].includes(item.name)));
+  assert.equal(fixtureData.writes.length, 0);
+  assert.equal(fixtureData.httpCalls.some(call => call.url.endsWith('/send')), false);
+  assert.ok(!JSON.stringify(updated).includes(grant.ref));
+});
+
+test('without the Node bridge, handoffs never fall back to a draft without attachments', async t => {
+  const sample = fixture(t);
+  const draft = { action: 'draft', to: 'person@example.test', subject: 'Example', body_text: 'Test' };
+  assert.equal('cindy' in sample.ctx, false);
+  for (const params of [draft, { action: 'update_draft', draft_id: 'draft-test' }]) {
+    const result = await sample.run({ ...params, cindy_handoff_files: [grant] });
+    assert.equal(result.ok, false);
+    assert.equal(sample.httpCalls.length, 0);
+    assert.equal(sample.writes.length, 0);
+  }
+  fs.writeFileSync(path.join(sample.workdir, 'sample.xlsx'), workbook);
+  const result = await sample.run({ ...draft, attachment_paths: ['sample.xlsx'] });
+  assert.equal(result.ok, true, result.message);
+  assert.equal(rawToPayload(sample.rawMessages[0]).parts[1].body.data, workbook.toString('base64url'));
+});
+
+test('unavailable, corrupt or invalid handoffs fail closed before Gmail writes', async t => {
+  for (const overrides of [{ ok: false }, { nextOffset: 0 }, { base64: Buffer.alloc(12).toString('base64') }, { ref: 'other' }]) {
+    const sample = fixture(t, { host: { call: async (server, tool, args) => storageResponse(args.request.offset, overrides) } });
+    const result = await sample.run({ action: 'draft', to: 'person@example.test', subject: 'Example', body_text: 'Test', cindy_handoff_files: [grant] });
+    assert.equal(result.ok, false);
+    assert.equal(sample.httpCalls.length, 0);
+    assert.equal(sample.writes.length, 0);
+  }
+});
+
+test('handoffs cannot trigger send, delete, clear or read-only writes', async t => {
+  for (const args of [{ action: 'send_draft' }, { action: 'delete_draft' }, { action: 'update_draft', clear_attachments: true },
+    { action: 'draft', session_context: { workdir_is_read_only: true } }]) {
+    const sample = fixture(t);
+    const result = await sample.run({ draft_id: 'draft-test', cindy_handoff_files: [grant], ...args });
+    assert.equal(result.ok, false);
+    assert.equal(sample.requests.length, 0);
+    assert.equal(sample.httpCalls.length, 0);
+  }
 });
 
 test('inline CIDs follow requested order, including repeated hashes, rather than grant order', async t => {
