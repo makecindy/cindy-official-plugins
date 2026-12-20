@@ -1370,6 +1370,42 @@ test('session_context 透传 sessionId 并按 workdir_is_local 与 workdir_is_re
   assert.equal(nodeCalls.find(c => c.method === 'game/check')?.params.workdir, '/workspace');
 });
 
+test('发布卡直达同站作品页，跨设备重试未确认时提醒核对网页账号', async () => {
+  const messages = [], attempts = [];
+  let dispatch;
+  const cindy = {
+    request: strictHostRequest,
+    send: async message => { messages.push(message); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => {
+      if (method !== 'game/publish') return { ok: true, result: {} };
+      attempts.push(params);
+      return { ok: true, result: { error: 'terms_required', url: 'https://example.test:8443/terms/?locale=zh#creator',
+        next: ['Accept on the static terms page'], gameDir: '/workspace/game-a' } };
+    } },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy, URL });
+  const callId = 'terms-link';
+  await dispatch({ type: 'tool-call', tool: 'publish_game', callId, args: { public: true, session_context: localSessionContext() } });
+  const result = messages.find(m => m.type === 'tool-result').result;
+  assert.equal(result.worksUrl, 'https://example.test:8443/works');
+  assert.ok(result.next[0].includes(result.worksUrl));
+  assert.equal(attempts.length, 1);
+  await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_terms', callId, sessionId: 'session', clickId: 'retry' });
+  assert.ok(messages.some(m => m.type === 'card-action-ack' && m.clickId === 'retry' && m.status === 'accepted'));
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[1].dir, '/workspace/game-a');
+  const cards = messages.filter(m => m.type === 'card-update');
+  assert.equal(cards.length, 2);
+  for (const { html } of cards) {
+    assert.ok(html.includes('data-ghost-link="' + result.worksUrl + '"'));
+    assert.match(html, /去网页确认/);
+    assert.match(html, /data-ghost-action="retry_after_terms" aria-label="继续发布"/);
+    assert.doesNotMatch(html, /首次发布|已同意，发布|\/terms\//);
+  }
+  assert.match(cards[1].html, /核对浏览器里登录的账号/);
+});
+
 test('协议卡继续发布时使用最初解析的目录，包括从 worker 恢复卡片状态', async () => {
   const plugin = fs.readFileSync(path.join(here, '../taptap-play/main.js'), 'utf8');
   const calls = [];

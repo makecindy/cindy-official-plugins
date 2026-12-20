@@ -39,15 +39,16 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-// The Studio preview is bilingual. Wish cards follow all four interface locales.
-let wishLocale = 0;
+// The Studio preview is bilingual. Wish and creator agreement cards use all four locales.
+let cardLocale = 0;
+const W = (zh, en, ja, ko) => [zh, en, ja, ko][cardLocale];
 let uiLang = 'zh';
 const L = (zh, en) => (uiLang === 'en' ? en : zh);
 function applyLocale(ctx) {
   const loc = String((ctx && (ctx.uiLocale || ctx.locale)) || '');
   if (loc) {
     uiLang = /^zh(-CN|-Hans|$)/i.test(loc) ? 'zh' : 'en';
-    wishLocale = uiLang === 'zh' ? 0 : /^ja\b/i.test(loc) ? 2 : /^ko\b/i.test(loc) ? 3 : 1;
+    cardLocale = uiLang === 'zh' ? 0 : /^ja\b/i.test(loc) ? 2 : /^ko\b/i.test(loc) ? 3 : 1;
   }
 }
 (async () => { try { const r = await cindy.request({ kind: 'app-context' }); if (r && r.ok) applyLocale(r.context); } catch {} })();
@@ -160,12 +161,11 @@ const CARD_FONT = "font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sa
 const STATUS_COLOR = { success: '#16a34a', failure: '#dc2626', waiting: '#d97706', running: '#2563eb', queued: '#71717a', cancelled: '#71717a', skipped: '#71717a' };
 
 const CARD_BUTTON = 'display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;max-width:100%;padding:6px 11px;border-radius:8px;font:inherit;font-size:13px;line-height:18px;cursor:pointer;';
+const CARD_PRIMARY = 'border:0;--bg:var(--text-primary,#18181b);--hover:color-mix(in srgb,var(--text-primary) 88%,transparent);color:var(--surface,#fff);font-weight:600';
 const CARD_SECONDARY = 'border:1px solid var(--border-default,rgba(128,128,128,.32));color:inherit;--bg:transparent;--hover:color-mix(in srgb,transparent,currentColor 7%)';
 
 function btn(id, label, { primary = false, pending = '', toggle, taskShortcut } = {}) {
-  const style = primary
-    ? 'border:0;--bg:var(--text-primary,#18181b);--hover:color-mix(in srgb,var(--text-primary) 88%,transparent);color:var(--surface,#fff);font-weight:600'
-    : CARD_SECONDARY;
+  const style = primary ? CARD_PRIMARY : CARD_SECONDARY;
   const shortcut = taskShortcut
     ? ` data-ghost-task-shortcut="${esc(taskShortcut.icon)}" data-ghost-task-shortcut-title="${esc(taskShortcut.title || label)}"`
     : '';
@@ -291,12 +291,29 @@ function renderAuthCard(data, _unused, note, done) {
   });
 }
 
-function renderTermsCard(url, note) {
+// The terms URL is for reading only. The signed-in website handles acceptance on /works.
+function creatorWorksUrl(termsUrl) {
+  try {
+    const site = new URL(termsUrl);
+    if (site.protocol === 'https:' || site.protocol === 'http:') return site.origin + '/works';
+  } catch {}
+  return 'https://play.taptap.com/works';
+}
+
+function renderTermsCard(worksUrl, retry, note) {
   return card({
-    title: L('首次发布需同意创作者协议', 'Accept the creator agreement before your first publish'),
+    title: W('请先确认创作者协议', 'Confirm the creator terms', 'クリエイター規約の確認', '크리에이터 약관 확인'),
     status: 'waiting',
-    actions: [linkBtn(url, L('打开协议', 'Agreement')), btn('retry_after_terms', L('已同意，发布', 'Publish'), { primary: true, pending: L('正在发布…', 'Publishing…') })],
-    note,
+    meta: W('用发布账号在网页顶部确认协议，再回来发布。',
+      'Use your publishing account to review and accept the terms at the top of the page. Then return here to publish.',
+      '公開用アカウントでページ上部の規約に同意し、ここに戻ってください。',
+      '게시 계정으로 로그인하고 페이지 상단에서 약관을 읽고 동의한 후 여기로 돌아와 게시하세요.'),
+    actions: [linkBtn(worksUrl, W('去网页确认', 'Open website', '確認ページを開く', '확인 페이지 열기'), CARD_BUTTON + CARD_PRIMARY),
+      btn('retry_after_terms', W('继续发布', 'Continue publishing', '公開を続ける', '게시 계속'), {
+        pending: W('正在发布…', 'Publishing…', '公開中…', '게시 중…'),
+      })],
+    note: retry ? W('尚未确认协议。请核对浏览器里登录的账号。', 'Still waiting for acceptance. Check which account is signed in to your browser.',
+      '同意を確認できません。ブラウザーのアカウントをご確認ください。', '아직 동의가 확인되지 않았어요. 브라우저에 로그인한 계정을 확인하세요.') : note,
   });
 }
 
@@ -1525,10 +1542,14 @@ async function handleToolCall(msg) {
         const { qrAuthPngBase64: _omit, ...clean } = r;
         return replyResult(callId, false, clean, '请先点击授权卡片完成 TapTap Play 账号一键授权，然后再继续发布。');
       }
-      if (r.error === 'terms_required' && r.url) {
-        cardState.set(callId, { kind: 'terms', data: r, workdir, args, url: r.url, sessionId });
-        await sendCard(callId, renderTermsCard(r.url, ''));
-        return replyResult(callId, false, r, '首次发布请先点击卡片链接同意创作者协议。');
+      if (r.error === 'terms_required') {
+        const worksUrl = creatorWorksUrl(r.url);
+        cardState.set(callId, { kind: 'terms', data: r, workdir, args, sessionId });
+        await sendCard(callId, renderTermsCard(worksUrl, false));
+        return replyResult(callId, false, { ...r, worksUrl, next: [
+          L(`请作者用发布账号在 ${worksUrl} 顶部确认创作者协议，再回卡片点「继续发布」。`,
+            `Ask the author to accept the creator terms at the top of ${worksUrl} with the publishing account, then continue publishing from the card.`),
+        ] });
       }
       let follow = null;
       if (publishedCommunity(r)) follow = await afterPublish(callId, r, { workdir, args, sessionId });
@@ -1614,7 +1635,6 @@ function showUnconfirmedWrite(callId, result) {
 
 // Wish cards follow Cindy. Reply language comes from the original post or
 // the creator's language selection, independently of the interface locale.
-const W = (zh, en, ja, ko) => [zh, en, ja, ko][wishLocale];
 const wishOpen = () => W('看原帖', 'View wish', '元の投稿', '원글 보기');
 const wishCancel = () => W('取消', 'Cancel', 'キャンセル', '취소');
 const wishCheckFirst = () => W('先用 wishes_check 核对原帖、关联和作者回复。不要重复发送。', 'Check the post, link and author reply with wishes_check. Do not send again.', 'wishes_check で元の投稿、関連付け、作者の返信を確認してください。再送しないでください。', 'wishes_check로 원글, 연결 및 작성자 답글을 확인하세요. 다시 보내지 마세요.');
@@ -1779,10 +1799,10 @@ async function continuePublish(callId, st, sessionId, doneNote) {
     await sendCard(callId, card({ title: L('TapTap Play 发布', 'TapTap Play publish'), status: 'failure', statusLabel: L('没有发布', 'Not published'), meta: doneNote || '', callout: [publicRequiredNote()], note: L('需要公开时，在对话里明确告诉 AI「公开发布」。', 'To go public, tell the AI explicitly to publish publicly in the chat.') }));
     return;
   }
-  if (r.error === 'terms_required' && r.url) {
-    const was = st.kind;
-    Object.assign(st, { kind: 'terms', data: r, url: r.url });
-    await sendCard(callId, renderTermsCard(r.url, was === 'terms' ? L('还没检测到同意，请先在网页上点同意', 'Not accepted yet. Accept on the web page first') : (doneNote ? doneNote + L('，首次发布还要同意创作者协议', '; the first publish also needs the creator agreement') : '')));
+  if (r.error === 'terms_required') {
+    const retry = st.kind === 'terms';
+    Object.assign(st, { kind: 'terms', data: r });
+    await sendCard(callId, renderTermsCard(creatorWorksUrl(r.url), retry, doneNote));
     return;
   }
   if (r.error === 'authorization_pending' && r.verifyUrl) {

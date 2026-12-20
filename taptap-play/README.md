@@ -7,7 +7,7 @@ Studio is the graphical interface to the official `taptap-play` CLI in Cindy. Ty
 - **Start a project.** Open a game folder or start from a Wish Board post. The overview shows the account, local changes, saved wish, publication and review status.
 - **Play as you edit.** Compare review sizes side by side with live reload. Tap Play on the preview card to send the game to your phone, even on another network.
 - **Inspect reports and covers.** Run a self-check with local Chrome or Edge, compare findings and screenshots, and try a cover from an attachment, screenshot or project image.
-- **Share a game.** Sign in, confirm a wish reply, follow publication and copy the community link from cards. The Versions tab compares builds, opens playtests and previews rollbacks.
+- **Share a game.** Sign in, confirm a wish reply, follow publication and copy the community link from cards. If prompted, use your publishing account to read and accept the terms at the top of [My community games](https://play.taptap.com/works), then return to the card and select **Continue publishing**. The Versions tab compares builds, opens playtests and previews rollbacks.
 - **Stay up to date.** Review feedback on the game card and control automatic follow-up and local fixes. Look up comments and play data available to your account by title or game ID.
 
 The CLI maintains the [creator and publishing guide](https://play.taptap.com/create/). Search the bundled guide offline in the Guide tab. Cindy reads it using `manage_game` with `guide`. It shares its source with the project's `AGENTS.md`. Studio displays the CLI's findings and next steps.
@@ -22,7 +22,7 @@ For a link-only reply, describe one feature you actually played. Studio previews
 
 ## Language
 
-Wish and authorization cards support Simplified Chinese, English, Japanese and Korean. The Studio preview and remaining cards use Simplified Chinese or English. Reviewer comments, game titles and other content are shown as written. Studio strings live in Chinese in `node/studio-html.cjs`; the English table is `node/studio-i18n.cjs`, and a test fails if the English Studio still contains Chinese.
+Wish, authorization and creator agreement cards support Simplified Chinese, English, Japanese and Korean. The Studio preview and remaining cards use Simplified Chinese or English. Reviewer comments, game titles and other content are shown as written. Studio strings live in Chinese in `node/studio-html.cjs`; the English table is `node/studio-i18n.cjs`, and a test fails if the English Studio still contains Chinese.
 
 ## Staying in sync with the platform
 
