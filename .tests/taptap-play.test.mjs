@@ -762,7 +762,7 @@ test('Studio 仅监听回环，手机试玩和两种工作台预览可用', asyn
     assert.equal(foreignHostStatus, 403);
     const file = 'notes.txt';
     fs.writeFileSync(path.join(tmp, file), 'local notes');
-    const urls = [`${content}/game/dev/${file}`, `${content}/game-sameorigin/${file}`, new URL(file, preview.mobilePreviewUrl)];
+    const urls = [`${content}/${preview.gameKey}/dev/${file}`, `${content}/${preview.gameKey}/sameorigin/${file}`, new URL(file, preview.mobilePreviewUrl)];
     for (const url of urls) {
       assert.equal((await fetch(url)).status, 200);
     }
@@ -884,7 +884,7 @@ test('铁甲车队在 Studio 可恢复 SDK 存档，真人触感进入面板', {
     tab.setDefaultTimeout(8000);
     await tab.goto(preview.mockSdkUrl, { waitUntil: 'domcontentloaded' });
     await tab.waitForFunction(() => document.querySelector('#readyBadge').textContent.endsWith('ms'));
-    const frame = tab.frames().find(f => new URL(f.url()).pathname === '/game-sameorigin/index.html');
+    const frame = tab.frames().find(f => new URL(f.url()).pathname === `/${preview.gameKey}/sameorigin/index.html`);
     const reload = async button => {
       const navigated = tab.waitForEvent('framenavigated', f => f === frame);
       await tab.locator(button).click();
@@ -2729,6 +2729,7 @@ test('self-check reports progress, reuses only a matching completed run and resu
   const run = args => worker.request('game/verify', {workdir:tmp,dir:'game',quick:true, ...args});
   const checked = await run({progressCallId:'one'});
   assert.equal(checked.partial, false);
+  assert.equal(await fetch(checked.reportUrl).then(r => r.text()), 'ok');
   assert.deepEqual(worker.messages.find(m=>m.method==='quality/progress').params, {callId:'one',phase:'start',size:'phone',completed:0,total:2});
   assert.equal((await run()).cached, true);
   assert.ok(!(await run({fresh:true})).cached);
@@ -2792,7 +2793,7 @@ test('缺少 sessionId 时不盲挂右侧栏，避免串到其他会话', async 
   assert.deepEqual(opened, []);
 });
 
-test('同工作区多会话各自记住绑定的游戏，且重启换端口后旧标签按 game 指纹重定向不串台', async () => {
+test('同工作区多会话独立绑定，Studio 重启后已打开的预览仍属于原游戏', async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-session-game-bind-'));
   const stateFile = path.join(tmp, 'plugin-state.json');
   const dirA = path.join(tmp, 'out', 'game-a');
@@ -2807,8 +2808,16 @@ test('同工作区多会话各自记住绑定的游戏，且重启换端口后�
   let worker = startWorker(tmp, undefined, { TAPTAP_PLAY_STATE_FILE: stateFile });
   let previewA;
   let previewB;
+  let tab;
+  t.after(async () => {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
   try {
-    previewA = await worker.request('preview/start', { workdir: tmp, dir: 'out/game-a', sessionId: 'sess-a' });
+    const startAlpha = () => worker.request('preview/start', { workdir: tmp, dir: 'out/game-a', sessionId: 'sess-a' });
+    const [alpha, concurrentAlpha] = await Promise.all([startAlpha(), startAlpha()]);
+    previewA = alpha;
+    assert.equal(concurrentAlpha.studioUrl, previewA.studioUrl);
     previewB = await worker.request('preview/start', { workdir: tmp, dir: 'out/game-b', sessionId: 'sess-b' });
     assert.equal(previewA.title, 'Game Alpha');
     assert.equal(previewB.title, 'Game Beta');
@@ -2824,6 +2833,15 @@ test('同工作区多会话各自记住绑定的游戏，且重启换端口后�
     const reopenedB = await worker.request('preview/start', { workdir: tmp, sessionId: 'sess-b', requireGame: true });
     assert.equal(reopenedB.gameDir, previewB.gameDir);
     assert.equal(reopenedB.title, 'Game Beta');
+    if (BROWSER) {
+      const { chromium } = loadPlaywright();
+      const browser = await chromium.launch({ channel: 'chrome', headless: true });
+      t.after(() => browser.close());
+      tab = await browser.newPage();
+      tab.setDefaultTimeout(15000);
+      await tab.goto(previewA.studioUrl, { waitUntil: 'domcontentloaded' });
+      await tab.frameLocator('#mainFrame').frameLocator('#fr').getByRole('heading', { name: 'Alpha' }).waitFor();
+    }
   } finally {
     await worker.close();
   }
@@ -2834,6 +2852,22 @@ test('同工作区多会话各自记住绑定的游戏，且重启换端口后�
     const betaAfterRestart = await worker.request('preview/start', { workdir: tmp, dir: 'out/game-b', sessionId: 'sess-b' });
     const staleAlphaOnBetaPort = new URL(betaAfterRestart.studioUrl);
     staleAlphaOnBetaPort.searchParams.set('game', previewA.gameKey);
+    const betaHtml = await fetch(betaAfterRestart.studioUrl).then(r => r.text());
+    const [, betaContentOrigin] = betaHtml.match(/const MOCK_ORIGIN = "([^"]+)"/);
+    const betaFeedOrigin = new URL(betaAfterRestart.mobilePreviewUrl).origin;
+    const alphaQuery = '?game=' + previewA.gameKey;
+    assert.equal((await fetch(betaFeedOrigin + '/_studio/feed' + alphaQuery)).status, 409);
+    assert.equal((await fetch(betaContentOrigin + '/_studio/feed' + alphaQuery + '&mode=mock-sdk')).status, 409);
+    for (const dir of ['dev', 'sameorigin']) {
+      assert.equal((await fetch(betaContentOrigin + '/' + previewA.gameKey + '/' + dir + '/index.html')).status, 404);
+    }
+    const staleEvents = await fetch(new URL('/_studio/events' + alphaQuery, staleAlphaOnBetaPort));
+    assert.match(await staleEvents.text(), /^event: moved\n/);
+    assert.equal((await fetch(new URL('/_studio/events', staleAlphaOnBetaPort))).status, 409);
+    const legacy = new URL(staleAlphaOnBetaPort);
+    legacy.searchParams.delete('game');
+    assert.equal((await fetch(legacy, { redirect: 'manual' })).status, 409);
+
     const redirected = await fetch(staleAlphaOnBetaPort, { redirect: 'manual' });
     assert.equal(redirected.status, 302);
     const location = redirected.headers.get('location');
@@ -2843,16 +2877,66 @@ test('同工作区多会话各自记住绑定的游戏，且重启换端口后�
     assert.equal(targetRes.status, 200);
     const html = await targetRes.text();
     assert.match(html, /document\.title = label \+ ' · Play Studio'/);
+    if (tab) {
+      assert.equal(new URL(previewA.studioUrl).origin, new URL(betaAfterRestart.studioUrl).origin);
+      await tab.waitForURL(u => u.origin === new URL(location).origin);
+      await tab.frameLocator('#mainFrame').frameLocator('#fr').getByRole('heading', { name: 'Alpha' }).waitFor();
+      await tab.setViewportSize({ width: 320, height: 600 });
+      for (const colorScheme of ['light', 'dark']) {
+        await tab.emulateMedia({ colorScheme });
+        for (const ui of ['en', 'zh-CN']) {
+          legacy.searchParams.set('ui', ui);
+          const response = await tab.goto(legacy.href);
+          assert.equal(response.status(), 409);
+          await tab.getByRole('heading', {
+            name: ui === 'en' ? 'This preview is no longer available' : '这个预览已失效',
+          }).waitFor();
+          assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        }
+      }
+    }
 
     // 未知/已删除的 game 指纹返回 409，绝不把 Game Beta 错显示给旧标签
     const unknownOnBetaPort = new URL(betaAfterRestart.studioUrl);
     unknownOnBetaPort.searchParams.set('game', '000000000000');
     const conflict = await fetch(unknownOnBetaPort, { redirect: 'manual' });
     assert.equal(conflict.status, 409);
+
+    fs.unlinkSync(path.join(dirA, 'game.json'));
+    await assert.rejects(worker.request('preview/start', { workdir: tmp, sessionId: 'sess-a' }), /游戏目录已不可用/);
+    await assert.rejects(worker.request('preview/stop', { workdir: tmp, sessionId: 'sess-a' }), /游戏目录已不可用/);
+    assert.equal((await fetch(betaAfterRestart.studioUrl)).status, 200);
+    const rebound = await worker.request('preview/start', { workdir: tmp, dir: 'out/game-b', sessionId: 'sess-a' });
+    assert.equal(rebound.gameKey, previewB.gameKey);
   } finally {
     await worker.close();
-    fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('旧封面卡刷新失败时提示重开，避免使用旧端口', async () => {
+  const sent = [];
+  const opened = [];
+  let dispatch;
+  const cindy = {
+    request: strictHostRequest,
+    preview: async req => { opened.push(req); return { ok: true }; },
+    send: async msg => { sent.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method }) => {
+      if (method === 'card/get') {
+        return { ok: true, result: { state: {
+          kind: 'cover', sessionId: 'sess-a', workdir: '/workspace',
+          data: { gameDir: '/workspace/game-a', studioUrl: 'http://localhost:8792/_studio/?tab=look' },
+        } } };
+      }
+      if (method === 'preview/start') return { ok: true, result: { ok: false, error: 'no_game' } };
+      return { ok: true, result: {} };
+    } },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy, URL });
+  await dispatch({ type: 'event', name: 'card-action', actionId: 'open_look', callId: 'old-cover', sessionId: 'sess-a' });
+  assert.deepEqual(opened, []);
+  assert.match(JSON.stringify(sent), /无法打开外观预览|Could not open the Look preview/);
 });
 
 test('桌面端点击旧预览卡按钮先刷新实时服务地址再在原会话原地更新标签', async () => {

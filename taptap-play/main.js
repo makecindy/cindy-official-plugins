@@ -1658,16 +1658,20 @@ async function handleCardAction(msg) {
       if (st.done) return sendCard(callId, renderCoverCard(st.data, '', st.done));
       if (actionId === 'open_look') {
         const targetSid = sessionId || st.sessionId;
-        let url = st.data.studioUrl;
+        let opened;
         try {
-          const preview = await nodeCall('preview/start', { workdir: st.workdir, dir: cardGameDir(st), sessionId: targetSid }, undefined, 20000);
+          const preview = await nodeCall('preview/start', {
+            workdir: st.workdir, dir: cardGameDir(st), sessionId: targetSid, requireGame: true,
+          }, undefined, 20000);
           const u = new URL(preview.studioUrl);
           u.searchParams.set('tab', 'look');
-          url = u.href;
-          st.data.studioUrl = url;
+          st.data.studioUrl = u.href;
           cardState.set(callId, st);
-        } catch {}
-        const opened = await openSidebar(url, targetSid);
+          opened = await openSidebar(u.href, targetSid);
+        } catch {
+          await sendCard(callId, renderCoverCard(st.data, L('无法打开外观预览，请回到原会话重新打开游戏。', 'Could not open the Look preview. Reopen the game in the original conversation.')));
+          return;
+        }
         await sendCard(callId, renderCoverCard(st.data, opened?.ok ? L('已在右侧栏打开「外观」', 'Opened the Look tab in the sidebar') : L('在电脑上的 Cindy 里打开 Studio 看效果', 'Open Studio in Cindy on your computer to see it')));
         return;
       }

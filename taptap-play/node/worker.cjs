@@ -402,6 +402,7 @@ async function runCli(args, { cwd, server, timeoutMs = 180000, onProgress } = {}
 // Managed Studio Servers（按游戏目录复用，热重载，双源隔离）
 // =========================================================================
 const studios = new Map();
+const studioStarts = new Map();
 const GAME_KEY_RE = /^[a-f0-9]{12}$/;
 
 function gameKeyOf(gameDir) {
@@ -461,13 +462,15 @@ function resolveSessionGameDir(params) {
   const sid = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
   if (sid) {
     const saved = readPluginState().sessionGames?.[sid];
-    if (typeof saved === 'string' && saved && fs.existsSync(path.join(saved, 'game.json'))) {
+    if (typeof saved === 'string' && saved) {
       try {
         const realSaved = fs.realpathSync(saved);
-        if (!params.workdir || isInsideRoot(fs.realpathSync(params.workdir), realSaved)) {
+        if (realSaved === saved && fs.statSync(path.join(realSaved, 'game.json')).isFile()
+          && (!params.workdir || isInsideRoot(fs.realpathSync(params.workdir), realSaved))) {
           return realSaved;
         }
       } catch {}
+      throw new Error('此会话绑定的游戏目录已不可用，请指定游戏目录重新打开预览。');
     }
   }
   return resolveGameDir(params.workdir, params.dir);
@@ -475,14 +478,14 @@ function resolveSessionGameDir(params) {
 
 function renderWrongGameHtml(isEn) {
   const title = isEn ? 'Preview moved or stopped' : '预览已切换或停止';
-  const heading = isEn ? 'This preview tab belongs to another game' : '这个标签页原本打开的是另一款游戏';
+  const heading = isEn ? 'This preview is no longer available' : '这个预览已失效';
   const body = isEn
-    ? 'After a restart this local port was assigned to a different game, and the original game folder could not be restored automatically. Run preview again in the original session.'
-    : '重启后该本地端口已分配给其他游戏，且未能自动恢复原游戏目录。请回到对应会话重新打开预览，避免显示错位的游戏。';
-  return `<!doctype html><html lang="${isEn ? 'en' : 'zh-CN'}"><head><meta charset="utf-8"><title>${title}</title>` +
-    '<style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;background:#111318;color:#e5e7eb;padding:24px}' +
-    '@media(prefers-color-scheme:light){body{background:#f7f7f8;color:#18181b}.card{background:#fff;border-color:#e4e4e7}}' +
+    ? 'Open the preview again from the original conversation.'
+    : '请回到原会话重新打开预览。';
+  return `<!doctype html><html lang="${isEn ? 'en' : 'zh-CN'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>` +
+    '<style>body{box-sizing:border-box;margin:0;min-height:100vh;display:grid;place-items:center;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;background:#111318;color:#e5e7eb;padding:24px}' +
     '.card{max-width:420px;padding:20px 22px;border-radius:12px;border:1px solid #27272a;background:#181a20}' +
+    '@media(prefers-color-scheme:light){body{background:#f7f7f8;color:#18181b}.card{background:#fff;border-color:#e4e4e7}}' +
     'h1{margin:0 0 8px;font-size:15px;font-weight:600}p{margin:0;font-size:13px;line-height:1.55;opacity:.82}</style></head>' +
     `<body><div class="card"><h1>${heading}</h1><p>${body}</p></div></body></html>`;
 }
@@ -517,9 +520,24 @@ async function listenPair(shellSrv, contentSrv, startPort = 8792) {
 
 async function ensureStudioServer(gameDir) {
   const key = fs.realpathSync(gameDir);
+  if (studios.has(key)) return studios.get(key);
+  if (studioStarts.has(key)) return studioStarts.get(key);
+  const starting = startStudioServer(key);
+  studioStarts.set(key, starting);
+  try {
+    return await starting;
+  } finally {
+    studioStarts.delete(key);
+  }
+}
+
+async function startStudioServer(key) {
   const gameKey = rememberGameDir(key);
   const { makeIgnore, readProject, DEFAULT_IGNORE } = await loadPlayHost();
-  if (studios.has(key)) return studios.get(key);
+  // 路径也带游戏标识，页面内相对路径加载的资源在端口复用后仍属于原游戏。
+  const sandboxPath = `/${gameKey}/dev/`;
+  const mockPath = `/${gameKey}/sameorigin/`;
+  const qualityPath = `/_studio/quality/${gameKey}/`;
 
   function previewFile(rel) {
     try {
@@ -591,17 +609,22 @@ async function ensureStudioServer(gameDir) {
     try { url = new URL(req.url, `http://${host}`); } catch { res.writeHead(400).end(); return; }
     const readOnly = req.method === 'GET' || req.method === 'HEAD';
     const local = req.socket.remoteAddress === '127.0.0.1';
+    const requestedGame = url.searchParams.get('game');
 
     if (readOnly && url.pathname === '/_studio/feed') {
       if (!local || (host !== `localhost:${shellPort}` && host !== `127.0.0.1:${shellPort}`)) {
         res.writeHead(403).end('Forbidden');
         return;
       }
+      if (requestedGame !== gameKey) {
+        res.writeHead(409, { 'Cache-Control': 'no-store' }).end();
+        return;
+      }
       if (host === `localhost:${shellPort}`) {
         res.writeHead(302, { Location: `http://127.0.0.1:${shellPort}/_studio/feed${url.search}` }).end();
         return;
       }
-      await serveFeed(req, res, url, 'sandbox', `http://127.0.0.1:${contentPort}/game/dev/index.html`);
+      await serveFeed(req, res, url, 'sandbox', `http://127.0.0.1:${contentPort}${sandboxPath}index.html`);
       return;
     }
 
@@ -641,6 +664,15 @@ async function ensureStudioServer(gameDir) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
 
     if (url.pathname === '/_studio/events') {
+      if (requestedGame !== gameKey) {
+        if (GAME_KEY_RE.test(requestedGame || '')) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+          res.end('event: moved\ndata: {}\n\n');
+        } else {
+          res.writeHead(409, { 'Cache-Control': 'no-store' }).end();
+        }
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
       res.write(': connected\n\n');
       sseClients.add(res);
@@ -649,8 +681,7 @@ async function ensureStudioServer(gameDir) {
     }
 
     if (url.pathname === '/_studio' || url.pathname === '/_studio/' || url.pathname === '/') {
-      const requestedGame = url.searchParams.get('game');
-      if (requestedGame && requestedGame !== gameKey) {
+      if (requestedGame !== gameKey) {
         const targetDir = lookupRegisteredGameDir(requestedGame);
         if (targetDir) {
           try {
@@ -671,6 +702,7 @@ async function ensureStudioServer(gameDir) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': "frame-ancestors 'none'" });
       res.end(renderStudioWorkbenchHtml({
         ui: url.searchParams.get('ui'),
+        gameKey,
         studioToken,
         feedOrigin: `http://127.0.0.1:${shellPort}`,
         mockOrigin: `http://127.0.0.1:${contentPort}`,
@@ -697,8 +729,8 @@ async function ensureStudioServer(gameDir) {
     }
 
     // 自检报告和截图：只读 <游戏>/.xd-quality 里的 report.html 和 shots/*.jpg|png
-    if (url.pathname.startsWith('/_studio/quality/')) {
-      const rel = url.pathname.slice('/_studio/quality/'.length);
+    if (url.pathname.startsWith(qualityPath)) {
+      const rel = url.pathname.slice(qualityPath.length);
       const ok = rel === 'report.html' || /^shots\/[A-Za-z0-9._-]+\.(jpe?g|png|webp)$/.test(rel);
       const file = path.join(key, '.xd-quality', rel);
       if (!ok || !fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() || fs.realpathSync(file) !== file) {
@@ -750,6 +782,10 @@ async function ensureStudioServer(gameDir) {
 
     // 上架外观：Studio、卡片和对话都只处理作者看到的那份草稿。
     if (url.pathname === '/_studio/look/cover' || url.pathname === '/_studio/look/draft') {
+      if (requestedGame !== gameKey) {
+        res.writeHead(409, { 'Cache-Control': 'no-store' }).end();
+        return;
+      }
       const file = cover.coverFile(key, url.pathname.endsWith('draft') ? 'draft' : 'cover');
       if (!file || !cover.IMAGE_EXT_RE.test(file) || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
       res.writeHead(200, { 'Content-Type': contentTypeFor(file), 'Cache-Control': 'no-store' });
@@ -799,7 +835,7 @@ async function ensureStudioServer(gameDir) {
       res.writeHead(403).end('Forbidden');
       return;
     }
-    const prefix = `http://${contentHost}/game/dev/`;
+    const prefix = `http://${contentHost}${sandboxPath}`;
     const parents = [`http://localhost:${shellPort}`, `http://127.0.0.1:${shellPort}`];
     const sec = sandboxSecurityHeaders(prefix, parents);
 
@@ -812,15 +848,19 @@ async function ensureStudioServer(gameDir) {
     try { url = new URL(req.url, `http://${contentHost}`); } catch { res.writeHead(400).end(); return; }
     // SDK v2 的游戏和模拟外壳需要同源，但这里是内容端口，与工作台管理页面隔离。
     const mockFeed = url.pathname === '/_studio/feed' && url.searchParams.get('mode') === 'mock-sdk';
-    const mockGame = url.pathname.startsWith('/game-sameorigin/');
+    const mockGame = url.pathname.startsWith(mockPath);
     const mockI18n = url.pathname === '/sdk/i18n.js';
     if (mockFeed) {
-      await serveFeed(req, res, url, 'mock-sdk', '/game-sameorigin/index.html');
+      if (url.searchParams.get('game') !== gameKey) {
+        res.writeHead(409, { ...sec, 'Cache-Control': 'no-store' }).end();
+        return;
+      }
+      await serveFeed(req, res, url, 'mock-sdk', mockPath + 'index.html');
       return;
     }
     // 第一方游戏通过 ../../sdk/i18n.js 引用这份随插件发布的共享脚本。
     if (mockGame || mockI18n) {
-      const rel = mockI18n ? 'game-i18n.js' : url.pathname.slice('/game-sameorigin/'.length) || 'index.html';
+      const rel = mockI18n ? 'game-i18n.js' : url.pathname.slice(mockPath.length) || 'index.html';
       const found = mockI18n ? resolveStaticFile(__dirname, rel) : previewFile(rel);
       const done = trackRequest('same', res, found ? found.rel : rel, req);
       if (!found) { res.writeHead(404); res.end('Not found'); done(404); return; }
@@ -832,12 +872,12 @@ async function ensureStudioServer(gameDir) {
       return;
     }
 
-    if (!url.pathname.startsWith('/game/dev/')) {
+    if (!url.pathname.startsWith(sandboxPath)) {
       res.writeHead(404, { ...sec, 'Cache-Control': 'no-store' });
       res.end('Not found');
       return;
     }
-    const rel = url.pathname.slice('/game/dev/'.length) || 'index.html';
+    const rel = url.pathname.slice(sandboxPath.length) || 'index.html';
     const found = previewFile(rel);
     const done = trackRequest('content', res, found ? found.rel : rel, req);
     if (!found) {
@@ -1259,7 +1299,7 @@ function shapeQuality(q, { key, fingerprint, quick, srv, durationMs }) {
     sizes: (q.sizes || []).map(z => ({ name: z.name, label: z.label, width: z.width, height: z.height, skipped: !!z.skipped, shots: (z.shots || []).map(x => ({ file: x.file, label: x.label })) })),
     nextSteps: q.nextSteps || q.next || [],
     files: q.files || null,
-    reportUrl: srv && q.files?.report ? `${srv.shellOrigin}/_studio/quality/report.html` : null,
+    reportUrl: srv && q.files?.report ? `${srv.shellOrigin}/_studio/quality/${srv.gameKey}/report.html` : null,
     studioUrl: srv ? `${srv.shellOrigin}/_studio/?game=${encodeURIComponent(srv.gameKey)}` : null,
     unpublishedChanges: null,
   };
@@ -1294,7 +1334,8 @@ function runQuality(gameDir, { quick = false, fresh = false, resume = false, lis
   const previous = qualityCache.get(key);
   if (!fresh && !resume && previous?.fingerprint === fingerprint && reusableReport(previous, quick)) {
     return ensureStudioServer(key).then(srv => ({ ...previous.result, cached: true,
-      studioUrl: `${srv.shellOrigin}/_studio/?game=${encodeURIComponent(srv.gameKey)}`, reportUrl: srv.shellOrigin + '/_studio/quality/report.html' }));
+      studioUrl: `${srv.shellOrigin}/_studio/?game=${encodeURIComponent(srv.gameKey)}`,
+      reportUrl: `${srv.shellOrigin}/_studio/quality/${srv.gameKey}/report.html` }));
   }
   const listeners = new Set(listener ? [listener] : []);
   const onProgress = progress => {

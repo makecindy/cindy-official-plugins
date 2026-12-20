@@ -30,12 +30,12 @@ function icon(name, size = 15) {
 
 const { translateStudio } = require('./studio-i18n.cjs');
 
-function renderStudioWorkbenchHtml({ ui, studioToken = '', feedOrigin = '', mockOrigin = '' } = {}) {
-  const html = renderZh(studioToken, feedOrigin, mockOrigin).replace("const UI_LANG = 'zh';", ui === 'en' ? "const UI_LANG = 'en';" : "const UI_LANG = 'zh';");
+function renderStudioWorkbenchHtml({ ui, gameKey = '', studioToken = '', feedOrigin = '', mockOrigin = '' } = {}) {
+  const html = renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }).replace("const UI_LANG = 'zh';", ui === 'en' ? "const UI_LANG = 'en';" : "const UI_LANG = 'zh';");
   return ui === 'en' ? translateStudio(html) : html;
 }
 
-function renderZh(studioToken, feedOrigin, mockOrigin) {
+function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
   const clientIcons = JSON.stringify({ vol: icon('vol'), mute: icon('mute'), copy: icon('copy'), check: icon('check'), expand: icon('expand', 13), x: icon('x', 13) }).replace(/</g, '\\u003c');
   return `<!doctype html>
 <html lang="zh-CN">
@@ -709,6 +709,8 @@ const state = {
 const FEED_ORIGIN = ${JSON.stringify(feedOrigin).replace(/</g, '\\u003c')};
 const MOCK_ORIGIN = ${JSON.stringify(mockOrigin).replace(/</g, '\\u003c')};
 const STUDIO_TOKEN = ${JSON.stringify(studioToken).replace(/</g, '\\u003c')};
+const GAME_KEY = ${JSON.stringify(gameKey).replace(/</g, '\\u003c')};
+const qualityPath = '/_studio/quality/' + GAME_KEY + '/';
 const studioApi = (url, options) => fetch(url, { ...options, headers: { 'X-TapTap-Studio': STUDIO_TOKEN } });
 const el = id => document.getElementById(id);
 const mainFrame = el('mainFrame');
@@ -719,6 +721,7 @@ const presetSelect = el('presetSelect');
 
 function hostUrlFor(vpId) {
   const p = new URLSearchParams({
+    game: GAME_KEY,
     mode: state.runtimeMode,
     vp: vpId,
     lang: state.lang,
@@ -1142,7 +1145,28 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') el('phoneMod
 
 // SSE 热重载
 try {
-  const es = new EventSource('/_studio/events');
+  const es = new EventSource('/_studio/events?game=' + GAME_KEY);
+  es.addEventListener('moved', () => {
+    es.close();
+    location.reload();
+  });
+  es.addEventListener('open', async () => {
+    // A restarted server for the same game has a new API token.
+    try {
+      if ((await studioApi('/_studio/api/info')).status === 403) {
+        es.close();
+        location.reload();
+      }
+    } catch {}
+  });
+  es.addEventListener('look', () => {
+    lookWhich = 'cover';
+    delete el('lkWhich').dataset.seen;
+    loadLook();
+    const b = el('lkAskBtn');
+    b.disabled = false;
+    b.textContent = '让 AI 生成并设置封面';
+  });
   es.addEventListener('quality', e => {
     const meter = el('pfMeter');
     if (!meter) return;
@@ -1218,11 +1242,11 @@ function renderQuality(r) {
   for (const z of sizes) for (const x of (z.shots || [])) shots.push({ z, x });
   if (shots.length) {
     html += '<div class="pf-group">截图</div><div class="shots">' + shots.slice(0, 15).map(({ z, x }) =>
-      '<a href="/_studio/quality/shots/' + encodeURIComponent(x.file) + '" target="_blank" rel="noopener"><img loading="lazy" src="/_studio/quality/shots/' + encodeURIComponent(x.file) + '" alt=""><span>' + esc((z.label || z.name || '') + ' · ' + (x.label || '')) + '</span></a>').join('') + '</div>';
+      '<a href="' + qualityPath + 'shots/' + encodeURIComponent(x.file) + '" target="_blank" rel="noopener"><img loading="lazy" src="' + qualityPath + 'shots/' + encodeURIComponent(x.file) + '" alt=""><span>' + esc((z.label || z.name || '') + ' · ' + (x.label || '')) + '</span></a>').join('') + '</div>';
   }
   if ((r.unverified || []).length) html += '<div class="pf-group">没能自动验证</div>' + r.unverified.map(u => '<div class="hint">' + esc(u.what) + (u.how ? ' → ' + esc(u.how) : '') + '</div>').join('');
   if ((r.playQuestions || []).length) html += '<div class="pf-group">拿手机自己玩一下</div>' + r.playQuestions.map(q => '<div class="hint"><b>' + esc(q.areaLabel ? QA_AREAS[q.area] || q.areaLabel : '') + '</b> ' + esc(q.ask || q.title) + '</div>').join('');
-  if (r.files && r.files.report) html += '<div class="hint"><a class="link" href="/_studio/quality/report.html" target="_blank" rel="noopener">打开完整报告</a></div>';
+  if (r.files && r.files.report) html += '<div class="hint"><a class="link" href="' + qualityPath + 'report.html" target="_blank" rel="noopener">打开完整报告</a></div>';
   el('pfBody').innerHTML = html;
   if (el('pfResume')) el('pfResume').onclick = () => runQualityCheck(r.quick, true);
 }
@@ -1361,7 +1385,8 @@ function renderLook(issues) {
   for (const b of el('lkWhich').querySelectorAll('[data-which]')) b.classList.toggle('accent', b.dataset.which === lookWhich);
   el('lkDraftActs').hidden = !hasDraft;
   const showDraft = lookWhich === 'draft' && hasDraft;
-  const img = showDraft ? '/_studio/look/draft?t=' + lookStamp : (look.cover ? '/_studio/look/cover?t=' + lookStamp : '');
+  const imageQuery = '?game=' + GAME_KEY + '&t=' + lookStamp;
+  const img = showDraft ? '/_studio/look/draft' + imageQuery : (look.cover ? '/_studio/look/cover' + imageQuery : '');
   const poster = look.posterValid ? look.poster : '#27272a';
   const mark = look.mark || '🎮';
   const title = look.title || '—';
@@ -1423,7 +1448,6 @@ el('lkAskBtn').onclick = async () => {
   } catch { b.disabled = false; }
 };
 el('tabBar').addEventListener('click', e => { const t = e.target.closest('.tab'); if (t && t.dataset.tab === 'look') loadLook(); });
-try { new EventSource('/_studio/events').addEventListener('look', () => { lookWhich = 'cover'; delete el('lkWhich').dataset.seen; loadLook(); const b = el('lkAskBtn'); b.disabled = false; b.textContent = '让 AI 生成并设置封面'; }); } catch {}
 
 renderMute();
 renderLogs();
