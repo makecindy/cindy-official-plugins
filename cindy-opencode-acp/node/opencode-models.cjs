@@ -103,16 +103,6 @@ function modesFromConfigOptions(configOptions) {
   return { modes, defaultMode };
 }
 
-function hostnameOf(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim() || rawUrl.length > 512) return undefined;
-  try {
-    const parsed = new URL(rawUrl.trim());
-    return parsed.hostname ? parsed.hostname.toLowerCase() : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Parse `opencode debug config` stdout JSON.
  * Supports both array-of-documents (`[{ type: "document", info: { providers } }]`)
@@ -120,16 +110,15 @@ function hostnameOf(rawUrl) {
  */
 function parseDebugConfig(stdout) {
   const providerNames = new Map();
-  const providerHosts = new Map();
   const modelMeta = new Map();
   if (typeof stdout !== 'string' || !stdout.trim()) {
-    return { providerNames, providerHosts, modelMeta };
+    return { providerNames, modelMeta };
   }
   let parsed;
   try {
     parsed = JSON.parse(stdout);
   } catch {
-    return { providerNames, providerHosts, modelMeta };
+    return { providerNames, modelMeta };
   }
   const docs = Array.isArray(parsed) ? parsed : [parsed];
   for (const doc of docs) {
@@ -142,8 +131,6 @@ function parseDebugConfig(stdout) {
         if (!provider || typeof provider !== 'object') continue;
         const pName = text(provider.name, MAX_TEXT);
         if (pName && !providerNames.has(providerId)) providerNames.set(providerId, pName);
-        const host = hostnameOf(provider.options && (provider.options.baseURL || provider.options.baseUrl)) || hostnameOf(provider.api);
-        if (host && !providerHosts.has(providerId)) providerHosts.set(providerId, host);
         if (!provider.models || typeof provider.models !== 'object') continue;
         for (const [modelKey, modelCfg] of Object.entries(provider.models)) {
           if (!modelCfg || typeof modelCfg !== 'object') continue;
@@ -178,7 +165,7 @@ function parseDebugConfig(stdout) {
       }
     }
   }
-  return { providerNames, providerHosts, modelMeta };
+  return { providerNames, modelMeta };
 }
 
 function parseOpencodeModelsOutput(stdout) {
@@ -351,17 +338,10 @@ function combineProbeResults({ acpResult, debugConfigResult, cliModelsResult }) 
   for (const id of cliIds) addEntry({ id });
 
   const { models, providers } = clusterAndSortModels(rawModels);
-  const providerHostsObj = {};
-  if (debugConfigResult && debugConfigResult.providerHosts instanceof Map) {
-    for (const [pid, host] of debugConfigResult.providerHosts.entries()) {
-      providerHostsObj[pid] = host;
-    }
-  }
 
   return {
     models,
     providers,
-    ...(Object.keys(providerHostsObj).length ? { providerHosts: providerHostsObj } : {}),
     ...(acpResult && acpResult.version ? { version: acpResult.version } : {}),
     ...(acpResult && Array.isArray(acpResult.modes) && acpResult.modes.length ? { modes: acpResult.modes } : {}),
     ...(acpResult && acpResult.defaultMode ? { defaultMode: acpResult.defaultMode } : {}),

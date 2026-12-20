@@ -17,8 +17,6 @@ const require = createRequire(import.meta.url);
 const resolver = require(path.join(pluginRoot, 'node/resolve-opencode.cjs'));
 const modelsMod = require(path.join(pluginRoot, 'node/opencode-models.cjs'));
 const acpEntry = require(path.join(pluginRoot, 'node/opencode-acp-relay.cjs'));
-const usageMod = require(path.join(pluginRoot, 'node/opencode-usage.cjs'));
-const { DatabaseSync } = require('node:sqlite');
 
 const isWin = process.platform === 'win32';
 
@@ -1295,14 +1293,12 @@ describe('main.js & settings.js provider filtering and 200-model limit', () => {
     assert.equal(uiMsgs.at(-1).uiState.searchQuery, 'p2/model-001');
   });
 
-  test('main.js sets reportsUsage, saves usageSettings to /kv, and handles refresh-usage-request', async () => {
+  test('main.js distinguishes local save from PUT /harnesses publish failure', async () => {
     const { models, providers } = makeManyModels([
-      ['opencode-go', 'OpenCode Go', 3],
-      ['kimi-code-plan-cn', 'Kimi For Coding', 2],
+      ['p1', 'Provider One', 3],
     ]);
     let kvStore = {};
-    const published = [];
-    const nodeCalls = [];
+    let harnessPutStatus = 204;
     const channels = [];
     class FakeChannel {
       constructor() { this.onmessage = null; this.posted = []; channels.push(this); }
@@ -1314,26 +1310,18 @@ describe('main.js & settings.js provider filtering and 200-model limit', () => {
       fetch: async (url, init) => {
         if (url === '/kv' && (!init || init.method !== 'PUT')) return { ok: true, status: 200, json: async () => kvStore };
         if (url === '/kv' && init?.method === 'PUT') { kvStore = JSON.parse(init.body); return { ok: true, status: 204 }; }
-        if (url === '/harnesses' && init?.method === 'PUT') { published.push(JSON.parse(init.body)); return { ok: true, status: 204 }; }
+        if (url === '/harnesses' && init?.method === 'PUT') {
+          if (harnessPutStatus >= 400) return { ok: false, status: harnessPutStatus, text: async () => 'publish error' };
+          return { ok: true, status: 204 };
+        }
         return { ok: false, status: 404 };
       },
       cindy: {
         request: async () => ({ ok: true, context: { uiLocale: 'zh-CN' } }),
         node: {
           request: async (req) => {
-            nodeCalls.push(req);
             if (req.method === 'detect') return { ok: true, result: { available: true, path: '/bin/opencode', version: '2.4.5', source: 'auto' } };
             if (req.method === 'listModels') return { ok: true, result: { supported: true, version: '2.4.5', providers, models } };
-            if (req.method === 'setUsageConfig') return { ok: true, result: { ok: true, settings: req.params.settings } };
-            if (req.method === 'usageStatus') {
-              return {
-                ok: true,
-                result: {
-                  updatedAt: 1797000000000,
-                  statuses: [{ id: 'opencode-go', internal: false, status: 'ok', windows: [{ label: 'OpenCode Go · 5h', remainingPercent: 85, windowMinutes: 300 }] }],
-                },
-              };
-            }
             return { ok: false };
           },
         },
@@ -1342,37 +1330,27 @@ describe('main.js & settings.js provider filtering and 200-model limit', () => {
     });
     await new Promise((r) => setTimeout(r, 50));
 
-    assert.equal(published.at(-1).harnesses[0].reportsUsage, true);
-    const setCfg = nodeCalls.findLast((r) => r.method === 'setUsageConfig');
-    assert.ok(setCfg);
-    assert.deepEqual(Array.from(setCfg.params.modelsByProvider['opencode-go']), ['opencode-go/model-000', 'opencode-go/model-001', 'opencode-go/model-002']);
-
+    harnessPutStatus = 500;
     const ch = channels[0];
-    ch.onmessage({ data: { type: 'refresh-usage-request', reqId: 'ur-1' } });
-    await new Promise((r) => setTimeout(r, 30));
-    const uRes = ch.posted.find((m) => m.type === 'usage-status-result' && m.reqId === 'ur-1');
-    assert.equal(uRes.ok, true);
-    assert.equal(uRes.usageStatus.statuses[0].windows[0].remainingPercent, 85);
-
     ch.onmessage({
       data: {
-        type: 'save-usage-settings-request',
-        reqId: 'us-1',
-        usageSettings: {
-          enabled: false,
-          providers: { 'opencode-go': true, 'kimi-code': false, 'zhipu-glm': true, 'minimax': true, 'github-copilot': false },
-        },
+        type: 'save-providers-request',
+        reqId: 'save-fail-1',
+        selectionMode: 'manual',
+        selectedModelIds: ['p1/model-000'],
       },
     });
     await new Promise((r) => setTimeout(r, 40));
-    const usRes = ch.posted.find((m) => m.type === 'save-usage-settings-result' && m.reqId === 'us-1');
-    assert.equal(usRes.result.ok, true);
-    assert.equal(kvStore.usageSettings.enabled, false);
-    assert.equal(kvStore.usageSettings.providers['github-copilot'], false);
-    assert.equal(published.at(-1).harnesses[0].reportsUsage, undefined);
+
+    const res = ch.posted.find((m) => m.type === 'save-providers-result' && m.reqId === 'save-fail-1');
+    assert.equal(res.result.ok, false);
+    assert.equal(res.result.savedLocally, true);
+    assert.equal(res.result.error, 'publish-failed');
+    assert.equal(res.result.publish.status, 'failed');
+    assert.deepEqual(kvStore.selectedModelIds, ['p1/model-000']);
   });
 
-  test('settings.js renders subscription usage section, provider toggles, timeout degradation status, and 4 locales', async () => {
+  test('settings.js settleSave succeeds without ReferenceError and keeps draftDirty when publish fails across 4 locales', async () => {
     const ids = [
       'title', 'subtitle', 'badge', 'label-version', 'version', 'refresh-btn',
       'label-path', 'path-wrap', 'path', 'source-tag', 'detail', 'note',
@@ -1380,8 +1358,6 @@ describe('main.js & settings.js provider filtering and 200-model limit', () => {
       'preset-label', 'preset-3', 'preset-5', 'preset-10', 'preset-all', 'toggle-all-btn', 'search-input',
       'search-actions', 'search-summary', 'select-matches-btn', 'only-matches-btn', 'deselect-matches-btn', 'clear-search-btn',
       'provider-list', 'save-btn', 'auto-btn', 'probe-btn', 'save-note',
-      'usage-section', 'usage-title', 'usage-enabled-toggle', 'usage-enabled-label', 'usage-refresh-btn',
-      'usage-hint', 'usage-providers-list', 'usage-note',
       'foot',
     ];
     function makeEl(tag) {
@@ -1436,7 +1412,7 @@ describe('main.js & settings.js provider filtering and 200-model limit', () => {
     });
     await new Promise((r) => setTimeout(r, 30));
 
-    const { models: mockModels, providers: mockProviders } = makeManyModels([['opencode-go', 'OpenCode Go', 3]]);
+    const { models: mockModels, providers: mockProviders } = makeManyModels([['p1', 'Provider One', 6]]);
     const ch = channels[0];
     const dReq = ch.posted.find((m) => m.type === 'detect-request');
     ch.onmessage({ data: { type: 'detect-ack', reqId: dReq.reqId } });
@@ -1451,321 +1427,103 @@ describe('main.js & settings.js provider filtering and 200-model limit', () => {
           selectionMode: 'auto',
           perProviderLimit: 5,
           defaultPerProviderLimit: 5,
-          selectedProviders: ['opencode-go'],
-          selectedModelIds: mockModels.map((m) => m.id),
+          selectedProviders: ['p1'],
+          selectedModelIds: mockModels.slice(0, 5).map((m) => m.id),
           providers: mockProviders,
           models: mockModels,
-          selectedModelCount: 3,
-          totalModelCount: 3,
+          selectedModelCount: 5,
+          totalModelCount: 6,
           limit: 200,
           autoTruncated: false,
-          usageSettings: {
-            enabled: true,
-            providers: { 'opencode-go': true, 'kimi-code': true, 'zhipu-glm': true, 'minimax': true, 'github-copilot': true },
-          },
-          usageStatus: {
-            updatedAt: 1797000000000,
-            statuses: [
-              { id: 'opencode-go', internal: false, status: 'ok', windows: [{ label: 'OpenCode Go · 5h', remainingPercent: 100 }, { label: 'OpenCode Go · weekly', remainingPercent: 95 }] },
-              { id: 'kimi-code', internal: false, status: 'timeout', windows: [] },
-              { id: 'zhipu-glm', internal: false, status: 'http-401', httpStatus: 401, windows: [] },
-              { id: 'minimax', internal: false, status: 'no-credential', windows: [] },
-              { id: 'github-copilot', internal: true, status: 'ok', windows: [{ label: 'Copilot · monthly', remainingPercent: 0 }] },
-            ],
-          },
         },
       },
     });
 
-    assert.equal(elements.get('usage-section').hidden, false);
-    assert.equal(elements.get('usage-enabled-toggle').checked, true);
-    const usageRows = elements.get('usage-providers-list').children;
-    assert.equal(usageRows.length, 7); // 5 providers + xiaomi + magpie
-    assert.equal(usageRows[0].children[1].textContent, '5h 100% · weekly 95%');
-    assert.equal(usageRows[0].children[1].getAttribute('data-tone'), 'success');
-    assert.match(usageRows[1].children[1].textContent, /超时/);
-    assert.match(usageRows[2].children[1].textContent, /401/);
-    assert.match(usageRows[3].children[1].textContent, /无本机凭据/);
-    assert.equal(usageRows[4].children[0].children[2].textContent, '非公开内部接口');
-    assert.equal(usageRows[4].children[1].getAttribute('data-tone'), 'error');
-    assert.match(usageRows[5].children[1].textContent, /API Key/);
-    assert.match(usageRows[6].children[1].textContent, /Magpie Usage/);
-
-    // Toggling Copilot off emits save-usage-settings-request immediately
-    const copilotCb = usageRows[4].children[0].children[0];
-    copilotCb.checked = false;
-    copilotCb.dispatch('change');
+    // Trigger save via preset-3 and simulate publish-failed: draftDirty stays true (save-btn enabled)
+    elements.get('preset-3').dispatch('click');
+    elements.get('save-btn').dispatch('click');
     await new Promise((r) => setTimeout(r, 20));
-    const usReq = ch.posted.find((m) => m.type === 'save-usage-settings-request');
-    assert.ok(usReq);
-    assert.equal(usReq.usageSettings.providers['github-copilot'], false);
-
-    // Clear pendingUsageSave with a full snapshot (matching main.js) and verify 4 locales
+    const sReq1 = ch.posted.find((m) => m.type === 'save-providers-request');
+    assert.ok(sReq1);
     ch.onmessage({
       data: {
-        type: 'save-usage-settings-result',
-        reqId: usReq.reqId,
-        result: { ok: true },
-        snapshot: {
-          ok: true,
-          result: { available: true, version: '2.4.5', path: '/bin/opencode', source: 'auto' },
-          publish: { status: 'published' },
-          selectionMode: 'auto',
-          perProviderLimit: 5,
-          defaultPerProviderLimit: 5,
-          selectedProviders: ['opencode-go'],
-          selectedModelIds: mockModels.map((m) => m.id),
-          providers: mockProviders,
-          models: mockModels,
-          selectedModelCount: 3,
-          totalModelCount: 3,
-          limit: 200,
-          usageSettings: usReq.usageSettings,
+        type: 'save-providers-result',
+        reqId: sReq1.reqId,
+        result: {
+          ok: false,
+          savedLocally: true,
+          error: 'publish-failed',
+          publish: { status: 'failed', statusCode: 500, detail: 'HTTP 500' },
+          snapshot: {
+            ok: true,
+            result: { available: true, version: '2.4.5', path: '/bin/opencode', source: 'auto' },
+            publish: { status: 'failed', statusCode: 500, detail: 'HTTP 500' },
+            selectionMode: 'manual',
+            perProviderLimit: 3,
+            defaultPerProviderLimit: 5,
+            selectedProviders: ['p1'],
+            selectedModelIds: mockModels.slice(0, 3).map((m) => m.id),
+            providers: mockProviders,
+            models: mockModels,
+            selectedModelCount: 3,
+            totalModelCount: 6,
+            limit: 200,
+          },
         },
       },
     });
-    for (const [loc, expectedTitle] of [['en', 'Subscription quota lookup'], ['ja', 'サブスクリプション残量照会'], ['ko', '구독 잔여 한도 조회']]) {
+    assert.equal(elements.get('save-btn').disabled, false);
+    assert.match(elements.get('save-note').textContent, /已在本地保存/);
+
+    // Trigger another save and succeed: draftDirty clears cleanly with no ReferenceError
+    elements.get('save-btn').dispatch('click');
+    await new Promise((r) => setTimeout(r, 20));
+    const sReq2 = ch.posted.filter((m) => m.type === 'save-providers-request').at(-1);
+    assert.ok(sReq2);
+    ch.onmessage({
+      data: {
+        type: 'save-providers-result',
+        reqId: sReq2.reqId,
+        result: {
+          ok: true,
+          snapshot: {
+            ok: true,
+            result: { available: true, version: '2.4.5', path: '/bin/opencode', source: 'auto' },
+            publish: { status: 'published' },
+            selectionMode: 'manual',
+            perProviderLimit: 3,
+            defaultPerProviderLimit: 5,
+            selectedProviders: ['p1'],
+            selectedModelIds: mockModels.slice(0, 3).map((m) => m.id),
+            providers: mockProviders,
+            models: mockModels,
+            selectedModelCount: 3,
+            totalModelCount: 6,
+            limit: 200,
+          },
+        },
+      },
+    });
+    assert.equal(elements.get('save-btn').disabled, true);
+    assert.match(elements.get('save-note').textContent, /Cindy/);
+
+    for (const [loc, expectedBtn] of [['en', 'Save filter'], ['ja', '絞り込みを保存'], ['ko', '필터 저장']]) {
       currentLocale = loc;
       ch.onmessage({ data: { type: 'locale-changed' } });
       await new Promise((r) => setTimeout(r, 20));
-      assert.equal(elements.get('usage-title').textContent, expectedTitle);
+      assert.equal(elements.get('save-btn').textContent, expectedBtn);
     }
-  });
-});
-
-describe('opencode-usage.cjs', () => {
-  test('reads SQLite opencode.db active=1 credentials, falls back to auth.json/env, and never leaks secrets', (t) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-oc-usage-creds-'));
-    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const dbPath = path.join(dir, 'opencode.db');
-    const db = new DatabaseSync(dbPath);
-    db.exec(`
-      CREATE TABLE credential (
-        id TEXT PRIMARY KEY,
-        integration_id TEXT,
-        label TEXT NOT NULL,
-        value TEXT NOT NULL,
-        connector_id TEXT,
-        method_id TEXT,
-        active INTEGER,
-        time_created INTEGER NOT NULL,
-        time_updated INTEGER NOT NULL
-      );
-    `);
-    db.prepare('INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)')
-      .run('c1', 'opencode-go', 'OpenCode Go', JSON.stringify({ type: 'api', key: 'secret-go-active' }), 1, 100, 200);
-    db.prepare('INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)')
-      .run('c2', 'opencode-go', 'Old Go', JSON.stringify({ type: 'api', key: 'secret-go-inactive' }), 0, 100, 300);
-    db.prepare('INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)')
-      .run('c3', 'zhipuai-coding-plan', 'Zhipu Disabled', JSON.stringify({ type: 'api', key: 'secret-zhipu-inactive' }), 0, 100, 200);
-    db.prepare('INSERT INTO credential VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)')
-      .run('c4', 'github-copilot', 'Copilot', JSON.stringify({ type: 'oauth', access: 'secret-copilot-oauth', refresh: 'ref', expires: 0 }), 1, 100, 200);
-    db.close();
-
-    fs.writeFileSync(path.join(dir, 'auth.json'), JSON.stringify({
-      'kimi-code-plan-cn': { type: 'api', key: 'secret-kimi-json' },
-      'opencode-go': { type: 'api', key: 'should-not-override-sqlite' },
-    }));
-
-    const creds = usageMod.readOpencodeCredentials({
-      opencodeDataDir: dir,
-      env: { MINIMAX_API_KEY: 'secret-minimax-env' },
-    });
-    assert.equal(creds.get('opencode-go').token, 'secret-go-active');
-    assert.equal(creds.get('github-copilot').token, 'secret-copilot-oauth');
-    assert.equal(creds.get('kimi-code-plan-cn').token, 'secret-kimi-json');
-    assert.equal(creds.get('minimax-cn-coding-plan').token, 'secret-minimax-env');
-    assert.equal(creds.get('zhipuai-coding-plan'), undefined);
-  });
-
-  test('parses all 5 providers with fallback endpoints, base_resp guard, region hosts, model binding, timeout degradation, and 24-window cap', async (t) => {
-    const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-oc-usage-cfg-'));
-    t.after(() => fs.rmSync(cfgDir, { recursive: true, force: true }));
-    const usageConfigFile = path.join(cfgDir, 'usage-config.json');
-
-    const requestedUrls = [];
-    const seenHeaders = new Map();
-    const secrets = ['secret-go', 'secret-kimi', 'secret-zhipu', 'secret-mm', 'secret-cop'];
-
-    const fakeCreds = new Map([
-      ['opencode-go', { kind: 'api', token: 'secret-go', providerId: 'opencode-go' }],
-      ['kimi-code-plan', { kind: 'api', token: 'secret-kimi', providerId: 'kimi-code-plan' }], // global -> api.kimi.ai
-      ['zhipuai-coding-plan', { kind: 'api', token: 'secret-zhipu', providerId: 'zhipuai-coding-plan' }],
-      ['minimax-cn-coding-plan', { kind: 'api', token: 'secret-mm', providerId: 'minimax-cn-coding-plan' }],
-      ['github-copilot', { kind: 'oauth', token: 'secret-cop', providerId: 'github-copilot' }],
-    ]);
-
-    const fakeFetch = async (url, init) => {
-      requestedUrls.push(url);
-      seenHeaders.set(url, init.headers);
-      if (url === 'https://opencode.ai/inference/go/v1/usage') {
-        return { ok: false, status: 404, text: async () => '' };
-      }
-      if (url === 'https://opencode.ai/zen/go/v1/usage') {
-        return {
-          ok: true,
-          status: 200,
-          text: async () => JSON.stringify({
-            usage: {
-              rolling: { status: 'ok', percent: 25, resetsAt: '2026-12-11T06:11:56.000Z' },
-              weekly: { status: 'ok', percent: 5, resetsAt: '2026-12-14T00:00:00.000Z' },
-            },
-          }),
-        };
-      }
-      if (url === 'https://api.kimi.ai/coding/v1/usages') {
-        return {
-          ok: true,
-          status: 200,
-          text: async () => JSON.stringify({
-            usages: {
-              limit_5h: { used_ratio: 0.1, reset_time: '2026-12-11T05:14:30Z' },
-              limit_7d: { used_ratio: 0.1886, reset_time: '2026-12-14T11:14:30Z' },
-            },
-          }),
-        };
-      }
-      if (url === 'https://api.z.ai/api/monitor/usage/quota/limit') {
-        const err = new Error('The operation timed out');
-        err.name = 'TimeoutError';
-        throw err;
-      }
-      if (url === 'https://api.minimaxi.com/v1/token_plan/remains') {
-        return {
-          ok: true,
-          status: 200,
-          text: async () => JSON.stringify({ base_resp: { status_code: 1004, status_msg: 'bad route' }, model_remains: [] }),
-        };
-      }
-      if (url === 'https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains') {
-        return {
-          ok: true,
-          status: 200,
-          text: async () => JSON.stringify({
-            base_resp: { status_code: 0, status_msg: 'success' },
-            model_remains: [
-              { model_name: 'general', current_interval_remaining_percent: 82, end_time: 1796954400000, current_weekly_remaining_percent: 64, weekly_end_time: 1797177600000 },
-              { model_name: 'speech', current_interval_remaining_percent: 100, end_time: 1796954400000, current_weekly_remaining_percent: 100, weekly_end_time: 1797177600000 },
-            ],
-          }),
-        };
-      }
-      if (url === 'https://api.github.com/copilot_internal/user') {
-        return {
-          ok: true,
-          status: 200,
-          text: async () => JSON.stringify({
-            quota_reset_date_utc: '2027-01-01T00:00:00.000Z',
-            quota_snapshots: {
-              chat: { unlimited: true, percent_remaining: 100 },
-              premium_interactions: { unlimited: false, percent_remaining: 42.5 },
-            },
-          }),
-        };
-      }
-      return { ok: false, status: 500, text: async () => '' };
-    };
-
-    usageMod.saveUsageConfig({
-      settings: { enabled: true, providers: { 'opencode-go': true, 'kimi-code': true, 'zhipu-glm': true, 'minimax': true, 'github-copilot': true } },
-      modelsByProvider: {
-        'opencode-go': ['opencode-go/deepseek-v4-pro'],
-        'kimi-code-plan': ['kimi-code-plan/k3.1-pro'],
-        'zhipuai-coding-plan': ['zhipuai-coding-plan/glm-5.4'],
-        'minimax-cn-coding-plan': ['minimax-cn-coding-plan/MiniMax-M4'],
-        'github-copilot': ['github-copilot/claude-fable-5'],
-      },
-      providerHosts: {
-        'zhipuai-coding-plan': 'api.z.ai',
-      },
-    }, { usageConfigPath: usageConfigFile });
-
-    const report = await usageMod.readUsageReport({
-      usageConfigPath: usageConfigFile,
-      credentials: fakeCreds,
-      fetchImpl: fakeFetch,
-      now: () => 1796950000000,
-    });
-
-    assert.ok(requestedUrls.includes('https://opencode.ai/zen/go/v1/usage'));
-    assert.ok(requestedUrls.includes('https://api.kimi.ai/coding/v1/usages'));
-    assert.ok(requestedUrls.includes('https://api.z.ai/api/monitor/usage/quota/limit'));
-    assert.ok(requestedUrls.includes('https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains'));
-    assert.equal(seenHeaders.get('https://api.github.com/copilot_internal/user').Authorization, 'token secret-cop');
-    assert.equal(seenHeaders.get('https://api.github.com/copilot_internal/user')['Editor-Version'], 'vscode/1.99.0');
-    assert.equal(seenHeaders.get('https://api.github.com/copilot_internal/user')['User-Agent'], 'GitHubCopilotChat/0.26.0');
-
-    // Never leaks any secret anywhere in returned report
-    const serialized = JSON.stringify(report);
-    for (const s of secrets) assert.equal(serialized.includes(s), false);
-
-    // Timeout on zhipu must NOT break other 4 providers
-    const zhipuSt = report.statuses.find((s) => s.id === 'zhipu-glm');
-    assert.equal(zhipuSt.status, 'timeout');
-    assert.equal(report.usage.windows.length, 7);
-
-    const goWin = report.usage.windows.find((w) => w.label === 'OpenCode Go · 5h');
-    assert.equal(goWin.remainingPercent, 75);
-    assert.equal(goWin.windowMinutes, 300);
-    assert.deepEqual(goWin.models, ['opencode-go/deepseek-v4-pro']);
-
-    const kimiWeekly = report.usage.windows.find((w) => w.label === 'Kimi · weekly');
-    assert.equal(kimiWeekly.remainingPercent, 81.14);
-    assert.deepEqual(kimiWeekly.models, ['kimi-code-plan/k3.1-pro']);
-
-    const mmWin = report.usage.windows.find((w) => w.label === 'MiniMax · 5h');
-    assert.equal(mmWin.remainingPercent, 82);
-    assert.equal(mmWin.resetsAt, 1796954400000);
-
-    const copWin = report.usage.windows.find((w) => w.label === 'Copilot · monthly');
-    assert.equal(copWin.remainingPercent, 42.5);
-    assert.deepEqual(copWin.models, ['github-copilot/claude-fable-5']);
-
-    // MiniMax non-zero base_resp error without healthy fallback must reject instead of reporting 0%
-    const badMm = usageMod.parseMinimaxUsage({ base_resp: { status_code: 1004, status_msg: 'err' }, model_remains: [{ current_interval_remaining_percent: 0 }] }, []);
-    assert.equal(badMm.ok, false);
-    assert.equal(badMm.error, 'api-error');
-
-    // Master disable skips network calls and returns usage=null
-    let calledWhenDisabled = 0;
-    const disabledReport = await usageMod.readUsageReport({
-      usageConfigPath: usageConfigFile,
-      settings: { enabled: false },
-      credentials: fakeCreds,
-      fetchImpl: async () => { calledWhenDisabled += 1; throw new Error('should not fetch'); },
-    });
-    assert.equal(calledWhenDisabled, 0);
-    assert.equal(disabledReport.usage, null);
-    assert.ok(disabledReport.statuses.every((s) => s.status === 'disabled'));
-
-    // HTTP 401 on one provider degrades cleanly without affecting healthy providers, and capWindows caps at 24
-    const authFailReport = await usageMod.readUsageReport({
-      usageConfigPath: usageConfigFile,
-      credentials: fakeCreds,
-      fetchImpl: async (url, init) => {
-        if (url === 'https://api.github.com/copilot_internal/user') {
-          return { ok: false, status: 401, text: async () => 'unauthorized' };
-        }
-        return fakeFetch(url, init);
-      },
-    });
-    assert.equal(authFailReport.statuses.find((s) => s.id === 'github-copilot').status, 'http-401');
-    assert.equal(authFailReport.usage.windows.length, 6);
-    assert.equal(usageMod.capWindows(Array.from({ length: 30 }, (_, i) => ({ label: `W${i}`, remainingPercent: 50 }))).length, 24);
   });
 });
 
 describe('real local opencode read-only smoke test', () => {
   const realBin = '/home/michael/.opencode/bin/opencode';
-  const hasReal = fs.existsSync(realBin);
-  const realDb = path.join(os.homedir(), '.local/share/opencode/opencode.db');
-  const hasRealDb = fs.existsSync(realDb);
+  const liveEnabled = process.env.CINDY_OPENCODE_LIVE_TEST === '1';
+  const hasReal = liveEnabled && fs.existsSync(realBin);
 
   test('worker.cjs detect & listModels against real opencode', { skip: !hasReal }, async (t) => {
-    const tmpCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-oc-real-cfg-'));
-    t.after(() => fs.rmSync(tmpCfgDir, { recursive: true, force: true }));
     const child = reap(t, spawn(process.execPath, [path.join(pluginRoot, 'node/worker.cjs')], {
-      env: { ...process.env, CINDY_OPENCODE_USAGE_CONFIG: path.join(tmpCfgDir, 'usage-config.json') },
+      env: process.env,
       cwd: os.tmpdir(),
       stdio: 'pipe',
     }));
@@ -1910,72 +1668,6 @@ origStdin.pipe(virtualStdin);
     assert.equal(sess.result.configOptions.find((o) => o.category === 'mode').currentValue, 'default');
 
     await call('session/delete', { sessionId: sid });
-    child.stdin.end();
-  });
-
-  test('worker.cjs usage & usageStatus against real opencode.db (sanitized, read-only)', { skip: !hasRealDb }, async (t) => {
-    const tmpCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-oc-real-usage-'));
-    t.after(() => fs.rmSync(tmpCfgDir, { recursive: true, force: true }));
-
-    const realCreds = usageMod.readOpencodeCredentials();
-    const secretValues = [...realCreds.values()].map((c) => c.token).filter((tok) => tok && tok.length >= 8);
-
-    const child = reap(t, spawn(process.execPath, [path.join(pluginRoot, 'node/worker.cjs')], {
-      env: { ...process.env, CINDY_OPENCODE_USAGE_CONFIG: path.join(tmpCfgDir, 'usage-config.json') },
-      cwd: os.tmpdir(),
-      stdio: 'pipe',
-    }));
-    let combinedStdout = '';
-    let combinedStderr = '';
-    child.stderr.on('data', (d) => { combinedStderr += d.toString('utf8'); });
-    const waiting = new Map();
-    let nextId = 1;
-    readline.createInterface({ input: child.stdout }).on('line', (line) => {
-      combinedStdout += line + '\n';
-      const msg = JSON.parse(line);
-      if (msg.id && waiting.has(msg.id)) {
-        waiting.get(msg.id)(msg);
-        waiting.delete(msg.id);
-      }
-    });
-    const call = (method, params) => new Promise((resolve) => {
-      const id = nextId++;
-      waiting.set(id, resolve);
-      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
-    });
-
-    await call('setUsageConfig', {
-      settings: { enabled: true, providers: { 'opencode-go': true, 'kimi-code': true, 'zhipu-glm': true, 'minimax': true, 'github-copilot': true } },
-      modelsByProvider: {
-        'opencode-go': ['opencode-go/deepseek-v4-pro'],
-        'kimi-code-plan-cn': ['kimi-code-plan-cn/k3.1-pro'],
-        'zhipuai-coding-plan': ['zhipuai-coding-plan/glm-5.4'],
-        'minimax-cn-coding-plan': ['minimax-cn-coding-plan/MiniMax-M4'],
-        'github-copilot': ['github-copilot/claude-fable-5'],
-      },
-    });
-
-    const t0 = Date.now();
-    const usageRes = await call('usage', { harnessId: 'opencode' });
-    const elapsedMs = Date.now() - t0;
-    const statusRes = await call('usageStatus', { refresh: false });
-
-    for (const sec of secretValues) {
-      assert.equal(combinedStdout.includes(sec), false, 'worker stdout leaked credential');
-      assert.equal(combinedStderr.includes(sec), false, 'worker stderr leaked credential');
-    }
-    assert.ok(usageRes.result && Array.isArray(usageRes.result.windows));
-    assert.ok(usageRes.result.windows.length > 0 && usageRes.result.windows.length <= 24);
-    for (const w of usageRes.result.windows) {
-      assert.equal(typeof w.label, 'string');
-      assert.ok(w.remainingPercent >= 0 && w.remainingPercent <= 100);
-    }
-    assert.ok(elapsedMs < 10000, `usage probe took too long: ${elapsedMs}ms`);
-    assert.ok(Array.isArray(statusRes.result.statuses) && statusRes.result.statuses.length === 5);
-
-    const summary = usageRes.result.windows.map((w) => `${w.label}=${w.remainingPercent}%(models=${(w.models || []).length})`).join(', ');
-    t.diagnostic(`real usage (${elapsedMs}ms): ${summary}`);
-
     child.stdin.end();
   });
 });

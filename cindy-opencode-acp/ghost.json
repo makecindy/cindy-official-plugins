@@ -4,7 +4,7 @@
   "name": "OpenCode",
   "description": "Run Cindy tasks with the local OpenCode CLI (opencode acp), featuring fast zero-token model discovery and provider filtering for Cindy's 200-model limit (distinct from marketplace opencode-acp).",
   "version": "0.2.0",
-  "releaseNotes": "Add safe third-party subscription quota lookup (OpenCode Go, Kimi Code, Zhipu GLM, MiniMax, and toggleable GitHub Copilot internal API) via read-only local SQLite credentials with 5s per-provider timeout degradation and settings page controls.",
+  "releaseNotes": "Local OpenCode ACP execution harness (opencode acp) with fast zero-token model/effort/mode discovery, balanced top-5 per-provider selection, clickable collapsible provider headers, multi-term search filtering, /kv UI state persistence, and 4-locale settings UI.",
   "minCindyVersion": "0.1.170",
   "icon": "assets/icon.png",
   "readme": {
@@ -29,18 +29,6 @@
       "node/opencode-acp.cjs"
     ],
     "inheritEnv": true
-  },
-  "network": {
-    "hosts": [
-      "opencode.ai",
-      "api.kimi.com",
-      "api.kimi.ai",
-      "open.bigmodel.cn",
-      "api.z.ai",
-      "api.minimaxi.com",
-      "api.minimax.io",
-      "api.github.com"
-    ]
   },
   "harnesses": [
     {

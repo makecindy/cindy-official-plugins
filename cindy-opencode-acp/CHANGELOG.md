@@ -2,7 +2,7 @@
 
 ## 0.2.0
 
-- 新增第三方订阅剩余额度查询（`opencode-usage.cjs` + `reportsUsage: true`）：通过 `node:sqlite` 只读读取本机 `opencode.db` 凭据（兼容回退 `auth.json` 与环境变量，绝不外泄密钥），并发查询 OpenCode Go、Kimi Code、智谱 GLM、MiniMax 及可独立开关的 GitHub Copilot（非公开内部接口），提供单家 5 秒超时降级、模型精确绑定（总窗口 ≤ 24）、以及设置页总开关/分供应商开关与实时状态显示（附 `network.hosts` 声明）。
+- 作为面向 Cindy 的 OpenCode ACP 首个公开集成基线，完善模型筛选保存与发布状态同步（区分本地保存成功与 `PUT /harnesses` 同步失败），并通过环境变量开关严格隔离本地真机 CLI 冒烟测试。
 
 ## 0.1.5
 

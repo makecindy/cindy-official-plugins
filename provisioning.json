@@ -184,6 +184,13 @@
       "audience": {
         "emails": []
       }
+    },
+    "cindy-opencode-acp": {
+      "audience": {
+        "emails": [
+          "joei4cm@gmail.com"
+        ]
+      }
     }
   }
 }

@@ -80,38 +80,10 @@
       refreshing: '刷新中…',
       savedNote: '已保存并同步到 Cindy 模型选择器。',
       autoResetNote: '已恢复默认（每组前 5 个）并同步到 Cindy 模型选择器。',
+      saveLocalSyncFailed: function (detail) { return '已在本地保存，但尚未同步到 Cindy：' + detail; },
       saveFailed: '保存失败，请重试。',
       noProvidersYet: '尚未探测到供应商，点击「刷新模型列表」重试。',
       noSearchMatches: '没有匹配的供应商或模型。',
-      usageTitle: '订阅剩余额度查询',
-      usageEnabledLabel: '启用外部订阅额度查询',
-      usageRefresh: '刷新额度',
-      usageRefreshing: '查询中…',
-      usageHint: '仅在 Node 后台只读读取本机 OpenCode 凭据并并发查询（单家 5 秒超时降级），密钥绝不离开后台进程或写入缓存。',
-      usageInternalTag: '非公开内部接口',
-      usageXiaomiName: 'Xiaomi Token Plan',
-      usageXiaomiNote: '暂不支持（官方暂未提供 API Key 额度接口）',
-      usageMagpieName: 'Magpie',
-      usageMagpieNote: '请使用 Magpie Usage 插件查看',
-      usageProviderNames: {
-        'opencode-go': 'OpenCode Go',
-        'kimi-code': 'Kimi Code',
-        'zhipu-glm': '智谱 GLM',
-        'minimax': 'MiniMax',
-        'github-copilot': 'GitHub Copilot',
-      },
-      usageNotChecked: '尚未查询',
-      usageDisabled: '已关闭',
-      usageMasterOff: '总开关已关闭',
-      usageNoCred: '无本机凭据',
-      usageTimeout: '请求超时（已降级）',
-      usageAuthError: function (code) { return '认证失败（HTTP ' + code + '）'; },
-      usageApiError: '接口返回错误',
-      usageParseError: '响应格式异常',
-      usageNetworkError: '网络异常（已降级）',
-      usageHttpError: function (code) { return 'HTTP ' + (code || '错误'); },
-      usageSavedNote: '订阅额度开关已保存。',
-      usageUpdatedNote: function (timeStr) { return '最近刷新：' + timeStr; },
       foot: 'OpenCode 模型通过轻量握手 + 本地配置秒级发现，仅在当前电脑本机运行。可通过环境变量 CINDY_OPENCODE_PATH 指定自定义二进制路径。',
     },
     en: {
@@ -178,38 +150,10 @@
       refreshing: 'Refreshing…',
       savedNote: 'Saved and synced to Cindy’s model picker.',
       autoResetNote: 'Reset to default (top 5 per provider) and synced to Cindy’s model picker.',
+      saveLocalSyncFailed: function (detail) { return 'Saved locally, but could not sync to Cindy: ' + detail; },
       saveFailed: 'Could not save filter. Try again.',
       noProvidersYet: 'No providers discovered yet. Click "Refresh models" to probe.',
       noSearchMatches: 'No matching providers or models.',
-      usageTitle: 'Subscription quota lookup',
-      usageEnabledLabel: 'Enable external quota lookup',
-      usageRefresh: 'Refresh quota',
-      usageRefreshing: 'Checking…',
-      usageHint: 'Reads local OpenCode credentials read-only in Node and queries enabled providers concurrently (5s per-provider timeout). Credentials never leave the worker.',
-      usageInternalTag: 'Undocumented internal API',
-      usageXiaomiName: 'Xiaomi Token Plan',
-      usageXiaomiNote: 'Not supported (no official API key quota endpoint)',
-      usageMagpieName: 'Magpie',
-      usageMagpieNote: 'Check via the Magpie Usage plugin',
-      usageProviderNames: {
-        'opencode-go': 'OpenCode Go',
-        'kimi-code': 'Kimi Code',
-        'zhipu-glm': 'Zhipu GLM',
-        'minimax': 'MiniMax',
-        'github-copilot': 'GitHub Copilot',
-      },
-      usageNotChecked: 'Not queried yet',
-      usageDisabled: 'Disabled',
-      usageMasterOff: 'Master switch off',
-      usageNoCred: 'No local credential',
-      usageTimeout: 'Timed out (degraded)',
-      usageAuthError: function (code) { return 'Auth failed (HTTP ' + code + ')'; },
-      usageApiError: 'API error',
-      usageParseError: 'Unexpected response',
-      usageNetworkError: 'Network error (degraded)',
-      usageHttpError: function (code) { return 'HTTP ' + (code || 'error'); },
-      usageSavedNote: 'Subscription quota settings saved.',
-      usageUpdatedNote: function (timeStr) { return 'Last updated: ' + timeStr; },
       foot: 'OpenCode models are discovered in seconds with zero LLM tokens and run locally on this computer. Set CINDY_OPENCODE_PATH to override the binary path.',
     },
     ja: {
@@ -276,38 +220,10 @@
       refreshing: '更新中…',
       savedNote: '保存して Cindy のモデルピッカーに同期しました。',
       autoResetNote: '既定（各プロバイダー上位 5 件）に戻して同期しました。',
+      saveLocalSyncFailed: function (detail) { return 'ローカルに保存しましたが、Cindy に同期できませんでした: ' + detail; },
       saveFailed: '保存に失敗しました。再試行してください。',
       noProvidersYet: 'プロバイダーがまだ検出されていません。「モデルを更新」を押してください。',
       noSearchMatches: '一致するプロバイダーまたはモデルがありません。',
-      usageTitle: 'サブスクリプション残量照会',
-      usageEnabledLabel: '外部サブスクリプション照会を有効化',
-      usageRefresh: '残量を更新',
-      usageRefreshing: '照会中…',
-      usageHint: 'Node ワーカー内で OpenCode の認証情報を読み取り専用で参照し、各社 5 秒タイムアウトで並列照会します。認証情報は外部に送信されません。',
-      usageInternalTag: '非公開内部 API',
-      usageXiaomiName: 'Xiaomi Token Plan',
-      usageXiaomiNote: '非対応（公式 API キー残量 API が未提供）',
-      usageMagpieName: 'Magpie',
-      usageMagpieNote: 'Magpie Usage プラグインで確認してください',
-      usageProviderNames: {
-        'opencode-go': 'OpenCode Go',
-        'kimi-code': 'Kimi Code',
-        'zhipu-glm': 'Zhipu GLM',
-        'minimax': 'MiniMax',
-        'github-copilot': 'GitHub Copilot',
-      },
-      usageNotChecked: '未照会',
-      usageDisabled: '無効',
-      usageMasterOff: '全体スイッチ無効',
-      usageNoCred: 'ローカル認証情報なし',
-      usageTimeout: 'タイムアウト（縮退）',
-      usageAuthError: function (code) { return '認証エラー（HTTP ' + code + '）'; },
-      usageApiError: 'API エラー',
-      usageParseError: '応答形式エラー',
-      usageNetworkError: '通信エラー（縮退）',
-      usageHttpError: function (code) { return 'HTTP ' + (code || 'エラー'); },
-      usageSavedNote: '残量照会設定を保存しました。',
-      usageUpdatedNote: function (timeStr) { return '最終更新: ' + timeStr; },
       foot: 'OpenCode モデルはゼロトークンの軽量ハンドシェイクで数秒以内に取得され、このコンピューター上でローカル実行されます。CINDY_OPENCODE_PATH でバイナリを指定できます。',
     },
     ko: {
@@ -374,38 +290,10 @@
       refreshing: '새로고침 중…',
       savedNote: '저장하고 Cindy 모델 선택기에 동기화했습니다.',
       autoResetNote: '기본값(공급자당 상위 5개)으로 되돌리고 동기화했습니다.',
+      saveLocalSyncFailed: function (detail) { return '로컬에 저장했지만 Cindy와 동기화하지 못했습니다: ' + detail; },
       saveFailed: '저장에 실패했습니다. 다시 시도하세요.',
       noProvidersYet: '감지된 공급자가 없습니다. "모델 새로고침"을 눌러 보세요.',
       noSearchMatches: '일치하는 공급자 또는 모델이 없습니다.',
-      usageTitle: '구독 잔여 한도 조회',
-      usageEnabledLabel: '외부 구독 한도 조회 사용',
-      usageRefresh: '한도 새로고침',
-      usageRefreshing: '조회 중…',
-      usageHint: 'Node 백그라운드에서 로컬 OpenCode 자격 증명을 읽기 전용으로 확인해 공급자별 5초 제한으로 병렬 조회합니다. 자격 증명은 외부로 유출되지 않습니다.',
-      usageInternalTag: '비공개 내부 API',
-      usageXiaomiName: 'Xiaomi Token Plan',
-      usageXiaomiNote: '미지원(공식 API 키 한도 조회 미제공)',
-      usageMagpieName: 'Magpie',
-      usageMagpieNote: 'Magpie Usage 플러그인에서 확인하세요',
-      usageProviderNames: {
-        'opencode-go': 'OpenCode Go',
-        'kimi-code': 'Kimi Code',
-        'zhipu-glm': 'Zhipu GLM',
-        'minimax': 'MiniMax',
-        'github-copilot': 'GitHub Copilot',
-      },
-      usageNotChecked: '조회 전',
-      usageDisabled: '비활성화됨',
-      usageMasterOff: '전체 스위치 꺼짐',
-      usageNoCred: '로컬 자격 증명 없음',
-      usageTimeout: '시간 초과(저하 처리)',
-      usageAuthError: function (code) { return '인증 실패 (HTTP ' + code + ')'; },
-      usageApiError: 'API 오류',
-      usageParseError: '응답 형식 오류',
-      usageNetworkError: '네트워크 오류(저하 처리)',
-      usageHttpError: function (code) { return 'HTTP ' + (code || '오류'); },
-      usageSavedNote: '구독 한도 조회 설정을 저장했습니다.',
-      usageUpdatedNote: function (timeStr) { return '최근 갱신: ' + timeStr; },
       foot: 'OpenCode 모델은 토큰 소모 없이 몇 초 만에 조회되며 이 컴퓨터에서 로컬로 실행됩니다. CINDY_OPENCODE_PATH로 경로를 지정할 수 있습니다.',
     },
   };
@@ -430,29 +318,6 @@
   var uiStateDirty = false;
   var uiSaveTimer = null;
   var lastWakeAt = 0;
-
-  var USAGE_PROVIDER_LIST = [
-    { key: 'opencode-go', internal: false },
-    { key: 'kimi-code', internal: false },
-    { key: 'zhipu-glm', internal: false },
-    { key: 'minimax', internal: false },
-    { key: 'github-copilot', internal: true },
-  ];
-  var usageSettings = {
-    enabled: true,
-    providers: {
-      'opencode-go': true,
-      'kimi-code': true,
-      'zhipu-glm': true,
-      'minimax': true,
-      'github-copilot': true,
-    },
-  };
-  var usageStatus = null;
-  var usageNote = null;
-  var pendingUsageSave = null;
-  var pendingUsageRefresh = null;
-  var usageAutoRequested = false;
 
   function nextReqId(prefix) {
     return (prefix || 'r') + (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36));
@@ -550,28 +415,8 @@
       .catch(function () { return null; });
   }
 
-  function sanitizeUsageSettingsLocal(raw) {
-    var input = raw && typeof raw === 'object' ? raw : {};
-    var rawProvs = input.providers && typeof input.providers === 'object' ? input.providers : {};
-    var providers = {};
-    for (var i = 0; i < USAGE_PROVIDER_LIST.length; i++) {
-      var k = USAGE_PROVIDER_LIST[i].key;
-      providers[k] = rawProvs[k] !== false;
-    }
-    return {
-      enabled: input.enabled !== false,
-      providers: providers,
-    };
-  }
-
   function syncDraftFromSnapshot(snap, forceReset) {
     if (!snap) return;
-    if (snap.usageSettings && !pendingUsageSave) {
-      usageSettings = sanitizeUsageSettingsLocal(snap.usageSettings);
-    }
-    if (snap.usageStatus && (!usageStatus || snap.usageStatus.updatedAt >= (usageStatus.updatedAt || 0))) {
-      usageStatus = snap.usageStatus;
-    }
     if (snap.uiState && !uiStateHydrated && !uiStateDirty) {
       uiStateHydrated = true;
       expandedProviders = copyTrueFlags(snap.uiState.expandedProviders);
@@ -724,155 +569,6 @@
     show('note', Boolean(topNote));
 
     renderProviders();
-    renderUsage();
-  }
-
-  function formatUsageRowStatus(row, providerEnabled) {
-    if (!usageSettings.enabled) return { text: t.usageMasterOff, tone: 'neutral' };
-    if (!providerEnabled) return { text: t.usageDisabled, tone: 'neutral' };
-    if (!row) return { text: t.usageNotChecked, tone: 'neutral' };
-    if (row.status === 'ok' && Array.isArray(row.windows) && row.windows.length > 0) {
-      var minPct = 100;
-      var parts = [];
-      for (var i = 0; i < row.windows.length; i++) {
-        var w = row.windows[i];
-        var pct = Math.round(Math.max(0, Math.min(100, w.remainingPercent)));
-        if (pct < minPct) minPct = pct;
-        var sep = typeof w.label === 'string' ? w.label.lastIndexOf(' · ') : -1;
-        var shortPeriod = sep > 0 ? w.label.slice(sep + 3) : (w.label || '');
-        parts.push((shortPeriod ? shortPeriod + ' ' : '') + pct + '%');
-      }
-      var tone = minPct <= 10 ? 'error' : (minPct <= 30 ? 'warning' : 'success');
-      return { text: parts.join(' · '), tone: tone };
-    }
-    if (row.status === 'disabled') return { text: t.usageDisabled, tone: 'neutral' };
-    if (row.status === 'no-credential') return { text: t.usageNoCred, tone: 'neutral' };
-    if (row.status === 'timeout') return { text: t.usageTimeout, tone: 'warning' };
-    if (row.status === 'http-401' || row.status === 'http-403') {
-      return { text: t.usageAuthError(row.httpStatus || (row.status === 'http-401' ? 401 : 403)), tone: 'warning' };
-    }
-    if (row.status === 'http-error') return { text: t.usageHttpError(row.httpStatus), tone: 'warning' };
-    if (row.status === 'api-error') return { text: t.usageApiError, tone: 'warning' };
-    if (row.status === 'parse-error') return { text: t.usageParseError, tone: 'warning' };
-    return { text: t.usageNetworkError, tone: 'warning' };
-  }
-
-  function renderUsage() {
-    var sectionEl = $('usage-section');
-    if (!sectionEl) return;
-    var available = Boolean(snapshot && snapshot.result && snapshot.result.available);
-    sectionEl.hidden = !available;
-    if (!available) return;
-
-    $('usage-title').textContent = t.usageTitle;
-    $('usage-enabled-label').textContent = t.usageEnabledLabel;
-    $('usage-hint').textContent = t.usageHint;
-
-    var masterToggle = $('usage-enabled-toggle');
-    masterToggle.checked = Boolean(usageSettings.enabled);
-    masterToggle.disabled = Boolean(pendingUsageSave);
-
-    var refreshBtn = $('usage-refresh-btn');
-    refreshBtn.textContent = pendingUsageRefresh ? t.usageRefreshing : t.usageRefresh;
-    refreshBtn.disabled = Boolean(pendingUsageRefresh) || Boolean(pendingUsageSave) || !usageSettings.enabled;
-
-    var statusById = {};
-    var statusRows = (usageStatus && Array.isArray(usageStatus.statuses)) ? usageStatus.statuses : [];
-    for (var s = 0; s < statusRows.length; s++) {
-      statusById[statusRows[s].id] = statusRows[s];
-    }
-
-    var listEl = $('usage-providers-list');
-    listEl.textContent = '';
-
-    for (var i = 0; i < USAGE_PROVIDER_LIST.length; i++) {
-      (function (spec) {
-        var row = document.createElement('div');
-        row.className = 'usage-row';
-        row.setAttribute('data-usage-provider', spec.key);
-
-        var left = document.createElement('label');
-        left.className = 'usage-left';
-
-        var cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = Boolean(usageSettings.providers[spec.key]);
-        cb.disabled = Boolean(pendingUsageSave) || !usageSettings.enabled;
-        cb.addEventListener('change', function () {
-          usageNote = null;
-          var next = sanitizeUsageSettingsLocal(usageSettings);
-          next.providers[spec.key] = Boolean(cb.checked);
-          usageSettings = next;
-          requestSaveUsageSettings(next);
-        });
-
-        var nameSpan = document.createElement('span');
-        nameSpan.className = 'usage-name';
-        nameSpan.textContent = (t.usageProviderNames && t.usageProviderNames[spec.key]) || spec.key;
-
-        left.appendChild(cb);
-        left.appendChild(nameSpan);
-
-        if (spec.internal) {
-          var tag = document.createElement('span');
-          tag.className = 'usage-tag';
-          tag.textContent = t.usageInternalTag;
-          left.appendChild(tag);
-        }
-
-        var statusInfo = formatUsageRowStatus(statusById[spec.key], Boolean(usageSettings.providers[spec.key]));
-        var statusSpan = document.createElement('span');
-        statusSpan.className = 'usage-status';
-        statusSpan.setAttribute('data-tone', statusInfo.tone);
-        statusSpan.textContent = statusInfo.text;
-
-        row.appendChild(left);
-        row.appendChild(statusSpan);
-        listEl.appendChild(row);
-      })(USAGE_PROVIDER_LIST[i]);
-    }
-
-    var staticRows = [
-      { key: 'xiaomi', name: t.usageXiaomiName, note: t.usageXiaomiNote },
-      { key: 'magpie', name: t.usageMagpieName, note: t.usageMagpieNote },
-    ];
-    for (var j = 0; j < staticRows.length; j++) {
-      var stRow = document.createElement('div');
-      stRow.className = 'usage-row';
-      stRow.setAttribute('data-muted', 'true');
-      stRow.setAttribute('data-usage-provider', staticRows[j].key);
-
-      var stLeft = document.createElement('span');
-      stLeft.className = 'usage-left';
-      var stName = document.createElement('span');
-      stName.className = 'usage-name';
-      stName.textContent = staticRows[j].name;
-      stLeft.appendChild(stName);
-
-      var stStatus = document.createElement('span');
-      stStatus.className = 'usage-status';
-      stStatus.textContent = staticRows[j].note;
-
-      stRow.appendChild(stLeft);
-      stRow.appendChild(stStatus);
-      listEl.appendChild(stRow);
-    }
-
-    var noteEl = $('usage-note');
-    if (usageNote) {
-      noteEl.textContent = usageNote.text;
-      noteEl.setAttribute('data-tone', usageNote.tone || 'neutral');
-      noteEl.hidden = false;
-    } else if (usageStatus && usageStatus.updatedAt && usageSettings.enabled) {
-      var ts = new Date(usageStatus.updatedAt);
-      var timeText = Number.isFinite(ts.getTime()) ? ts.toTimeString().slice(0, 8) : '';
-      noteEl.textContent = timeText ? t.usageUpdatedNote(timeText) : '';
-      noteEl.setAttribute('data-tone', 'neutral');
-      noteEl.hidden = !timeText;
-    } else {
-      noteEl.textContent = '';
-      noteEl.hidden = true;
-    }
   }
 
   function renderProviders() {
@@ -1208,11 +904,6 @@
       detectError = { key: errorKey };
     }
     render();
-    if (nextSnapshot && nextSnapshot.ok && nextSnapshot.result && nextSnapshot.result.available &&
-        usageSettings.enabled && !usageStatus && !usageAutoRequested) {
-      usageAutoRequested = true;
-      requestRefreshUsage();
-    }
   }
 
   function sendCommand(type) {
@@ -1263,15 +954,19 @@
       saveNote = { text: state.mode === 'auto' ? t.autoResetNote : t.savedNote, tone: 'success' };
     } else if (message && message.result && message.result.error === 'over-limit') {
       saveNote = { text: t.overLimitError(message.result.count, message.result.limit || MAX_MODELS), tone: 'error' };
+    } else if (message && message.result && message.result.error === 'publish-failed') {
+      if (message.snapshot) snapshot = message.snapshot;
+      var pub = message.result.publish || {};
+      var detail = pub.status === 'unsupported'
+        ? t.unsupported
+        : pub.status === 'not-enabled'
+          ? t.notEnabled
+          : t.publishFailed(pub.httpStatus);
+      saveNote = { text: t.saveLocalSyncFailed(detail), tone: 'error' };
     } else {
       saveNote = { text: errorText || t.saveFailed, tone: 'error' };
     }
     render();
-    if (nextSnapshot && nextSnapshot.ok && nextSnapshot.result && nextSnapshot.result.available &&
-        usageSettings.enabled && !usageStatus && !usageAutoRequested) {
-      usageAutoRequested = true;
-      requestRefreshUsage();
-    }
   }
 
   function requestSave(mode) {
@@ -1325,115 +1020,6 @@
     });
   }
 
-  function settleUsageSave(state, message, errorText) {
-    if (pendingUsageSave !== state) return;
-    pendingUsageSave = null;
-    clearInterval(state.resend);
-    clearTimeout(state.deadline);
-    if (message && message.result && message.result.ok) {
-      if (message.snapshot) snapshot = message.snapshot;
-      if (snapshot && snapshot.usageSettings) usageSettings = sanitizeUsageSettingsLocal(snapshot.usageSettings);
-      usageNote = { text: t.usageSavedNote, tone: 'success' };
-    } else {
-      usageNote = { text: errorText || t.saveFailed, tone: 'error' };
-    }
-    renderUsage();
-  }
-
-  function requestSaveUsageSettings(nextSettings) {
-    var reqId = nextReqId('us');
-    var prev = pendingUsageSave;
-    if (prev) {
-      clearInterval(prev.resend);
-      clearTimeout(prev.deadline);
-    }
-    var state = {
-      reqId: reqId,
-      settings: sanitizeUsageSettingsLocal(nextSettings),
-      acked: false,
-      sends: 0,
-      resend: null,
-      deadline: null,
-    };
-    pendingUsageSave = state;
-    renderUsage();
-    if (!channel) {
-      settleUsageSave(state, null, t.backgroundOff);
-      return;
-    }
-    state.deadline = setTimeout(function () { settleUsageSave(state, null, t.timeout); }, RESULT_TIMEOUT_MS);
-    var send = function () {
-      if (pendingUsageSave !== state || state.acked) return;
-      if (state.sends >= MAX_SENDS) {
-        settleUsageSave(state, null, t.backgroundOff);
-        return;
-      }
-      state.sends += 1;
-      channel.postMessage({
-        type: 'save-usage-settings-request',
-        reqId: state.reqId,
-        usageSettings: state.settings,
-      });
-    };
-    wake().then(function (wakeState) {
-      if (pendingUsageSave !== state) return;
-      if (wakeState === 'off' || wakeState === 'fused') {
-        settleUsageSave(state, null, t.backgroundOff);
-        return;
-      }
-      send();
-      state.resend = setInterval(send, RESEND_INTERVAL_MS);
-    });
-  }
-
-  function settleUsageRefresh(state, message) {
-    if (pendingUsageRefresh !== state) return;
-    pendingUsageRefresh = null;
-    clearInterval(state.resend);
-    clearTimeout(state.deadline);
-    if (message && message.usageStatus) {
-      usageStatus = message.usageStatus;
-      usageNote = null;
-    }
-    renderUsage();
-  }
-
-  function requestRefreshUsage() {
-    if (pendingUsageRefresh) return;
-    var state = {
-      reqId: nextReqId('ur'),
-      acked: false,
-      sends: 0,
-      resend: null,
-      deadline: null,
-    };
-    pendingUsageRefresh = state;
-    renderUsage();
-    if (!channel) {
-      settleUsageRefresh(state, null);
-      return;
-    }
-    state.deadline = setTimeout(function () { settleUsageRefresh(state, null); }, RESULT_TIMEOUT_MS);
-    var send = function () {
-      if (pendingUsageRefresh !== state || state.acked) return;
-      if (state.sends >= MAX_SENDS) {
-        settleUsageRefresh(state, null);
-        return;
-      }
-      state.sends += 1;
-      channel.postMessage({ type: 'refresh-usage-request', reqId: state.reqId });
-    };
-    wake().then(function (wakeState) {
-      if (pendingUsageRefresh !== state) return;
-      if (wakeState === 'off' || wakeState === 'fused') {
-        settleUsageRefresh(state, null);
-        return;
-      }
-      send();
-      state.resend = setInterval(send, RESEND_INTERVAL_MS);
-    });
-  }
-
   if (channel) {
     channel.onmessage = function (event) {
       var data = event && event.data;
@@ -1473,37 +1059,6 @@
         if (pendingSave && data.reqId === pendingSave.reqId) {
           settleSave(pendingSave, data);
         }
-        return;
-      }
-      if (data.type === 'save-usage-settings-ack') {
-        if (pendingUsageSave && data.reqId === pendingUsageSave.reqId) {
-          pendingUsageSave.acked = true;
-          clearInterval(pendingUsageSave.resend);
-        }
-        return;
-      }
-      if (data.type === 'save-usage-settings-result') {
-        if (pendingUsageSave && data.reqId === pendingUsageSave.reqId) {
-          settleUsageSave(pendingUsageSave, data);
-        }
-        return;
-      }
-      if (data.type === 'refresh-usage-ack') {
-        if (pendingUsageRefresh && data.reqId === pendingUsageRefresh.reqId) {
-          pendingUsageRefresh.acked = true;
-          clearInterval(pendingUsageRefresh.resend);
-        }
-        return;
-      }
-      if (data.type === 'usage-status-result') {
-        if (pendingUsageRefresh && data.reqId === pendingUsageRefresh.reqId) {
-          settleUsageRefresh(pendingUsageRefresh, data);
-        }
-        return;
-      }
-      if (data.type === 'usage-status-updated' && data.usageStatus) {
-        usageStatus = data.usageStatus;
-        renderUsage();
         return;
       }
       if (data.type === 'locale-changed') loadLocale();
@@ -1618,22 +1173,6 @@
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('pagehide', function () {
       if (uiSaveTimer) persistUiState(true);
-    });
-  }
-
-  if ($('usage-enabled-toggle')) {
-    $('usage-enabled-toggle').addEventListener('change', function (event) {
-      usageNote = null;
-      var next = sanitizeUsageSettingsLocal(usageSettings);
-      next.enabled = Boolean(event.target && event.target.checked);
-      usageSettings = next;
-      requestSaveUsageSettings(next);
-    });
-  }
-  if ($('usage-refresh-btn')) {
-    $('usage-refresh-btn').addEventListener('click', function () {
-      usageNote = null;
-      requestRefreshUsage();
     });
   }
 

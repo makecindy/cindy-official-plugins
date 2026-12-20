@@ -197,41 +197,6 @@
   .model-id { font-size: 11px; color: var(--text-tertiary, #8a8a86); flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; }
-  .usage-toggle-wrap {
-    display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500;
-    cursor: pointer; user-select: none; color: var(--text-primary, #1a1a1a);
-  }
-  .usage-toggle-wrap input[type="checkbox"] { flex: none; margin: 0; width: 15px; height: 15px; cursor: inherit; }
-  .usage-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-  .usage-hint { margin: 8px 0 0; font-size: 12px; color: var(--text-secondary, #5c5c58); }
-  .usage-list { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 0; }
-  .usage-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-    padding: 8px 10px; border-radius: 8px;
-    border: 1px solid var(--border-default, #e4e4e0);
-    font-size: 12px;
-  }
-  .usage-row[data-muted="true"] {
-    background: var(--surface-chip, #efefec);
-    color: var(--text-secondary, #5c5c58);
-  }
-  .usage-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 180px; cursor: pointer; user-select: none; }
-  .usage-row[data-muted="true"] .usage-left { cursor: default; }
-  .usage-left input[type="checkbox"] { flex: none; margin: 0; width: 14px; height: 14px; cursor: inherit; }
-  .usage-name { font-weight: 500; }
-  .usage-tag {
-    font-size: 11px; padding: 1px 7px; border-radius: 999px;
-    background: var(--surface-chip, #efefec); color: var(--text-secondary, #5c5c58);
-    flex: none;
-  }
-  .usage-status {
-    font-size: 11px; font-variant-numeric: tabular-nums;
-    color: var(--text-secondary, #5c5c58);
-    text-align: right;
-  }
-  .usage-status[data-tone="success"] { color: var(--status-success, #2f7d4f); }
-  .usage-status[data-tone="warning"] { color: var(--warning-fg, #b54708); }
-  .usage-status[data-tone="error"] { color: var(--error-fg, #b42318); }
   .foot { margin: 14px 0 0; color: var(--text-tertiary, #8a8a86); font-size: 12px; }
   @media (max-width: 520px) {
     .search-input { max-width: none; width: 100%; flex-basis: 100%; }
@@ -300,22 +265,6 @@
       <button type="button" id="probe-btn" disabled></button>
     </div>
     <p class="note" id="save-note" hidden></p>
-  </section>
-
-  <section class="section" id="usage-section" hidden>
-    <div class="section-head">
-      <span class="section-title" id="usage-title"></span>
-      <div class="usage-controls">
-        <label class="usage-toggle-wrap">
-          <input type="checkbox" id="usage-enabled-toggle">
-          <span id="usage-enabled-label"></span>
-        </label>
-        <button type="button" class="compact" id="usage-refresh-btn"></button>
-      </div>
-    </div>
-    <p class="usage-hint" id="usage-hint"></p>
-    <div class="usage-list" id="usage-providers-list"></div>
-    <p class="note" id="usage-note" hidden></p>
   </section>
 
   <p class="foot" id="foot"></p>

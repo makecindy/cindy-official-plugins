@@ -24,7 +24,6 @@
   var VALID_MODES = ['default', 'acceptEdits', 'auto', 'plan'];
   var LOCALES = ['zh-CN', 'en', 'ja', 'ko'];
   var SOURCES = ['env', 'auto'];
-  var USAGE_PROVIDER_KEYS = ['opencode-go', 'kimi-code', 'zhipu-glm', 'minimax', 'github-copilot'];
 
   var locale = 'en';
   var lastResult = null;
@@ -49,18 +48,6 @@
   var needsCacheUpgrade = false;
   var uiState = { expandedProviders: {}, searchCollapsedProviders: {}, searchQuery: '' };
   var uiSaveChain = Promise.resolve();
-  var usageSettings = {
-    enabled: true,
-    providers: {
-      'opencode-go': true,
-      'kimi-code': true,
-      'zhipu-glm': true,
-      'minimax': true,
-      'github-copilot': true,
-    },
-  };
-  var lastUsageStatus = null;
-  var usageStatusInflight = null;
 
   function shortString(value, max) {
     return typeof value === 'string' && value ? value.slice(0, max) : undefined;
@@ -205,55 +192,6 @@
     };
   }
 
-  function sanitizeUsageSettings(raw) {
-    var input = raw && typeof raw === 'object' ? raw : {};
-    var rawProvs = input.providers && typeof input.providers === 'object' ? input.providers : {};
-    var providers = {};
-    for (var i = 0; i < USAGE_PROVIDER_KEYS.length; i++) {
-      var key = USAGE_PROVIDER_KEYS[i];
-      providers[key] = rawProvs[key] !== false;
-    }
-    return {
-      enabled: input.enabled !== false,
-      providers: providers,
-    };
-  }
-
-  function sanitizeUsageStatus(raw) {
-    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.statuses)) return null;
-    var statuses = [];
-    for (var i = 0; i < raw.statuses.length && statuses.length < 16; i++) {
-      var row = raw.statuses[i];
-      if (!row || typeof row !== 'object' || typeof row.id !== 'string') continue;
-      var windows = [];
-      if (Array.isArray(row.windows)) {
-        for (var j = 0; j < row.windows.length && windows.length < 4; j++) {
-          var w = row.windows[j];
-          if (!w || typeof w !== 'object' || typeof w.label !== 'string' || typeof w.remainingPercent !== 'number') continue;
-          var item = {
-            label: w.label.slice(0, 120),
-            remainingPercent: w.remainingPercent,
-          };
-          if (typeof w.resetsAt === 'number' && Number.isFinite(w.resetsAt)) item.resetsAt = w.resetsAt;
-          if (typeof w.windowMinutes === 'number' && Number.isFinite(w.windowMinutes)) item.windowMinutes = w.windowMinutes;
-          windows.push(item);
-        }
-      }
-      var statusItem = {
-        id: row.id.slice(0, 64),
-        internal: Boolean(row.internal),
-        status: typeof row.status === 'string' ? row.status.slice(0, 32) : 'network-error',
-        windows: windows,
-      };
-      if (typeof row.httpStatus === 'number' && Number.isInteger(row.httpStatus)) statusItem.httpStatus = row.httpStatus;
-      statuses.push(statusItem);
-    }
-    return {
-      updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
-      statuses: statuses,
-    };
-  }
-
   function selectFirstNPerProvider(providers, allModels, limitPerGroup) {
     var provList = Array.isArray(providers) ? providers : [];
     var modelList = Array.isArray(allModels) ? allModels : [];
@@ -368,7 +306,6 @@
       perProviderLimit: perProviderLimit,
       modelsListedAt: modelsListedAt,
       uiState: sanitizeUiState(uiState),
-      usageSettings: sanitizeUsageSettings(usageSettings),
     };
     if (cachedProviders) state.cachedProviders = cachedProviders;
     if (cachedModes) state.cachedModes = cachedModes;
@@ -423,9 +360,6 @@
       if (saved.uiState && typeof saved.uiState === 'object') {
         uiState = sanitizeUiState(saved.uiState);
       }
-      if (saved.usageSettings && typeof saved.usageSettings === 'object') {
-        usageSettings = sanitizeUsageSettings(saved.usageSettings);
-      }
 
       // Migrate legacy 0.1.2 manual provider-level selection to explicit selectedModelIds
       if (selectionMode === 'manual' && !Array.isArray(selectedModelIds) && Array.isArray(cachedModels) && cachedModels.length) {
@@ -447,9 +381,6 @@
 
   function harnessEntry(result) {
     var entry = { id: HARNESS_ID, available: result.available === true };
-    if (entry.available && usageSettings.enabled) {
-      entry.reportsUsage = true;
-    }
     if (!entry.available) {
       entry.reason = result.reason === 'not-runnable' ? 'not-runnable' : 'not-installed';
       var messages = result.messages || {};
@@ -543,75 +474,7 @@
       overLimit: selection.overLimit,
       autoTruncated: selection.autoTruncated,
       uiState: sanitizeUiState(uiState),
-      usageSettings: sanitizeUsageSettings(usageSettings),
-      usageStatus: lastUsageStatus,
     };
-  }
-
-  function modelsByProviderForUsage() {
-    var byPid = {};
-    if (!Array.isArray(cachedModels) || cachedModels.length === 0) return byPid;
-    var selection = computeSelection(cachedProviders || [], cachedModels, selectionMode, selectedProviders, selectedModelIds);
-    var selectedSet = {};
-    for (var s = 0; s < selection.selectedModelIds.length; s++) selectedSet[selection.selectedModelIds[s]] = true;
-    var i;
-    for (i = 0; i < cachedModels.length; i++) {
-      var m1 = cachedModels[i];
-      if (!selectedSet[m1.id]) continue;
-      var pid1 = m1.providerId || 'opencode';
-      if (!byPid[pid1]) byPid[pid1] = [];
-      if (byPid[pid1].length < MAX_MODELS && byPid[pid1].indexOf(m1.id) === -1) byPid[pid1].push(m1.id);
-    }
-    for (i = 0; i < cachedModels.length; i++) {
-      var m2 = cachedModels[i];
-      var pid2 = m2.providerId || 'opencode';
-      if (!byPid[pid2]) byPid[pid2] = [];
-      if (byPid[pid2].length < MAX_MODELS && byPid[pid2].indexOf(m2.id) === -1) byPid[pid2].push(m2.id);
-    }
-    return byPid;
-  }
-
-  function syncUsageConfigToWorker() {
-    if (!cindy || !cindy.node || typeof cindy.node.request !== 'function') return Promise.resolve(null);
-    return Promise.resolve()
-      .then(function () {
-        return cindy.node.request({
-          method: 'setUsageConfig',
-          params: {
-            settings: sanitizeUsageSettings(usageSettings),
-            modelsByProvider: modelsByProviderForUsage(),
-          },
-          timeoutMs: 5000,
-        });
-      })
-      .catch(function () { return null; });
-  }
-
-  function refreshUsageStatus(force) {
-    if (!lastResult || !lastResult.available) return Promise.resolve(null);
-    if (!force && usageStatusInflight) return usageStatusInflight;
-    var job = Promise.resolve()
-      .then(function () { return syncUsageConfigToWorker(); })
-      .then(function () {
-        return cindy.node.request({
-          method: 'usageStatus',
-          params: { refresh: Boolean(force) },
-          timeoutMs: 12000,
-        });
-      })
-      .then(function (response) {
-        var result = response && response.ok === true ? response.result : null;
-        var parsed = sanitizeUsageStatus(result);
-        if (parsed) lastUsageStatus = parsed;
-        return lastUsageStatus;
-      })
-      .catch(function () { return null; })
-      .then(function (value) {
-        if (usageStatusInflight === job) usageStatusInflight = null;
-        return value;
-      });
-    usageStatusInflight = job;
-    return job;
   }
 
   function broadcastModelsUpdated() {
@@ -703,8 +566,7 @@
             .map(function (m) { return m.id; });
         }
         modelsListedAt = Date.now();
-        return syncUsageConfigToWorker()
-          .then(function () { return saveState(); })
+        return saveState()
           .then(function () { return lastResult ? publish(lastResult) : null; })
           .then(function (published) {
             if (published) lastPublish = published;
@@ -732,6 +594,21 @@
     return true;
   }
 
+  function persistAndPublishSelection() {
+    return saveState()
+      .then(function () { return lastResult ? publish(lastResult) : null; })
+      .then(function (published) {
+        if (published) lastPublish = published;
+        var publishOk = !published || published.status === 'published';
+        var result = { ok: publishOk, savedLocally: true, snapshot: snapshot() };
+        if (!publishOk) {
+          result.error = 'publish-failed';
+          result.publish = published;
+        }
+        return result;
+      });
+  }
+
   function handleSaveSelection(data) {
     if (data && data.uiState && typeof data.uiState === 'object') {
       uiState = sanitizeUiState(data.uiState);
@@ -742,12 +619,7 @@
       selectedProviders = [];
       selectedModelIds = null;
       perProviderLimit = DEFAULT_PER_PROVIDER_LIMIT;
-      return saveState()
-        .then(function () { return lastResult ? publish(lastResult) : null; })
-        .then(function (published) {
-          if (published) lastPublish = published;
-          return { ok: true, snapshot: snapshot() };
-        });
+      return persistAndPublishSelection();
     }
 
     var nextModelIds = Array.isArray(data.selectedModelIds)
@@ -775,24 +647,7 @@
     selectedProviders = check.effectiveProviders;
     perProviderLimit = nextLimit;
 
-    return syncUsageConfigToWorker()
-      .then(function () { return saveState(); })
-      .then(function () { return lastResult ? publish(lastResult) : null; })
-      .then(function (published) {
-        if (published) lastPublish = published;
-        return { ok: true, snapshot: snapshot() };
-      });
-  }
-
-  function handleSaveUsageSettings(data) {
-    usageSettings = sanitizeUsageSettings(data && data.usageSettings);
-    return syncUsageConfigToWorker()
-      .then(function () { return saveState(); })
-      .then(function () { return lastResult ? publish(lastResult) : null; })
-      .then(function (published) {
-        if (published) lastPublish = published;
-        return { ok: true, snapshot: snapshot() };
-      });
+    return persistAndPublishSelection();
   }
 
   if (channel) {
@@ -840,42 +695,6 @@
         return;
       }
 
-      if (data.type === 'save-usage-settings-request') {
-        channel.postMessage({ type: 'save-usage-settings-ack', reqId: data.reqId });
-        if (!remember(data.reqId)) return;
-        stateLoaded
-          .then(function () { return handleSaveUsageSettings(data); })
-          .then(function (outcome) {
-            channel.postMessage({
-              type: 'save-usage-settings-result',
-              reqId: data.reqId,
-              result: outcome,
-              snapshot: outcome.snapshot || snapshot(),
-            });
-            broadcastModelsUpdated();
-            refreshUsageStatus(true).then(function (st) {
-              if (st) channel.postMessage({ type: 'usage-status-updated', usageStatus: st });
-            });
-          });
-        return;
-      }
-
-      if (data.type === 'refresh-usage-request') {
-        channel.postMessage({ type: 'refresh-usage-ack', reqId: data.reqId });
-        if (!remember(data.reqId)) return;
-        stateLoaded
-          .then(function () { return refreshUsageStatus(true); })
-          .then(function (st) {
-            channel.postMessage({
-              type: 'usage-status-result',
-              reqId: data.reqId,
-              ok: Boolean(st),
-              usageStatus: st,
-            });
-          });
-        return;
-      }
-
       if (data.type === 'save-providers-request') {
         channel.postMessage({ type: 'save-providers-ack', reqId: data.reqId });
         if (!remember(data.reqId)) return;
@@ -911,7 +730,6 @@
 
   stateLoaded
     .then(refreshLocale)
-    .then(syncUsageConfigToWorker)
     .then(detect)
     .then(function () { return refreshModels(needsCacheUpgrade ? 'force' : 'if-missing'); });
 })();

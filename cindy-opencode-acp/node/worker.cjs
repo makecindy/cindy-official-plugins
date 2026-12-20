@@ -6,18 +6,14 @@
  *
  * Methods:
  *   detect({ locale? }) -> { available, path?, version?, source, reason?, message?, messages?, detail? }
- *   listModels({}) -> { supported: true, models, providers, providerHosts?, version?, modes?, defaultMode? }
+ *   listModels({}) -> { supported: true, models, providers, version?, modes?, defaultMode? }
  *                   | { supported: false, reason }
  *                   | { supported: true, error, detail? }
- *   usage({ harnessId? }) -> { updatedAt, windows } | null
- *   usageStatus({ refresh? }) -> { updatedAt, settings, usage, statuses }
- *   setUsageConfig({ settings?, modelsByProvider?, providerHosts? }) -> { ok: true, settings }
  */
 
 const readline = require('node:readline');
 const { detectOpencode } = require('./resolve-opencode.cjs');
 const { listModels } = require('./opencode-models.cjs');
-const { readUsageReport, saveUsageConfig } = require('./opencode-usage.cjs');
 
 function reply(message) {
   process.stdout.write(JSON.stringify(message) + '\n');
@@ -28,35 +24,6 @@ function replyError(id, code, message) {
 }
 
 let inflightModels = null;
-let inflightUsage = null;
-let lastUsageReport = null;
-
-function buildModelsByProvider(models) {
-  if (!Array.isArray(models) || models.length === 0) return undefined;
-  const map = {};
-  for (const m of models) {
-    if (!m || typeof m.id !== 'string' || !m.id) continue;
-    const pid = typeof m.providerId === 'string' && m.providerId ? m.providerId : 'opencode';
-    if (!map[pid]) map[pid] = [];
-    map[pid].push(m.id);
-  }
-  return Object.keys(map).length ? map : undefined;
-}
-
-function runUsageProbe(force) {
-  if (force || !inflightUsage) {
-    const job = readUsageReport()
-      .then((report) => {
-        lastUsageReport = report;
-        return report;
-      })
-      .finally(() => {
-        if (inflightUsage === job) inflightUsage = null;
-      });
-    inflightUsage = job;
-  }
-  return inflightUsage;
-}
 
 const handlers = {
   async detect(params) {
@@ -66,15 +33,6 @@ const handlers = {
   async listModels() {
     if (inflightModels) return inflightModels;
     inflightModels = listModels()
-      .then((result) => {
-        if (result && result.supported && !result.error && Array.isArray(result.models)) {
-          saveUsageConfig({
-            modelsByProvider: buildModelsByProvider(result.models),
-            ...(result.providerHosts ? { providerHosts: result.providerHosts } : {}),
-          });
-        }
-        return result;
-      })
       .catch((error) => ({
         supported: true,
         error: 'list-failed',
@@ -84,27 +42,6 @@ const handlers = {
         inflightModels = null;
       });
     return inflightModels;
-  },
-  setUsageConfig(params) {
-    lastUsageReport = null;
-    const saved = saveUsageConfig({
-      ...(params && params.settings !== undefined ? { settings: params.settings } : {}),
-      ...(params && params.modelsByProvider !== undefined ? { modelsByProvider: params.modelsByProvider } : {}),
-      ...(params && params.providerHosts !== undefined ? { providerHosts: params.providerHosts } : {}),
-    });
-    return { ok: true, settings: saved.settings };
-  },
-  async usage(params) {
-    if (params && params.harnessId !== undefined && params.harnessId !== 'opencode') return null;
-    const report = await runUsageProbe(false);
-    return report.usage;
-  },
-  async usageStatus(params) {
-    const force = Boolean(params && params.refresh);
-    if (!force && lastUsageReport && Date.now() - lastUsageReport.updatedAt < 10_000) {
-      return lastUsageReport;
-    }
-    return runUsageProbe(force);
   },
 };
 
