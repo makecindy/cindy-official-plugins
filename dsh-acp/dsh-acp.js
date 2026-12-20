@@ -64,6 +64,87 @@ function exitCodeFor(code, signal) {
   return 1;
 }
 
+function parseModelValue(value) {
+  if (typeof value !== 'string') return null;
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) && parsed.length === 2 && parsed.every((item) => typeof item === 'string')
+      ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function hostModelValue(value, route) {
+  if (!route || typeof value !== 'string') return value;
+  const parsed = parseModelValue(value);
+  if (parsed && parsed[0] === hostRouting.ROUTE_PROVIDER_ID) return value;
+  return JSON.stringify([hostRouting.ROUTE_PROVIDER_ID, value]);
+}
+
+function projectHostModelConfigOptions(configOptions, route) {
+  if (!route || !Array.isArray(configOptions)) return configOptions;
+  const modelId = typeof route.modelId === 'string' && route.modelId ? route.modelId : null;
+  return configOptions.map((entry) => {
+    if (!entry || typeof entry !== 'object' || entry.type !== 'select'
+      || (entry.category !== 'model' && entry.id !== 'model')) return entry;
+    const project = (option) => {
+      if (!option || typeof option !== 'object') return option;
+      if (Array.isArray(option.options)) return { ...option, options: option.options.map(project) };
+      return typeof option.value === 'string'
+        ? { ...option, ...(modelId ? { value: modelId } : {}) }
+        : option;
+    };
+    return {
+      ...entry,
+      ...(modelId ? { currentValue: modelId } : {}),
+      options: Array.isArray(entry.options) ? entry.options.map(project) : entry.options,
+    };
+  });
+}
+
+function transformHostRouteMessage(message, route, incoming) {
+  if (!message || typeof message !== 'object' || !route) return message;
+  if (incoming && message.method === 'session/set_config_option' && message.params
+    && typeof message.params === 'object' && (message.params.configId === 'model' || message.params.configId === 'model_id')) {
+    return {
+      ...message,
+      params: { ...message.params, value: hostModelValue(message.params.value, route) },
+    };
+  }
+  if (!incoming && message.result && typeof message.result === 'object' && Array.isArray(message.result.configOptions)) {
+    return { ...message, result: { ...message.result, configOptions: projectHostModelConfigOptions(message.result.configOptions, route) } };
+  }
+  return message;
+}
+
+function relayHostRouteLines(input, output, route, incoming) {
+  let pending = '';
+  input.setEncoding('utf8');
+  input.on('data', (chunk) => {
+    pending += chunk;
+    let index;
+    while ((index = pending.indexOf('\n')) !== -1) {
+      const line = pending.slice(0, index + 1);
+      pending = pending.slice(index + 1);
+      let message;
+      try { message = JSON.parse(line); } catch { message = null; }
+      if (!message) {
+        output.write(line);
+        continue;
+      }
+      output.write(`${JSON.stringify(transformHostRouteMessage(message, route, incoming))}\n`);
+    }
+  });
+  input.on('end', () => {
+    if (pending) {
+      let message;
+      try { message = JSON.parse(pending); } catch { message = null; }
+      output.write(message ? `${JSON.stringify(transformHostRouteMessage(message, route, incoming))}\n` : pending);
+    }
+  });
+}
+
 function listenForStop(stop) {
   const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'];
   if (process.platform === 'win32') signals.push('SIGBREAK');
@@ -78,6 +159,7 @@ function listenForStop(stop) {
 
 function run(dshPath, args, cwd, options) {
   const guest = Boolean(options && options.guest);
+  const hostRoute = options && options.hostRoute;
   let child;
   try {
     child = spawnDsh(dshPath, args, { stdio: ['pipe', 'pipe', 'pipe'], ...(cwd ? { cwd } : {}) });
@@ -149,7 +231,10 @@ function run(dshPath, args, cwd, options) {
 
   // Byte-for-byte relay for local and same-account launches; in guest-workspace mode,
   // block `session/list` so an invited user can never enumerate the sharer's local sessions.
-  if (guest) {
+  if (hostRoute) {
+    relayHostRouteLines(process.stdin, child.stdin, hostRoute, true);
+    process.stdin.once('end', () => { try { child.stdin.end(); } catch { /* ignore */ } });
+  } else if (guest) {
     let pending = [];
     process.stdin.on('data', (chunk) => {
       if (finished || childExited) return;
@@ -188,7 +273,8 @@ function run(dshPath, args, cwd, options) {
   child.stdin.on('error', () => {
     // EPIPE after dsh exited; the exit handler takes care of shutting down.
   });
-  child.stdout.pipe(process.stdout, { end: false });
+  if (hostRoute) relayHostRouteLines(child.stdout, process.stdout, hostRoute, false);
+  else child.stdout.pipe(process.stdout, { end: false });
   child.stderr.pipe(process.stderr, { end: false });
 
   process.stdin.on('end', () => {
@@ -268,7 +354,7 @@ if (dshPath) {
     }
     if (dir) {
       process.once('exit', () => hostRouting.removeLaunchDir(dir));
-      run(dshPath, hostRouting.launchArgsFor(), dir);
+      run(dshPath, hostRouting.launchArgsFor(), dir, { hostRoute: hostRoute.route });
     }
   } else {
     run(dshPath, LOCAL_ARGS);
