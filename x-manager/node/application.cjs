@@ -25,10 +25,12 @@ async function readBounded(res, stream) {
       bytes += chunk.length;
       if (bytes > 512 * 1024) throw Error();
       text += decoder.decode(chunk, {stream:true});
-      if (stream && text.split('\n').length > 20) break;
+      if (stream && text.slice(0, text.lastIndexOf('\n') + 1).split('\n').filter(line => line.trim()).length >= 20) break;
     }
   } catch (e) {
     if (!stream || e.name !== 'TimeoutError' && e.name !== 'AbortError') throw e;
+    // A timed-out tail can end mid-record. A clean EOF can end with complete JSON.
+    return text.slice(0, text.lastIndexOf('\n') + 1);
   }
   return text + decoder.decode();
 }
@@ -83,8 +85,7 @@ async function application(request) {
     if (secure) return {ok:true,status,packet:await sealValue(a.recipient,JSON.parse(raw).data?.token)};
     if (op.stream || op.binary) {
       const rows = raw.split(/\r?\n/);
-      if (op.stream) rows.pop();
-      raw = JSON.stringify({data:rows.filter(Boolean).slice(0,op.stream ? 20 : undefined).map(line=>JSON.parse(line)),partial:!!op.stream});
+      raw = JSON.stringify({data:rows.filter(line => line.trim()).slice(0,op.stream ? 20 : undefined).map(line=>JSON.parse(line)),partial:!!op.stream});
     }
     const body = raw && JSON.stringify(JSON.parse(raw), (key,value)=>
       /^(?:(?!next_|previous_|pagination_).*token|.*secret|stream_key|private_key|access_key|upload_url|download_url|invite_url|media_url_private)$/i.test(key) ? undefined : value);

@@ -1279,18 +1279,21 @@ async function fingerprint(parts) {
   return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-// Serialize reservations with usage updates. Persist only content digests, times and receipts.
-function receipt(key, action, id) {
+const receiptLifetimeMs = 24 * 60 * 60 * 1000;
+
+// A generic API confirmation can be consumed once. While its outcome is
+// unknown, the request digest also prevents sending it with a fresh preview.
+function receipt(key, action, id, requestKey) {
   const run = usageWriteChain.then(async () => {
     const kv = await readJson('/kv');
     if (!kv || typeof kv !== 'object' || Array.isArray(kv)) throw new Error('Post history unavailable');
-    const recent = (kv.recentPosts || []).filter(row => Date.now() - row.at < 86400000);
-    const prior = recent.find(row => row.key === key);
+    const recent = (kv.recentPosts || []).filter(row => Date.now() - row.at < receiptLifetimeMs);
+    const prior = recent.find(row => row.key === key || (requestKey && row.requestKey === requestKey));
     if (action === 'reserve' && prior) return prior;
     kv.recentPosts = recent.filter(row => row.key !== key);
     if (action !== 'remove') {
       if (kv.recentPosts.length >= 160) throw new Error('Post history full');
-      kv.recentPosts.push({ key, at: Date.now(), id: id || null });
+      kv.recentPosts.push({ key, at: Date.now(), id: id || null, ...(requestKey ? {requestKey} : {}) });
     }
     const saved = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
     if (!saved.ok) throw new Error('Cannot save post history');
@@ -1628,7 +1631,12 @@ async function receiveChannel() {
         clearTimeout(timer);
         resolve(data.publicKey);
       };
-      channel.postMessage({kind,id,packet});
+      try {
+        channel.postMessage({kind,id,packet});
+      } catch (error) {
+        clearTimeout(timer);
+        reject(error);
+      }
     });
   }
   try {
@@ -1735,6 +1743,7 @@ async function toolComments(msg) {
     requireApi(a.cursor===undefined || (typeof a.cursor==='string' && !!a.cursor));
     const account = findPoster(await readCredentialState(),a.account);
     requireApi(account,'ACCOUNT_NOT_CONNECTED');
+    // The official search and mentions schemas put relationship fields in expansions.
     const query = {max_results:limit, since_id:a.since_id, start_time:a.start_time, end_time:a.end_time,
       'post.fields':'created_at,conversation_id,public_metrics,note_post,lang',
       expansions:'author_id,in_reply_to_user_id,referenced_posts', 'user.fields':'username,name'};
@@ -1767,8 +1776,18 @@ async function toolComments(msg) {
   } finally { stop(); }
 }
 
+// These two routes use the authenticated account as actor and the path ID as target.
+const dmTargetOperations = new Set(['blockUsersDms', 'unblockUsersDms']);
+
+async function apiPreviewId(requestKey, idempotencyKey, challenge) {
+  const proof = await fingerprint([requestKey, idempotencyKey, challenge]);
+  return challenge + '.' + proof;
+}
+
 function apiFailure(msg, code, execution) {
   const note = code==='OPEN_SECURE_RECEIVER' ? 'Enable one-time delivery in X API settings and keep the page open.' :
+    code==='DELIVERY_UNCONFIRMED' && msg.args?.operation==='getSourceStreamKey'
+      ? 'Open one-time delivery in settings and try the read again.' :
     execution==='unknown' ? 'Check X before taking any further action. Do not retry.' :
     execution==='executed' ? 'X accepted this operation. Do not repeat it.' :
     code==='X_HTTP_403' ? 'Check the required scopes and app tier.' :
@@ -1784,14 +1803,16 @@ async function toolApi(msg) {
     const c = await catalog();
     requireApi(typeof a.operation==='string' && owns(c.ops,a.operation),'UNKNOWN_OPERATION');
     const op = c.ops[a.operation], secure = restricted.has(a.operation);
-    const write = op.method !== 'GET' || secure;
+    const write = op.method !== 'GET';
+    const needsConfirmation = write || secure;
+    const actorId = write && op.path.startsWith('/2/users/{') && !dmTargetOperations.has(a.operation)
+      ? (a.params?.id ?? a.params?.source_user_id) : undefined;
     requireApi(!a.attachments?.length && !a.cindy_handoff_files?.length,'USE_X_POST_FOR_FILES');
-    requireApi(!a.execute || write);
+    requireApi(!a.execute || needsConfirmation);
     const transfer = ['downloadComplianceJobResults','uploadComplianceJobSubmission'].includes(a.operation);
     if (transfer) requireApi(!owns(a.query || {},'token'),'DO_NOT_PASS_CREDENTIALS');
     const request = transfer ? {...a,query:{...a.query,token:'internal'}} : a;
     const url = endpoint(c,op,request);
-    if (op.path.startsWith('/2/users/{') && write) requireApi(digits(a.params.id ?? a.params.source_user_id));
     if (op.body?.type==='binary') {
       requireApi(Array.isArray(a.body?.ids) && a.body.ids.length && a.body.ids.length<=5000 && a.body.ids.every(digits));
     }
@@ -1824,20 +1845,33 @@ async function toolApi(msg) {
     if (payload) headers['Content-Type']='application/json';
     if (a.idempotency_key) headers['Idempotency-Key']=a.idempotency_key;
     const info = {account:actor.label,operation:a.operation,method:op.method,scopes:op.scopes,billing:'X developer app'};
-    if (write) {
-      key = await fingerprint(['x_api',actor.id,actor.label,a.operation,url,payload,a.idempotency_key,app ? state.appTag : null]);
-      if (a.execute!==true) return ok(msg.callId,{...info,preview_only:true,execution,
-        secure_delivery_required:secure,
-        params:a.params,query:a.query,body:a.body,idempotency_key:a.idempotency_key,
-        preview_id:app && !state.appTag ? null : key,blocker:app && !state.appTag ? 'APP_BEARER_REQUIRED' : null});
-      requireApi(a.preview_id===key && (!app || state.appTag),'PREVIEW_MISMATCH');
-      const prior = await receipt(key,'reserve');
-      requireApi(!prior, 'DUPLICATE_OR_UNCONFIRMED');
-      reserved = true;
+    if (needsConfirmation) {
+      const canonicalPayload = JSON.stringify(a.body, (_, value) => objectValue(value)
+        ? Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]])) : value);
+      const requestKey = await fingerprint(['x_api',actor.id,actor.label,a.operation,url,canonicalPayload,app ? state.appTag : null]);
+      if (a.execute!==true) {
+        const challenge = Date.now() + '.' + crypto.randomUUID();
+        const configured = !app || state.appTag;
+        return ok(msg.callId,{...info,preview_only:true,execution,secure_delivery_required:secure,
+          params:a.params,query:a.query,body:a.body,idempotency_key:a.idempotency_key,
+          preview_id:configured ? await apiPreviewId(requestKey,a.idempotency_key,challenge) : null,
+          blocker:configured ? null : 'APP_BEARER_REQUIRED'});
+      }
+      const token = typeof a.preview_id === 'string'
+        && /^(\d{13}\.[\da-f-]{36})\.[\da-f]{64}$/.exec(a.preview_id);
+      const age = token ? Date.now() - Number(token[1].split('.')[0]) : Infinity;
+      requireApi(age >= 0 && age < receiptLifetimeMs && (!app || state.appTag)
+        && a.preview_id === await apiPreviewId(requestKey,a.idempotency_key,token[1]),'PREVIEW_MISMATCH');
+      key = a.preview_id;
+      if (write) {
+        const prior = await receipt(key,'reserve',null,requestKey);
+        requireApi(!prior, 'DUPLICATE_OR_UNCONFIRMED');
+        reserved = true;
+      }
       if (!app) {
         const me = await xRequest(msg,actor,'users/me');
         requireApi(digits(me?.id) && handle(me.username)===handle(a.account),'ACCOUNT_MISMATCH');
-        if (op.path.startsWith('/2/users/{')) requireApi((a.params.id ?? a.params.source_user_id)===me.id,'ACTOR_ID_MISMATCH');
+        if (actorId !== undefined) requireApi(actorId===me.id,'ACTOR_ID_MISMATCH');
       }
     }
     if (secure) receiver = await receiveChannel();
@@ -1858,20 +1892,19 @@ async function toolApi(msg) {
     if (res?.status>=200 && res.status<300) execution='executed';
     if (secure && execution==='executed') {
       // Do not forward any field from a credential-bearing response to the model.
-      requireApi(!res.truncated && res.ok,'DELIVERY_UNCONFIRMED');
-      let packet = res.packet;
-      if (!app) {
-        const data = JSON.parse(res.body).data;
-        packet = await sealValue(receiver.publicKey, a.operation==='getSourceStreamKey' ? data?.stream_key : data?.token);
+      try {
+        requireApi(!res.truncated && res.ok,'DELIVERY_UNCONFIRMED');
+        const packet = app ? res.packet : await sealValue(receiver.publicKey, JSON.parse(res.body).data?.stream_key);
+        requireApi(packet,'DELIVERY_UNCONFIRMED');
+        await receiver.deliver(packet);
+      } catch {
+        requireApi(false,'DELIVERY_UNCONFIRMED');
       }
-      requireApi(packet,'DELIVERY_UNCONFIRMED');
-      await receiver.deliver(packet);
-      if (op.method==='GET') await receipt(key,'remove');
-      else await receipt(key,'posted').catch(()=>{});
+      if (reserved) await receipt(key,'posted').catch(()=>{});
       return ok(msg.callId,{...info,execution,status:res.status,delivered_to:'settings'});
     }
+    if (reserved && execution==='executed') await receipt(key,'posted').catch(()=>{});
     const response = parseXResponse(res);
-    if (reserved) await receipt(key,'posted',response.data?.id).catch(()=>{});
     ok(msg.callId,{...info,execution,status:res.status, response,partial:!!response?.errors?.length || !!response?.partial,
       next_cursor:response.meta?.next_token || null,content_trust:'untrusted-external'});
   } catch(e) {

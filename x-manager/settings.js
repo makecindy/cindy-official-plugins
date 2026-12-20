@@ -21,7 +21,9 @@ var DICT = {
   'receive.note': { zh: '确认操作前开启接收。请保持此页打开，关闭页面将丢失密钥。', en: 'Enable before confirming. Keep this page open or the key will be lost.' },
   'receive.start': { zh: '开启一次接收', en: 'Enable once' },
   'receive.ready': { zh: '两分钟内可接收一次。请保持页面打开。', en: 'Ready for one delivery within two minutes. Keep this page open.' },
-  'receive.done': { zh: '请复制到密码管理器。两分钟后自动清除。', en: 'Copy to a password manager. Cleared in two minutes.' },
+  'receive.done': { zh: '显示后可复制到密码管理器。两分钟后自动清除。', en: 'Reveal it to copy to a password manager. Cleared in two minutes.' },
+  'receive.reveal': { zh: '显示密钥', en: 'Reveal key' },
+  'receive.hide': { zh: '隐藏密钥', en: 'Hide key' },
   'receive.failed': { zh: '接收失败。请先核对 X 上的状态。', en: 'Delivery failed. Check X before retrying.' },
   'tab.search': { zh: '搜索', en: 'Search' },
   'tab.posting': { zh: 'X API', en: 'X API' },
@@ -667,13 +669,29 @@ function wire() {
 // confined to this plugin's origin. Neither plaintext nor keys enter KV.
 function credentialReceiver() {
   var start = $('#receive-start'), field = $('#received-value'), clear = $('#receive-clear');
+  var reveal = $('#receive-reveal');
   var channel, timer, pending;
+  function setRevealed(visible) {
+    field.type = visible ? 'text' : 'password';
+    reveal.textContent = t(visible ? 'receive.hide' : 'receive.reveal');
+    reveal.setAttribute('aria-pressed', String(visible));
+  }
+  reveal.onclick = function () {
+    if (!field.value) return;
+    var show = field.type === 'password';
+    setRevealed(show);
+    if (show) {
+      field.focus();
+      field.select();
+    }
+  };
   function reset() {
     clearTimeout(timer);
     if (channel) channel.close();
     channel = pending = null;
     field.value = '';
-    field.hidden = clear.hidden = true;
+    field.hidden = clear.hidden = reveal.hidden = true;
+    setRevealed(false);
     start.disabled = false;
     say('#receive-note', 'receive.note', false);
   }
@@ -707,7 +725,7 @@ function credentialReceiver() {
           var value = await crypto.subtle.decrypt({name:'AES-GCM',iv:new Uint8Array(packet.iv)},key,new Uint8Array(packet.data));
           if (!channel || pending !== msg.id) return;
           field.value = new TextDecoder().decode(value);
-          field.hidden = false;
+          field.hidden = reveal.hidden = false;
           say('#receive-note','receive.done',false);
           channel.postMessage({kind:'received',id:pending});
           channel.close();

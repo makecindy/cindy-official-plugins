@@ -267,6 +267,11 @@ test('comments preserve direct vs nested replies, authors, long text, times and 
     const url = new URL(box.calls.at(-1).url);
     assert.equal(url.searchParams.get('since_id'),'3');
     assert.match(url.searchParams.get('post.fields'),/conversation_id/);
+    const contract = catalog.ops[args.mode ? 'getUsersMentions' : 'searchPostsRecent'].query;
+    for (const field of url.searchParams.get('post.fields').split(',')) {
+      assert.ok(contract['post.fields'].items.enum.includes(field), field);
+    }
+    assert.deepEqual(url.searchParams.get('expansions').split(','), ['author_id','in_reply_to_user_id','referenced_posts']);
     if (args.mode) {
       assert.equal(url.pathname,'/2/users/123/mentions');
       assert.equal(url.searchParams.get('pagination_token'),'page1');
@@ -307,6 +312,9 @@ test('delete preview binds account and target, blocks duplicates after uncertain
   assert.equal(box.calls.length,0);
   assert.equal((await api(box,args)).errorCode,'X_HTTP_503');
   assert.equal((await api(box,args)).errorCode,'DUPLICATE_OR_UNCONFIRMED');
+  const newPreview = await confirmed(box,{operation:'deletePosts',params:{id:'789'}});
+  assert.notEqual(newPreview.preview_id,args.preview_id);
+  assert.equal((await api(box,newPreview)).errorCode,'DUPLICATE_OR_UNCONFIRMED');
   assert.equal(box.calls.length,2);
   assert.equal(box.calls[1].method,'DELETE');
   assert.equal(box.calls[1].url,'https://api.x.com/2/tweets/789');
@@ -404,4 +412,87 @@ test('worker to settings delivery sends only encrypted fixtures and an acknowled
     const plain=await webcrypto.subtle.decrypt({name:'AES-GCM',iv:new Uint8Array(p.iv)},key,new Uint8Array(p.data));
     assert.equal(new TextDecoder().decode(plain),'fixture-token');
   }
+});
+
+test('DM block and unblock use target IDs while account-owned routes verify their actor ID', async () => {
+  const box = sandbox({request:r=>r.url.endsWith('/users/me') ? identity : send({data:{id:'44'}})});
+  for (const operation of ['blockUsersDms','unblockUsersDms']) {
+    const args = await confirmed(box,{operation,params:{id:'44'}});
+    assert.equal((await api(box,args)).execution,'executed');
+    assert.equal(box.calls.at(-1).url,'https://api.x.com'+catalog.ops[operation].path.replace('{id}','44'));
+    assert.equal(box.calls.at(-1).authAccount,'b');
+  }
+  for (const args of [
+    {operation:'usersIdBlock',params:{id:'44'},body:{target_user_id:'77'}},
+    {operation:'usersIdUnblock',params:{source_user_id:'44',target_user_id:'77'}},
+  ]) {
+    const preview = await confirmed(box,args);
+    assert.equal((await api(box,preview)).errorCode,'ACTOR_ID_MISMATCH');
+  }
+  assert.equal(box.calls.filter(r=>r.method!=='GET').length,2);
+});
+
+test('newly confirmed re-mute is allowed after unmute, but repeating a used confirmation is blocked', async () => {
+  let sent, finish;
+  const dispatched = new Promise(resolve=>{ sent = resolve; });
+  const response = new Promise(resolve=>{ finish = resolve; });
+  const box = sandbox({request:r=>{
+    if (r.url.endsWith('/users/me')) return identity;
+    sent();
+    return response;
+  }});
+  const mute = {operation:'muteUser',params:{id:'123'},body:{target_user_id:'44'}};
+  const first = await confirmed(box,mute);
+  const duplicate = await confirmed(box,mute);
+  const pending = api(box,first);
+  await dispatched;
+  assert.equal((await api(box,duplicate)).errorCode,'DUPLICATE_OR_UNCONFIRMED');
+  finish(send({data:{muting:true}}));
+  assert.equal((await pending).execution,'executed');
+  const unmute = {operation:'unmuteUser',params:{source_user_id:'123',target_user_id:'44'}};
+  assert.equal((await api(box,await confirmed(box,unmute))).execution,'executed');
+  assert.equal((await api(box,await confirmed(box,mute))).execution,'executed');
+  assert.equal((await api(box,first)).errorCode,'DUPLICATE_OR_UNCONFIRMED');
+  assert.deepEqual(box.calls.filter(r=>r.method!=='GET').map(r=>r.method),['POST','DELETE','POST']);
+});
+
+test('stream preserves a full final JSON record and earlier records on a partial timeout', async t => {
+  const req = {method:'x/application',params:{operation:'streamPostsSample'},cindy:{secrets:{x_app_bearer:'app-fixture'}}};
+  const first = '{"data":{"id":"5"}}';
+  let response = new Response(first);
+  t.mock.method(globalThis,'fetch',async()=>response);
+  assert.equal(JSON.parse((await worker.application(req)).body).data[0].data.id,'5');
+  response = {ok:true,status:200,body:{async *[Symbol.asyncIterator]() {
+    yield new TextEncoder().encode(first+'\n\n{"data":');
+    throw new DOMException('test timeout','TimeoutError');
+  }}};
+  assert.equal(JSON.parse((await worker.application(req)).body).data[0].data.id,'5');
+});
+
+test('missing delivery acknowledgment allows a new key read but never a second unconfirmed rotation', async () => {
+  const keys = await webcrypto.subtle.generateKey({name:'RSA-OAEP',modulusLength:2048,
+    publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},false,['encrypt','decrypt']);
+  const publicKey = await webcrypto.subtle.exportKey('jwk',keys.publicKey);
+  let deliver = false, appCalls = 0;
+  class LocalChannel {
+    postMessage(msg) {
+      if (msg.kind==='request') this.onmessage({data:{id:msg.id,kind:'ready',publicKey}});
+      else if (deliver) this.onmessage({data:{id:msg.id,kind:'received'}});
+      else throw Error('receiver closed');
+    }
+    close() {}
+  }
+  const box = sandbox({app:true,channel:LocalChannel,
+    rpc:async()=>{ appCalls++; return {ok:true,result:{ok:true,status:200,packet:{fixture:true}}}; },
+    request:r=>r.url.endsWith('/users/me')?identity:send({data:{stream_key:'fixture-key'}})});
+  const rotate = {operation:'rotateBotToken',account:'app',params:{id:'9'},body:{}};
+  assert.equal((await api(box,await confirmed(box,rotate))).errorCode,'DELIVERY_UNCONFIRMED');
+  assert.equal((await api(box,await confirmed(box,rotate))).errorCode,'DUPLICATE_OR_UNCONFIRMED');
+  assert.equal(appCalls,1);
+  const read = {operation:'getSourceStreamKey',params:{id:'3'}};
+  const bad = await api(box,await confirmed(box,read));
+  assert.equal(bad.errorCode,'DELIVERY_UNCONFIRMED');
+  assert.match(bad.message,/try the read again/);
+  deliver = true;
+  assert.equal((await api(box,await confirmed(box,read))).delivered_to,'settings');
 });
