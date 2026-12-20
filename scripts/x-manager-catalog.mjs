@@ -36,7 +36,7 @@ for (const [route, verbs] of Object.entries(spec.paths)) {
         !/^\/2\/[\w./{}-]+$/.test(route) || !['get','post','put','delete','patch'].includes(verb)) throw Error(route);
     const auth = Object.assign({}, ...op.security || []);
     const entry = { group:op.tags[0], method:verb.toUpperCase(), path:route };
-    if (auth.OAuth2UserToken) entry.scopes = auth.OAuth2UserToken;
+    if (auth.OAuth2UserToken) entry.scopes = [...auth.OAuth2UserToken].sort();
     if (auth.BearerToken) entry.app = true;
     if (!entry.scopes && !entry.app && name !== 'getOpenApiSpec') throw Error('Review auth: ' + name);
     for (const raw of op.parameters || []) {
