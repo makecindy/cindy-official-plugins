@@ -7,6 +7,7 @@
 import test from 'node:test';
 import './taptap-play-quality.cjs';
 import './taptap-play-sync.test.mjs';
+import registerWishTests from './taptap-play-wishes.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -1108,6 +1109,8 @@ const localSessionContext = (overrides = {}) => ({
   workdir_is_read_only: false,
   ...overrides,
 });
+
+registerWishTests({ startWorker, localSessionContext, PLUGIN });
 
 const strictHostRequest = async req => {
   if (req && typeof req === 'object' && req.kind === 'app-context') return { ok: true, context: { locale: 'zh-CN' } };

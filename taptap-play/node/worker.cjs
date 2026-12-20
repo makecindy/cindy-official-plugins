@@ -40,6 +40,7 @@ const { renderStudioWorkbenchHtml } = require('./studio-html.cjs');
 const { renderRemoteWallHtml } = require('./remote-wall.cjs');
 const { listGameFiles } = require('./first-screen.cjs');
 const follow = require('./follow.cjs');
+const wishes = require('./wish-followup.cjs');
 const { runGate } = require('./play-gate.cjs');
 const cover = require('./cover.cjs');
 const categories = require('./categories.json');
@@ -335,6 +336,8 @@ async function runChild(cliArgs, dir, timeoutMs, lease, onProgress) {
 }
 
 const WRITE_STATUS_CHECKS = {
+  'wishes link': '先用 manage_game 的 wishes_check 核对原帖、关联和作者回复。',
+  'wishes comment': '先用 manage_game 的 wishes_check 核对原帖和作者回复。',
   publish: '先用 manage_game 的 list 或 status 核对作品和版本。',
   hide: '先用 manage_game 的 status 核对作品可见性。',
   show: '先用 manage_game 的 status 核对作品可见性。',
@@ -355,7 +358,7 @@ const WRITE_STATUS_CHECKS = {
 async function runCli(args, { cwd, server, timeoutMs = 180000, onProgress } = {}) {
   const cliArgs = [...args, '--json'];
   if (server) cliArgs.push('--server', String(server));
-  const command = ['recommend', 'playtest'].includes(args[0]) ? args.slice(0, 2).join(' ') : args[0];
+  const command = ['recommend', 'playtest', 'wishes'].includes(args[0]) ? args.slice(0, 2).join(' ') : args[0];
   const preview = cliArgs.includes('--preview');
   const check = preview ? null : WRITE_STATUS_CHECKS[command];
   const unknown = () => ({
@@ -386,7 +389,7 @@ async function runCli(args, { cwd, server, timeoutMs = 180000, onProgress } = {}
         const failed = parsed.ok === false || !!parsed.error;
         if (!failed && parsed.ok !== true) return unknown();
         // The bundled CLI shares read and write error codes. A lost response may follow a successful write.
-        if (failed && (['network_error', 'server_error', 'internal_error', 'http_408'].includes(parsed.error)
+        if (failed && (['network_error', 'server_error', 'internal_error', 'http_408', 'wish_unconfirmed'].includes(parsed.error)
           || parsed.status === 408 || parsed.status >= 500 || /^http_5\d\d$/.test(parsed.error))) return unknown();
         return { ...parsed, execution: failed ? 'not_executed' : 'executed' };
       }
@@ -995,7 +998,11 @@ async function handleInit(params) {
   if (params.title) args.push('--title', String(params.title));
   if (params.force) args.push('--force');
   if (params.example === 'play') args.push('--example', 'play');
-  if (params.wishId != null) args.push('--wish=' + params.wishId);
+  if (params.wishId != null) {
+    if (typeof params.wishId !== 'string' || !/^[1-9]\d{0,17}$/.test(params.wishId)) return { ok: false, error: 'wish_invalid_id', execution: 'not_executed' };
+    if (!wishes.capabilities(await wishHelp()).init) return { ok: false, error: 'wish_cli_unsupported', execution: 'not_executed' };
+    args.push('--wish=' + params.wishId);
+  }
   const res = await runCli(args, { cwd: params.workdir || process.cwd() });
   return { ...res, dir: targetDir };
 }
@@ -1433,6 +1440,10 @@ async function handlePublish(params) {
   const gameDir = resolveGameDir(params.workdir, params.dir);
   const key = fs.realpathSync(gameDir);
   const waitSec = params.waitSeconds == null ? null : Math.min(180, Math.max(0, Number(params.waitSeconds)));
+  const { readProject } = await loadPlayHost();
+  if ((readProject(key)?.wishId || params.wishReply != null || params.wishChoice) && !wishes.capabilities(await wishHelp()).publish) {
+    return { ok: false, error: 'wish_cli_unsupported', execution: 'not_executed' };
+  }
   const args = ['publish', '.', '--ask-wish'];
   if (params.wishReply != null) args.push('--message=' + params.wishReply);
   if (params.wishChoice) {
@@ -1512,8 +1523,26 @@ function manageDirectory(params) {
   return fs.realpathSync(resolveGameDir(workdir, dir));
 }
 
+// Capability discovery is offline. Never probe support by trying a write.
+let wishHelpText;
+async function wishHelp() {
+  if (wishHelpText) return wishHelpText;
+  const r = await runCli(['help'], { cwd: __dirname, timeoutMs: 5000 }).catch(() => null);
+  if (r?.ok && typeof r.raw === 'string') wishHelpText = r.raw;
+  return wishHelpText || '';
+}
+const wishFlow = wishes.createWishFlow({
+  runCli, help: wishHelp, stateDir: FOLLOW_DIR,
+  async projectAt(params) {
+    const cwd = manageDirectory(params);
+    const { readProject } = await loadPlayHost();
+    return { ...readProject(cwd), cwd };
+  },
+});
+
 async function handleManage(params) {
   const action = String(params.action || '');
+  if (wishes.ACTIONS.has(action)) return wishFlow.preview(params);
   const needDir = !['whoami', 'login', 'logout', 'list', 'guide', 'wishes_list', 'wishes_show'].includes(action);
   const cwd = needDir ? manageDirectory(params) : (params.workdir || process.cwd());
   if (action === 'overview') return projectOverview(cwd, params.server);
@@ -1534,8 +1563,20 @@ async function handleManage(params) {
       break;
     case 'wishes_show':
     case 'wishes_save':
-      if (!/^[1-9]\d{0,17}$/.test(params.wishId)) throw new Error('wishId 需要原帖编号');
-      args = ['wishes', action === 'wishes_show' ? 'show' : 'save', String(params.wishId)];
+      if (typeof params.wishId !== 'string' || !/^[1-9]\d{0,17}$/.test(params.wishId)) return { ok: false, error: 'wish_invalid_id', execution: 'not_executed' };
+      if (!wishes.capabilities(await wishHelp())[action === 'wishes_show' ? 'show' : 'save']) {
+        return { ok: false, error: 'wish_cli_unsupported', execution: 'not_executed' };
+      }
+      args = ['wishes', action === 'wishes_show' ? 'show' : 'save', params.wishId];
+      if (action === 'wishes_show') {
+        if (params.thread && params.worksBefore) return { ok: false, error: 'wish_invalid_id', execution: 'not_executed' };
+        for (const [k, flag] of [['after', 'before'], ['thread', 'thread'], ['worksBefore', 'works-before']]) {
+          if (params[k] == null) continue;
+          if (typeof params[k] !== 'string' || !/^[1-9]\d{0,17}$/.test(params[k])) return { ok: false, error: 'wish_invalid_id', execution: 'not_executed' };
+          args.push('--' + flag + '=' + params[k]);
+        }
+        if (params.limit != null) args.push('--limit=' + posIntArg(params.limit, 'limit'));
+      }
       break;
     case 'sdk': args = ['sdk', '.']; break;
     case 'status': args = ['status', '.']; break;
@@ -1640,6 +1681,12 @@ async function handleManage(params) {
   }
   // 二维码只适合终端；卡片和手机上直接给链接
   if (res.testBuild && res.testBuild.qr) delete res.testBuild.qr;
+  if (action === 'wishes_list' || action === 'wishes_show') {
+    extra.untrusted = wishes.WARN;
+    if (res.error === 'usage' && /unknown command|unsupported|unknown option/i.test(res.message || '')) {
+      return { ok: false, error: 'wish_cli_unsupported', execution: 'not_executed' };
+    }
+  }
   // action 留给 CLI（recommend status 的下一步：wait / fix / …），插件收到的操作名放在 request
   return { ...res, ...extra, request: action, dir: cwd };
 }
@@ -1744,6 +1791,7 @@ rl.on('line', async line => {
     else if (req.method === 'game/verify') result = await handleVerify(p);
     else if (req.method === 'game/publish') result = await handlePublish(p);
     else if (req.method === 'game/manage') result = await handleManage(p);
+    else if (req.method === 'wish/confirm') result = await wishFlow.execute(p.approval);
     else {
       reply({ jsonrpc: '2.0', id: req.id, error: { code: -32601, message: `Unknown method: ${req.method}` } });
       return;

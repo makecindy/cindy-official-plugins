@@ -12,9 +12,17 @@
 
 [创作与发布指南](https://play.taptap.com/create/)由 CLI 维护。打开工作台「指南」页签可离线搜索。Cindy 通过 `manage_game` 的 `guide` 读取同一份随包指南，和新项目的 `AGENTS.md` 同源。工作台展示 CLI 的检查结果和下一步。
 
+## 从原帖到玩家回复
+
+请 Cindy 从愿望原帖开始创作，或在尚未登记的项目里保存原帖编号。保存来源不会授权公开操作。对于已经上线的作品，可直接让 Cindy 核对原帖、关联的游戏和自己的评论。补绑无需重新发布。以前在原帖分享过这款游戏时，可以复用本人旧评，避免重复发帖。
+
+如果原来只有链接，告诉 Cindy 一项亲自试过的具体玩法。工作台会按玩家的语言起草首版说明，附上正式链接，并邀请玩家到游戏评论区反馈。已有文字回复时可以只补邀请。请在卡片上核对账号、作品、原帖和全文，确认后才会发送。需要改稿就取消再预览。结果不明时先查原帖，不要重发。
+
+[四语操作说明](manual/studio/MANUAL.md)介绍了 `manage_game` 的 `wishes_check`、`wishes_link` 和 `wishes_comment`。这些操作使用随包 CLI，不需要额外服务。旧版不支持时请更新工作台。从仓库根目录运行 `node --test --test-name-pattern="Wish Studio" .tests/taptap-play.test.mjs` 可重放模拟流程。
+
 ## 语言
 
-卡片、提示和 Studio 跟着 Cindy 的界面语言：简体中文显示中文，其他语言显示英文。评审意见、游戏名等内容按原文显示。Studio 文案用中文写在 `node/studio-html.cjs`，英文对照表在 `node/studio-i18n.cjs`；英文版 Studio 里还留着中文时测试会失败。
+愿望卡和授权卡支持简体中文、英文、日文和韩文。工作台预览及其他卡片使用简体中文或英文。评审意见、游戏名等内容按原文显示。Studio 文案用中文写在 `node/studio-html.cjs`，英文对照表在 `node/studio-i18n.cjs`；英文版 Studio 里还留着中文时测试会失败。
 
 ## 和平台保持一致
 
