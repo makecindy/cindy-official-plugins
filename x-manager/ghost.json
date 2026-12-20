@@ -2,10 +2,10 @@
   "schemaVersion": 3,
   "id": "x-manager",
   "name": "X Manager",
-  "description": "搜索 X 动态，指定已授权账号预览和发布文字、回复或 MP4 视频。",
-  "whenToUse": "搜索 X / Twitter 的舆情、趋势和账号动态，查询开发者余额，指定账号预览或发布帖子、回复和 MP4 视频。先用 x_status 核对账号和可用通道。",
-  "version": "1.1.0",
-  "releaseNotes": "可指定发帖账号并预览确认，支持上传一条 MP4 和查询开发者余额。新增存储权限用于读取交给插件的视频，旧账号发视频前需重新授权媒体权限。",
+  "description": "搜索 X 动态，指定已授权账号预览和发布文字、图片、MP4 视频或回复。",
+  "whenToUse": "搜索 X / Twitter 的舆情、趋势和账号动态，查询开发者余额，指定账号预览或发布图文、MP4 视频和回复。先用 x_status 核对账号和可用通道。",
+  "version": "1.2.0",
+  "releaseNotes": "发帖和回复可按顺序附上 1–4 张图片，支持 PNG、JPEG 和 WebP 静图，每张最多 5 MB。预览会核对每张图片，换图或调整顺序后需重新确认。",
   "minCindyVersion": "0.1.193",
   "icon": "assets/icon.png",
   "entry": "main.js",
@@ -85,7 +85,7 @@
     },
     {
       "name": "x_post",
-      "description": "默认仅本地预览。MP4 通过 ghost_call 顶层 attachments 传入一条。先展示账号、完整文案、回复目标和视频，用户明确同意后用相同内容、附件和 preview_id 传 publish=true 才可外发。禁止自动改用默认账号或网页。",
+      "description": "默认仅本地预览。通过 ghost_call 顶层 attachments 按顺序传 1–4 张 PNG、JPEG 或 WebP 静图（每张最多 5 MB），或一条 MP4。先展示账号、完整文案、回复目标和全部附件，用户明确同意后用相同内容、附件和 preview_id 传 publish=true 才可外发。禁止自动改用默认账号或网页。",
       "parameters": {
         "type": "object",
         "properties": {
