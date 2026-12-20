@@ -3,7 +3,7 @@
   "id": "cindy-pet",
   "name": "Cindy Pet",
   "icon": "assets/icon.png",
-  "version": "0.1.4-dev.27",
+  "version": "0.1.4",
   "minCindyVersion": "0.1.184",
   "description": "Customize and name a cat in the plugin details, then show it beside supported chat composers.",
   "entry": "main.js",
