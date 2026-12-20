@@ -2543,13 +2543,26 @@ test('publishing another community version never ends the follow-up of a review 
 });
 
 
-test('开发期实测引导：preview/check/verify 返回 devPlayHint，指向预览试玩而不是公开发布', async t => {
+test('保留 /play，按需提供独立的创作和审核运维手册，不注册全局技能', () => {
   const ghost = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'ghost.json'), 'utf8'));
-  const skill = fs.readFileSync(path.join(PLUGIN, 'skills/taptap-play/SKILL.md'), 'utf8');
+  assert.equal(ghost.command, 'play');
+  assert.equal(ghost.skill, undefined);
+  const manuals = new Map(ghost.manual.items.map(({ name, dir }) =>
+    [name, fs.readFileSync(path.join(PLUGIN, dir, 'MANUAL.md'), 'utf8')]));
+  const studio = manuals.get('studio');
+  const fleet = manuals.get('review-fleet');
+  assert.doesNotMatch(studio, /review_fleet|dispatch_workflow/);
+  assert.match(studio, /follow_status/);
+  assert.match(studio, /recommend_apply/);
+  assert.match(fleet, /review_fleet/);
+  assert.match(fleet, /fleet-status\.yml/);
+  assert.doesNotMatch(fleet, /publish_game|recommend_apply/);
   assert.match(ghost.tools.find(tool => tool.name === 'publish_game').description, /public community version/i);
-  assert.doesNotMatch(skill, /private test build|Safe to use during development|safe during development/i);
-  assert.match(skill, /gameplay screenshot.*set_cover|set_cover.*gameplay screenshot/i);
+  assert.doesNotMatch(studio, /private test build|Safe to use during development|safe during development/i);
+  assert.match(studio, /gameplay screenshot.*set_cover|set_cover.*gameplay screenshot/i);
+});
 
+test('开发期实测引导：preview/check/verify 返回 devPlayHint，指向预览试玩而不是公开发布', async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'taptap-play-dev-hint-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const cli = path.join(PLUGIN, 'node/taptap-play.mjs');

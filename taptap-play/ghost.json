@@ -8,7 +8,7 @@
   "whenToUse": "Create, preview, check, publish and manage TapTap Play games, covers, versions, recommendations, comments and stats. Manage TapTap Play review servers as a repository administrator.",
   "version": "0.13.0",
   "author": "zqchris",
-  "releaseNotes": "Faster local play checks show progress and can resume unfinished sizes. View account, local edits and release status together. Find your game by title or ID and follow updates on one card.",
+  "releaseNotes": "Use /play as before. Cindy now reads separate creator and administrator guides on demand. The standalone /taptap-play skill has been removed.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
@@ -37,12 +37,17 @@
     "ja": "locales/ja.json",
     "ko": "locales/ko.json"
   },
-  "skill": {
+  "manual": {
     "items": [
       {
-        "name": "taptap-play",
-        "description": "Preview, self-check, publish, share community links, manage versions, follow TapTap Play recommendation reviews and read player comments and play data without Git.",
-        "dir": "skills/taptap-play"
+        "name": "studio",
+        "description": "TapTap Play creators: preview and check a game, publish a community version, submit for recommendation and resume review follow-up.",
+        "dir": "manual/studio"
+      },
+      {
+        "name": "review-fleet",
+        "description": "Repository administrators: check review server health and recover a node with review_fleet. For a game's recommendation review, use studio.",
+        "dir": "manual/review-fleet"
       }
     ]
   },
