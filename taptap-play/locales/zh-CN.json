@@ -131,10 +131,6 @@
           "title": "服务端地址",
           "description": "可选覆盖 TapTap Play 接口地址（默认 https://play.taptap.com/api/xd/）。"
         },
-        "/properties/autoFollow": {
-          "title": "自动跟进",
-          "description": "作品有进行中的推荐或更新评审时，带着新版本继续跟进（默认 true）。"
-        },
         "/properties/public": {
           "title": "公开发布",
           "description": "必填。只有作者明确要求公开社区版时才传 true；不传则不会上传任何内容。"
@@ -200,10 +196,6 @@
         "/properties/server": {
           "title": "服务端地址",
           "description": "可选覆盖 TapTap Play 接口地址。"
-        },
-        "/properties/autoFollow": {
-          "title": "自动跟进",
-          "description": "仅用于 recommend_apply：申请后在后台跟进评审（默认 true）。"
         },
         "/properties/autoFix": {
           "title": "自动修改",
