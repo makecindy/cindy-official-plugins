@@ -17,8 +17,14 @@ var guideProgrammatic = false; // 代码改 open 时压掉这一次 toggle 事�
 /* ── 文案(插件语言只跟随宿主语言;绝不读浏览器或操作系统语言)───────────── */
 
 var DICT = {
+  'receive.title': { zh: '接收机器人令牌或直播密钥', en: 'Receive a bot token or stream key' },
+  'receive.note': { zh: '确认操作前开启接收。请保持此页打开，关闭页面将丢失密钥。', en: 'Enable before confirming. Keep this page open or the key will be lost.' },
+  'receive.start': { zh: '开启一次接收', en: 'Enable once' },
+  'receive.ready': { zh: '两分钟内可接收一次。请保持页面打开。', en: 'Ready for one delivery within two minutes. Keep this page open.' },
+  'receive.done': { zh: '请复制到密码管理器。两分钟后自动清除。', en: 'Copy to a password manager. Cleared in two minutes.' },
+  'receive.failed': { zh: '接收失败。请先核对 X 上的状态。', en: 'Delivery failed. Check X before retrying.' },
   'tab.search': { zh: '搜索', en: 'Search' },
-  'tab.posting': { zh: '发帖', en: 'Posting' },
+  'tab.posting': { zh: 'X API', en: 'X API' },
   'tab.usage': { zh: '用量', en: 'Usage' },
   'badge.recommended': { zh: '推荐', en: 'Recommended' },
   'badge.fallback': { zh: '兜底', en: 'Fallback' },
@@ -69,7 +75,11 @@ var DICT = {
   'key.placeholder': { zh: '粘贴 xAI API key', en: 'Paste your xAI API key' },
   'key.console': { zh: '前往 xAI 控制台创建 API key ↗', en: 'Create an API key in the xAI console ↗' },
 
-  'xapi.media': { zh: '发图或视频需重新授权', en: 'Reconnect for media' },
+  'xapi.media': { zh: '有新权限可选', en: 'Review permissions' },
+  'xapi.permissions': { zh: '额外账号权限', en: 'Optional account permissions' },
+  'xapi.permissionsNote': { zh: '读评论和发帖不用勾选。重新连接会替换这个账号的权限，请选上所有要保留的项目。', en: 'Replies and posting need no extras. Reconnecting replaces this account’s permissions. Select all the extras you want to keep.' },
+  'app.title': { zh: '应用授权（可选）', en: 'App access (optional)' },
+  'app.note': { zh: '仅在使用应用身份查询用量、读取实时流或管理规则时填写。用量计入对应的开发者应用。', en: 'Only needed for app access such as usage, live streams and rules. X bills the associated developer app.' },
   'xapi.title': { zh: 'X 官方 API', en: 'X API' },
   'xapi.hint': {
     zh: '同一开发者应用可为多个账号付费。连接要署名的账号，发布时指定 @用户名即可，无需更换默认账号。',
@@ -81,8 +91,8 @@ var DICT = {
     en: 'Sign in to console.x.com as the paying developer. Reuse an existing app across posting accounts or create one below.',
   },
   'xapi.step2': {
-    zh: '左侧 Apps → Create App,填个名字,Environment 必须选 Production(Development / Staging 环境的 app 发帖会被 X 拒绝)。建完会弹出 Consumer Key / Secret Key / Bearer Token —— 那是 OAuth 1.0a 的凭证,本插件用不到,可以直接关掉。',
-    en: 'In the left menu open Apps → Create App, give it a name, and set Environment to Production (apps in Development / Staging are rejected when posting). On creation X shows a Consumer Key / Secret Key / Bearer Token — those are OAuth 1.0a credentials that this plugin does not use, so you can close that dialog.',
+    zh: '在 Apps 里创建或选择 Production 应用。连接账号需要 OAuth 2.0 Client ID，应用授权才用 Bearer Token。',
+    en: 'Select or create a Production app. Use the OAuth 2.0 Client ID for accounts and a Bearer Token only for app access.',
   },
   'xapi.step3': {
     zh: '打开刚建的 app,找到 User authentication settings,点 Set up。这一步才会生成 Client ID:App permissions 选 Read and write;Type of App 选 Native App(桌面应用;选它就不会有 Client Secret);Website URL 随便填一个能打开的网址;Callback URI / Redirect URL 填下面这串(一字不差,不要用 localhost)。填完点 Save。',
@@ -352,6 +362,8 @@ function renderClientState(hasClient, hasAccounts) {
 async function refreshCredentials() {
   var oauthList = await getJson('/oauth');
   var secretList = await getJson('/secrets');
+  var app = findEntry(secretList, 'x_app_bearer');
+  setPill('#app-pill', !secretList ? 'state.unavailable' : app && app.saved ? 'state.saved' : 'state.unsaved', app && app.saved ? 'on' : 'off');
 
   if (oauthList === null) {
     setPill('#grok-pill', 'state.unavailable', 'off');
@@ -452,13 +464,46 @@ async function refreshUsage() {
 
 /* ── 连接流程 ─────────────────────────────────────────────────────────── */
 
+var baseScopes = ['tweet.read', 'tweet.write', 'users.read', 'media', 'offline.access'];
+var grants = [
+  ['互动和关注', 'Likes and follows', 'like.read like.write follows.read follows.write'],
+  ['书签与列表', 'Bookmarks and lists', 'bookmark.read bookmark.write list.read list.write'],
+  ['屏蔽与回复管理', 'Moderation', 'block.read block.write mute.read mute.write tweet.moderate.write'],
+  ['时间线与空间', 'Timeline and Spaces', 'timeline.read space.read'],
+  ['私信读取', 'Read DMs', 'dm.read'],
+  ['私信发送与管理', 'Manage DMs', 'dm.write'],
+  ['媒体库', 'Media library', 'media.library.read media.library.write'],
+  ['直播', 'Broadcasts', 'broadcast.read broadcast.write'],
+  ['通话与日历', 'Calls and calendar', 'calls.read calls.write calls.join calls.calendar.write'],
+  ['开发者账号', 'Developer account', 'developer.read developer.write']
+];
+
+function scopeOptions() {
+  grants.forEach(function (grant) {
+    var label = el('label', 'row');
+    var box = el('input');
+    box.type = 'checkbox';
+    box.value = grant[2];
+    label.append(box, document.createTextNode(grant[LOCALE === 'zh-CN' ? 0 : 1]));
+    $('#scope-options').appendChild(label);
+  });
+}
+
 async function connect(secretKey, buttonId, feedbackId, idleLabelKey) {
   var btn = $(buttonId);
   if (!btn) return;
   btn.disabled = true;
   btn.textContent = t('action.connecting');
   say(feedbackId, '', false);
-  var result = await sendJson('/oauth/' + secretKey + '/connect', 'POST');
+  var options;
+  if (secretKey === 'x_api_oauth') {
+    options = { scopes: baseScopes.slice() };
+    document.querySelectorAll('#scope-options input:checked').forEach(function (box) {
+      options.scopes.push.apply(options.scopes, box.value.split(' '));
+    });
+  }
+  var result = await sendJson('/oauth/' + secretKey + '/connect', 'POST', options);
+  if (options && result.ok) document.querySelectorAll('#scope-options input').forEach(function (box) { box.checked = false; });
   btn.textContent = t(idleLabelKey);
   btn.disabled = false;
   if (result && result.ok) {
@@ -490,6 +535,20 @@ function showTab(name) {
 }
 
 function wire() {
+  scopeOptions();
+  credentialReceiver();
+  ['save','clear'].forEach(function (action) {
+    $('#app-' + action).addEventListener('click', async function () {
+      var input = $('#app-input');
+      var value = input.value.trim();
+      input.value = '';
+      var save = action === 'save';
+      if (save && !value) return say('#app-feedback', 'msg.needValue', true);
+      var result = await sendJson('/secrets/x_app_bearer', save ? 'PUT' : 'DELETE', save ? {value:value} : undefined);
+      say('#app-feedback', result.ok ? (save ? 'msg.saved' : 'msg.cleared') : 'msg.writeFailed', !result.ok);
+      await refreshCredentials();
+    });
+  });
   for (var i = 0; i < TABS.length; i += 1) {
     (function (name) {
       var tab = $('#tab-' + name);
@@ -603,3 +662,66 @@ function wire() {
   await refreshCredentials();
   await refreshUsage();
 })();
+
+// Only the settings page holds the ephemeral private key. BroadcastChannel is
+// confined to this plugin's origin. Neither plaintext nor keys enter KV.
+function credentialReceiver() {
+  var start = $('#receive-start'), field = $('#received-value'), clear = $('#receive-clear');
+  var channel, timer, pending;
+  function reset() {
+    clearTimeout(timer);
+    if (channel) channel.close();
+    channel = pending = null;
+    field.value = '';
+    field.hidden = clear.hidden = true;
+    start.disabled = false;
+    say('#receive-note', 'receive.note', false);
+  }
+  clear.onclick = reset;
+  window.addEventListener('pagehide', reset);
+  start.onclick = async function () {
+    start.disabled = true;
+    try {
+      var keys = await crypto.subtle.generateKey({name:'RSA-OAEP',modulusLength:3072,
+        publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},false,['encrypt','decrypt']);
+      var publicKey = await crypto.subtle.exportKey('jwk',keys.publicKey);
+      channel = new BroadcastChannel('x-manager/receive');
+      clear.hidden = false;
+      say('#receive-note','receive.ready',false);
+      timer = setTimeout(reset,120000);
+      channel.onmessage = async function (event) {
+        var msg = event.data;
+        if (!msg || !msg.id) return;
+        if (msg.kind === 'request' && !pending) {
+          pending = msg.id;
+          clearTimeout(timer);
+          timer = setTimeout(reset,90000);
+          channel.postMessage({kind:'ready',id:pending,publicKey:publicKey});
+          return;
+        }
+        if (msg.id !== pending || msg.kind !== 'result') return;
+        try {
+          var packet = msg.packet;
+          var raw = await crypto.subtle.decrypt({name:'RSA-OAEP'},keys.privateKey,new Uint8Array(packet.key));
+          var key = await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']);
+          var value = await crypto.subtle.decrypt({name:'AES-GCM',iv:new Uint8Array(packet.iv)},key,new Uint8Array(packet.data));
+          if (!channel || pending !== msg.id) return;
+          field.value = new TextDecoder().decode(value);
+          field.hidden = false;
+          say('#receive-note','receive.done',false);
+          channel.postMessage({kind:'received',id:pending});
+          channel.close();
+          channel = null;
+          clearTimeout(timer);
+          timer = setTimeout(reset,120000);
+        } catch (_) {
+          reset();
+          say('#receive-note','receive.failed',true);
+        }
+      };
+    } catch (_) {
+      reset();
+      say('#receive-note','receive.failed',true);
+    }
+  };
+}
