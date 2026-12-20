@@ -297,7 +297,7 @@ function renderZh(studioToken, feedOrigin, mockOrigin) {
   .lk-mark{font-size:16px;line-height:1;}
 
   /* 自检结论 */
-  .pf-verdict{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;background:var(--raise);box-shadow:inset 0 0 0 1px var(--line);}
+  .pf-meter{display:block;margin:6px 0;max-width:100%;height:6px}.pf-verdict{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;background:var(--raise);box-shadow:inset 0 0 0 1px var(--line);}
   .pf-verdict b{font-size:13px;font-weight:600;}
   .pf-verdict small{display:block;color:var(--fg3);font-size:11px;margin-top:1px;}
   .pf-verdict .big{width:10px;height:10px;border-radius:99px;flex:none;background:var(--fg3);}
@@ -439,8 +439,8 @@ function renderZh(studioToken, feedOrigin, mockOrigin) {
         <div class="card-head">
           <strong>本地自检</strong>
           <div class="grp">
-            <button class="mini" id="pfQuickBtn" type="button" title="只测前两个尺寸，约 1 分钟">快速</button>
-            <button class="mini accent" id="pfFullBtn" type="button" title="手机、小屏、折叠屏、横屏和桌面都测，约 2 分钟">完整自检</button>
+            <button class="mini" id="pfQuickBtn" type="button" title="快速检查首屏和接手">快速</button>
+            <button class="mini accent" id="pfFullBtn" type="button" title="检查所有适配尺寸">完整自检</button>
           </div>
         </div>
         <div id="pfBody" class="stack"><div class="empty">用本机 Chrome / Edge 在几个尺寸下实际玩一遍，列出实测到的问题、证据、改法和复测方法。没有分数，也不拦发布和申请推荐。</div></div>
@@ -1141,6 +1141,14 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') el('phoneMod
 // SSE 热重载
 try {
   const es = new EventSource('/_studio/events');
+  es.addEventListener('quality', e => {
+    const meter = el('pfMeter');
+    if (!meter) return;
+    const p = JSON.parse(e.data);
+    meter.max = p.total;
+    meter.value = p.completed;
+    el('pfCount').textContent = p.completed + ' / ' + p.total;
+  });
   es.addEventListener('reload', () => {
     el('hotBadge').textContent = '已重载 ' + new Date().toTimeString().slice(0, 8);
     state.errors = [];
@@ -1168,18 +1176,21 @@ function renderQuality(r) {
   const obs = r.observations || [];
   const fix = obs.filter(o => o.level === 'fix'), con = obs.filter(o => o.level === 'consider'), notes = obs.filter(o => o.level === 'note');
   const browserUsed = !(r.browser && r.browser.used === false);
-  const cls = !browserUsed ? 'warn' : fix.length ? 'fail' : con.length ? 'warn' : 'pass';
-  const head = !browserUsed ? '没能在浏览器里试玩' : fix.length ? '实测到 ' + fix.length + ' 个值得先修的问题' : con.length ? '没有必须修的，' + con.length + ' 条可以看看' : '没有实测到问题';
+  const blocked = r.check?.blocking > 0;
+  const coverOnly = blocked && r.check.blocking === 1 && r.check.blockingIds?.[0] === 'config.cover';
+  const cls = r.stale ? 'warn' : blocked ? 'fail' : !browserUsed || r.partial ? 'warn' : fix.length ? 'fail' : con.length ? 'warn' : 'pass';
+  const head = r.stale ? '内容已更改，请重新检查' : r.partial ? '自检尚未完成' : coverOnly ? '发布前请设置合规封面' : blocked ? '发布前请先修复静态检查问题' : !browserUsed ? '没能在浏览器里试玩' : fix.length ? '实测到 ' + fix.length + ' 个值得先修的问题' : con.length ? '没有必须修的，' + con.length + ' 条可以看看' : '没有实测到问题';
   const when = r.checkedAt ? new Date(r.checkedAt).toTimeString().slice(0, 5) : '';
   const sizes = (r.sizes || []).filter(z => !z.skipped);
-  const sub = (r.quick ? '快速 · ' : '完整 · ') + sizes.length + ' 个尺寸' + (when ? ' · ' + when : '') + (r.durationMs ? ' · ' + Math.round(r.durationMs / 1000) + ' 秒' : '') + ' · 只是建议，不拦发布';
+  const sub = (r.quick ? '快速 · ' : '完整 · ') + sizes.length + ' 个尺寸' + (when ? ' · ' + when : '') + (r.durationMs ? ' · ' + Math.round(r.durationMs / 1000) + ' 秒' : '') + (blocked || r.stale || r.partial ? '' : ' · 只是建议，不拦发布');
   let html = '<div class="pf-verdict ' + cls + '"><i class="big"></i><div><b>' + esc(head) + '</b><small>' + esc(sub) + '</small></div></div>';
+  if (r.partial && !r.stale) html += '<button id="pfResume" type="button" class="mini accent">补测剩余尺寸</button>';
   if (!browserUsed && r.browser && r.browser.reason) html += '<div class="hint">' + esc(r.browser.reason) + '</div>';
   if (r.transfer) {
     const t = r.transfer;
     html += '<div class="hint">首屏估算 ' + fmtB(t.estimatedBytes) + ' / ' + fmtB(t.limitBytes) + (t.over ? '，超过上限，发布会被拦下。' : '。') + '</div>';
   }
-  if (r.check && r.check.blocking) html += '<div class="row bad"><div><strong>静态检查有 ' + r.check.blocking + ' 项会拦发布</strong><small>' + esc((r.check.ids || []).join(', ')) + '</small></div></div>';
+  if (r.check && r.check.blocking) html += '<div class="row bad"><div><strong>静态检查有 ' + r.check.blocking + ' 项会拦发布</strong><small>' + esc((r.check.blockingIds || []).join(', ')) + '</small></div></div>';
   const sp = r.sincePrevious;
   if (sp) {
     const chips = [];
@@ -1210,15 +1221,16 @@ function renderQuality(r) {
   if ((r.playQuestions || []).length) html += '<div class="pf-group">拿手机自己玩一下</div>' + r.playQuestions.map(q => '<div class="hint"><b>' + esc(q.areaLabel ? QA_AREAS[q.area] || q.areaLabel : '') + '</b> ' + esc(q.ask || q.title) + '</div>').join('');
   if (r.files && r.files.report) html += '<div class="hint"><a class="link" href="/_studio/quality/report.html" target="_blank" rel="noopener">打开完整报告</a></div>';
   el('pfBody').innerHTML = html;
+  if (el('pfResume')) el('pfResume').onclick = () => runQualityCheck(r.quick, true);
 }
-async function runQualityCheck(quick) {
+async function runQualityCheck(quick, resume = false) {
   el('pfFullBtn').disabled = true; el('pfQuickBtn').disabled = true;
-  el('pfBody').innerHTML = '<div class="pf-verdict"><span class="spin"></span><div><b>正在试玩</b><small>' + (quick ? '快速模式约 1 分钟' : '完整自检约 2 分钟') + '，期间会在后台打开一个无界面浏览器</small></div></div>';
+  el('pfBody').innerHTML = '<div class="pf-verdict"><span class="spin"></span><div><b>正在试玩</b><progress id="pfMeter" class="pf-meter"></progress> <small id="pfCount"></small></div></div>';
   try {
-    const r = await studioApi('/_studio/api/quality' + (quick ? '?quick=1' : '')).then(x => x.json());
+    const r = await studioApi('/_studio/api/quality?quick=' + Number(quick) + '&resume=' + Number(resume)).then(x => x.json());
     renderQuality(r);
     const n = (r.observations || []).filter(o => o.level === 'fix').length;
-    pushLog('proto', '自检完成：' + n + ' 个值得先修的问题');
+    if (!r.error && !r.partial && !r.stale) pushLog('proto', '自检完成：' + n + ' 个值得先修的问题');
   } catch (e) {
     el('pfBody').innerHTML = '<div class="row bad"><div><strong>自检失败</strong><small>' + esc(e.message) + '</small></div></div>';
   } finally {
@@ -1227,7 +1239,7 @@ async function runQualityCheck(quick) {
 }
 el('pfFullBtn').onclick = () => runQualityCheck(false);
 el('pfQuickBtn').onclick = () => runQualityCheck(true);
-studioApi('/_studio/api/quality?cached=1').then(x => x.json()).then(r => { if (r && r.cached) renderQuality(r); }).catch(() => {});
+studioApi('/_studio/api/quality?cached=1').then(x => x.json()).then(r => { if (r && r.cached && !el('pfFullBtn').disabled) renderQuality(r); }).catch(() => {});
 
 // ── 版本：试玩链接、历史、对比 ─────────────────────
 const CHECK_ZH = { pending: '检查中', running: '检查中', passed: '已过检查', manual: '等人工复核', superseded: '已被替换', rejected: '没过检查' };

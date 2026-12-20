@@ -44,7 +44,7 @@ async function syncFromRepo(REPO) {
   const { packCli } = await import(pathToFileURL(path.join(cliDir, 'pack.mjs')).href);
 
   const outFile = path.join(PLUGIN_DIR, 'node', 'taptap-play.mjs');
-  const { code, version, modules } = packCli();
+  const { code, version, modules } = packCli({ requirePublic: true });
   fs.writeFileSync(outFile, code, { mode: 0o755 });
   console.log(`Synced node/taptap-play.mjs (${version}, ${modules.length} modules, ${Buffer.byteLength(code)} bytes)`);
 
