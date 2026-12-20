@@ -16,6 +16,8 @@ async function sealValue(jwk, value) {
   return {iv:[...iv],key:[...new Uint8Array(key)],data:[...new Uint8Array(data)]};
 }
 
+const sampleLimit = 20;
+
 async function readBounded(res, stream) {
   if (!res.body) return '';
   const decoder = new TextDecoder();
@@ -25,21 +27,37 @@ async function readBounded(res, stream) {
       bytes += chunk.length;
       if (bytes > 512 * 1024) throw Error();
       text += decoder.decode(chunk, {stream:true});
-      if (stream && text.slice(0, text.lastIndexOf('\n') + 1).split('\n').filter(line => line.trim()).length >= 20) break;
+      if (stream && text.slice(0, text.lastIndexOf('\n') + 1).split('\n').filter(line => line.trim()).length >= sampleLimit) break;
     }
   } catch (e) {
     if (!stream || e.name !== 'TimeoutError' && e.name !== 'AbortError') throw e;
-    // A timed-out tail can end mid-record. A clean EOF can end with complete JSON.
-    return text.slice(0, text.lastIndexOf('\n') + 1);
+    // The same parser handles an interrupted tail and a tail at clean EOF.
   }
   return text + decoder.decode();
+}
+
+function decodeRows(text, stream) {
+  const lines = text.split(/\r?\n/);
+  const data = [];
+  const limit = stream ? sampleLimit : Infinity;
+  for (let index = 0; index < lines.length && data.length < limit; index++) {
+    const line = lines[index];
+    if (!line.trim()) continue;
+    try {
+      data.push(JSON.parse(line));
+    } catch (error) {
+      // Only an unterminated stream tail may end mid-record.
+      if (!stream || index !== lines.length - 1) throw error;
+    }
+  }
+  return {data, partial:!!stream};
 }
 
 async function application(request) {
   if (request.method !== 'x/application') throw Error();
   const a = request.params, op = ops[a.operation];
   if (!op?.app) throw Error();
-  const secure = ['createBot','rotateBotToken'].includes(a.operation);
+  const secure = !!op.credentialField;
   if (secure) await crypto.subtle.importKey('jwk',a.recipient,{name:'RSA-OAEP',hash:'SHA-256'},false,['encrypt']);
   const credential = request.cindy?.secrets?.x_app_bearer;
   if (!credential) throw Error();
@@ -82,11 +100,8 @@ async function application(request) {
   try {
     let raw = await readBounded(res,op.stream);
     if (raw.includes(credential)) throw Error();
-    if (secure) return {ok:true,status,packet:await sealValue(a.recipient,JSON.parse(raw).data?.token)};
-    if (op.stream || op.binary) {
-      const rows = raw.split(/\r?\n/);
-      raw = JSON.stringify({data:rows.filter(line => line.trim()).slice(0,op.stream ? 20 : undefined).map(line=>JSON.parse(line)),partial:!!op.stream});
-    }
+    if (secure) return {ok:true,status,packet:await sealValue(a.recipient,JSON.parse(raw).data?.[op.credentialField])};
+    if (op.stream || op.binary) raw = JSON.stringify(decodeRows(raw,op.stream));
     const body = raw && JSON.stringify(JSON.parse(raw), (key,value)=>
       /^(?:(?!next_|previous_|pagination_).*token|.*secret|stream_key|private_key|access_key|upload_url|download_url|invite_url|media_url_private)$/i.test(key) ? undefined : value);
     if (body.includes(credential)) throw Error();

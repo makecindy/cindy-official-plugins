@@ -1596,7 +1596,7 @@ async function toolCatalog(msg) {
     requireApi(owns(ops, operation), 'UNKNOWN_OPERATION');
     const op = ops[operation];
     return ok(msg.callId, {source, version, operation, ...op, request: schemas[op.body?.ref],
-      preview_required:op.method !== 'GET' || restricted.has(operation), secure_delivery_required:restricted.has(operation)});
+      preview_required:op.method !== 'GET' || !!op.credentialField, secure_delivery_required:!!op.credentialField});
   }
   const groups = {};
   for (const [key, op] of Object.entries(ops)) {
@@ -1604,7 +1604,7 @@ async function toolCatalog(msg) {
       (groups[op.group] ||= []).push(key);
     }
   }
-  ok(msg.callId, {source, version, total, groups, secure_delivery_required:[...restricted]});
+  ok(msg.callId, {source, version, total, groups, secure_delivery_required:Object.keys(ops).filter(name=>!!ops[name].credentialField)});
 }
 
 async function sealValue(jwk, value) {
@@ -1646,7 +1646,6 @@ async function receiveChannel() {
   } catch(e) { channel.close(); throw e; }
 }
 
-const restricted = new Set(['rotateBotToken','createBot','getSourceStreamKey']);
 function validateValue(data, rule, schemas, depth = 0) {
   requireApi(depth < 30);
   if (['UserId','PostId'].includes(rule.ref)) requireApi(digits(data));
@@ -1802,7 +1801,7 @@ async function toolApi(msg) {
     const a = msg.args || {};
     const c = await catalog();
     requireApi(typeof a.operation==='string' && owns(c.ops,a.operation),'UNKNOWN_OPERATION');
-    const op = c.ops[a.operation], secure = restricted.has(a.operation);
+    const op = c.ops[a.operation], secure = !!op.credentialField;
     const write = op.method !== 'GET';
     const needsConfirmation = write || secure;
     const actorId = write && op.path.startsWith('/2/users/{') && !dmTargetOperations.has(a.operation)
@@ -1894,7 +1893,9 @@ async function toolApi(msg) {
       // Do not forward any field from a credential-bearing response to the model.
       try {
         requireApi(!res.truncated && res.ok,'DELIVERY_UNCONFIRMED');
-        const packet = app ? res.packet : await sealValue(receiver.publicKey, JSON.parse(res.body).data?.stream_key);
+        // The application worker returns an encrypted packet. Seal user-authorized responses here.
+        const packet = app ? res.packet
+          : await sealValue(receiver.publicKey, JSON.parse(res.body).data?.[op.credentialField]);
         requireApi(packet,'DELIVERY_UNCONFIRMED');
         await receiver.deliver(packet);
       } catch {

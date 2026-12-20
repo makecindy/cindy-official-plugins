@@ -10,6 +10,12 @@ const spec = file ? JSON.parse(await readFile(file)) : await (await fetch(source
 const ref = obj => obj?.$ref ? obj.$ref.slice(2).split('/').reduce((v,k) => v[k], spec) : obj;
 const ops = {};
 const schemas = {};
+// These operations deliver a credential through the one-time settings receiver.
+const credentialResponses = new Map([
+  ['createBot', 'token'],
+  ['rotateBotToken', 'token'],
+  ['getSourceStreamKey', 'stream_key'],
+]);
 function shape(node) {
   if (!node || typeof node !== 'object') return node;
   if (Array.isArray(node)) return node.map(shape);
@@ -50,10 +56,23 @@ for (const [route, verbs] of Object.entries(spec.paths)) {
       entry.body = json ? shape(json.schema) : { type: 'binary' };
       if (body.required) entry.bodyRequired = true;
     }
+    if (credentialResponses.has(name)) {
+      const field = credentialResponses.get(name);
+      const hasField = Object.entries(op.responses).some(([status, response]) => {
+        if (!/^2\d\d$/.test(status)) return false;
+        const schema = ref(ref(response).content?.['application/json']?.schema);
+        return ref(schema?.properties?.data)?.properties?.[field]?.type === 'string';
+      });
+      if (!hasField) throw Error('Review credential response: ' + name);
+      entry.credentialField = field;
+    }
     if (op.responses['200']?.content?.['application/octet-stream']) entry.binary = true;
     if (/^stream|^activityStream$/.test(name)) entry.stream = true;
     ops[name] = entry;
   }
+}
+for (const name of credentialResponses.keys()) {
+  if (!ops[name]?.credentialField) throw Error('Review missing credential operation: ' + name);
 }
 const catalog = {source, version:spec.info.version, ops, schemas};
 const lines = obj => Object.entries(obj).map(([k,v]) => '    '+JSON.stringify(k)+': '+JSON.stringify(v)).join(',\n');

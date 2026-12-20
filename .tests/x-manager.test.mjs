@@ -383,7 +383,7 @@ test('three credential endpoints require a receiver before sending a mutation or
     assert.ok(box.calls.every(r=>r.url.endsWith('/users/me')));
   }
 });
-test('worker to settings delivery sends only encrypted fixtures and an acknowledgment',async t=>{
+test('all supported credential operations deliver the right field via each authorization path',async t=>{
   const keys=await webcrypto.subtle.generateKey({name:'RSA-OAEP',modulusLength:2048,
     publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},false,['encrypt','decrypt']);
   const publicKey=await webcrypto.subtle.exportKey('jwk',keys.publicKey);
@@ -395,14 +395,23 @@ test('worker to settings delivery sends only encrypted fixtures and an acknowled
     }
     close(){}
   }
-  t.mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify({data:{token:'fixture-token'}})));
-  const box=sandbox({app:true,channel:LocalChannel,rpc:async req=>{
+  const fixtureData = {token:'fixture-bot-token',stream_key:'fixture-live-key'};
+  t.mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify({data:fixtureData})));
+  const box = sandbox({app:true,channel:LocalChannel,rpc:async req=>{
     const result=await worker.application({...req,cindy:{secrets:{x_app_bearer:'app-fixture'}}});
     assert.doesNotMatch(JSON.stringify(result),/fixture/);
     return {ok:true,result};
-  },request:r=>r.url.endsWith('users/me')?identity:send({data:{stream_key:'fixture-token'}})});
-  for (const args of [{operation:'createBot',account:'app',body:{handle:'StudioBot'}},
-    {operation:'getSourceStreamKey',params:{id:'3'}}]) {
+  },request:r=>r.url.endsWith('users/me')?identity:send({data:fixtureData})});
+  const create = {operation:'createBot',body:{handle:'StudioBot'}};
+  const rotate = {operation:'rotateBotToken',params:{id:'9'},body:{}};
+  const read = {operation:'getSourceStreamKey',params:{id:'3'}};
+  for (const [args, expected] of [
+    [{...create,account:'app'},fixtureData.token],
+    [{...rotate,account:'app'},fixtureData.token],
+    [create,fixtureData.token],
+    [rotate,fixtureData.token],
+    [read,fixtureData.stream_key],
+  ]) {
     const result=await api(box,await confirmed(box,args));
     assert.equal(result.delivered_to,'settings');
     assert.doesNotMatch(JSON.stringify(result),/fixture/);
@@ -410,7 +419,7 @@ test('worker to settings delivery sends only encrypted fixtures and an acknowled
     const raw=await webcrypto.subtle.decrypt({name:'RSA-OAEP'},keys.privateKey,new Uint8Array(p.key));
     const key=await webcrypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']);
     const plain=await webcrypto.subtle.decrypt({name:'AES-GCM',iv:new Uint8Array(p.iv)},key,new Uint8Array(p.data));
-    assert.equal(new TextDecoder().decode(plain),'fixture-token');
+    assert.equal(new TextDecoder().decode(plain),expected,args.operation);
   }
 });
 
@@ -456,17 +465,25 @@ test('newly confirmed re-mute is allowed after unmute, but repeating a used conf
   assert.deepEqual(box.calls.filter(r=>r.method!=='GET').map(r=>r.method),['POST','DELETE','POST']);
 });
 
-test('stream preserves a full final JSON record and earlier records on a partial timeout', async t => {
+test('stream keeps complete events across clean EOF and timeout', async t => {
   const req = {method:'x/application',params:{operation:'streamPostsSample'},cindy:{secrets:{x_app_bearer:'app-fixture'}}};
   const first = '{"data":{"id":"5"}}';
-  let response = new Response(first);
+  let response;
   t.mock.method(globalThis,'fetch',async()=>response);
-  assert.equal(JSON.parse((await worker.application(req)).body).data[0].data.id,'5');
-  response = {ok:true,status:200,body:{async *[Symbol.asyncIterator]() {
-    yield new TextEncoder().encode(first+'\n\n{"data":');
-    throw new DOMException('test timeout','TimeoutError');
-  }}};
-  assert.equal(JSON.parse((await worker.application(req)).body).data[0].data.id,'5');
+  for (const tail of ['', '\n', '\n\n{"data":']) {
+    response = new Response(first+tail);
+    const result = JSON.parse((await worker.application(req)).body);
+    assert.deepEqual(result,{data:[JSON.parse(first)],partial:true},'clean EOF: '+tail);
+  }
+  for (const tail of ['', '\n', '\n\n{"data":']) {
+    response = {ok:true,status:200,body:{async *[Symbol.asyncIterator]() {
+      yield new TextEncoder().encode(first+tail);
+      throw new DOMException('test timeout','TimeoutError');
+    }}};
+    assert.deepEqual(JSON.parse((await worker.application(req)).body),{data:[JSON.parse(first)],partial:true},'timeout: '+tail);
+  }
+  response = new Response(first+'\n{"data":\n');
+  assert.equal((await worker.application(req)).truncated,true);
 });
 
 test('missing delivery acknowledgment allows a new key read but never a second unconfirmed rotation', async () => {
