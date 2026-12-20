@@ -31,12 +31,21 @@ const loadPlaywright = () => require(path.join(PLUGIN, 'vendor', 'playwright-cor
 
 // Studio UI tests share only the Chrome process. Every test owns its context,
 // including cookies, storage, routes and any popups opened by the page.
-let studioBrowser, studioIdle;
+let studioBrowser, studioIdle, studioClosing;
 async function closeStudioBrowser() {
   clearTimeout(studioIdle);
   const browser = studioBrowser;
   studioBrowser = undefined;
-  await browser?.close();
+  const prev = studioClosing;
+  if (browser) {
+    const closing = browser.close().finally(() => {
+      if (studioClosing === closing) studioClosing = undefined;
+    });
+    studioClosing = closing;
+    await Promise.all([prev?.catch(() => {}), closing]);
+  } else {
+    await prev;
+  }
 }
 test.after(closeStudioBrowser);
 
@@ -52,6 +61,7 @@ async function studioPage(t, options) {
       await context?.close();
     } finally {
       if (browser === studioBrowser && !browser.contexts().length) {
+        clearTimeout(studioIdle);
         studioIdle = setTimeout(() => closeStudioBrowser().catch(() => {}), 10000);
         studioIdle.unref();
       }
