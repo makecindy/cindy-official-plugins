@@ -13,7 +13,7 @@
 /* ── 1. 常量:路由与端点(研究文档 xai-oauth.md §4;集中一处便于升级)────── */
 
 const PLUGIN_ID = 'x-manager';
-const PLUGIN_VERSION = '1.1.0';
+const PLUGIN_VERSION = '1.2.0';
 const SETTINGS_PATH = '「插件」面板 → X Manager';
 const SETTINGS_PATH_EN = 'Plugins panel → X Manager';
 
@@ -376,7 +376,7 @@ async function readCredentialState() {
   };
 }
 
-/* ── 6. 本地记账和发布去重（不存正文、视频或凭证）─────────────────── */
+/* ── 6. 本地记账和发布去重（不存正文、附件或凭证）─────────────────── */
 
 function emptyUsage(month) {
   return {
@@ -1178,36 +1178,68 @@ async function readPart(file, offset) {
     op: 'call', provider: file.provider, request: { op: 'read', ref: file.ref, offset },
   });
   const part = JSON.parse(result.content.find(c => c.type === 'text').text);
+  if (!offset && file.provider === 'media' && part.errorCode === 'MEDIA_UNAVAILABLE') return null;
   if (result.isError || !part.ok || !part.base64 || !Number.isSafeInteger(part.size) ||
       (file.size && part.size !== file.size) || (part.sha256 && part.sha256 !== file.hash)) {
-    throw new Error('MP4 unavailable');
+    throw new Error('Attachment unavailable');
   }
   const bytes = atob(part.base64);
   const next = offset + bytes.length;
   if (!bytes.length || next > part.size || (next < part.size ? part.nextOffset !== next : part.nextOffset != null)) {
-    throw new Error('Incomplete MP4');
+    throw new Error('Incomplete attachment');
   }
   return { bytes, size: part.size };
 }
 
-async function videoInput(args) {
-  const hashes = args.attachments || [];
-  const files = args.cindy_handoff_files || [];
-  if (!Array.isArray(hashes) || !Array.isArray(files) || hashes.length + files.length > 1) throw new Error('One MP4 only');
-  if (!hashes.length && !files.length) return null;
-  const hash = hashes[0] || files[0]?.sha256;
-  if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) throw new Error('Missing MP4 hash');
-  const file = files.length ? { provider: 'handoff', ref: files[0].ref, hash }
-    : { provider: 'media', ref: 'cindy-media://blobs/' + hash + '.mp4', hash };
-  const first = await readPart(file, 0);
-  if (first.size > 512000000 || first.bytes.slice(4, 8) !== 'ftyp' ||
-      !/^(iso[m2-9]|mp4[12]|avc1|M4V |dash)/.test(first.bytes.slice(8, 12))) throw new Error('Expected MP4 (≤512 MB)');
-  return { ...file, size: first.size, first: first.bytes };
+// The host supplies hashes without extensions. Only look up that exact blob in
+// plugin-owned storage. A handoff already carries its own storage reference.
+async function inspectMedia(hash, handoff) {
+  if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) throw new Error('Missing attachment hash');
+  const file = { hash, provider: handoff ? 'handoff' : 'media' };
+  let first;
+  if (handoff) {
+    file.ref = handoff.ref;
+    first = await readPart(file, 0);
+  } else {
+    for (const ext of ['mp4', 'png', 'jpg', 'webp', 'jpeg']) {
+      file.ref = 'cindy-media://blobs/' + hash + '.' + ext;
+      first = await readPart(file, 0);
+      if (first) break;
+    }
+  }
+  const bytes = first?.bytes || '';
+  let mime;
+  if (bytes.startsWith('\x89PNG\r\n\x1a\n') && bytes.slice(12, 16) === 'IHDR') mime = 'image/png';
+  else if (bytes.startsWith('\xff\xd8\xff')) mime = 'image/jpeg';
+  else if (bytes.startsWith('RIFF') && bytes.slice(8, 12) === 'WEBP') mime = 'image/webp';
+  else if (bytes.slice(4, 8) === 'ftyp' && /^(iso[m2-9]|mp4[12]|avc1|M4V |dash)/.test(bytes.slice(8, 12))) mime = 'video/mp4';
+  else throw new Error(tx({ zh: '无法读取附件，请提供 PNG、JPEG、WebP 或 MP4。', en: 'Cannot read attachment. Use PNG, JPEG, WebP or MP4.' }));
+  if (mime === 'video/mp4') {
+    if (first.size > 512000000) throw new Error('MP4 exceeds 512 MB');
+  } else if (first.size > 5000000) {
+    throw new Error(tx({ zh: '每张图片不能超过 5 MB。', en: 'Each image must be 5 MB or smaller.' }));
+  }
+  return { ...file, mime, size: first.size, first: bytes };
 }
 
-async function uploadVideo(msg, account, file) {
+async function postMedia(args) {
+  const hashes = args.attachments ?? [];
+  const files = args.cindy_handoff_files ?? [];
+  if (!Array.isArray(hashes) || !Array.isArray(files) || hashes.length + files.length > 4 ||
+      (hashes.length && files.length)) throw new Error('Supply up to four images together or one MP4');
+  const items = [];
+  for (const hash of hashes) items.push(await inspectMedia(hash));
+  for (const file of files) items.push(await inspectMedia(file?.sha256, file));
+  if (items.length > 1 && items.some(item => item.mime === 'video/mp4')) {
+    throw new Error(tx({ zh: '可发 1–4 张图片或一条 MP4，不能混发。', en: 'Use 1–4 images or one MP4, not both.' }));
+  }
+  return items;
+}
+
+async function uploadMedia(msg, account, file) {
   const api = (path, body) => xRequest(msg, account, 'media/upload/' + path, 'POST', body);
-  const init = await api('initialize', { media_type: 'video/mp4', media_category: 'tweet_video', total_bytes: file.size });
+  const init = await api('initialize', { media_type: file.mime,
+    media_category: file.mime === 'video/mp4' ? 'tweet_video' : 'tweet_image', total_bytes: file.size });
   if (typeof init?.id !== 'string' || !/^\d{1,25}$/.test(init.id)) throw new Error('Missing media ID');
   let segment = 0, offset = 0;
   while (offset < file.size) {
@@ -1225,9 +1257,9 @@ async function uploadVideo(msg, account, file) {
     if (!result || result.id !== init.id) throw new Error('Invalid media receipt');
     const info = result.processing_info;
     if (!info || info.state === 'succeeded') return init.id;
-    if (!['pending', 'in_progress'].includes(info.state)) throw new Error('Video processing failed');
+    if (!['pending', 'in_progress'].includes(info.state)) throw new Error('Media processing failed');
     const wait = Math.max(1, Number(info.check_after_secs) || 2) * 1000;
-    if (Date.now() + wait > deadline) throw new Error('Video processing timed out');
+    if (Date.now() + wait > deadline) throw new Error('Media processing timed out');
     await new Promise(resolve => setTimeout(resolve, wait));
     result = await xRequest(msg, account, 'media/upload?command=STATUS&media_id=' + init.id);
   }
@@ -1295,27 +1327,32 @@ async function toolPost(msg) {
   const account = findPoster(state, args.account);
   const publishing = args.publish === true;
   const stopHeartbeat = startHeartbeat(msg.callId);
-  let res, key, reserved = false, dispatched = false, file;
+  let res, key, reserved = false, dispatched = false, video, images;
   try {
-    file = await videoInput(args);
-    const blocked = !account ? 'ACCOUNT_NOT_CONNECTED' : file && account.scopeStale ? 'RECONNECT_FOR_MEDIA' : null;
-    const preview = await fingerprint([account?.id, handle(args.account), text, replyTo, file?.hash]);
+    const media = await postMedia(args);
+    video = media[0]?.mime === 'video/mp4' ? media[0] : null;
+    images = video ? [] : media;
+    // Preserve existing text/video receipts. Image order is part of both checks.
+    const identity = images.length ? images.map(item => item.hash) : video?.hash;
+    const blocked = !account ? 'ACCOUNT_NOT_CONNECTED' : media.length && account.scopeStale ? 'RECONNECT_FOR_MEDIA' : null;
+    const preview = await fingerprint([account?.id, handle(args.account), text, replyTo, identity]);
     if (!publishing) {
       return ok(msg.callId, {
         posted: false, preview_only: true, account: account?.label || handle(args.account) || null,
-        text, reply_to_id: replyTo || null, video: file ? { bytes: file.size, sha256: file.hash } : null,
+        text, reply_to_id: replyTo || null, video: video ? { bytes: video.size, sha256: video.hash } : null,
+        images: images.map(item => ({ mime: item.mime, bytes: item.size, sha256: item.hash })),
         weighted_length_lower_bound: length, blocker: blocked, preview_id: blocked ? null : preview,
         billing: 'X developer app', contains_url: /https?:\/\//i.test(text),
       });
     }
     if (blocked) return fail(msg.callId, blocked, tx({
-      zh: '未发布。请在发帖设置中连接指定的 X 账号，视频需要重新授权媒体权限。不会改用默认账号。',
-      en: 'Not posted. Connect the specified X account and grant media access for video. No fallback to the default account.',
+      zh: '未发布。请在发帖设置中连接指定的 X 账号，发图或视频需要授权媒体权限。不会改用默认账号。',
+      en: 'Not posted. Connect the specified X account and grant media access for images or video. No fallback to the default account.',
     }));
     if (args.preview_id !== preview) return fail(msg.callId, 'PREVIEW_MISMATCH', tx({
       zh: '未发布。请先预览并确认相同的账号、文案、回复对象与附件。', en: 'Not posted. Preview and confirm the same account, text, reply target and attachment.',
     }));
-    key = await fingerprint([account.id, trimmed, replyTo, file?.hash]);
+    key = await fingerprint([account.id, trimmed, replyTo, identity]);
     const prior = await receipt(key, 'reserve');
     if (prior) return fail(msg.callId, 'DUPLICATE_POST', [
       tx({ zh: '24 小时内已有相同发布请求，已阻止重复提交。', en: 'Duplicate request blocked within 24 hours.' }),
@@ -1326,7 +1363,11 @@ async function toolPost(msg) {
     if (!me?.id || handle(me.username) !== handle(args.account)) throw new Error('ACCOUNT_MISMATCH');
     const body = { text };
     if (replyTo) body.reply = { in_reply_to_tweet_id: replyTo };
-    if (file) body.media = { media_ids: [await uploadVideo(msg, account, file)] };
+    if (media.length) {
+      const ids = [];
+      for (const item of media) ids.push(await uploadMedia(msg, account, item));
+      body.media = { media_ids: ids };
+    }
     dispatched = true;
     res = await cindy.fetch({
       url: X_API.tweetsUrl, authAccount: account.id, method: 'POST',
@@ -1401,7 +1442,7 @@ async function toolPost(msg) {
       u.x_post_quota = quota;
     });
     ok(msg.callId, {
-      posted: true, account: account.label, video: !!file,
+      posted: true, account: account.label, video: !!video, image_count: images.length,
       tweet_id: id || null,
       url: id ? 'https://x.com/i/web/status/' + id : null,
       text: postedText,

@@ -1,7 +1,7 @@
 {
   "name": "X Manager",
-  "description": "Search X and preview or publish posts, replies and MP4 videos from a specified connected account.",
-  "whenToUse": "For X or Twitter search, account status, developer balance, or publishing posts, replies and MP4 videos, check x_status first. Preview before posting.",
+  "description": "Search X and preview or publish posts, replies, images and MP4 videos from a specified connected account.",
+  "whenToUse": "For X or Twitter search, account status, developer balance, or publishing posts, replies, images and MP4 videos, check x_status first. Preview before posting.",
   "tools": {
     "x_status": {
       "description": "List connected accounts, search routes and monthly usage. Local by default. Use credits_for only if asked for the balance.",
@@ -38,7 +38,7 @@
       }
     },
     "x_post": {
-      "description": "Local preview by default. Supply one MP4 through ghost_call attachments. Show the author, exact copy, reply target and video for explicit user approval. Only then repeat the same inputs and attachments with preview_id and publish=true. Never fall back to the default account or browser.",
+      "description": "Local preview by default. Pass 1–4 still images (PNG, JPEG or WebP, up to 5 MB each) in order or one MP4 via ghost_call attachments. Show the author, exact copy, reply target and all attachments for explicit user approval. Only then repeat the same inputs and attachments with preview_id and publish=true. Never fall back to the default account or browser.",
       "parameters": {
         "/properties/text": {
           "description": "Full copy with blank lines and links. Get approval before publishing. Standard posts allow 280 weighted characters."

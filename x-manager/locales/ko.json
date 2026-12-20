@@ -1,7 +1,7 @@
 {
   "name": "X Manager",
-  "description": "X를 검색하고 지정한 연결 계정으로 게시물, 답글, MP4 동영상을 미리 보고 게시합니다.",
-  "whenToUse": "X / Twitter 검색, 계정 및 개발자 잔액 조회, 게시물, 답글, MP4 동영상 게시 시 먼저 x_status를 호출하고 게시 전에 미리 보세요.",
+  "description": "X를 검색하고 지정한 연결 계정으로 게시물, 답글, 이미지, MP4 동영상을 미리 보고 게시합니다.",
+  "whenToUse": "X / Twitter 검색, 계정 및 개발자 잔액 조회, 게시물, 답글, 이미지, MP4 동영상 게시 시 먼저 x_status를 호출하고 게시 전에 미리 보세요.",
   "tools": {
     "x_status": {
       "description": "연결 계정, 검색 경로, 월 사용량을 확인합니다. 기본은 로컬 조회입니다. 잔액을 요청한 경우에만 credits_for를 지정하세요.",
@@ -38,7 +38,7 @@
       }
     },
     "x_post": {
-      "description": "기본은 로컬 미리 보기입니다. MP4 하나는 ghost_call의 attachments에 전달합니다. 계정, 전체 문구, 답글 대상 및 영상을 보여주고 사용자가 명시적으로 승인한 후에만 동일한 입력 및 첨부 파일과 preview_id, publish=true로 게시합니다. 기본 계정 또는 브라우저로 전환하지 마세요.",
+      "description": "기본은 로컬 미리 보기입니다. ghost_call의 attachments에 정지 이미지 1~4장(PNG, JPEG, WebP, 각 5 MB 이하)을 순서대로 또는 MP4 한 개를 전달합니다. 계정, 전체 문구, 답글 대상 및 모든 첨부 파일을 보여주고 사용자가 명시적으로 승인한 후에만 동일한 입력 및 첨부 파일과 preview_id, publish=true로 게시합니다. 기본 계정 또는 브라우저로 전환하지 마세요.",
       "parameters": {
         "/properties/text": {
           "description": "빈 줄과 링크를 유지한 전체 본문입니다. 게시 전에 승인을 받으세요. 일반 게시물은 가중치 기준 280자까지입니다."
