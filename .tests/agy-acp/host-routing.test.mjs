@@ -566,7 +566,13 @@ test('Host-routed Gateway launches keep per-connection temporary keys and models
   };
   for (const id of ['a', 'b']) {
     const hostModelRoute = { gateway: true, proxyUrl: 'http://127.0.0.1:5000/' + id, proxyToken: 'temporary-' + id, modelId: 'gemini-' + id };
-    const env = childEnv('/usr/bin/agy', { platform: 'linux', env: base, hostModelRoute });
+    const userEnv = {
+      HTTP_PROXY: 'http://proxy.example.test:8080', AGY_LLM_GATEWAY_URL: 'http://other.example.test',
+      AGY_LLM_GATEWAY_API_KEY: 'ignored', AGY_LLM_GATEWAY_MODELS: 'other', GEMINI_API_KEY: 'ignored',
+    };
+    const env = childEnv('/usr/bin/agy', { platform: 'linux', env: base, hostModelRoute, userEnv });
+    assert.equal(env.HTTP_PROXY, userEnv.HTTP_PROXY);
+    assert.equal(env.NO_PROXY, 'localhost,127.0.0.1,::1');
     assert.equal(env.AGY_LLM_GATEWAY_URL, hostModelRoute.proxyUrl);
     assert.equal(env.AGY_LLM_GATEWAY_API_KEY, hostModelRoute.proxyToken);
     assert.equal(env.AGY_LLM_GATEWAY_MODELS, hostModelRoute.modelId);

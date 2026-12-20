@@ -69,7 +69,7 @@ var DICT = {
   'key.placeholder': { zh: '粘贴 xAI API key', en: 'Paste your xAI API key' },
   'key.console': { zh: '前往 xAI 控制台创建 API key ↗', en: 'Create an API key in the xAI console ↗' },
 
-  'xapi.media': { zh: '发视频需重新授权', en: 'Reconnect for video' },
+  'xapi.media': { zh: '发图或视频需重新授权', en: 'Reconnect for media' },
   'xapi.title': { zh: 'X 官方 API', en: 'X API' },
   'xapi.hint': {
     zh: '同一开发者应用可为多个账号付费。连接要署名的账号，发布时指定 @用户名即可，无需更换默认账号。',

@@ -1,7 +1,7 @@
 {
   "name": "X Manager",
-  "description": "X を検索し、指定した連携アカウントで投稿、返信、MP4 動画をプレビューして公開できます。",
-  "whenToUse": "X / Twitter 検索、アカウントや開発者残高の確認、投稿・返信・MP4 動画の公開は先に x_status を実行し、公開前にプレビューしてください。",
+  "description": "X を検索し、指定した連携アカウントで投稿、返信、画像、MP4 動画をプレビューして公開できます。",
+  "whenToUse": "X / Twitter 検索、アカウントや開発者残高の確認、投稿・返信・画像・MP4 動画の公開は先に x_status を実行し、公開前にプレビューしてください。",
   "tools": {
     "x_status": {
       "description": "連携アカウント、検索経路、月間使用量を表示。通常はローカルのみ。残高の確認を依頼された場合のみ credits_for を指定。",
@@ -38,7 +38,7 @@
       }
     },
     "x_post": {
-      "description": "既定はローカルプレビュー。MP4 は ghost_call の attachments に 1 件指定。投稿者、全文、返信先、動画を表示し、本人の明示的な承認後に同じ入力と添付、preview_id、publish=true で公開。既定アカウントやブラウザへの切替は禁止。",
+      "description": "既定はローカルプレビュー。ghost_call の attachments に静止画 1～4 枚（PNG、JPEG、WebP、各 5 MB まで）を順番に、または MP4 を 1 本指定。投稿者、全文、返信先、すべての添付を表示し、本人の明示的な承認後に同じ入力と添付、preview_id、publish=true で公開。既定アカウントやブラウザへの切替は禁止。",
       "parameters": {
         "/properties/text": {
           "description": "空行とリンクを保持した本文。公開前に承認を得てください。通常は加重文字数で 280 文字まで。"

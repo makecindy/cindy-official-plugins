@@ -1,7 +1,7 @@
 {
   "name": "X Manager",
-  "description": "搜索 X 动态，指定已授权账号预览和发布文字、回复或 MP4 视频。",
-  "whenToUse": "搜索 X / Twitter 的舆情、趋势和账号动态，查询开发者余额，指定账号预览或发布帖子、回复和 MP4 视频。先用 x_status 核对账号和可用通道。",
+  "description": "搜索 X 动态，指定已授权账号预览和发布文字、图片、MP4 视频或回复。",
+  "whenToUse": "搜索 X / Twitter 的舆情、趋势和账号动态，查询开发者余额，指定账号预览或发布图文、MP4 视频和回复。先用 x_status 核对账号和可用通道。",
   "tools": {
     "x_status": {
       "description": "列出账号与搜索通道、每月用量。默认只读本地状态。仅用户要求查余额时传 credits_for。",
@@ -38,7 +38,7 @@
       }
     },
     "x_post": {
-      "description": "默认仅本地预览。MP4 通过 ghost_call 顶层 attachments 传入一条。先展示账号、完整文案、回复目标和视频，用户明确同意后用相同内容、附件和 preview_id 传 publish=true 才可外发。禁止自动改用默认账号或网页。",
+      "description": "默认仅本地预览。通过 ghost_call 顶层 attachments 按顺序传 1–4 张 PNG、JPEG 或 WebP 静图（每张最多 5 MB），或一条 MP4。先展示账号、完整文案、回复目标和全部附件，用户明确同意后用相同内容、附件和 preview_id 传 publish=true 才可外发。禁止自动改用默认账号或网页。",
       "parameters": {
         "/properties/text": {
           "description": "完整正文，保留用户的空行和链接。仅在发布前需要确认，普通帖子上限 280 个加权字符。"
