@@ -5,12 +5,14 @@
 // 手机上的预览不允许内嵌页面，嵌不进去就直接换成单屏试玩。
 // 侧边栏较窄时三台手机排一行，折叠屏和横屏各占一行，不留空格子。
 
+const { MOBILE_SIZES, DUO_SIZES } = require('./policy.cjs');
+const viewport = (id, preset, zh, en, [w, h], span) => ({ id, preset, zh, en, w, h, span });
 const VIEWPORTS = [
-  { zh: '小屏', en: 'Small', w: 320, h: 568, span: 2 },
-  { zh: '手机', en: 'Phone', w: 390, h: 844, span: 2 },
-  { zh: '大屏手机', en: 'Large phone', w: 430, h: 932, span: 2 },
-  { zh: '折叠展开', en: 'Unfolded', w: 626, h: 890, span: 3 },
-  { zh: '横屏', en: 'Landscape', w: 890, h: 626, span: 3 },
+  viewport('w-se', 'se', '小屏', 'Small', MOBILE_SIZES[0], 2),
+  viewport('w-phone', 'iphone', '手机', 'Phone', MOBILE_SIZES[1], 2),
+  viewport('w-max', 'pro-max', '大屏手机', 'Large phone', MOBILE_SIZES[2], 2),
+  viewport('w-fold', 'duo-open', '折叠展开', 'Unfolded', DUO_SIZES[0], 3),
+  viewport('w-land', 'duo-land', '横屏', 'Landscape', DUO_SIZES[1], 3),
 ];
 
 function esc(s) {

@@ -29,6 +29,19 @@ function icon(name, size = 15) {
 }
 
 const { translateStudio } = require('./studio-i18n.cjs');
+const { REMOTE_WALL_VIEWPORTS } = require('./remote-wall.cjs');
+const { WIDE_SIZE, SAVE_MAX_BYTES } = require('./policy.cjs');
+
+// Device labels and layout belong to Studio. Local and remote previews share the same sizes.
+const wall = REMOTE_WALL_VIEWPORTS.map(({ zh, en, ...v }) => ({ ...v, label: zh }));
+const devices = Object.fromEntries(wall.map(v => [v.preset, v]));
+const presets = [
+  { ...devices.iphone, label: 'iPhone' }, devices.se, devices['pro-max'], devices['duo-open'], devices['duo-land'],
+  { preset: 'ipad-p', label: 'iPad 竖', w: 768, h: 1024 },
+  { preset: 'ipad-l', label: 'iPad 横', w: 1024, h: 768 },
+  { preset: 'desktop', label: '桌面', w: WIDE_SIZE[0], h: WIDE_SIZE[1] },
+];
+const dimensions = v => `${v.w}×${v.h}`;
 
 function renderStudioWorkbenchHtml({ ui, gameKey = '', studioToken = '', feedOrigin = '', mockOrigin = '' } = {}) {
   const html = renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }).replace("const UI_LANG = 'zh';", ui === 'en' ? "const UI_LANG = 'en';" : "const UI_LANG = 'zh';");
@@ -185,6 +198,15 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
   .tab.on::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1.5px;border-radius:2px;background:var(--fg);}
   .pane{flex:1;min-height:0;overflow:auto;display:none;flex-direction:column;}
   .pane.on{display:flex;}
+  .guide-search{position:sticky;top:0;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line);}
+  .guide-search input{width:100%;min-width:0;background:var(--well);border:1px solid var(--line2);border-radius:7px;padding:7px 10px;}
+  .guide-search input:focus-visible{outline:2px solid var(--accent);}
+  #guideContent details{border-bottom:1px solid var(--line);padding:0 14px;}
+  #guideContent summary{padding:11px 0;font-weight:600;cursor:pointer;overflow-wrap:anywhere;}
+  #guideContent details[open] summary{color:var(--accent);}
+  #guideContent article{line-height:1.7;padding-bottom:15px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;}
+  #guideContent code{font:11px var(--mono);background:var(--raise);padding:1px 3px;border-radius:3px;}
+  #guideStatus{padding:12px 14px;}
   body.open-mode .fp-only{display:none !important;}
 
   .card{padding:14px;display:flex;flex-direction:column;gap:10px;border-bottom:1px solid var(--line);}
@@ -362,14 +384,7 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
     <label class="picker" id="devicePick" title="设备画幅">
       <select id="presetSelect" aria-label="设备画幅">
         <option value="fit">自适应</option>
-        <option value="iphone">iPhone · 390×844</option>
-        <option value="se">小屏 · 320×568</option>
-        <option value="pro-max">大屏手机 · 430×932</option>
-        <option value="duo-open">折叠展开 · 626×890</option>
-        <option value="duo-land">横屏 · 890×626</option>
-        <option value="ipad-p">iPad 竖 · 768×1024</option>
-        <option value="ipad-l">iPad 横 · 1024×768</option>
-        <option value="desktop">桌面 · 1280×800</option>
+        ${presets.map(v => `<option value="${v.preset}">${v.label} · ${dimensions(v)}</option>`).join('\n        ')}
       </select>
       <span class="chev">${icon('chevron', 12)}</span>
     </label>
@@ -395,7 +410,7 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
     <div class="stage-head">
       <span class="env" id="sbxNote"><i class="vdot sbx"></i><b>开放发布</b><span class="env-t">和 games.tap.dev 一样的隔离沙盒 · 平台安全区 · 存档经 window.name</span></span>
       <span class="env" id="sdkBanner" hidden><i class="vdot sdk"></i><b>第一方 SDK 预览</b><span class="env-t">平台自有作品用的 SDK v2，开放作品不用它；开放作品的榜单、成就和联机在「开放发布」模式里预览</span><button class="link" id="bannerHubBtn" type="button">打开 Hub</button></span>
-      <span class="dim" id="dimBadge">390×844</span>
+      <span class="dim" id="dimBadge">${dimensions(devices.iphone)}</span>
     </div>
 
     <div class="stage-body" id="stageBody">
@@ -426,6 +441,7 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
     <div class="tabs" id="tabBar">
       <button class="tab on" data-tab="audit" type="button">自检</button>
       <button class="tab" data-tab="look" type="button">外观</button>
+      <button class="tab" data-tab="guide" type="button">指南</button>
       <button class="tab" data-tab="save" type="button">存档</button>
       <button class="tab" data-tab="logs" type="button">日志</button>
       <button class="tab" data-tab="versions" type="button">版本</button>
@@ -583,6 +599,14 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
       </div>
     </div>
 
+    <div class="pane" data-pane="guide">
+      <div class="guide-search">
+        <input type="search" id="guideSearch" placeholder="搜索 CLI 创作与发布指南" aria-label="搜索 CLI 创作与发布指南" disabled>
+      </div>
+      <div class="hint" id="guideStatus" role="status">加载中…</div>
+      <div id="guideContent"></div>
+    </div>
+
     <div class="pane" data-pane="save">
       <div class="card">
         <div class="card-head">
@@ -594,7 +618,7 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
         </div>
         <div>
           <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--fg3);">
-            <span>占用 · 上限 64 KB</span><span class="mono" id="saveBytesLabel">0 B / 64 KB</span>
+            <span>占用 · 上限 ${SAVE_MAX_BYTES / 1024} KB</span><span class="mono" id="saveBytesLabel">0 B / ${SAVE_MAX_BYTES / 1024} KB</span>
           </div>
           <div class="bar" id="saveBar"><i style="width:0%"></i></div>
         </div>
@@ -664,26 +688,11 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
 const ICONS = ${clientIcons};
 // 界面语言（ui=en 时服务端换成 'en'）；游戏语言默认跟界面走，?lang= 可单独指定
 const UI_LANG = 'zh';
-const PRESETS = {
-  'fit':        { label: '自适应', w: 0, h: 0 },
-  'iphone':     { label: 'iPhone 390×844', w: 390, h: 844 },
-  'se':         { label: '小屏 320×568', w: 320, h: 568 },
-  'pro-max':    { label: '大屏手机 430×932', w: 430, h: 932 },
-  'duo-open':   { label: '折叠展开 626×890', w: 626, h: 890 },
-  'duo-land':   { label: '横屏 890×626', w: 890, h: 626 },
-  'ipad-p':     { label: 'iPad 竖 768×1024', w: 768, h: 1024 },
-  'ipad-l':     { label: 'iPad 横 1024×768', w: 1024, h: 768 },
-  'desktop':    { label: '桌面 1280×800', w: 1280, h: 800 },
-};
-
-// 评审用的 5 个尺寸（dev/check-game.cjs MOBILE_SIZES + docs/open「Sizes」）
-const WALL_VIEWPORTS = [
-  { id: 'w-se',    preset: 'se',       label: '小屏',     w: 320, h: 568, span: 2 },
-  { id: 'w-phone', preset: 'iphone',   label: '手机',     w: 390, h: 844, span: 2 },
-  { id: 'w-max',   preset: 'pro-max',  label: '大屏手机', w: 430, h: 932, span: 2 },
-  { id: 'w-fold',  preset: 'duo-open', label: '折叠展开', w: 626, h: 890, span: 3 },
-  { id: 'w-land',  preset: 'duo-land', label: '横屏',     w: 890, h: 626, span: 3 },
-];
+const PRESETS = ${JSON.stringify({
+  fit: { w: 0, h: 0 },
+  ...Object.fromEntries(presets.map(({ preset, w, h }) => [preset, { w, h }])),
+})};
+const WALL_VIEWPORTS = ${JSON.stringify(wall)};
 
 const qp = new URLSearchParams(location.search);
 const state = {
@@ -944,9 +953,9 @@ window.addEventListener('message', e => {
     pushLog('haptic', 'haptic: ' + label);
   } else if (kind === 'store' && isMain) {
     const bytes = data.bytes || 0;
-    const pct = Math.min(100, Math.round((bytes / (data.limit || 65536)) * 100));
+    const pct = Math.min(100, Math.round((bytes / (data.limit || ${SAVE_MAX_BYTES})) * 100));
     el('saveBytesLabel').textContent = bytes + ' B · ' + pct + '%';
-    el('saveBar').classList.toggle('bad', bytes > (data.limit || 65536) * 0.85);
+    el('saveBar').classList.toggle('bad', bytes > (data.limit || ${SAVE_MAX_BYTES}) * 0.85);
     el('saveBar').firstElementChild.style.width = pct + '%';
     el('saveEditor').value = JSON.stringify(data.data ?? null, null, 2);
   } else if (kind === 'mock_state' && isMain) {
@@ -1057,10 +1066,58 @@ wallGrid.addEventListener('click', e => {
   mountStage();
 });
 
+// Only request the bundled guide on first use. Keep CLI prose out of the UI translation table.
+const guideSearch = el('guideSearch');
+const guideContent = el('guideContent');
+const guideStatus = el('guideStatus');
+let guideLoading = false;
+async function showGuide() {
+  if (guideLoading || guideContent.childElementCount) return;
+  guideLoading = true;
+  guideStatus.textContent = '加载中…';
+  try {
+    const { guide } = await studioApi('/_studio/api/guide').then(r => r.json());
+    if (!guide) throw new Error('guide');
+    const sections = document.createDocumentFragment();
+    for (const section of guide.trim().split(/^(?=#{1,4}\\s)/m)) {
+      const [title, ...body] = section.split('\\n');
+      const item = document.createElement('details');
+      const heading = document.createElement('summary');
+      heading.textContent = title.replace(/^#+\\s*/, '');
+      const article = document.createElement('article');
+      article.innerHTML = esc(body.join('\\n').trim())
+        .replace(/\\*\\*([^*\\n]+)\\*\\*/g, '<strong>$1</strong>')
+        .replace(/\\x60([^\\x60\\n]+)\\x60/g, '<code>$1</code>');
+      item.append(heading, article);
+      sections.append(item);
+    }
+    guideContent.replaceChildren(sections);
+    guideSearch.disabled = false;
+    guideSearch.oninput();
+  } catch {
+    guideStatus.textContent = '未能读取 CLI 指南，点击指南重试。';
+  } finally {
+    guideLoading = false;
+  }
+}
+guideSearch.oninput = () => {
+  const query = guideSearch.value.trim().toLowerCase();
+  let found = 0;
+  for (const item of guideContent.children) {
+    item.hidden = !item.textContent.toLowerCase().includes(query);
+    item.open = !item.hidden && found === 0;
+    if (!item.hidden) found++;
+  }
+  guideContent.parentElement.scrollTop = 0;
+  guideStatus.hidden = found > 0;
+  guideStatus.textContent = found ? '' : '没有匹配的章节';
+};
+
 // Tab 切换
 el('tabBar').addEventListener('click', e => {
   const t = e.target.closest('.tab');
   if (!t) return;
+  if (t.dataset.tab === 'guide') showGuide();
   for (const b of el('tabBar').querySelectorAll('.tab')) b.classList.toggle('on', b === t);
   for (const p of document.querySelectorAll('.pane')) p.classList.toggle('on', p.dataset.pane === t.dataset.tab);
 });

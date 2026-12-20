@@ -1,10 +1,10 @@
 {
   "name": "TapTap Play 创作工作台",
-  "description": "免 Git 在 Cindy 里做游戏：按评审尺寸预览、用 taptap-play CLI 本地自检、发布到 TapTap Play、分享社区版链接、管理版本、逐条跟进推荐评审，并查看玩家评论和游玩数据。",
-  "whenToUse": "需要按 TapTap Play 评审尺寸预览 HTML5 小游戏、制作或选用游戏封面、跑可选的本地自检（taptap-play quality）、免 Git 发布、分享社区版链接、对比或回退版本、申请推荐并跟进评审，或查看自己作品的最新玩家评论和运营数据时找我。 仓库管理员查询 TapTap Play 审核服务器、排查审核缓慢或恢复节点。",
+  "description": "官方 taptap-play CLI 在 Cindy 里的图形界面。多屏试玩、查看自检报告、发布和跟进评审都能在工作台完成。",
+  "whenToUse": "创作 TapTap Play HTML5 游戏、查看愿望、预览封面、手机试玩、自检、免 Git 发布、分享社区版链接、管理版本、申请推荐、跟进评审或查看评论和数据。仓库管理员也可管理审核服务器。",
   "tools": {
     "init_game": {
-      "description": "生成可直接预览的项目，不附带封面。提交前补上本作图片。",
+      "description": "用 CLI 的 init 创建可试玩的项目，可以从愿望开始。",
       "parameters": {
         "/properties/dir": {
           "title": "游戏目录",
@@ -21,11 +21,15 @@
         "/properties/example": {
           "title": "示例",
           "description": "play：从一个用到榜单、成就、好友目标和双人联机（xd-play.js）的完整小游戏开始，照着学或改成自己的。"
+        },
+        "/properties/wishId": {
+          "title": "愿望编号",
+          "description": "用于 CLI 初始化项目的愿望原帖编号。"
         }
       }
     },
     "preview_game": {
-      "description": "启动或复用本地 TapTap Play 工作台，并在 Cindy 右侧栏打开。可单设备试玩，也可把 5 个评审尺寸（320×568、390×844、430×932、626×890、890×626）并排对比；默认用和 games.tap.dev 相同的隔离沙盒与平台安全区，支持中英文切换、在卡片上点一下就能在手机上试玩（经 Cindy 传到手机，不需要同一网络）和一键本地自检。默认沙盒也会按 game.json 的声明在本机模拟榜单、成就、好友目标和联机（经 xd-play.js，和 taptap-play dev 一样）；平台自有作品用的第一方 SDK v2 单独放在 mock-sdk 模式。支持快捷入口时，可点手机任务右上角的手柄，或在「更多」里选「在手机上试玩」。旧版仍可用预览卡片。",
+      "description": "在 Cindy 侧栏打开实时预览。用 wall 并排看评审尺寸，点卡片上的「试玩」在手机上玩。",
       "parameters": {
         "/properties/dir": {
           "title": "游戏目录",
@@ -62,7 +66,7 @@
       }
     },
     "check_game": {
-      "description": "运行与开放发布服务端完全同源的快速静态预检（文件限额、game.json 字段与显示宽度、封面大小与模板检查、外链与联网拦截、首屏 4 MiB 传输量估算）。",
+      "description": "展示随包 CLI 的 check 报告和下一步。",
       "parameters": {
         "/properties/dir": {
           "title": "游戏目录",
@@ -92,7 +96,7 @@
       }
     },
     "verify_game": {
-      "description": "快速自检优先验证两个尺寸的首屏和接手。完整自检覆盖所有适配尺寸，返回实测证据、截图和复测建议。不拦发布和申请推荐。",
+      "description": "运行 CLI 的 quality，展示问题、截图和上次自检以来的变化。",
       "parameters": {
         "/properties/dir": {
           "title": "游戏目录",
@@ -113,7 +117,7 @@
       }
     },
     "publish_game": {
-      "description": "仅在作者要求公开时使用。基础检查通过后社区版即公开。私下预览请用 preview_game。",
+      "description": "用 CLI 公开发布社区版。Cindy 用卡片展示登录、愿望确认和发布进度。",
       "parameters": {
         "/properties/dir": {
           "title": "游戏目录",
@@ -131,10 +135,6 @@
           "title": "服务端地址",
           "description": "可选覆盖 TapTap Play 接口地址（默认 https://play.taptap.com/api/xd/）。"
         },
-        "/properties/autoFollow": {
-          "title": "自动跟进",
-          "description": "作品有进行中的推荐或更新评审时，带着新版本继续跟进（默认 true）。"
-        },
         "/properties/public": {
           "title": "公开发布",
           "description": "必填。只有作者明确要求公开社区版时才传 true；不传则不会上传任何内容。"
@@ -142,6 +142,10 @@
         "/properties/submitForReview": {
           "title": "同时送审",
           "description": "仅在作者要求时申请推荐或提交更新评审。"
+        },
+        "/properties/wishReply": {
+          "title": "公开回复愿望",
+          "description": "可为已保存的愿望填写回复正文，作者能在确认卡上预览。"
         }
       }
     },
@@ -175,7 +179,7 @@
       }
     },
     "manage_game": {
-      "description": "先用 overview 一次查看账号、本地改动、发布和评审状态。pull 指定 gameId 时可自动创建工作区内缺失的目标目录。 guide 读取创作标准，follow_status 返回下一步。按作者要求用 recommend_apply 提交指定社区版快照。release 仅用于旧私测版。回退和立即上线仍需预览确认。",
+      "description": "用 guide 读 CLI 创作指南，overview 看项目状态，brief 查看 DESIGN.md，wishes_list、wishes_show、wishes_save 查看和保存愿望，follow_status 更新作品卡。其他操作对应 CLI 命令。",
       "parameters": {
         "/properties/action": {
           "title": "操作",
@@ -200,10 +204,6 @@
         "/properties/server": {
           "title": "服务端地址",
           "description": "可选覆盖 TapTap Play 接口地址。"
-        },
-        "/properties/autoFollow": {
-          "title": "自动跟进",
-          "description": "仅用于 recommend_apply：申请后在后台跟进评审（默认 true）。"
         },
         "/properties/autoFix": {
           "title": "自动修改",
@@ -235,11 +235,11 @@
         },
         "/properties/limit": {
           "title": "条数",
-          "description": "history：列出多少个版本（默认按 CLI）。"
+          "description": "history 或 wishes_list 每页返回的条数。"
         },
         "/properties/after": {
           "title": "翻页游标",
-          "description": "history：下一页的游标。"
+          "description": "history 或 wishes_list 返回的下一页游标。"
         },
         "/properties/thread": {
           "title": "意见编号",
@@ -272,6 +272,10 @@
         "/properties/replace": {
           "title": "原送审快照",
           "description": "仅在作者要求替换进行中的评审时，传入原送审版的完整快照 ID。"
+        },
+        "/properties/wishId": {
+          "title": "愿望编号",
+          "description": "供 wishes_show 或 wishes_save 使用的原帖编号。"
         }
       }
     },
