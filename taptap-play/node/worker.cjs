@@ -110,7 +110,7 @@ function contentTypeFor(relPath) {
   return CONTENT_TYPES[ext] || 'application/octet-stream';
 }
 
-// 与线上 server/shared/open-policy.js 保持一致（见 policy.cjs 与 test/parity.test.mjs）
+// 随 CLI 打包的 server/shared/open-policy.js。
 const sandboxSecurityHeaders = policy.openSecurityHeaders;
 
 function readJsonSafe(filePath) {
@@ -402,6 +402,7 @@ async function runCli(args, { cwd, server, timeoutMs = 180000, onProgress } = {}
 // Managed Studio Servers（按游戏目录复用，热重载，双源隔离）
 // =========================================================================
 const studios = new Map();
+const DEV_PLAY_HINT = '点预览卡片上的「试玩」，在手机上私下体验。';
 
 function listenServer(server, port, host) {
   return new Promise((resolve, reject) => {
@@ -671,11 +672,12 @@ async function ensureStudioServer(gameDir) {
       return;
     }
 
-    if (url.pathname === '/_studio/api/check') {
+    if (url.pathname === '/_studio/api/check' || url.pathname === '/_studio/api/guide') {
       try {
-        const check = await runCli(['check', '.'], { cwd: key, timeoutMs: 30000 });
+        const args = url.pathname.endsWith('/guide') ? ['guide'] : ['check', '.'];
+        const result = await runCli(args, { cwd: key, timeoutMs: 30000 });
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify(check));
+        res.end(JSON.stringify(result));
       } catch (e) {
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: false, message: e.message }));
@@ -847,6 +849,7 @@ async function handleInit(params) {
   if (params.title) args.push('--title', String(params.title));
   if (params.force) args.push('--force');
   if (params.example === 'play') args.push('--example', 'play');
+  if (params.wishId != null) args.push('--wish=' + params.wishId);
   const res = await runCli(args, { cwd: params.workdir || process.cwd() });
   return { ...res, dir: targetDir };
 }
@@ -877,7 +880,7 @@ async function handlePreviewStart(params) {
     mobilePoster: srv.mobileCoverPath(),
     remoteWallUrl: `http://127.0.0.1:${srv.shellPort}/_mv/wall.html`,
     phoneHint: '用户在手机上时，请他点预览卡片上的「试玩」：Cindy 会经自己的通道把游戏传到手机打开，不需要同一网络，也不用扫码。不要让用户扫码或手动输入本机地址。',
-    devPlayHint: '开发过程中需要在手机或给别人实测时，用预览卡片上的「试玩」；不要为此调用 publish_game，它会公开社区版，只在作者明确要求公开时才用。',
+    devPlayHint: DEV_PLAY_HINT,
   };
 }
 
@@ -970,11 +973,11 @@ async function handleCover(params) {
 
 function devTestHintForCheck(res) {
   if (res && res.ok) {
-    return '静态检查已通过。需要实测时用预览卡片上的「试玩」；只有作者明确要求公开时才调用 publish_game（它会公开社区版）。';
+    return DEV_PLAY_HINT;
   }
   const blocks = Array.isArray(res?.issues) ? res.issues.filter(i => i && i.level === 'block') : [];
   if (blocks.length > 0 && blocks.every(i => i.id === 'config.cover')) {
-    return '开发早期还没画正式封面时，可先用实机截图（如 verify_game 截图）调用 set_cover；正式发布前再换精绘封面。';
+    return '可用 verify_game 的实机截图或现有图片调用 set_cover，再查看外观。';
   }
   return '';
 }
@@ -983,9 +986,7 @@ async function handleCheck(params) {
   const gameDir = resolveGameDir(params.workdir, params.dir);
   const res = await runCli(['check', '.'], { cwd: gameDir, timeoutMs: 30000 });
   const devPlayHint = devTestHintForCheck(res);
-  const next = Array.isArray(res?.next) ? res.next.slice() : [];
-  if (devPlayHint && !next.includes(devPlayHint)) next.push(devPlayHint);
-  return { ...res, gameDir, ...(devPlayHint ? { devPlayHint } : {}), ...(next.length ? { next } : {}) };
+  return { ...res, gameDir, ...(devPlayHint ? { devPlayHint } : {}) };
 }
 
 // 作者自己作品的最新评论和游玩数据（taptap-play stats）。只读：不改文件，也不向平台写入。
@@ -1207,10 +1208,9 @@ function runQuality(gameDir, { quick = false, fresh = false, resume = false, lis
     const published = readPluginState().published?.[key];
     result.unpublishedChanges = published ? published.fingerprint !== fingerprint : null;
     const played = result.browser?.used && result.sizes.some(size => !size.skipped);
-    const needsFixes = result.check?.ok === false || result.observations.some(observation => observation.level === 'fix');
     const playStatus = played ? '' : '本次未完成浏览器试玩。';
     const coverHint = played && result.files?.shots ? '尚未设置封面时，可用本次试玩截图调用 set_cover。' : '';
-    result.devPlayHint = `${playStatus}${needsFixes ? '修完报告中的问题后再看。' : ''}需要实测时用预览卡片上的「试玩」；只有作者明确要求公开时才调用 publish_game（它会公开社区版）。${coverHint}`;
+    result.devPlayHint = `${playStatus}${DEV_PLAY_HINT}${coverHint}`;
     if (result.partial) result.devPlayHint = '已有部分实测结果。可在原目录按 retry 参数补测。';
     if (fingerprint !== contentFingerprint(key)) return { ...result, stale: true, devPlayHint: '自检期间内容已更改，请对当前版本重测。' };
     const stamp = reportStamp(result.files?.report);
@@ -1283,7 +1283,12 @@ async function handlePublish(params) {
   const gameDir = resolveGameDir(params.workdir, params.dir);
   const key = fs.realpathSync(gameDir);
   const waitSec = params.waitSeconds == null ? null : Math.min(180, Math.max(0, Number(params.waitSeconds)));
-  const args = ['publish', '.', '--no-wish'];
+  const args = ['publish', '.', '--ask-wish'];
+  if (params.wishReply != null) args.push('--message=' + params.wishReply);
+  if (params.wishChoice) {
+    args.push('--confirm=' + params.wishChoice.confirm);
+    if (params.wishChoice.skip) args.push('--no-wish');
+  }
   if (waitSec !== null) args.push('--wait', String(waitSec));
   // 公开授权必须由调用方明确给出：旧调用、旧项目说明和升级前保存的授权卡都没有它，CLI 会在上传前拒绝。
   args.push('--public');
@@ -1326,7 +1331,8 @@ const snapArg = (v, name = 'snapshot') => {
 // One user request, no login or review side effects. Status reconciles the local binding under its usual lock.
 async function projectOverview(cwd, server) {
   const { readProject } = await loadPlayHost();
-  const bound = !!readProject(cwd)?.game;
+  const project = readProject(cwd);
+  const bound = !!project?.game;
   const options = { cwd, server, timeoutMs: 45000 };
   const me = await runCli(['whoami', '--if-signed-in'], { ...options, timeoutMs: 10000 })
     .catch(() => ({ ok: false, error: 'account_unavailable' }));
@@ -1343,7 +1349,7 @@ async function projectOverview(cwd, server) {
     state: record.state, autoFix: record.autoFix !== false, checkedAt: followStore.gate(id)?.checkedAt,
   } : null;
   if (status.testBuild) delete status.testBuild.qr;
-  return { ...status, request: 'overview', dir: cwd, bound, account, tracking, quality: qualityHint(cwd) };
+  return { ...status, request: 'overview', dir: cwd, bound, wishId: project?.wishId, account, tracking, quality: qualityHint(cwd) };
 }
 
 function manageDirectory(params) {
@@ -1358,7 +1364,7 @@ function manageDirectory(params) {
 
 async function handleManage(params) {
   const action = String(params.action || '');
-  const needDir = !['whoami', 'login', 'logout', 'list', 'guide'].includes(action);
+  const needDir = !['whoami', 'login', 'logout', 'list', 'guide', 'wishes_list', 'wishes_show'].includes(action);
   const cwd = needDir ? manageDirectory(params) : (params.workdir || process.cwd());
   if (action === 'overview') return projectOverview(cwd, params.server);
   let args;
@@ -1366,10 +1372,21 @@ async function handleManage(params) {
   let extra = {};
   switch (action) {
     case 'whoami': args = ['whoami']; break;
-    case 'login': args = ['login', '--start']; break;
+    case 'login': args = ['login', '--start']; if (params.interact === true) args.push('--interact'); break;
     case 'logout': args = ['logout']; break;
     case 'list': args = ['list']; break;
     case 'guide': args = ['guide']; break;
+    case 'brief': args = ['brief', '.']; break;
+    case 'wishes_list':
+      args = ['wishes', 'list'];
+      if (params.limit != null) args.push('--limit=' + params.limit);
+      if (params.after) args.push('--before=' + params.after);
+      break;
+    case 'wishes_show':
+    case 'wishes_save':
+      if (!/^[1-9]\d{0,17}$/.test(params.wishId)) throw new Error('wishId 需要原帖编号');
+      args = ['wishes', action === 'wishes_show' ? 'show' : 'save', String(params.wishId)];
+      break;
     case 'sdk': args = ['sdk', '.']; break;
     case 'status': args = ['status', '.']; break;
     case 'hide': args = ['hide', '.']; break;
@@ -1466,7 +1483,7 @@ async function handleManage(params) {
       throw new Error(`不支持的操作：${action}`);
   }
   const options = { cwd, server: params.server, timeoutMs };
-  const res = ['status', 'recommend_leave', 'release'].includes(action)
+  const res = ['status', 'recommend_leave', 'release', 'wishes_save'].includes(action)
     ? await runProjectCli(args, options, timeoutMs - 5000) : await runCli(args, options);
   if ((res.error === 'authorization_pending' || res.status === 'pending') && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
