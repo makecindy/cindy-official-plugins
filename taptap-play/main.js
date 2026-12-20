@@ -39,12 +39,16 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-// 卡片和提示跟着 Cindy 的界面语言：简体中文用中文，其他语言用英文（插件只带这两种）
+// The Studio preview is bilingual. Wish cards follow all four interface locales.
+let wishLocale = 0;
 let uiLang = 'zh';
 const L = (zh, en) => (uiLang === 'en' ? en : zh);
 function applyLocale(ctx) {
   const loc = String((ctx && (ctx.uiLocale || ctx.locale)) || '');
-  if (loc) uiLang = /^zh(-CN|-Hans|$)/i.test(loc) ? 'zh' : 'en';
+  if (loc) {
+    uiLang = /^zh(-CN|-Hans|$)/i.test(loc) ? 'zh' : 'en';
+    wishLocale = uiLang === 'zh' ? 0 : /^ja\b/i.test(loc) ? 2 : /^ko\b/i.test(loc) ? 3 : 1;
+  }
 }
 (async () => { try { const r = await cindy.request({ kind: 'app-context' }); if (r && r.ok) applyLocale(r.context); } catch {} })();
 // Studio 是本机网页，靠 ui=en 切英文
@@ -72,6 +76,8 @@ function withUi(url) {
 const WORKDIR_WRITE_MANAGE_ACTIONS = new Set([
   'brief',
   'wishes_save',
+  'wishes_link',
+  'wishes_comment',
   'sdk',
   'pull',
   'rebase',
@@ -170,7 +176,7 @@ function linkBtn(url, label, style = CARD_BUTTON + CARD_SECONDARY) {
   return `<button data-ghost-link="${esc(url)}" aria-label="${esc(label)}" style="${style}">${esc(label)}<span data-ghost-icon="external-link" aria-hidden="true" style="display:inline-flex;flex:none;width:13px;height:13px;color:var(--text-tertiary)">↗</span></button>`;
 }
 
-function card({ title, status, statusLabel, meta, live, callout = [], actions = [], note }) {
+function card({ title, status, statusLabel, meta, live, callout = [], actions = [], note, fullText = false }) {
   const color = STATUS_COLOR[status] || '#71717a';
   // 还在进行（跟进中、检查中）：状态点交给宿主播呼吸光环（data-ghost-live），卡片里不跑脚本
   const dot = live
@@ -185,7 +191,9 @@ function card({ title, status, statusLabel, meta, live, callout = [], actions = 
   // 都按窄窗口（卡片约 330px 内宽）估高：宁可宽窗口下多一点留白，也不能截掉。英文按钮更长，按实际换行逐行排
   const units = (t, latin = 0.56) => [...String(t)].reduce((n, ch) => n + (ch.charCodeAt(0) > 0x2e80 ? 1 : latin), 0);
   const textRows = (t, perRow) => Math.max(1, Math.ceil(units(t) / perRow));
-  const calloutRows = lines.reduce((n, l) => n + textRows(l, 28), 0);
+  const calloutRows = lines.reduce((n, l) => n + (fullText ? String(l).split('\n') : [l])
+    .reduce((rows, line) => rows + textRows(line, 28), 0), 0);
+  const titleExtra = fullText ? (textRows(title, 19) - 1) * 21 + 20 : 0;
   const labelOf = a => (/aria-label="([^"]*)"/.exec(a) || [])[1] || '';
   let btnRows = 0;
   for (let i = 0, x = 0; i < acts.length; i++) {
@@ -194,14 +202,14 @@ function card({ title, status, statusLabel, meta, live, callout = [], actions = 
   }
   const height = 44 + (meta ? 18 * textRows(meta, 27) : 0) + (live ? 20 : 0) + (lines.length ? calloutRows * 17.5 + 22 : 0) + (btnRows ? 10 + btnRows * 32 + (btnRows - 1) * 6 : 0) + (note ? 8 + 17.5 * textRows(note, 27) : 0);
   return {
-    height: Math.round(height),
+    height: Math.round(height + titleExtra),
     html: CARD_CSS + `<div style="padding:12px 14px;color:var(--text-primary);overflow-wrap:anywhere;${CARD_FONT};font-size:13px;line-height:1.45">
     <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px">
       <div style="font-size:14px;font-weight:600;min-width:0">${esc(title)}</div>${pill}
     </div>
     ${meta ? `<div style="font-size:12px;color:var(--text-secondary);margin-top:1px">${esc(meta)}</div>` : ''}
     ${live ? `<div data-ghost-live-label="${esc(live)}" style="font-size:12px;color:var(--text-secondary);margin-top:2px">${esc(live)}</div>` : ''}
-    ${lines.length ? `<div data-ghost-callout style="margin-top:8px;padding:7px 10px;border-radius:8px;background:rgba(128,128,128,.1);font-size:12px">${lines.map(l => `<div style="overflow-wrap:anywhere">${esc(l)}</div>`).join('')}</div>` : ''}
+    ${lines.length ? `<div data-ghost-callout style="margin-top:8px;padding:7px 10px;border-radius:8px;background:rgba(128,128,128,.1);font-size:12px">${lines.map(l => `<div style="overflow-wrap:anywhere${fullText ? ';white-space:pre-wrap' : ''}">${esc(l)}</div>`).join('')}</div>` : ''}
     ${acts.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">${acts.join('')}</div>` : ''}
     ${note ? `<div style="font-size:12px;color:var(--text-secondary);margin-top:8px">${esc(note)}</div>` : ''}
   </div>`,
@@ -273,12 +281,12 @@ function renderPreviewCard(data, _unused, note) {
 }
 
 function renderAuthCard(data, _unused, note, done) {
-  if (done) return card({ title: L('TapTap Play 账号', 'TapTap Play account'), status: 'success', statusLabel: L('已连接', 'Connected'), meta: note });
+  if (done) return card({ title: W('TapTap Play 账号', 'TapTap Play account', 'TapTap Play アカウント', 'TapTap Play 계정'), status: 'success', statusLabel: W('已连接', 'Connected', '接続済み', '연결됨'), meta: note });
   return card({
-    title: L('连接 TapTap Play 账号', 'Connect your TapTap Play account'),
+    title: W('连接 TapTap Play 账号', 'Connect your TapTap Play account', 'TapTap Play に接続', 'TapTap Play 계정 연결'),
     status: 'waiting',
-    meta: data.userCode ? L(`确认码 ${data.userCode} · 在网页上点一次确认`, `Code ${data.userCode} · confirm once on the web page`) : L('在网页上点一次确认', 'Confirm once on the web page'),
-    actions: [linkBtn(data.verifyUrl, L('打开授权页', 'Sign in')), btn('retry_after_auth', L('已确认，继续', 'Continue'), { primary: true, pending: L('正在检查…', 'Checking…') })],
+    meta: data.userCode ? W(`确认码 ${data.userCode} · 在网页上点一次确认`, `Code ${data.userCode} · confirm once on the web page`, `確認コード ${data.userCode} · ブラウザーで承認してください`, `확인 코드 ${data.userCode} · 웹에서 승인하세요`) : W('在网页上点一次确认', 'Confirm once on the web page', 'ブラウザーで承認してください', '웹에서 승인하세요'),
+    actions: [linkBtn(data.verifyUrl, W('打开授权页', 'Sign in', '認証ページを開く', '인증 페이지 열기')), btn('retry_after_auth', W('已确认，继续', 'Continue', '確認して続ける', '승인 후 계속'), { primary: true, pending: W('正在检查…', 'Checking…', '確認中…', '확인 중…') })],
     note,
   });
 }
@@ -1296,7 +1304,7 @@ async function nodeCall(method, params, callId, timeoutMs = 45000) {
   // 单次请求上限 120 秒；更长的（预审、发布）改成「有动静就续期」，worker 每 15 秒发送一次活动通知
   const long = timeoutMs > 120000;
   const previewOnly = params.action === 'rollback' && !params.confirm;
-  const check = method === 'game/publish' ? 'list / status'
+  const check = method === 'wish/confirm' ? 'wishes_check' : method === 'game/publish' ? 'list / status'
     : method === 'game/manage' && !previewOnly ? managedWriteChecks.get(params.action) : null;
   let resp;
   try {
@@ -1348,6 +1356,10 @@ async function handleToolCall(msg) {
   const rawArgs = msg.args && typeof msg.args === 'object' ? msg.args : {};
   const { workdir, sessionId, readOnly } = readSessionContext(rawArgs);
   const { session_context: _sc, wishChoice: _cardOnly, interact: _cardLogin, ...args } = rawArgs;
+  if (readOnly && tool === 'manage_game' && ['wishes_link', 'wishes_comment'].includes(args.action)) {
+    return replyResult(callId, false, { error: 'workdir_read_only', execution: 'not_executed' },
+      W('只读任务不能发起公开操作。', 'Read-only sessions cannot request a public action.', '読み取り専用のため公開操作はできません。', '읽기 전용 세션에서는 공개 작업을 요청할 수 없어요.'));
+  }
   if (workdir && readOnly && mutatesWorkdirCall(tool, args)) {
     return replyResult(
       callId,
@@ -1379,7 +1391,7 @@ async function handleToolCall(msg) {
     }
     if (tool === 'init_game') {
       const r = await nodeCall('game/init', { ...args, workdir }, callId, 30000);
-      return replyResult(callId, !!r.ok, r, r.message);
+      return replyResult(callId, !!r.ok, r, r.error?.startsWith('wish_') ? wishOutcome(r) : r.message);
     }
 
     if (tool === 'preview_game') {
@@ -1499,10 +1511,11 @@ async function handleToolCall(msg) {
 
     if (tool === 'publish_game') {
       const r = await nodeCall('game/publish', { ...args, workdir }, callId, 330000);
+      if (r.error === 'wish_cli_unsupported') return replyResult(callId, false, r, wishOutcome(r));
       if (r.error === 'wish_confirmation_required') {
         await showWishChoice(callId, r, { workdir, args, sessionId });
         return replyResult(callId, true, { ok: false, pending: 'author_confirm', wishId: r.wishConfirmation.id,
-          execution: 'not_executed' }, L('等待作者在愿望卡上选择，尚未发布。', 'Waiting for the author’s choice on the wish card. Nothing published.'));
+          execution: 'not_executed' }, W('等待作者在愿望卡上选择，尚未发布。', 'Waiting for the author’s choice on the wish card. Nothing published.', 'リクエストカードで作者の確認を待っています。まだ公開されていません。', '위시 카드에서 제작자의 선택을 기다리고 있어요. 아직 게시되지 않았어요.'));
       }
       if (r.error === 'public_required') return replyResult(callId, false, { ...r, message: publicRequiredNote() });
       if (r.error === 'authorization_pending' && r.verifyUrl) {
@@ -1535,6 +1548,9 @@ async function handleToolCall(msg) {
     }
 
     if (tool === 'manage_game') {
+      if (['wishes_check', 'wishes_link', 'wishes_comment'].includes(args.action)) {
+        return await manageWish(callId, args, { workdir, sessionId });
+      }
       // 立即上线没带 confirm：先查一次状态，能上线就出确认卡，作者在卡上点了才执行
       if (args.action === 'publish_now' && !args.confirm) {
         const s0 = await nodeCall('game/manage', { ...args, workdir, action: 'status' }, callId, 60000);
@@ -1551,6 +1567,9 @@ async function handleToolCall(msg) {
       const wait = args.action === 'recommend_status' ? Math.min(600, Math.max(0, Number(args.waitSeconds || 0))) : 0;
       const t = wait ? (wait + 90) * 1000 : args.action === 'recommend_apply' ? 120000 : 60000;
       const r = await nodeCall('game/manage', { ...args, workdir }, callId, t);
+      if (r.error && ['wishes_save', 'wishes_show', 'wishes_list'].includes(args.action)) {
+        return replyResult(callId, false, r, wishOutcome(r));
+      }
       // 回退默认只预览：出一张确认卡，作者点了才执行（AI 也可以在作者明确同意后带 confirm 直接执行）
       if (args.action === 'rollback' && r.preview && r.effect) {
         cardState.set(callId, { kind: 'rollback', data: r, workdir, sessionId, args });
@@ -1593,30 +1612,146 @@ function showUnconfirmedWrite(callId, result) {
 }
 
 
+// Wish cards follow Cindy. Reply language comes from the original post or
+// the creator's language selection, independently of the interface locale.
+const W = (zh, en, ja, ko) => [zh, en, ja, ko][wishLocale];
+const wishOpen = () => W('看原帖', 'View wish', '元の投稿', '원글 보기');
+const wishCancel = () => W('取消', 'Cancel', 'キャンセル', '취소');
+const wishCheckFirst = () => W('先用 wishes_check 核对原帖、关联和作者回复。不要重复发送。', 'Check the post, link and author reply with wishes_check. Do not send again.', 'wishes_check で元の投稿、関連付け、作者の返信を確認してください。再送しないでください。', 'wishes_check로 원글, 연결 및 작성자 답글을 확인하세요. 다시 보내지 마세요.');
+function wishOutcome(r) {
+  if (r.verified && r.ok) return W('已核对原帖上的作品和作者回复。', 'Game and creator reply verified on the original post.', '元の投稿で作品と作者の返信を確認しました。', '원글에서 게임과 제작자 답글을 확인했어요.');
+  if (r.execution === 'unknown' || r.execution === 'executed' || r.error === 'wish_result_pending') return wishCheckFirst();
+  switch (r.error) {
+    case 'wish_cli_unsupported': return W('这版 CLI 缺少愿望操作。请更新创作工作台。', 'Update Studio. This CLI lacks the required wish commands.', 'この CLI には必要な機能がありません。スタジオを更新してください。', '필요한 기능이 없는 CLI입니다. 스튜디오를 업데이트하세요.');
+    case 'login_required': case 'authorization_pending': case 'token_invalid': case 'token_scope_required':
+      return W('请先授权愿望互动，再重新预览。授权不会自动发帖。', 'Authorize Wish Board access, then preview again. Signing in never posts.', 'リクエストへのアクセスを許可してから再度プレビューしてください。認証だけでは投稿されません。', '위시 보드 권한을 허용한 다음 다시 미리 보세요. 인증만으로 게시되지는 않아요.');
+    case 'wish_not_live': return W('还没有可核实的正式链接。请等作品上线。', 'Wait for a verified live game link.', '公開中の正式なリンクを確認できません。公開後にお試しください。', '정식 링크를 확인할 수 없어요. 게임이 공개된 후 확인하세요.');
+    case 'wish_changed': case 'game_busy': return W('状态已变化或正在处理。请重新查验并预览。', 'The state changed or is busy. Check and preview again.', '状態が変わったか処理中です。もう一度確認してプレビューしてください。', '상태가 변경되었거나 처리 중이에요. 확인 후 다시 미리 보세요.');
+    case 'wish_already_linked': case 'wish_duplicate': return W('已有对应的关联或作者回复，已阻止重复操作。', 'This link or reply already exists. Duplicate blocked.', '関連付けまたは返信はすでにあります。重複を防ぎました。', '이미 연결되었거나 답글이 있어 중복 작업을 막았어요.');
+    case 'wish_locked': case 'api_mismatch': case 'wish_wrong_server': case 'no_game': case 'no_project':
+      return W('请核对当前账号、游戏目录、正式作品和原帖编号。', 'Check the account, game directory, live game and original wish ID.', 'アカウント、フォルダー、公開中の作品、投稿番号を確認してください。', '계정, 폴더, 공개된 게임과 원글 번호를 확인하세요.');
+    case 'permission_denied': return W('账号暂时无法公开互动。', 'This account cannot post publicly right now.', 'このアカウントでは現在投稿できません。', '현재 이 계정으로는 게시할 수 없어요.');
+    case 'wish_invalid_id': return W('请按字符串填写原帖或评论的数字编号。', 'Supply the numeric post or comment ID as a string.', '元の投稿またはコメントの数字 ID を文字列で指定してください。', '원글이나 댓글의 숫자 ID를 문자열로 입력하세요.');
+    case 'wish_choose_reply': case 'wish_reuse_required': case 'wish_reply_invalid':
+      return W('先用 wishes_check 找到作者在该帖分享本作的评论。用 replyId 复用，不要同时提供新文案。', 'Use wishes_check to find your comment sharing this game. Reuse its replyId without new text.', 'wishes_check でこの作品を紹介した本人のコメントを確認し、本文を付けず replyId を指定してください。', 'wishes_check로 이 게임을 소개한 본인 댓글을 확인하고 새 문구 없이 replyId를 지정하세요.');
+    case 'wish_invalid_language': case 'wish_language_required': return W('请指定玩家所用语言。', 'Specify the player’s language.', 'プレイヤーの言語を指定してください。', '플레이어의 언어를 지정하세요.');
+    case 'wish_detail_required': return W('请用玩家的语言写一句本作已经能玩的具体内容。', 'Describe one playable feature in the player’s language.', '実際に遊べる内容をプレイヤーの言語で一文にしてください。', '실제로 즐길 수 있는 내용을 플레이어의 언어로 한 문장 적어 주세요.');
+    case 'wish_invalid_draft': case 'wish_too_long': return W('请核对正文。只保留本作正式链接，全文最多 500 字。', 'Check the draft. Include only this game’s live link, with up to 500 characters in total.', '本文を確認してください。この作品の正式なリンクだけを含め、全体で500文字以内です。', '본문을 확인하세요. 이 게임의 정식 링크만 포함해 총 500자까지 쓸 수 있어요.');
+    default: return W('原帖、作品关联或作者身份尚未核实，已停止。', 'Stopped because the post, link or author could not be verified.', '元の投稿、関連付け、作者の確認が取れないため中止しました。', '원글, 연결 또는 작성자를 확인할 수 없어 중단했어요.');
+  }
+}
+
+function wishCheckMessage(r) {
+  if (r.needsVerification) return wishCheckFirst();
+  switch (r.evidence?.state) {
+    case 'saved': return W('来源已保存在本地，尚未公开关联。', 'Source saved locally. No public link yet.', '元の投稿は端末に保存済みです。公開の関連付けはまだです。', '원글을 로컬에 저장했어요. 아직 공개 연결은 없어요.');
+    case 'unlinked': return r.evidence.reusable.length
+      ? W('尚未关联。发现本人分享本作的评论，可复用。', 'Not linked yet. You can reuse your existing comment sharing this game.', '未関連付けです。この作品を紹介した本人のコメントを再利用できます。', '아직 연결되지 않았어요. 이 게임을 공유한 본인의 댓글을 재사용할 수 있어요.')
+      : r.evidence.reviewIds?.length
+      ? W('发现没有链接的本人旧评。请先读原文，确认与本作有关后再复用。', 'Review your earlier comments without links. Reuse one only if it refers to this game.', 'リンクのない本人のコメントがあります。本文を読み、この作品についての投稿か確認してから再利用してください。', '링크가 없는 본인 댓글이 있어요. 원문을 읽고 이 게임과 관련된 경우에만 재사용하세요.')
+      : W('尚未关联。可预览补绑，无需重新发布。', 'Not linked yet. Preview linking without republishing.', '未関連付けです。再公開せずに関連付けをプレビューできます。', '아직 연결되지 않았어요. 재배포 없이 연결을 미리 볼 수 있어요.');
+    case 'pending': return W('平台已登记，回复尚未公开。请勿重复发送。', 'Linked. The reply is still pending. Do not send again.', '登録済みですが返信は公開待ちです。再送しないでください。', '등록됐지만 답글은 공개 대기 중이에요. 다시 보내지 마세요.');
+    case 'removed': return W('已登记的回复已移除，请勿自动补发。', 'The recorded reply was removed. Do not repost automatically.', '登録された返信は削除済みです。自動で再投稿しないでください。', '등록된 답글이 삭제됐어요. 자동으로 다시 게시하지 마세요.');
+    case 'link_only': return W('已核实关联。作者只发了链接，可预览文字回复。', 'Verified. The creator shared only a link. Preview a written reply.', '関連付けを確認しました。作者の投稿はリンクのみです。返信文をプレビューできます。', '연결을 확인했어요. 제작자가 링크만 공유했으므로 글로 된 답글을 미리 볼 수 있어요.');
+    case 'text': return r.evidence.invited
+      ? W('已核实作品、作者文字回复和反馈邀请。', 'Game, written reply and invitation verified.', '作品、作者の返信文、感想のお願いを確認しました。', '게임, 제작자 답글과 의견 요청을 확인했어요.')
+      : W('已有作者文字回复。可单独邀请玩家到游戏评论区反馈。', 'A written reply exists. You can separately invite feedback in the game’s comments.', '作者の返信はすでにあります。ゲームのコメント欄への案内だけを追加できます。', '제작자 답글이 이미 있어요. 게임 댓글란에 의견을 요청하는 글만 추가할 수 있어요.');
+    default: return wishOutcome(r);
+  }
+}
+
+function wishPreview(r) {
+  const { game, account, plan, wishId } = r;
+  const reuse = plan.mode === 'reuse';
+  const intent = reuse ? W('复用这条作者评论，只关联作品，不发新评论。', 'Link using this existing creator comment. No new comment.', 'この作者コメントを使って関連付けます。新規投稿はありません。', '이 제작자 댓글을 재사용해 연결해요. 새 댓글은 게시하지 않아요.')
+    : plan.mode === 'link' ? W('关联作品并立即公开回复。不会重新发布游戏。', 'Link this game and reply publicly now. No new build.', '作品を関連付け、今すぐ公開返信します。ゲームの再公開はありません。', '게임을 연결하고 지금 공개 답글을 올려요. 게임은 다시 배포하지 않아요.')
+    : plan.mode === 'invite' ? W('只发一条新的公开邀请，已有回复保持不变。', 'Post a separate public invitation. Keep the earlier reply.', '既存の返信を残し、感想をお願いする投稿だけを追加します。', '이전 답글을 유지하고 의견 요청만 공개로 추가해요.')
+    : W('在原帖公开补充文字，保留原来的关联。', 'Post a public follow-up without changing the link.', '関連付けを変えずに、元の投稿へ公開返信を追加します。', '연결은 그대로 두고 원글에 공개 답글을 추가해요.');
+  const approve = reuse ? W('复用并关联', 'Reuse and link', '再利用して関連付ける', '재사용해 연결')
+    : plan.mode === 'link' ? W('关联并回复', 'Link and reply', '関連付けて返信', '연결하고 답글 게시')
+    : W('公开回复', 'Post reply', '公開返信する', '공개 답글 게시');
+  return card({
+    fullText: true,
+    title: W('愿望', 'Wish', 'リクエスト', '위시') + ' #' + wishId + ' · ' + game.title,
+    status: 'waiting', statusLabel: W('待确认', 'Review', '確認待ち', '확인 대기'),
+    meta: account.nickname + ' (' + account.id + ') · ' + game.id + ' · ' + game.live,
+    callout: [intent, plan.needsReview && W('旧评未附游戏链接，请确认说的是这款作品。', 'The old comment has no link. Confirm that it refers to this game.', 'リンクがないため、この作品についてのコメントかご確認ください。', '기존 댓글에 링크가 없어요. 이 게임에 대한 댓글인지 확인하세요.'), reuse ? '#' + plan.replyId : '', plan.text],
+    note: W('修改文案请取消后重新预览。', 'To edit, cancel and preview again.', '編集するにはキャンセルして再度プレビューしてください。', '수정하려면 취소 후 다시 미리 보세요.'),
+    actions: [linkBtn(r.wishUrl, wishOpen()), linkBtn(game.url, W('正式版', 'Live game', '公開版', '정식 버전')),
+      btn('wish_abort', wishCancel()), btn('wish_approve', approve, { primary: true, pending: W('正在核对…', 'Checking…', '確認中…', '확인 중…') })],
+  });
+}
+
+async function manageWish(callId, args, base) {
+  const { approval, ...r } = await nodeCall('game/manage', { ...args, workdir: base.workdir }, callId, 56000);
+  if (!r.ok) {
+    const message = wishOutcome(r);
+    if (['login_required','authorization_pending','token_invalid','token_scope_required'].includes(r.error)) {
+      cardState.set(callId, { kind: 'wish-access', ...base, server: args.server });
+      await sendCard(callId, card({ title: 'TapTap Play', callout: [message], actions: [
+        btn('wish_abort', wishCancel()), btn('wish_authorize', W('授权愿望互动', 'Authorize wish access', 'アクセスを許可', '위시 보드 권한 허용'), { primary: true })] }));
+    }
+    return replyResult(callId, false, r, message);
+  }
+  if (args.action === 'wishes_check') return replyResult(callId, true, { ...r, message: wishCheckMessage(r) });
+  if (!approval || !r.plan) return replyResult(callId, false, { error: 'wish_unverified', execution: 'not_executed' }, wishOutcome(r));
+  cardState.set(callId, { kind: 'wish-action', ...base, approval, wishId: r.wishId, wishUrl: r.wishUrl });
+  await sendCard(callId, wishPreview(r));
+  return replyResult(callId, true, { ...r, pending: 'author_confirm' },
+    W('等待作者点卡确认。尚未对外写入。', 'Waiting for the creator’s card approval. Nothing sent.', '作者のカード確認待ちです。まだ送信していません。', '제작자의 카드 확인을 기다리고 있어요. 아직 전송하지 않았어요.'));
+}
+
+async function actOnWish(callId, st, actionId) {
+  if (actionId !== 'wish_abort' && actionId !== (st.kind === 'wish-access' ? 'wish_authorize' : 'wish_approve')) return;
+  // Consume the card synchronously, before any await. The worker also locks by game.
+  st.kind = 'wish-consumed';
+  cardState.delete(callId);
+  if (actionId === 'wish_abort') return sendCard(callId, card({ title: W('已取消，未发送', 'Cancelled. Nothing sent.', 'キャンセルしました。未送信です。', '취소했어요. 전송하지 않았어요.') }));
+  if (actionId === 'wish_authorize') {
+    const data = await nodeCall('game/manage', { workdir: st.workdir, action: 'login', server: st.server, interact: true }, undefined, 25000);
+    if (!data.verifyUrl) return sendCard(callId, card({ title: 'TapTap Play', callout: [wishOutcome(data)] }));
+    cardState.set(callId, { ...st, kind: 'auth', retryTool: 'wish', args: { server: st.server }, data });
+    return sendCard(callId, renderAuthCard(data, null, '', false));
+  }
+  const result = await nodeCall('wish/confirm', { approval: st.approval }, undefined, 115000);
+  const ok = result.ok && result.verified;
+  const untouched = result.execution === 'not_executed';
+  const label = ok ? W('已核实', 'Verified', '確認済み', '확인됨')
+    : untouched ? W('未执行', 'Not sent', '未実行', '미실행')
+    : result.execution === 'executed' ? W('已执行，待核实', 'Sent, verification pending', '実行済み・確認待ち', '실행됨 · 확인 대기')
+    : W('结果未知', 'Outcome unknown', '結果不明', '결과 미확인');
+  return sendCard(callId, card({
+    title: W('愿望', 'Wish', 'リクエスト', '위시') + ' #' + st.wishId,
+    status: ok ? 'success' : untouched ? 'failure' : 'waiting', statusLabel: label,
+    callout: [wishOutcome(result), ok && '#' + result.replyId], actions: [linkBtn(st.wishUrl, wishOpen())],
+  }));
+}
+
 async function showWishChoice(callId, r, base) {
   const { id, confirm, canSkip, linked, live, message } = r.wishConfirmation;
   const reply = live
-    ? L('作品已经上线。确认后可能立即以你的账号公开回复原帖，即使这次更新还未上线。', 'This game is live. Your account may reply publicly right away, before the update goes live.')
+    ? W('作品已经上线。确认后可能立即以你的账号公开回复原帖，即使这次更新还未上线。', 'This game is live. Your account may reply publicly right away, before the update goes live.', 'すでに公開中です。更新版の公開前にあなたのアカウントから返信が投稿される場合があります。', '이미 공개된 게임입니다. 업데이트가 공개되기 전에 내 계정으로 답글이 바로 게시될 수 있어요.')
     : message
-      ? L('上线时，平台会用你的账号向原帖公开回复以下内容。', 'Your account will post this public reply on the original wish when the game goes live.')
+      ? W('上线时，平台会用你的账号向原帖公开回复以下内容。', 'Your account will post this public reply on the original wish when the game goes live.', '公開時にあなたのアカウントから元の投稿へ次の返信を公開します。', '게임이 공개되면 내 계정으로 원글에 다음 답글을 게시해요.')
       : linked
-      ? L('平台会在上线时用你的账号公开发送已保存的回复。', 'Your saved reply will be posted publicly from your account when the game goes live.')
-      : L('上线时，平台会用你的账号向原帖公开回复游戏链接。', 'Your account will post the game link publicly on the original wish when the game goes live.');
+      ? W('平台会在上线时用你的账号公开发送已保存的回复。', 'Your saved reply will be posted publicly from your account when the game goes live.', '公開時にあなたのアカウントから保存済みの返信を投稿します。', '공개 시 내 계정으로 저장된 답글을 게시해요.')
+      : W('上线时，平台会用你的账号向原帖公开回复游戏链接。', 'Your account will post the game link publicly on the original wish when the game goes live.', '公開時にあなたのアカウントから元の投稿にゲームへのリンクを返信します。', '게임이 공개되면 내 계정으로 원글에 게임 링크를 게시해요.');
   cardState.set(callId, { ...base, kind: 'wish', data: { gameDir: r.gameDir, id, confirm, canSkip } });
   await sendCard(callId, card({
-    title: linked ? L(`确认愿望 #${id} 的回复？`, `Confirm reply to wish #${id}?`) : L(`关联愿望 #${id}？`, `Link wish #${id}?`),
-    status: 'waiting', statusLabel: L('尚未发布', 'Not published'),
-    meta: base.args.submitForReview ? L('公开社区版并送审', 'Publish and submit for review') : L('公开社区版', 'Publish to the community'),
+    fullText: true,
+    title: linked ? W(`确认愿望 #${id} 的回复？`, `Confirm reply to wish #${id}?`, `リクエスト #${id} に返信しますか？`, `위시 #${id}에 답글을 게시할까요?`) : W(`关联愿望 #${id}？`, `Link wish #${id}?`, `リクエスト #${id} と関連付けますか？`, `위시 #${id}에 연결할까요?`),
+    status: 'waiting', statusLabel: W('尚未发布', 'Not published', '公開前', '게시 전'),
+    meta: base.args.submitForReview ? W('公开社区版并送审', 'Publish and submit for review', '公開して審査に提出', '공개 및 심사 제출') : W('公开社区版', 'Publish to the community', 'コミュニティ版を公開', '커뮤니티 버전 공개'),
     callout: [
       reply,
-      message && L(`回复原文「${message}」`, `Reply “${message}”`),
-      canSkip && L('仅发布会清除本地愿望编号。取消则保留。', 'Skipping clears the saved wish. Cancel to keep it.'),
+      message && W(`回复原文「${message}」`, `Reply “${message}”`, `返信「${message}」`, `답글 “${message}”`),
+      canSkip && W('仅发布会清除本地愿望编号。取消则保留。', 'Skipping clears the saved wish. Cancel to keep it.', '公開のみを選ぶと保存済みの番号が消えます。キャンセルすると残ります。', '공개만 하면 저장한 위시 번호가 지워져요. 취소하면 유지됩니다.'),
     ],
     actions: [
-      linkBtn(`https://play.taptap.com/wish/${id}`, L('看原帖', 'View wish')),
-      btn('wish_cancel', L('取消', 'Cancel')),
-      canSkip && btn('wish_skip', L('仅发布', 'Skip wish')),
-      btn('wish_link', linked ? L('确认并发布', 'Confirm and publish') : L('关联并发布', 'Link and publish'), { primary: true, pending: L('正在发布…', 'Publishing…') }),
+      linkBtn(`https://play.taptap.com/wish/${id}`, wishOpen()),
+      btn('wish_cancel', wishCancel()),
+      canSkip && btn('wish_skip', W('仅发布', 'Skip wish', '公開のみ', '공개만 하기')),
+      btn('wish_link', linked ? W('确认并发布', 'Confirm and publish', '確認して公開', '확인 후 공개') : W('关联并发布', 'Link and publish', '関連付けて公開', '연결 후 공개'), { primary: true, pending: W('正在发布…', 'Publishing…', '公開中…', '공개 중…') }),
     ],
   }));
 }
@@ -1635,7 +1770,7 @@ async function continuePublish(callId, st, sessionId, doneNote) {
     const auth = await nodeCall('game/manage', { workdir: st.workdir, server: st.args.server, action: 'login', interact: true }, undefined, 25000);
     if (auth.verifyUrl) {
       Object.assign(st, { kind: 'auth', retryTool: 'publish', data: { ...auth, gameDir: cardGameDir(st) }, requestedInteract: true });
-      return sendCard(callId, renderAuthCard(auth, null, L('关联愿望需要授权评论和愿望互动。', 'Linking a wish requires comment and Wish Board access.'), false));
+      return sendCard(callId, renderAuthCard(auth, null, W('关联愿望需要授权评论和愿望互动。', 'Linking a wish requires comment and Wish Board access.', '関連付けにはコメントとリクエストへのアクセス許可が必要です。', '위시를 연결하려면 댓글 및 위시 보드 권한이 필요해요.'), false));
     }
   }
   if (r.error === 'public_required') {
@@ -1692,6 +1827,9 @@ async function handleCardAction(msg) {
     await ack('rejected', L('这张卡找不到原来的游戏，请重新打开对应游戏再操作。', 'The original game for this card could not be found. Reopen the intended game and try again.'));
     return;
   }
+  if ((st.kind === 'wish-action' || st.kind === 'wish-access') && st.sessionId && sessionId && st.sessionId !== sessionId) {
+    return ack('rejected', W('请在原会话中确认。', 'Confirm in the original session.', '元の会話で確認してください。', '원래 대화에서 확인하세요.'));
+  }
   if (st.kind === 'write-unconfirmed') {
     await ack('rejected', L('请先核对平台结果。', 'Check the platform outcome first.'));
     return;
@@ -1703,11 +1841,12 @@ async function handleCardAction(msg) {
   ack('accepted');
 
   try {
+    if (st.kind === 'wish-action' || st.kind === 'wish-access') return await actOnWish(callId, st, actionId);
     if (st.kind === 'wish') {
       if (actionId === 'wish_cancel') {
         st.kind = 'cancelled';
         cardState.delete(callId);
-        return sendCard(callId, card({ title: L('已取消发布', 'Publication cancelled'), meta: L('愿望保持不变。', 'The saved wish is unchanged.') }));
+        return sendCard(callId, card({ title: W('已取消发布', 'Publication cancelled', '公開をキャンセルしました', '공개를 취소했어요'), meta: W('愿望保持不变。', 'The saved wish is unchanged.', '保存したリクエストはそのままです。', '저장한 위시는 유지됩니다.') }));
       }
       if (actionId !== 'wish_link' && !(actionId === 'wish_skip' && st.data.canSkip)) return;
       st.wishChoice = { confirm: st.data.confirm, skip: actionId === 'wish_skip' };
@@ -1815,7 +1954,7 @@ async function handleCardAction(msg) {
     if (st.kind === 'auth' && actionId === 'retry_after_auth') {
       const who = await nodeCall('game/manage', { workdir: st.workdir, action: 'whoami', server: st.args?.server }, undefined, 25000);
       if (who.error === 'authorization_pending') {
-        await sendCard(callId, renderAuthCard(st.data, st.qrUrl, L('请先打开授权页，在网页上确认后再继续。', 'Not confirmed on the web page yet. Sign in and confirm on the web page, then try again.'), false));
+        await sendCard(callId, renderAuthCard(st.data, st.qrUrl, W('请先打开授权页，在网页上确认后再继续。', 'Not confirmed on the web page yet. Sign in and confirm on the web page, then try again.', 'ブラウザーで認証を完了してから続けてください。', '인증 페이지에서 승인한 후 계속하세요.'), false));
         return;
       }
       if (who.ok && st.retryTool === 'publish') {
@@ -1827,6 +1966,9 @@ async function handleCardAction(msg) {
       if (who.ok) {
         const name = who.user?.nickname || L('已登录账号', 'Your account');
         cardState.delete(callId);
+        if (st.retryTool === 'wish') {
+          return sendCard(callId, renderAuthCard(st.data, null, W('请重新查验并预览。尚未关联或发帖。', 'Check and preview again. No link or post was made.', 'もう一度確認してプレビューしてください。関連付けも投稿も行っていません。', '다시 확인하고 미리 보세요. 아직 연결하거나 게시하지 않았어요.'), true));
+        }
         await sendCard(callId, renderAuthCard(st.data, st.qrUrl, L(`账号 ${name} 已连接，可以继续发布或管理作品。`, `${name} connected. You can publish or manage games now.`), true));
         return;
       }

@@ -703,8 +703,14 @@ const __mod5_gamepad_js = (() => {
 
 // The player and local preview use the same sampler. Keep it self-contained so the
 // single-file CLI can embed it in the preview page. No device ID leaves this function.
-function watchGamepad(target, change, connection = () => {}, previewPad = null) {
-  if (!previewPad && typeof navigator.getGamepads !== 'function') return;
+function watchGamepad(target, change, connection = () => {}, previewPad = null, native = false) {
+  if (!native && !previewPad && typeof navigator.getGamepads !== 'function') return;
+  // Chromium's Android UnknownGamepadMappings fills the canonical slots even
+  // though isStandard() returns false. Other platforms can use arbitrary layouts.
+  const androidChrome = /Android/i.test(navigator.userAgent) && /Chrome\//.test(navigator.userAgent);
+  const usable = p => p?.connected && (p.mapping === 'standard' ||
+    (androidChrome && p.mapping === '' && p.buttons?.length >= 16 && p.axes?.length >= 4));
+  let nativePad = null, subscribed = false;
   let raf = 0, slot = null, owner = null, previous = null, blocked = false;
   const buttons = ['a', 'b', 'x', 'y', 'lb', 'rb', 'lt', 'rt', 'select', 'start', 'ls', 'rs', 'up', 'down', 'left', 'right'];
   const round = n => Math.round(n * 100) / 100;
@@ -745,10 +751,12 @@ function watchGamepad(target, change, connection = () => {}, previewPad = null) 
   function poll() {
     raf = 0;
     if (document.hidden || !document.hasFocus()) return stop();
-    let pads;
-    try { pads = Array.from(navigator.getGamepads?.() || []); } catch { pads = []; }
-    const usable = p => p?.connected && p.mapping === 'standard';
-    const gp = pads.find(p => usable(p) && p.index === slot) || pads.find(usable) || previewPad;
+    let gp = nativePad;
+    if (!subscribed) {
+      let pads;
+      try { pads = Array.from(navigator.getGamepads?.() || []); } catch { pads = []; }
+      gp = pads.find(p => usable(p) && p.index === slot) || pads.find(usable) || previewPad;
+    }
     if (!gp) {
       clear();
       if (slot !== null) connection(false);
@@ -782,8 +790,32 @@ function watchGamepad(target, change, connection = () => {}, previewPad = null) 
   function wake() {
     if (!raf && !document.hidden && document.hasFocus()) raf = requestAnimationFrame(poll);
   }
+  function subscribe() {
+    if (subscribed || typeof window.__xdNativeGamepad !== 'function') return;
+    window.__xdNativeGamepad(data => {
+      // Main-frame Android bridge. Once acknowledged it owns all controller
+      // input. Sample on arrival too, so a fast tap survives between frames.
+      subscribed = true;
+      if (!data) nativePad = null;
+      else {
+        const [mask, lx, ly, rx, ry, lt, rt] = data;
+        nativePad = { index: -1, axes: [lx, ly, rx, ry], buttons: buttons.map((_, i) => {
+          const down = !!(mask & (1 << i));
+          const value = down ? 1 : i === 6 ? lt : i === 7 ? rt : 0;
+          return { pressed: value >= .5, value };
+        }) };
+      }
+      cancelAnimationFrame(raf);
+      poll();
+    });
+  }
+  if (native) {
+    window.addEventListener('xd-native-gamepad-ready', subscribe);
+    subscribe();
+  }
   window.addEventListener('gamepadconnected', wake);
   window.addEventListener('gamepaddisconnected', e => {
+    if (subscribed) return;
     if (e.gamepad.index === slot) { stop(); connection(false); slot = null; }
     wake();
   });
