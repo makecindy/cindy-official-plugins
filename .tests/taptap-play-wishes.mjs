@@ -39,7 +39,12 @@ export default function registerWishTests({ PLUGIN, startWorker, localSessionCon
         res.writeHead(status, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(result));
       };
-      if (b.op === 'open.me') return answer({ user: state.user, scopes: state.scopes });
+      if (b.op === 'open.me') {
+        const out = { user: { ...state.user }, scopes: state.scopes };
+        // Simulate another process switching the local sign-in after the Nth identity check.
+        if (state.flipAfterMe && --state.flipAfterMe === 0) state.user.id = '1002';
+        return answer(out);
+      }
       if (b.op === 'auth.me') return answer({ user: state.user });
       if (b.op === 'open.game.public') {
         if (!state.game.live) return answer({ error: 'no_game' }, 404);
@@ -281,6 +286,20 @@ export default function registerWishTests({ PLUGIN, startWorker, localSessionCon
     assert.equal(f.writes().length, 0);
   });
 
+  test('Wish Studio • the write is bound to the approved account even if the local sign-in changes', async t => {
+    for (const action of ['wishes_link', 'wishes_comment']) {
+      const f = await setup(t);
+      if (action === 'wishes_comment') f.linked('🔗 ' + link + '。');
+      const id = action + '-switch';
+      const preview = await f.call(id, { action, gameDetail: detail });
+      assert.equal(preview.pending, 'author_confirm');
+      f.state.flipAfterMe = 2;
+      await f.click(id);
+      assert.equal(f.writes().length, 0, JSON.stringify(f.writes()));
+      assert.equal(f.state.user.id, '1002');
+    }
+  });
+
   test('Wish Studio • unknown transport outcome blocks retries, even after reloading the logic page', async t => {
     const f = await setup(t);
     f.linked(link);
@@ -486,7 +505,7 @@ export default function registerWishTests({ PLUGIN, startWorker, localSessionCon
     t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
     let version = 'a', writes = 0;
     const flow = wishFlow.createWishFlow({
-      help: async () => 'wishes show ID --thread --works-before\nwishes link ID --game --message --reply-id\nwishes verify ID [--dir DIR | --game GAME_ID]',
+      help: async () => 'wishes show ID --thread --works-before\nwishes link ID --game --message --reply-id --account USER_ID\nwishes comment ID --message --account USER_ID\nwishes verify ID [--dir DIR | --game GAME_ID]',
       stateDir: tmp, projectAt: () => ({ game: gameId, cwd: tmp }),
       runCli: async argv => {
         if (argv[0] === 'whoami') return { ok: true, user, api: 'http://127.0.0.1/api/' };

@@ -3765,6 +3765,16 @@ function wishId(raw){
   return raw;
 }
 
+// A write can name the account the creator approved. Pin the credential first
+// and check it, so the request below cannot use a profile changed meanwhile.
+async function pinApprovedAccount(client, flags){
+  if (flags.account === undefined) return;
+  if (!/^[^\s\u0000-\u001f\u007f]{1,128}$/u.test(flags.account)) throw new CliError('usage', { message: 'Use --account with the account ID from whoami.' });
+  await client.pinAccount();
+  const { user } = await client.call('auth.me');
+  if (String(user?.id) !== flags.account) throw new CliError('wish_changed');
+}
+
 function postWishComment(client, id, body, replyTo){
   return client.call('wishes.post', { parent: id, body, replyTo });
 }
@@ -3799,6 +3809,7 @@ async function wishes(args, flags, ctx){
   if (action === 'comment') {
     if (!flags.message?.trim() || Array.from(flags.message).length > 500) usage('Give --message with 1 to 500 characters.');
     const replyTo = flags['reply-to'] === undefined ? undefined : wishId(flags['reply-to']);
+    await pinApprovedAccount(client, flags);
     return postWishComment(client, wishId(target), flags.message, replyTo);
   }
   if (action === 'vote' || action === 'like') {
@@ -3829,7 +3840,7 @@ function printWishes(r){
   if (r.cursor) console.log(`Next page: --before ${r.cursor}`);
 }
 
-return { warning, wishId, postWishComment, linkWishGame, wishes, printWishes };
+return { warning, wishId, postWishComment, linkWishGame, pinApprovedAccount, wishes, printWishes };
 })();
 
 // ---- tools/cli/lib/wish-draft.mjs
@@ -4677,7 +4688,7 @@ return { normalizeHistoryItem, fetchHistory, findHistoryItem, fetchDiff, fetchSu
 
 // ---- tools/cli/lib/commands.mjs
 const __mod20_commands_mjs = (() => {
-const { wishId, linkWishGame } = __mod21_wishes_mjs;
+const { wishId, linkWishGame, pinApprovedAccount } = __mod21_wishes_mjs;
 const { followWish } = __mod24_wish_followup_mjs;
 const { playReport } = __mod27_play_features_mjs;
 const fs = __node_fs.default;
@@ -5001,7 +5012,7 @@ function wishPublishSteps(proj){
 async function projectWish(action, id, flags, ctx){
   const save = action === 'save';
   const review = ['verify', 'draft', 'follow-up'].includes(action);
-  const allowed = ['dir', 'json', 'server', ...(save ? [] : ['game', 'message', 'reply-id'])];
+  const allowed = ['dir', 'json', 'server', ...(save ? [] : ['game', 'message', 'reply-id', 'account'])];
   if ((!review && Object.keys(flags).some(k => !allowed.includes(k))) || (flags.game !== undefined && flags.dir !== undefined))
     throw new CliError('usage', { message: save ? 'Use wishes save ID [--dir DIR].' : 'Use wishes link ID with either --dir or --game and optionally --message or --reply-id.' });
   const dir = path.resolve(flags.dir || '.');
@@ -5030,6 +5041,7 @@ async function projectWish(action, id, flags, ctx){
   const message = flags.message;
   if (message !== undefined && (replyId || !message.trim() || Array.from(message).length > 500))
     throw new CliError('usage', { message: 'Choose --message with 1 to 500 characters or --reply-id, never both.' });
+  await pinApprovedAccount(client, flags);
   await linkWishGame(client, game, id, message, replyId);
   const { game: current } = await client.call('open.game.get', { game });
   if (current.wish?.id !== id || (replyId && current.wish.replyId !== replyId)) throw new CliError('wish_unconfirmed');
@@ -9276,7 +9288,7 @@ const { VERSION, REQUIRE_PUBLIC } = __mod19_version_mjs;
 
 const SITE = 'https://play.taptap.com';
 const DOCS = `${SITE}/create/`;
-const VALUE_FLAGS = new Set(['lang', 'feature', 'replace', 'days', 'platform', 'apply', 'discard', 'wish', 'sort', 'works-before', 'reply-to', 'reply-id', 'port', 'wait', 'title', 'game', 'snapshot', 'out', 'dir', 'confirm', 'expected', 'name', 'server', 'to', 'after', 'limit', 'from', 'show', 'size', 'duration', 'budget', 'round', 'message', 'message-file', 'before', 'thread', 'example']);
+const VALUE_FLAGS = new Set(['lang', 'feature', 'replace', 'days', 'platform', 'apply', 'discard', 'wish', 'sort', 'works-before', 'reply-to', 'reply-id', 'port', 'wait', 'title', 'game', 'snapshot', 'out', 'dir', 'confirm', 'expected', 'name', 'server', 'to', 'after', 'limit', 'from', 'show', 'size', 'duration', 'budget', 'round', 'message', 'message-file', 'before', 'thread', 'account', 'example']);
 const BOOL_FLAGS = new Set(['invite', 'new-reply', 'defer-wish', 'draft', 'ask-wish', 'no-wish', 'execute', 'submit-review', 'interact', 'json', 'force', 'no-wait', 'start', 'help', 'version', 'no-watch', 'quiet', 'all', 'qr', 'summary', 'preview', 'pause-recommendation', 'quick', 'progress', 'resume', 'if-signed-in', 'serve', 'no-browser']);
 
 if (REQUIRE_PUBLIC) BOOL_FLAGS.add('public');
@@ -9328,7 +9340,7 @@ Usage: node taptap-play.mjs <command> [options]
                                 Read public wishes and comments without signing in
   wishes vote ID on|off         Vote on a wish (login --interact)
   wishes like COMMENT_ID on|off Like a comment
-  wishes comment ID [--reply-to COMMENT_ID] --message TEXT
+  wishes comment ID [--reply-to COMMENT_ID] --message TEXT [--account USER_ID]
                                 Post immediately after approval. For a game response, start with wishes verify.
   init DIR --wish ID            Save the original wish in a new project
   wishes save ID [--dir DIR]    Remember a wish locally before publishing an existing project
@@ -9341,7 +9353,7 @@ Usage: node taptap-play.mjs <command> [options]
                                 Review unrelated comments before --new-reply. --reply-id reuses your comment. --invite only invites feedback after a written reply.
   wishes follow-up ID [same options] [--execute --confirm VALUE]
                                 Preview by default. After creator approval, repeat with both flags. Never uploads.
-  wishes link ID [--dir DIR | --game GAME_ID] [--message TEXT | --reply-id COMMENT_ID]
+  wishes link ID [--dir DIR | --game GAME_ID] [--message TEXT | --reply-id COMMENT_ID] [--account USER_ID]
                                 Write immediately without uploading. For a preview, use wishes draft.
   cover <image> [--dir D] [--draft]
                                 Set a 600×800 WebP from game artwork or a screenshot. --draft previews only.
@@ -9755,7 +9767,7 @@ async function run(argv, { onDevReady } = {}){
       // Legacy public writes must never silently ignore a preview or a
       // confirmation intended for the guarded game workflow.
       if (['comment', 'like', 'vote'].includes(pos[1])) {
-        const allowed = ['server', 'json', 'quiet', ...(pos[1] === 'comment' ? ['message', 'reply-to'] : [])];
+        const allowed = ['server', 'json', 'quiet', ...(pos[1] === 'comment' ? ['message', 'reply-to', 'account'] : [])];
         if (Object.keys(flags).some(k => !allowed.includes(k)))
           throw new CliError('usage', { message: 'For a game response, use wishes draft ID to preview before posting.' });
       }

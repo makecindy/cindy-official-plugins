@@ -100,6 +100,7 @@ function capabilities(help) {
     save: /wishes save ID/.test(help),
     publish: /publish [^\n]*--ask-wish[^\n]*--confirm/.test(help),
     verify: /wishes verify ID[^\n]*--game/.test(help),
+    account: /wishes link ID[^\n]*--account USER_ID/.test(help) && /wishes comment ID[^\n]*--account USER_ID/.test(help),
     show: /wishes show ID[^\n]*--thread[^\n]*--works-before/.test(help),
     link: /wishes link ID[^\n]*--game[^\n]*--message[^\n]*--reply-id/.test(help),
     comment: /wishes comment ID[^\n]*--message/.test(help),
@@ -249,7 +250,7 @@ function safeApi(value) {
 const sourceKeys = ['action', 'wishId', 'gameId', 'dir', 'workdir', 'server', 'replyId', 'wishLanguage', 'inviteOnly', 'message', 'gameDetail'];
 const pickup = params => Object.fromEntries(sourceKeys.filter(k => params[k] !== undefined).map(k => [k, params[k]]));
 const knownErrors = new Set(['login_required', 'token_invalid', 'token_scope_required', 'authorization_pending', 'wish_locked',
-  'wish_reply_invalid', 'no_project', 'no_game', 'api_mismatch', 'wish_not_found', 'wish_unconfirmed', 'permission_denied']);
+  'wish_reply_invalid', 'no_project', 'no_game', 'api_mismatch', 'wish_not_found', 'wish_unconfirmed', 'wish_changed', 'permission_denied']);
 const cliFailure = code => code === 'usage' || code === 'unknown_command' ? 'wish_cli_unsupported'
   : knownErrors.has(code) ? code : 'wish_read_failed';
 const summaryOf = data => ({
@@ -291,7 +292,8 @@ function createWishFlow({ runCli, projectAt, stateDir, help }) {
     if (!follow.GAME_ID_RE.test(gameId)) bad('no_game');
     const cwd = remote ? __dirname : project.cwd;
     const cap = capabilities(await help());
-    if (!cap.show || (args.action === 'wishes_link' && !cap.link) || (args.action === 'wishes_comment' && !cap.comment)) bad('wish_cli_unsupported');
+    if (!cap.show || (args.action === 'wishes_link' && !cap.link) || (args.action === 'wishes_comment' && !cap.comment) ||
+        (args.action !== 'wishes_check' && !cap.account)) bad('wish_cli_unsupported');
     const run = async argv => {
       const remaining = deadline - Date.now();
       if (remaining < 500) bad('wish_scan_incomplete');
@@ -386,8 +388,8 @@ function createWishFlow({ runCli, projectAt, stateDir, help }) {
       }
       const linking = args.action === 'wishes_link';
       const argv = linking ? ['wishes', 'link', id, remote ? '--game=' + game.id : '--dir=.',
-        plan.replyId ? '--reply-id=' + plan.replyId : '--message=' + plan.text] :
-        ['wishes', 'comment', id, '--message=' + plan.text];
+        plan.replyId ? '--reply-id=' + plan.replyId : '--message=' + plan.text, '--account=' + account.id] :
+        ['wishes', 'comment', id, '--message=' + plan.text, '--account=' + account.id];
       // A worker interruption after submission must not turn into a blind retry.
       // Keep no credentials, player text or draft in the durable receipt.
       receipt = fileFor(data);
@@ -397,8 +399,8 @@ function createWishFlow({ runCli, projectAt, stateDir, help }) {
       started = true;
       const r = await runCli(argv, { cwd, server: args.server, timeoutMs: 25000 });
       if (!r.ok || r.error) {
-        if (r.execution === 'not_executed' && ['usage', 'token_scope_required', 'wish_locked', 'wish_reply_invalid',
-          'login_required', 'authorization_pending', 'permission_denied'].includes(r.error)) {
+        if ((r.execution === 'not_executed' || r.error === 'wish_changed') && ['usage', 'token_scope_required', 'wish_locked', 'wish_reply_invalid',
+          'wish_changed', 'login_required', 'authorization_pending', 'permission_denied'].includes(r.error)) {
           fs.rmSync(receipt, { force: true });
           return empty(cliFailure(r.error), info);
         }
