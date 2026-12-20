@@ -15,11 +15,16 @@
  * Started with `--cindy-remote-workspace` (the task's files and commands are on another
  * computer), dsh runs with its own file and command tools switched off for this one
  * process; see remote-workspace.js. Nothing in the user's dsh profile is changed.
+ *
+ * Started by Cindy's host-model routing (CINDY_HOST_MODEL_* environment variables), dsh
+ * runs with a per-launch overlay that adds a route to Cindy's loopback model proxy; see
+ * dsh-host-routing.js. The user's dsh profile is not changed here either.
  */
 
 const os = require('node:os');
 const { resolveDshChoice, spawnDsh, killTree } = require('./resolve-dsh.js');
 const remoteWorkspace = require('./remote-workspace.js');
+const hostRouting = require('./dsh-host-routing.js');
 
 /** dsh normally exits right after stdin closes; force it if it lingers. */
 const STDIN_END_GRACE_MS = 5_000;
@@ -29,6 +34,8 @@ const FLUSH_TIMEOUT_MS = 2_000;
 const NOT_FOUND_EXIT_CODE = 127;
 /** Remote-workspace mode could not be established; dsh was not started. */
 const REMOTE_WORKSPACE_EXIT_CODE = 78;
+/** Host-model routing was incomplete or its launch could not be prepared; dsh was not started. */
+const HOST_ROUTING_EXIT_CODE = 78;
 const LOCAL_ARGS = Object.freeze(['--profile', 'acp']);
 
 function exitAfterStderr(line, code) {
@@ -238,8 +245,31 @@ function runRemoteWorkspace(dshPath, guest) {
 const choice = resolveDshChoice();
 const dshPath = choice.path;
 if (dshPath) {
-  if (remoteWorkspace.isRemoteWorkspaceLaunch(process.argv)) {
+  const remote = remoteWorkspace.isRemoteWorkspaceLaunch(process.argv);
+  const hostRoute = hostRouting.resolveHostModelRoute(process.env);
+  if (hostRoute.active && !hostRoute.ok) {
+    exitAfterStderr(`[dsh-acp] ${hostRoute.error} DeepSeek Harness was not started.`, HOST_ROUTING_EXIT_CODE);
+  } else if (hostRoute.active && remote) {
+    exitAfterStderr(
+      '[dsh-acp] Host model routing is only supported for local tasks, so DeepSeek Harness was not started for this remote-workspace task.',
+      HOST_ROUTING_EXIT_CODE,
+    );
+  } else if (remote) {
     runRemoteWorkspace(dshPath, remoteWorkspace.isGuestWorkspaceLaunch(process.argv));
+  } else if (hostRoute.active) {
+    let dir = null;
+    try {
+      dir = hostRouting.prepareLaunchDir(hostRoute.route);
+    } catch (error) {
+      exitAfterStderr(
+        `[dsh-acp] Could not prepare the host-model launch (${describe(error)}). DeepSeek Harness was not started.`,
+        HOST_ROUTING_EXIT_CODE,
+      );
+    }
+    if (dir) {
+      process.once('exit', () => hostRouting.removeLaunchDir(dir));
+      run(dshPath, hostRouting.launchArgsFor(), dir);
+    }
   } else {
     run(dshPath, LOCAL_ARGS);
   }

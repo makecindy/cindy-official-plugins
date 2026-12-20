@@ -1,9 +1,9 @@
 {
   "schemaVersion": 3,
   "id": "dsh-acp",
-  "name": "DeepSeek Harness",
+  "name": "DeepSeek Harness Demo",
   "description": "Run Cindy tasks with the DeepSeek Harness (dsh) installed on this computer.",
-  "version": "0.3.3",
+  "version": "0.3.7",
   "releaseNotes": "If a dsh you installed yourself is not found, paste its path in the settings: it is checked with dsh --version and then used first. Automatic search now also finds dsh installed with fnm, mise, asdf, n, a custom npm prefix (NPM_CONFIG_PREFIX), or Volta / pnpm / Bun home settings.",
   "minCindyVersion": "0.1.143",
   "icon": "icon.png",
@@ -37,7 +37,14 @@
           "name": "DeepSeek Harness",
           "description": "使用本机安装的 dsh 命令行 Agent 运行任务。"
         }
-      }
+      },
+      "hostModelRouting": {
+        "protocols": [
+          "openai-responses",
+          "openai-chat"
+        ]
+      },
+      "standaloneProvider": true
     }
   ],
   "author": "MagicLizi",

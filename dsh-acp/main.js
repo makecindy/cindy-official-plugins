@@ -176,6 +176,8 @@
     if (entry.available) {
       entry.remoteWorkspace = true;
       entry.guestWorkspace = true;
+      // dsh-acp.js can route model calls through Cindy's host-model proxy (dsh-host-routing.js).
+      entry.hostModelRouting = { protocols: ['openai-responses', 'openai-chat'] };
     }
 
     if (!entry.available) {
