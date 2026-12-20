@@ -44,6 +44,14 @@ test('two checks of the same game reuse Chrome until worker shutdown', async () 
   assert.equal(p.slots.size, 0);
 });
 
+test('a third game evicts the least recently used idle browser', async (t) => {
+  const { p, opened, closed } = fake();
+  t.after(() => p.close());
+  for (const game of ['A', 'B', 'A', 'C', 'A']) await run(p, game);
+  assert.deepEqual(closed, [2]);
+  assert.equal(opened.length, 3);
+});
+
 test('same game is serialized, distinct games run independently, maximum two', async () => {
   const { p, opened } = fake();
   let active = 0,

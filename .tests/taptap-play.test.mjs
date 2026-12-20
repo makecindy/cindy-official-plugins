@@ -28,6 +28,49 @@ const REPO = process.env.TAPTAP_PLAY_REPO ? path.resolve(process.env.TAPTAP_PLAY
 const NEEDS_REPO = REPO ? false : 'set TAPTAP_PLAY_REPO to the taptap-play CLI source checkout';
 const BROWSER = process.env.TAPTAP_PLAY_STUDIO_BROWSER === '1';
 const loadPlaywright = () => require(path.join(PLUGIN, 'vendor', 'playwright-core'));
+
+// Studio UI tests share only the Chrome process. Every test owns its context,
+// including cookies, storage, routes and any popups opened by the page.
+let studioBrowser, studioIdle, studioClosing;
+async function closeStudioBrowser() {
+  clearTimeout(studioIdle);
+  const browser = studioBrowser;
+  studioBrowser = undefined;
+  const prev = studioClosing;
+  if (browser) {
+    const closing = browser.close().finally(() => {
+      if (studioClosing === closing) studioClosing = undefined;
+    });
+    studioClosing = closing;
+    await Promise.all([prev?.catch(() => {}), closing]);
+  } else {
+    await prev;
+  }
+}
+test.after(closeStudioBrowser);
+
+async function studioPage(t, options) {
+  clearTimeout(studioIdle);
+  if (!studioBrowser?.isConnected()) {
+    studioBrowser = await loadPlaywright().chromium.launch({ channel: 'chrome', headless: true });
+  }
+  const browser = studioBrowser;
+  let context;
+  t.after(async () => {
+    try {
+      await context?.close();
+    } finally {
+      if (browser === studioBrowser && !browser.contexts().length) {
+        clearTimeout(studioIdle);
+        studioIdle = setTimeout(() => closeStudioBrowser().catch(() => {}), 10000);
+        studioIdle.unref();
+      }
+    }
+  });
+  context = await browser.newContext(options);
+  return context.newPage();
+}
+
 const fromRepo = rel => import(pathToFileURL(path.join(REPO, rel)).href);
 const F = require('../taptap-play/node/follow.cjs');
 const { runGate } = require('../taptap-play/node/play-gate.cjs');
@@ -863,7 +906,7 @@ test('自动发现和初始化都拒绝越过工作区的游戏目录', async ()
   }
 });
 
-test('Studio 仅监听回环，手机试玩和两种工作台预览可用', async () => {
+test('Studio 仅监听回环，手机试玩和两种工作台预览可用', async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-studio-'));
   const scaffold = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-studio-init-'));
   execFileSync(process.execPath, [path.join(PLUGIN, 'node', 'worker.cjs'), '__taptap_cli', scaffold, 'init', 'game', '--example', 'play'], { stdio: 'ignore' });
@@ -876,7 +919,6 @@ test('Studio 仅监听回环，手机试玩和两种工作台预览可用', asyn
   const stub = path.join(tmp, '.stub-cli.mjs');
   fs.writeFileSync(stub, 'console.log(JSON.stringify({ ok: true }));');
   const worker = startWorker(tmp, stub);
-  let browser;
   try {
     const preview = await worker.request('preview/start', { workdir: tmp });
     assert.match(preview.phoneHint, /预览卡片上的「试玩」/);
@@ -932,9 +974,7 @@ test('Studio 仅监听回环，手机试玩和两种工作台预览可用', asyn
     }
 
     if (BROWSER) {
-      const { chromium } = loadPlaywright();
-      browser = await chromium.launch({ channel: 'chrome', headless: true });
-      const tab = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
+      const tab = await studioPage(t, { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
       tab.setDefaultTimeout(12000);
       const errors = [];
       tab.on('pageerror', error => errors.push(error.message));
@@ -966,19 +1006,17 @@ test('Studio 仅监听回环，手机试玩和两种工作台预览可用', asyn
       assert.equal(fs.existsSync(path.join(tmp, '.taptap-play', 'cover-draft.webp')), false);
     }
   } finally {
-    await browser?.close();
     await worker.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('第一方游戏预览可以加载共享词表脚本并读取 SDK v2 能力', { skip: NEEDS_REPO }, async () => {
+test('第一方游戏预览可以加载共享词表脚本并读取 SDK v2 能力', { skip: NEEDS_REPO }, async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-first-party-'));
   const game = path.join(REPO, 'games/brick-borrow');
   const stub = path.join(tmp, 'stub-cli.mjs');
   fs.writeFileSync(stub, 'console.log(JSON.stringify({ ok: true }));');
   const worker = startWorker(tmp, stub);
-  let browser;
   try {
     const preview = await worker.request('preview/start', { workdir: game });
     const html = await fetch(preview.mockSdkUrl).then(response => response.text());
@@ -989,9 +1027,7 @@ test('第一方游戏预览可以加载共享词表脚本并读取 SDK v2 能力
     assert.equal((await fetch(origin + '/sdk/index.js')).status, 404);
 
     if (BROWSER) {
-      const { chromium } = loadPlaywright();
-      browser = await chromium.launch({ channel: 'chrome', headless: true });
-      const tab = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
+      const tab = await studioPage(t, { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
       const gameFrame = tab.frameLocator('#mainFrame').frameLocator('#fr');
       await tab.goto(preview.mockSdkUrl + '&ui=en', { waitUntil: 'domcontentloaded' });
       for (const lang of ['en', 'zh-CN']) {
@@ -1021,7 +1057,6 @@ test('第一方游戏预览可以加载共享词表脚本并读取 SDK v2 能力
       await target.waitFor({ state: 'visible', timeout: 8000 });
     }
   } finally {
-    await browser?.close();
     await worker.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -1029,18 +1064,15 @@ test('第一方游戏预览可以加载共享词表脚本并读取 SDK v2 能力
 
 test('铁甲车队在 Studio 可恢复 SDK 存档，真人触感进入面板', {
   skip: NEEDS_REPO || (!BROWSER && 'set TAPTAP_PLAY_STUDIO_BROWSER=1'),
-}, async () => {
+}, async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-sdk-shell-'));
   const game = path.join(REPO, 'games/iron-convoy');
   const stub = path.join(tmp, 'stub-cli.mjs');
   fs.writeFileSync(stub, 'console.log(JSON.stringify({ ok: true }));');
   const worker = startWorker(tmp, stub);
-  let browser;
   try {
     const preview = await worker.request('preview/start', { workdir: game });
-    const { chromium } = loadPlaywright();
-    browser = await chromium.launch({ channel: 'chrome', headless: true });
-    const tab = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    const tab = await studioPage(t, { viewport: { width: 1280, height: 900 } });
     tab.setDefaultTimeout(8000);
     await tab.goto(preview.mockSdkUrl, { waitUntil: 'domcontentloaded' });
     await tab.waitForFunction(() => document.querySelector('#readyBadge').textContent.endsWith('ms'));
@@ -1096,7 +1128,6 @@ test('铁甲车队在 Studio 可恢复 SDK 存档，真人触感进入面板', {
     assert.equal(await frame.evaluate(() => storage().getItem(saveKey)), null);
     assert.equal(await frame.evaluate(() => restored), false);
   } finally {
-    await browser?.close();
     await worker.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -1573,17 +1604,15 @@ test('远程评审墙转义游戏标题并保留五个评审尺寸', () => {
   assert.doesNotMatch(html, /https?:\/\//);
 });
 
-test('远程评审墙仅在游戏入口禁止嵌入时打开单屏', { skip: !BROWSER }, async () => {
+test('远程评审墙仅在游戏入口禁止嵌入时打开单屏', { skip: !BROWSER }, async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-remote-wall-'));
   fs.writeFileSync(path.join(tmp, 'game.json'), '{"title":"Remote game"}');
   fs.writeFileSync(path.join(tmp, 'index.html'), '<h1>Remote game</h1><a href="https://example.test/help">Game help</a>');
   const worker = startWorker(tmp);
-  let browser;
   try {
     const { remoteWallUrl, mobilePreviewUrl } = await worker.request('preview/start', { workdir: tmp });
     const phoneWallUrl = remoteWallUrl + '?phone=1';
-    browser = await loadPlaywright().chromium.launch({ channel: 'chrome', headless: true });
-    const page = await browser.newPage();
+    const page = await studioPage(t);
     await page.route(url => url.href === remoteWallUrl || url.href === phoneWallUrl, async route => {
       const response = await route.fetch();
       const framePolicy = route.request().url() === phoneWallUrl ? "'none'" : "'self'";
@@ -1601,7 +1630,6 @@ test('远程评审墙仅在游戏入口禁止嵌入时打开单屏', { skip: !BR
     await page.waitForURL(mobilePreviewUrl);
     assert.equal(await page.locator('h1').textContent(), 'Remote game');
   } finally {
-    await browser?.close();
     await worker.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -2798,26 +2826,23 @@ test('Studio、命令行和新项目显示同一份创作与发布指南', async
     const response = await fetch(url, { headers: { 'X-TapTap-Studio': token } });
     assert.equal((await response.json()).guide, guide);
     if (BROWSER) {
-      const browser = await loadPlaywright().chromium.launch({ channel: 'chrome', headless: true });
-      try {
-        const tab = await browser.newPage({ viewport: { width: 1060, height: 800 } });
-        tab.setDefaultTimeout(8500);
-        let reads = 0;
-        tab.on('request', r => { if (r.url() === url.href) reads++; });
-        await tab.goto(preview.studioUrl, { waitUntil: 'domcontentloaded' });
-        assert.equal(reads, 0);
-        await tab.locator('[data-tab="guide"]').click();
-        const search = tab.locator('#guideSearch');
-        await search.fill('preview AND publication');
-        assert.match(await tab.locator('#guideContent details[open]').innerText(), /game.community.url/);
-        await search.fill('nonexistent-section-xyz');
-        assert.match(await tab.locator('#guideStatus').innerText(), /没有匹配|No matching/);
-        await search.fill('');
-        await tab.locator('[data-tab="look"]').click();
-        await tab.locator('[data-tab="guide"]').click();
-        assert.equal(reads, 1);
-        assert.equal(await tab.locator('#guideContent details:visible').count(), (guide.match(/^#{1,4}\s/gm) || []).length);
-      } finally { await browser.close(); }
+      const tab = await studioPage(t, { viewport: { width: 1060, height: 800 } });
+      tab.setDefaultTimeout(8500);
+      let reads = 0;
+      tab.on('request', r => { if (r.url() === url.href) reads++; });
+      await tab.goto(preview.studioUrl, { waitUntil: 'domcontentloaded' });
+      assert.equal(reads, 0);
+      await tab.locator('[data-tab="guide"]').click();
+      const search = tab.locator('#guideSearch');
+      await search.fill('preview AND publication');
+      assert.match(await tab.locator('#guideContent details[open]').innerText(), /game.community.url/);
+      await search.fill('nonexistent-section-xyz');
+      assert.match(await tab.locator('#guideStatus').innerText(), /没有匹配|No matching/);
+      await search.fill('');
+      await tab.locator('[data-tab="look"]').click();
+      await tab.locator('[data-tab="guide"]').click();
+      assert.equal(reads, 1);
+      assert.equal(await tab.locator('#guideContent details:visible').count(), (guide.match(/^#{1,4}\s/gm) || []).length);
     }
   } finally { await worker.close(); }
 });
@@ -3137,10 +3162,7 @@ test('同工作区多会话独立绑定，Studio 重启后已打开的预览仍�
     assert.equal(reopenedB.gameDir, previewB.gameDir);
     assert.equal(reopenedB.title, 'Game Beta');
     if (BROWSER) {
-      const { chromium } = loadPlaywright();
-      const browser = await chromium.launch({ channel: 'chrome', headless: true });
-      t.after(() => browser.close());
-      tab = await browser.newPage();
+      tab = await studioPage(t);
       tab.setDefaultTimeout(15000);
       await tab.goto(previewA.studioUrl, { waitUntil: 'domcontentloaded' });
       await tab.frameLocator('#mainFrame').frameLocator('#fr').getByRole('heading', { name: 'Alpha' }).waitFor();
