@@ -3930,7 +3930,7 @@ function composeWish({ flags, language, title, url, invite }){
     if (!template) usage('Check the language of the wish. Set --lang to one of ' + Object.keys(copy).join(', ') + ' or write your own text with --message-file.');
     const feature = normalize(flags.feature ?? '');
     if (!invite && (!/[\p{L}\p{N}]/u.test(feature) || feature.match(urlLike))) usage('Give --feature with one specific action the player can try in the live game, or provide --message-file.');
-    body = invite ? template[1] : [template[0].replace('%', () => title), feature, template[1]].join(' ');
+    body = invite ? template[1] : [template[0].replaceAll('%', () => title), feature, template[1]].join(' ');
   }
   // Match server whitespace normalization and the Unicode code-point limit.
   // Do not echo a community preview or a URL supplied in a player post.
@@ -4111,7 +4111,7 @@ async function inspectWish(client, id, gameId){
   };
 }
 
-return { readWishBoard, inspectWish };
+return { readWishBoard, inspectWish, singleLine };
 })();
 
 // ---- tools/cli/lib/wish-followup.mjs
@@ -4119,7 +4119,7 @@ const __mod24_wish_followup_mjs = (() => {
 const { CliError } = __mod5_errors_mjs;
 const { sha256 } = __mod9_files_mjs;
 const { readProject } = __mod18_project_mjs;
-const { inspectWish, readWishBoard } = __mod25_wish_board_mjs;
+const { inspectWish, readWishBoard, singleLine } = __mod25_wish_board_mjs;
 const { composeWish, saveWishDraft } = __mod26_wish_draft_mjs;
 const { linkWishGame, postWishComment, warning, wishId } = __mod21_wishes_mjs;
 // A live follow-up never creates a game, uploads a package or publishes a
@@ -4187,12 +4187,12 @@ function proposal(v, flags){
 async function checkPrivateView(client, v){
   const signed = await readWishBoard(client, v.wish.id, v.game, v.account.id, false);
   const mine = new Map(v.authorComments.map(c => [c.id, c]));
-  if (signed.root.user.id !== v.wish.userId || signed.root.body !== v.wish.body ||
+  if (signed.root.user.id !== v.wish.userId || singleLine(signed.root.body) !== v.wish.body ||
       signed.root.pending || signed.root.review && signed.root.review !== 'visible' ||
       signed.mine.length !== mine.size || (signed.work?.replyId ?? null) !== v.evidence.workReplyId) return false;
   return signed.mine.every(c => {
     const p = mine.get(c.id);
-    return !c.pending && (!c.review || c.review === 'visible') && p?.body === c.body &&
+    return !c.pending && (!c.review || c.review === 'visible') && p?.body === singleLine(c.body) &&
       p.threadId === (c.threadId ?? null) && p.gameId === (c.game?.id ?? null);
   });
 }
@@ -4214,7 +4214,13 @@ async function followWish(client, action, game, id, flags, projectKey){
   await client.pinAccount();
   const before = await inspectWish(client, id, game);
   const result = { warning, ...before, written: false, next: [recommend(before)] };
-  if (verify) return result;
+  if (verify) {
+    // Also report whether the signed-in view matches the public one, so a
+    // pending reply from another entry point is not mistaken for no reply.
+    let privateView = 'unchecked';
+    try { privateView = await checkPrivateView(client, before) ? 'same' : 'different'; } catch { /* keep unchecked */ }
+    return { ...result, privateView };
+  }
   const draft = proposal(before, flags);
   if (!draft) {
     if (execute) throw new CliError('wish_changed');
@@ -9328,6 +9334,7 @@ Usage: node taptap-play.mjs <command> [options]
   wishes save ID [--dir DIR]    Remember a wish locally before publishing an existing project
   wishes verify ID [--dir DIR | --game GAME_ID]
                                 Verify the public game card, author and reply. Check state and reply.kind.
+                                privateView must be same before any write; different or unchecked means do not post.
   wishes draft ID [--dir DIR | --game GAME_ID] [--lang TAG] [--feature TEXT | --message-file FILE | --reply-id COMMENT_ID] [--invite]
                                 Preview only. Use one tested game action, or edit a UTF-8 note outside the game.
                                 --out FILE.txt saves a new draft for editing. Preview that file with --message-file.

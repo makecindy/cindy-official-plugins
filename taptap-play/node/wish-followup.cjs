@@ -99,6 +99,7 @@ function capabilities(help) {
     init: /\binit DIR --wish ID\b/.test(help),
     save: /wishes save ID/.test(help),
     publish: /publish [^\n]*--ask-wish[^\n]*--confirm/.test(help),
+    verify: /wishes verify ID[^\n]*--game/.test(help),
     show: /wishes show ID[^\n]*--thread[^\n]*--works-before/.test(help),
     link: /wishes link ID[^\n]*--game[^\n]*--message[^\n]*--reply-id/.test(help),
     comment: /wishes comment ID[^\n]*--message/.test(help),
@@ -316,6 +317,14 @@ function createWishFlow({ runCli, projectAt, stateDir, help }) {
         (g.wish && g.wish.id !== id)) bad('wish_locked');
     const board = await readBoard(run, id);
     const facts = evidence(board, g, uid);
+    if (args.action !== 'wishes_check') {
+      // The public board hides the author's own unreviewed replies. A write
+      // needs the signed-in view to match, or another entry point's pending
+      // reply could be duplicated.
+      if (!cap.verify) bad('wish_cli_unsupported');
+      const seen = await run(['wishes', 'verify', id, '--game=' + game.id]);
+      if (seen.privateView !== 'same') bad(seen.privateView === 'unchecked' ? 'token_scope_required' : 'wish_result_pending');
+    }
     if (!g.wish && project?.wishBound) facts.state = 'inconsistent';
     const language = languageOf(board.wish, args.wishLanguage);
     const data = { args, api, id, game, account, cwd, remote, language, board, facts,
