@@ -70,6 +70,8 @@ function withUi(url) {
 }
 
 const WORKDIR_WRITE_MANAGE_ACTIONS = new Set([
+  'brief',
+  'wishes_save',
   'sdk',
   'pull',
   'rebase',
@@ -998,14 +1000,12 @@ const FIX_TEMPLATE = [
 
 function fixRequest(rec, o) {
   const r = o.review || {};
-  const publishStep = '先让作者在预览里看一眼修复结果。需要作者同意公开后，才能用 publish_game 发布社区版。';
+  const fixStep = '用 manage_game 的 guide 查看 CLI 指引。在本地复现、修复、复测，用 preview_game 展示结果。需要作者同意公开后才能发布。';
   if (o.phase === 'check_failed') {
     return {
       userMessage: [
-        `《${rec.title || rec.gameId}》（目录 ${rec.gameDir}）的新版本（快照 ${o.snapshot}）没通过平台的发布检查，没有上线；线上版本不变。请：`,
-        '1. 逐条看 checkRules（path 是文件，message 是原因），先用 check_game 在本地复现，再改。',
-        `2. 改完跑 check_game，确认这些问题没了。${publishStep}`,
-        '3. 修改需要改变玩法、画风或范围，或你看不懂原因时，先停下来问作者。',
+        `《${rec.title || rec.gameId}》（目录 ${rec.gameDir}）的快照 ${o.snapshot} 未通过发布检查。`,
+        `逐条看 checkRules，用 check_game 核对。${fixStep}`,
       ].join('\n'),
       event: { gameId: rec.gameId, gameDir: rec.gameDir, phase: o.phase, snapshot: o.snapshot, checkRules: o.rules || [] },
     };
@@ -1013,15 +1013,9 @@ function fixRequest(rec, o) {
   const threads = r.blocking && r.blocking.length;
   return {
     userMessage: [
-      `《${rec.title || rec.gameId}》（目录 ${rec.gameDir}）的${r.kind === 'update' ? '更新评审' : '推荐申请'}要求修改：${threads ? `${r.blockingTotal} 条阻断意见` : `${r.rulesTotal || 0} 条意见`}${r.adviceTotal ? `，另有 ${r.adviceTotal} 条建议` : ''}。申请仍然开着。请：`,
-      threads
-        ? '1. 逐条看 blocking：message 是问题，actual / expected 是证据，reproduce 是复现步骤，retest 是复测方法。先在本地复现（preview_game 按它写的尺寸和步骤试），找到原因再改。'
-        : '1. 逐条看 rules 里的意见和评审说明，先在本地复现再改。',
-      '2. 改完按每条的复测方法确认，再跑 check_game 和 verify_game（看 sincePrevious 有没有新问题）。建议类意见改起来便宜就顺手改，不要为它们反复折腾。',
-      threads && r.canReply ? `3. 可以用 manage_game 的 recommend_reply（thread、round=${r.round}、message）在每条意见下写一句改了什么；回复不会触发评审，也不算解决。` : '3. （这条申请不支持逐条回复，跳过。）',
-      `4. ${publishStep}修复不会自动替换送审版。只有作者要求时才通过 recommend_apply 指定 snapshot 和 replace 更新原申请。`,
-      '5. 某条阻断意见明显不对、你能拿出复现证据时，先告诉作者；作者同意后才用 recommend_recheck（每个版本只能申请一次同版复核），它不是跳过修改的办法。',
-      '6. 修改需要改变玩法、操作、类型、画风或范围，或你复现不了，先停下来问作者，不要猜。同一条意见已经连续出现过的（rounds > 1），这次再改不好就交给作者。',
+      `《${rec.title || rec.gameId}》（目录 ${rec.gameDir}）的${r.kind === 'update' ? '更新评审' : '推荐申请'}要求修改。`,
+      `逐条看 ${threads ? 'blocking' : 'rules'} 中的意见。${fixStep}`,
+      '无法复现或需要改变作品方向时，交给作者决定。',
     ].join('\n'),
     event: {
       gameId: rec.gameId, gameDir: rec.gameDir, stage: r.stage, kind: r.kind, round: r.round, snapshot: r.snapshot,
@@ -1034,12 +1028,12 @@ function fixRequest(rec, o) {
 }
 
 const REPORT_TEXT = {
-  community: '社区版已公开。分享本次社区版链接，原推荐版和其他版本的评审不变，未经作者要求不送审。',
+  community: '社区版已公开。把本次社区版链接交给作者。',
   test_ready: '试玩检查通过。把测试链接交给作者，说明正式版和评审未变。',
   manual: '新版本转人工审核了，可能要等一阵。告诉作者一声；不用做别的，跟进会继续。',
-  live: '新版本通过检查、已经上线。把链接交给作者，让作者自己在手机上玩、分享给朋友。申请推荐是作者之后的决定，作者没开口前不要申请。',
+  live: '新版本已上线。把链接交给作者。',
   approved: '评审通过了。告诉作者这个好消息；不用做别的，跟进已结束。',
-  rejected: '评审没通过，申请已结束。把评审说明转告作者，问作者想怎么办（改了再申请也是作者的决定）；不要自己再申请。',
+  rejected: '评审未通过。把评审说明转告作者，等作者决定。',
   ask_author: '同一条意见连续几轮还在，或评审需要作者拿主意。把问题和你的判断告诉作者，等作者决定；不要自己再改再发。',
   capped: '这条申请已经自动修改了好几轮，还在要求修改。先停下：把还没解决的意见和你的判断告诉作者，等作者决定要不要接着改；不要自己再改再发。',
   removed: '作品被平台下架了。把下架说明转告作者，问作者想怎么办。',
@@ -1340,7 +1334,7 @@ async function handleToolCall(msg) {
   const { callId, tool } = msg;
   const rawArgs = msg.args && typeof msg.args === 'object' ? msg.args : {};
   const { workdir, sessionId, readOnly } = readSessionContext(rawArgs);
-  const { session_context: _sc, ...args } = rawArgs;
+  const { session_context: _sc, wishChoice: _cardOnly, interact: _cardLogin, ...args } = rawArgs;
   if (workdir && readOnly && mutatesWorkdirCall(tool, args)) {
     return replyResult(
       callId,
@@ -1492,6 +1486,11 @@ async function handleToolCall(msg) {
 
     if (tool === 'publish_game') {
       const r = await nodeCall('game/publish', { ...args, workdir }, callId, 330000);
+      if (r.error === 'wish_confirmation_required') {
+        await showWishChoice(callId, r, { workdir, args, sessionId });
+        return replyResult(callId, true, { ok: false, pending: 'author_confirm', wishId: r.wishConfirmation.id,
+          execution: 'not_executed' }, L('等待作者在愿望卡上选择，尚未发布。', 'Waiting for the author’s choice on the wish card. Nothing published.'));
+      }
       if (r.error === 'public_required') return replyResult(callId, false, { ...r, message: publicRequiredNote() });
       if (r.error === 'authorization_pending' && r.verifyUrl) {
         const qrUrl = null;
@@ -1510,24 +1509,13 @@ async function handleToolCall(msg) {
       const { qrGamePngBase64: _omit1, qrAuthPngBase64: _omit2, ...clean } = r;
       if (follow) clean.follow = followSummary(follow);
       if (r.ok && r.snapshot?.check === 'rejected') {
-        return replyResult(callId, false, { ...clean, error: 'check_rejected' }, '平台检查没通过，这个版本没有上线。按 snapshot.report.rules 逐条修改后重新发布。');
+        return replyResult(callId, false, { ...clean, error: 'check_rejected' }, L('发布检查未通过。请查看 CLI 返回的 next 和报告。', 'Check failed. See the CLI report and next steps.'));
       }
       const pending = pendingReview(r, args);
       if (pending) clean.recommendApply = { ...pending, dir: r.gameDir };
-      const trial = r.ok && r.game?.canRelease && r.snapshot?.id && r.game.live !== r.snapshot.id && r.game.candidate?.snapshot !== r.snapshot.id;
-      const handOver = pending?.action === 'recommend_apply'
-        ? '等待发布检查，尚未送审。按 follow_status 跟进，检查通过后才能提交原快照。'
-        : r.game?.community?.snapshot && r.game.community.snapshot === (r.snapshot?.id || r.snapshot) && !r.applied
-        ? (r.error === 'play_required' ? '社区版已公开，未送审。请作者打开社区版实玩，再从作品卡提交，无需重新上传。' : '请分享 game.community.url。此次发布没有新提交评审，不要重复发布。')
-        : r.released && (r.applied || r.mode === 'review')
-        ? '已提交评审，不要重复申请。'
-
-        : trial && args.submitForReview === true
-        ? '只上传了测试版，未送审。按 CLI 返回的 next 核对当前状态，不要自动重新提交。'
-        : trial
-        ? '测试版不会替换正式版或提交更新评审。把测试链接交给作者即可；作者明确要求正式发布时，检查通过后用 release 发布指定快照。'
-        : r.ok && r.game && !r.game.recommended && !r.game.recommendationPaused
-        ? '把链接交给作者。作者没开口前不要调用 recommend_apply。'
+      const handOver = pending && follow?.state === 'active'
+        ? L('作品卡正在跟进此次送审。', 'The game card is following this submission.')
+        : r.applied || (r.released && r.mode === 'review') ? L('已提交评审。', 'Submitted for review.')
         : '';
       const followNote = follow?.state === 'active' ? '已开始跟进：发布检查或评审有进展时，Cindy 自动化会叫醒这个任务；不用自己轮询。' : '';
       return replyResult(callId, !!r.ok, clean, [r.message, handOver, followNote].filter(Boolean).join('\n') || undefined);
@@ -1592,9 +1580,51 @@ function showUnconfirmedWrite(callId, result) {
 }
 
 
+async function showWishChoice(callId, r, base) {
+  const { id, confirm, canSkip, linked, live, message } = r.wishConfirmation;
+  const reply = live
+    ? L('作品已经上线。确认后可能立即以你的账号公开回复原帖，即使这次更新还未上线。', 'This game is live. Your account may reply publicly right away, before the update goes live.')
+    : message
+      ? L('上线时，平台会用你的账号向原帖公开回复以下内容。', 'Your account will post this public reply on the original wish when the game goes live.')
+      : linked
+      ? L('平台会在上线时用你的账号公开发送已保存的回复。', 'Your saved reply will be posted publicly from your account when the game goes live.')
+      : L('上线时，平台会用你的账号向原帖公开回复游戏链接。', 'Your account will post the game link publicly on the original wish when the game goes live.');
+  cardState.set(callId, { ...base, kind: 'wish', data: { gameDir: r.gameDir, id, confirm, canSkip } });
+  await sendCard(callId, card({
+    title: linked ? L(`确认愿望 #${id} 的回复？`, `Confirm reply to wish #${id}?`) : L(`关联愿望 #${id}？`, `Link wish #${id}?`),
+    status: 'waiting', statusLabel: L('尚未发布', 'Not published'),
+    meta: base.args.submitForReview ? L('公开社区版并送审', 'Publish and submit for review') : L('公开社区版', 'Publish to the community'),
+    callout: [
+      reply,
+      message && L(`回复原文「${message}」`, `Reply “${message}”`),
+      canSkip && L('仅发布会清除本地愿望编号。取消则保留。', 'Skipping clears the saved wish. Cancel to keep it.'),
+    ],
+    actions: [
+      linkBtn(`https://play.taptap.com/wish/${id}`, L('看原帖', 'View wish')),
+      btn('wish_cancel', L('取消', 'Cancel')),
+      canSkip && btn('wish_skip', L('仅发布', 'Skip wish')),
+      btn('wish_link', linked ? L('确认并发布', 'Confirm and publish') : L('关联并发布', 'Link and publish'), { primary: true, pending: L('正在发布…', 'Publishing…') }),
+    ],
+  }));
+}
+
 // 授权或协议卡上点了「继续」：接着发布，卡片换成对应的下一步（协议 / 发布结果）
 async function continuePublish(callId, st, sessionId, doneNote) {
-  const r = await nodeCall('game/publish', { ...st.args, workdir: st.workdir, dir: cardGameDir(st) }, undefined, 330000);
+  let r = await nodeCall('game/publish', { ...st.args, workdir: st.workdir, dir: cardGameDir(st), wishChoice: st.wishChoice }, undefined, 330000);
+  // 首次发布时作品是在补授权前创建的，作品编号已进入确认值，旧确认值必然失效。
+  // 不让作者重新发起发布：丢掉旧确认值，向 CLI 要一张新的确认卡，回复内容和发布选项仍来自原参数。
+  if (r.error === 'wish_changed' && st.requestedInteract && st.wishChoice && !st.wishChoice.skip) {
+    st.wishChoice = undefined;
+    r = await nodeCall('game/publish', { ...st.args, workdir: st.workdir, dir: cardGameDir(st) }, undefined, 330000);
+  }
+  if (r.error === 'wish_confirmation_required') return showWishChoice(callId, r, st);
+  if (r.error === 'token_scope_required' && st.wishChoice && !st.wishChoice.skip && !st.requestedInteract && r.required?.includes('comments:write')) {
+    const auth = await nodeCall('game/manage', { workdir: st.workdir, server: st.args.server, action: 'login', interact: true }, undefined, 25000);
+    if (auth.verifyUrl) {
+      Object.assign(st, { kind: 'auth', retryTool: 'publish', data: { ...auth, gameDir: cardGameDir(st) }, requestedInteract: true });
+      return sendCard(callId, renderAuthCard(auth, null, L('关联愿望需要授权评论和愿望互动。', 'Linking a wish requires comment and Wish Board access.'), false));
+    }
+  }
   if (r.error === 'public_required') {
     // 升级前保存的授权或协议卡没有公开授权：停在安全状态，不上传，也不再继续。
     cardState.delete(callId);
@@ -1619,6 +1649,7 @@ async function continuePublish(callId, st, sessionId, doneNote) {
     return;
   }
   if (r.execution === 'unknown') return showUnconfirmedWrite(callId, r);
+  cardState.delete(callId);
   const why = r.message || r.error || L('未知原因', 'Unknown reason');
   await sendCard(callId, card({ title: L('TapTap Play 发布', 'TapTap Play publish'), status: 'failure', statusLabel: L('没有发布', 'Not published'), meta: doneNote || '', callout: [why], note: L('在对话里让 AI 看一下再发布。', 'Ask AI in the chat to look into it, then publish again.') }));
 }
@@ -1659,6 +1690,19 @@ async function handleCardAction(msg) {
   ack('accepted');
 
   try {
+    if (st.kind === 'wish') {
+      if (actionId === 'wish_cancel') {
+        st.kind = 'cancelled';
+        cardState.delete(callId);
+        return sendCard(callId, card({ title: L('已取消发布', 'Publication cancelled'), meta: L('愿望保持不变。', 'The saved wish is unchanged.') }));
+      }
+      if (actionId !== 'wish_link' && !(actionId === 'wish_skip' && st.data.canSkip)) return;
+      st.wishChoice = { confirm: st.data.confirm, skip: actionId === 'wish_skip' };
+      st.kind = 'publishing';
+      cardState.set(callId, st);
+      await continuePublish(callId, st, sessionId, '');
+      return;
+    }
     if (st.kind === 'cover') {
       if (st.done) return sendCard(callId, renderCoverCard(st.data, '', st.done));
       if (actionId === 'open_look') {

@@ -1,10 +1,10 @@
 {
   "name": "TapTap Play Studio",
-  "description": "Build, preview at TapTap Play review sizes, self-check with the taptap-play CLI, publish without Git, share community links, manage versions, follow recommendation reviews item by item, and read player comments and play data for your games.",
-  "whenToUse": "Create, preview, check, publish and manage TapTap Play games, covers, versions, recommendations, comments and stats. Manage TapTap Play review servers as a repository administrator.",
+  "description": "The graphical interface to the official taptap-play CLI. Preview games, inspect reports, publish and follow reviews inside Cindy.",
+  "whenToUse": "Use TapTap Play Studio for HTML5 projects, wishes, covers, mobile playtests, checks, publishing, community links, versions, recommendations, comments and stats. Repository administrators can also manage review servers.",
   "tools": {
     "init_game": {
-      "description": "Create a playable project without a cover. Supply a game image before submission.",
+      "description": "Create a playable project with CLI init. Optionally start from a wish.",
       "parameters": {
         "/properties/dir": {
           "title": "Game Directory",
@@ -21,11 +21,15 @@
         "/properties/example": {
           "title": "Example",
           "description": "play: start from a small complete game that uses leaderboards, achievements, friend goals and two-player rooms (xd-play.js), to learn from or reshape."
+        },
+        "/properties/wishId": {
+          "title": "Wish ID",
+          "description": "Original Wish Board post ID, passed to CLI init."
         }
       }
     },
     "preview_game": {
-      "description": "Start or reuse the local TapTap Play Studio and open it in Cindy's right sidebar. Single-device presets or a wall of the five review sizes (320x568, 390x844, 430x932, 626x890, 890x626), the production sandbox (same headers as games.tap.dev), the platform safe area, English toggle, a card button that opens the game on the user's phone through Cindy (no shared network needed) and a one-click local self-check. The default sandbox also previews the leaderboards, achievements, friend goals and multiplayer a game declares in game.json (through xd-play.js, simulated on this computer, same as taptap-play dev). A separate mode previews the first-party SDK v2 used only by the platform's own games. On supported phones, tap the gamepad in the task header or choose Play on phone from More. The preview card also works on older clients.",
+      "description": "Open the live preview in Cindy. Compare review sizes with wall or use the Play card to test on a phone.",
       "parameters": {
         "/properties/dir": {
           "title": "Game Directory",
@@ -62,7 +66,7 @@
       }
     },
     "check_game": {
-      "description": "Run fast static & open-publishing preflight checks (exact same rules as server red-line manifest check: file limits, game.json schema & width limits, cover size/template warning, external URL & network blocking, and first-screen 4 MiB estimate).",
+      "description": "Show the bundled CLI check report and next steps.",
       "parameters": {
         "/properties/dir": {
           "title": "Game Directory",
@@ -92,7 +96,7 @@
       }
     },
     "verify_game": {
-      "description": "Quick checks focus on startup and takeover at two sizes. Full checks cover all supported sizes. Returns evidence, screenshots and retest guidance. Optional, never blocks publishing.",
+      "description": "Run CLI quality and show findings, screenshots and changes since the last run.",
       "parameters": {
         "/properties/dir": {
           "title": "Game Directory",
@@ -113,7 +117,7 @@
       }
     },
     "publish_game": {
-      "description": "Publish the public community version after basic checks only when authorized. For private previews use preview_game.",
+      "description": "Publish the public community version with the CLI. Cindy shows sign-in, wish confirmation and progress cards.",
       "parameters": {
         "/properties/dir": {
           "title": "Game Directory",
@@ -138,6 +142,10 @@
         "/properties/submitForReview": {
           "title": "Submit for review",
           "description": "Submit this version for recommendation or update review only on request."
+        },
+        "/properties/wishReply": {
+          "title": "Public wish reply",
+          "description": "Optional custom reply to a saved wish. The author previews it on the confirmation card."
         }
       }
     },
@@ -171,7 +179,7 @@
       }
     },
     "manage_game": {
-      "description": "Start with overview for account, local changes, publication and review status in one call. pull creates missing target folders inside the workspace when given gameId. Use guide for standards and follow_status for next steps. Use recommend_apply with the exact community snapshot on request. Use release only for legacy private builds. Preview rollback and publish_now first.",
+      "description": "Use guide for the CLI creator guide, overview for project status, brief for DESIGN.md, wishes_list/show/save for wishes, and follow_status for the game card. Other actions map to CLI commands.",
       "parameters": {
         "/properties/action": {
           "title": "Action",
@@ -227,11 +235,11 @@
         },
         "/properties/limit": {
           "title": "Limit",
-          "description": "history: how many versions (default from the CLI)."
+          "description": "Page size for history or wishes_list."
         },
         "/properties/after": {
           "title": "Cursor",
-          "description": "history: the next-page cursor."
+          "description": "Next-page cursor for history or wishes_list."
         },
         "/properties/thread": {
           "title": "Thread",
@@ -264,6 +272,10 @@
         "/properties/replace": {
           "title": "Existing review snapshot",
           "description": "Only when replacing an active review on request, pass its original full snapshot ID."
+        },
+        "/properties/wishId": {
+          "title": "Wish ID",
+          "description": "Original post ID for wishes_show or wishes_save."
         }
       }
     },
