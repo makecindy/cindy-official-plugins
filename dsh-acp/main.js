@@ -178,6 +178,9 @@
       entry.guestWorkspace = true;
       // dsh-acp.js can route model calls through Cindy's host-model proxy (dsh-host-routing.js).
       entry.hostModelRouting = { protocols: ['openai-responses', 'openai-chat'] };
+      // Keep the runtime declaration in sync with ghost.json. Cindy replaces the
+      // static harness record when availability is published.
+      entry.standaloneProvider = true;
     }
 
     if (!entry.available) {
