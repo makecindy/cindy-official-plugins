@@ -116,9 +116,22 @@ async function depositPng(base64, label, callId) {
   return null;
 }
 
-async function openSidebar(url, sessionId) {
+async function openSidebar(url, sessionId, { reload = true } = {}) {
+  if (!sessionId) {
+    return {
+      ok: false,
+      errorCode: 'SESSION_REQUIRED',
+      message: L('缺少会话上下文，未在右侧栏打开，避免挂到其他会话。', 'Missing session context; skipped opening sidebar to avoid attaching to another session.'),
+    };
+  }
   try {
-    return await cindy.preview({ url: withUi(url), ...(sessionId ? { sessionId } : {}), reuseExisting: true });
+    return await cindy.preview({
+      url: withUi(url),
+      sessionId,
+      reuseExisting: true,
+      slot: 'studio',
+      ...(reload ? { reload: true } : {}),
+    });
   } catch (e) {
     return { ok: false, message: e?.message || String(e) };
   }
@@ -1383,7 +1396,7 @@ async function handleToolCall(msg) {
 
     // 输入框下方目录菜单里的「Play Studio」：给当前任务文件夹里的游戏打开 Studio，不发卡片、不叫 AI
     if (tool === 'open_studio') {
-      const r = await nodeCall('preview/start', { workdir, requireGame: true, openBrowser: false }, callId, 20000);
+      const r = await nodeCall('preview/start', { workdir, sessionId, requireGame: true, openBrowser: false }, callId, 20000);
       if (r.error === 'no_game') {
         try { await cindy.send({ type: 'notify', text: L('这个文件夹里还没有游戏。在对话里让 AI 新建一个，或者打开游戏所在的文件夹。', 'No game in this folder yet. Ask AI in the chat to create one, or open the folder that has your game.'), tone: 'info' }); } catch {}
         return replyResult(callId, true, { ok: false, error: 'no_game' });
@@ -1644,7 +1657,17 @@ async function handleCardAction(msg) {
     if (st.kind === 'cover') {
       if (st.done) return sendCard(callId, renderCoverCard(st.data, '', st.done));
       if (actionId === 'open_look') {
-        const opened = await openSidebar(st.data.studioUrl, sessionId || st.sessionId);
+        const targetSid = sessionId || st.sessionId;
+        let url = st.data.studioUrl;
+        try {
+          const preview = await nodeCall('preview/start', { workdir: st.workdir, dir: cardGameDir(st), sessionId: targetSid }, undefined, 20000);
+          const u = new URL(preview.studioUrl);
+          u.searchParams.set('tab', 'look');
+          url = u.href;
+          st.data.studioUrl = url;
+          cardState.set(callId, st);
+        } catch {}
+        const opened = await openSidebar(url, targetSid);
         await sendCard(callId, renderCoverCard(st.data, opened?.ok ? L('已在右侧栏打开「外观」', 'Opened the Look tab in the sidebar') : L('在电脑上的 Cindy 里打开 Studio 看效果', 'Open Studio in Cindy on your computer to see it')));
         return;
       }
@@ -1684,30 +1707,36 @@ async function handleCardAction(msg) {
         if (cardState.get(callId) === st) await sendCard(callId, renderPreviewCard(st.data, null, note));
         return;
       }
-      if (actionId === 'open_phone') {
-        const opened = await openSidebar(st.data.studioUrl, sessionId || st.sessionId);
-        const note = opened?.ok ? L('已在右侧栏打开 · 在手机上点会在手机上打开', 'Opened in the sidebar · tap on your phone to open it there') : L('无法打开右侧栏，请直接打开 ', 'Could not open the sidebar. Open directly: ') + st.data.studioUrl;
-        if (cardState.get(callId) === st) await sendCard(callId, renderPreviewCard(st.data, null, note));
-        return;
-      }
-      if (actionId === 'open_single') {
-        const opened = await openSidebar(st.data.studioUrl, sessionId || st.sessionId);
-        const note = opened?.ok ? L('已在右侧栏打开', 'Opened in the sidebar') : L('无法聚焦右侧栏，请直接打开 ', 'Could not focus the sidebar. Open directly: ') + st.data.studioUrl;
-        if (cardState.get(callId) === st) await sendCard(callId, renderPreviewCard(st.data, st.qrUrl, note));
-        return;
-      }
-      if (actionId === 'open_wall') {
-        st.data.view = 'wall';
-        const opened = await openSidebar(st.data.wallUrl, sessionId || st.sessionId);
-        const note = opened?.ok ? L('已在右侧栏打开评审 5 尺寸', 'Opened the 5 review sizes in the sidebar') : L('请直接打开 ', 'Open directly: ') + st.data.wallUrl;
-        if (cardState.get(callId) === st) await sendCard(callId, renderPreviewCard(st.data, st.qrUrl, note));
-        return;
-      }
-      if (actionId === 'open_mocksdk') {
-        st.data.runtimeMode = 'mock-sdk';
-        const opened = await openSidebar(st.data.mockSdkUrl, sessionId || st.sessionId);
-        const note = opened?.ok ? L('已切换到第一方 SDK 预览（成就、榜单只对平台自有作品开放）。', 'Switched to the first-party SDK preview (achievements and leaderboards are only for the platform\'s own games).') : L('请直接打开 ', 'Open directly: ') + st.data.mockSdkUrl;
-        if (cardState.get(callId) === st) await sendCard(callId, renderPreviewCard(st.data, st.qrUrl, note));
+      if (actionId === 'open_phone' || actionId === 'open_single' || actionId === 'open_wall' || actionId === 'open_mocksdk') {
+        const targetSid = sessionId || st.sessionId;
+        const nextView = actionId === 'open_wall' ? 'wall' : (actionId === 'open_single' ? 'single' : st.data.view);
+        const nextMode = actionId === 'open_mocksdk' ? 'mock-sdk' : st.data.runtimeMode;
+        let opened;
+        let url = actionId === 'open_wall' ? st.data.wallUrl : actionId === 'open_mocksdk' ? st.data.mockSdkUrl : st.data.studioUrl;
+        try {
+          const preview = await nodeCall('preview/start', {
+            workdir: st.workdir,
+            dir: cardGameDir(st),
+            sessionId: targetSid,
+            view: nextView,
+            preset: st.data.preset,
+            runtimeMode: nextMode,
+          }, undefined, 20000);
+          Object.assign(st.data, preview);
+          cardState.set(callId, st);
+          url = actionId === 'open_wall' ? preview.wallUrl : actionId === 'open_mocksdk' ? preview.mockSdkUrl : preview.studioUrl;
+          opened = await openSidebar(url, targetSid);
+        } catch (e) {
+          opened = { ok: false, message: e?.message };
+        }
+        const note = actionId === 'open_phone'
+          ? (opened?.ok ? L('已在右侧栏打开 · 在手机上点会在手机上打开', 'Opened in the sidebar · tap on your phone to open it there') : L('无法打开右侧栏：', 'Could not open the sidebar: ') + (opened?.message || url))
+          : actionId === 'open_single'
+            ? (opened?.ok ? L('已在右侧栏打开', 'Opened in the sidebar') : L('无法聚焦右侧栏：', 'Could not focus the sidebar: ') + (opened?.message || url))
+            : actionId === 'open_wall'
+              ? (opened?.ok ? L('已在右侧栏打开评审 5 尺寸', 'Opened the 5 review sizes in the sidebar') : L('无法打开评审 5 尺寸：', 'Could not open the 5 review sizes: ') + (opened?.message || url))
+              : (opened?.ok ? L('已切换到第一方 SDK 预览（成就、榜单只对平台自有作品开放）。', 'Switched to the first-party SDK preview (achievements and leaderboards are only for the platform\'s own games).') : L('无法打开第一方 SDK 预览：', 'Could not open the first-party SDK preview: ') + (opened?.message || url));
+        if (cardState.get(callId) === st) await sendCard(callId, renderPreviewCard(st.data, actionId === 'open_phone' ? null : st.qrUrl, note));
         return;
       }
       if (actionId === 'stop_server') {

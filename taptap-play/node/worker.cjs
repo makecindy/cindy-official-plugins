@@ -402,6 +402,90 @@ async function runCli(args, { cwd, server, timeoutMs = 180000, onProgress } = {}
 // Managed Studio Servers（按游戏目录复用，热重载，双源隔离）
 // =========================================================================
 const studios = new Map();
+const GAME_KEY_RE = /^[a-f0-9]{12}$/;
+
+function gameKeyOf(gameDir) {
+  return crypto.createHash('sha256').update(String(gameDir)).digest('hex').slice(0, 12);
+}
+
+function isInsideRoot(root, target) {
+  const rel = path.relative(root, target);
+  return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`);
+}
+
+function pruneMapTail(obj, max = 200) {
+  const entries = Object.entries(obj || {});
+  return entries.length > max ? Object.fromEntries(entries.slice(-max)) : { ...(obj || {}) };
+}
+
+function rememberGameDir(gameDir) {
+  const key = gameKeyOf(gameDir);
+  const st = readPluginState();
+  if (st.gameDirs?.[key] === gameDir) return key;
+  const gameDirs = pruneMapTail(st.gameDirs);
+  delete gameDirs[key];
+  gameDirs[key] = gameDir;
+  writePluginState({ gameDirs });
+  return key;
+}
+
+function lookupRegisteredGameDir(gameKey) {
+  if (!GAME_KEY_RE.test(String(gameKey || ''))) return null;
+  const saved = readPluginState().gameDirs?.[gameKey];
+  if (typeof saved !== 'string' || !saved) return null;
+  try {
+    const real = fs.realpathSync(saved);
+    if (!fs.statSync(real).isDirectory()) return null;
+    if (gameKeyOf(real) !== gameKey) return null;
+    return real;
+  } catch {
+    return null;
+  }
+}
+
+function rememberSessionGame(sessionId, gameDir) {
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!sid || !gameDir) return;
+  const st = readPluginState();
+  if (st.sessionGames?.[sid] === gameDir) return;
+  const sessionGames = pruneMapTail(st.sessionGames);
+  delete sessionGames[sid];
+  sessionGames[sid] = gameDir;
+  writePluginState({ sessionGames });
+}
+
+function resolveSessionGameDir(params) {
+  if (params.dir && String(params.dir).trim()) {
+    return resolveGameDir(params.workdir, params.dir);
+  }
+  const sid = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
+  if (sid) {
+    const saved = readPluginState().sessionGames?.[sid];
+    if (typeof saved === 'string' && saved && fs.existsSync(path.join(saved, 'game.json'))) {
+      try {
+        const realSaved = fs.realpathSync(saved);
+        if (!params.workdir || isInsideRoot(fs.realpathSync(params.workdir), realSaved)) {
+          return realSaved;
+        }
+      } catch {}
+    }
+  }
+  return resolveGameDir(params.workdir, params.dir);
+}
+
+function renderWrongGameHtml(isEn) {
+  const title = isEn ? 'Preview moved or stopped' : '预览已切换或停止';
+  const heading = isEn ? 'This preview tab belongs to another game' : '这个标签页原本打开的是另一款游戏';
+  const body = isEn
+    ? 'After a restart this local port was assigned to a different game, and the original game folder could not be restored automatically. Run preview again in the original session.'
+    : '重启后该本地端口已分配给其他游戏，且未能自动恢复原游戏目录。请回到对应会话重新打开预览，避免显示错位的游戏。';
+  return `<!doctype html><html lang="${isEn ? 'en' : 'zh-CN'}"><head><meta charset="utf-8"><title>${title}</title>` +
+    '<style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;background:#111318;color:#e5e7eb;padding:24px}' +
+    '@media(prefers-color-scheme:light){body{background:#f7f7f8;color:#18181b}.card{background:#fff;border-color:#e4e4e7}}' +
+    '.card{max-width:420px;padding:20px 22px;border-radius:12px;border:1px solid #27272a;background:#181a20}' +
+    'h1{margin:0 0 8px;font-size:15px;font-weight:600}p{margin:0;font-size:13px;line-height:1.55;opacity:.82}</style></head>' +
+    `<body><div class="card"><h1>${heading}</h1><p>${body}</p></div></body></html>`;
+}
 
 function listenServer(server, port, host) {
   return new Promise((resolve, reject) => {
@@ -433,6 +517,7 @@ async function listenPair(shellSrv, contentSrv, startPort = 8792) {
 
 async function ensureStudioServer(gameDir) {
   const key = fs.realpathSync(gameDir);
+  const gameKey = rememberGameDir(key);
   const { makeIgnore, readProject, DEFAULT_IGNORE } = await loadPlayHost();
   if (studios.has(key)) return studios.get(key);
 
@@ -564,6 +649,25 @@ async function ensureStudioServer(gameDir) {
     }
 
     if (url.pathname === '/_studio' || url.pathname === '/_studio/' || url.pathname === '/') {
+      const requestedGame = url.searchParams.get('game');
+      if (requestedGame && requestedGame !== gameKey) {
+        const targetDir = lookupRegisteredGameDir(requestedGame);
+        if (targetDir) {
+          try {
+            const targetSrv = await ensureStudioServer(targetDir);
+            if (targetSrv.gameKey === requestedGame) {
+              res.writeHead(302, {
+                Location: `${targetSrv.shellOrigin}${url.pathname}${url.search}`,
+                'Cache-Control': 'no-store',
+              }).end();
+              return;
+            }
+          } catch {}
+        }
+        res.writeHead(409, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': "frame-ancestors 'none'" });
+        res.end(req.method === 'HEAD' ? undefined : renderWrongGameHtml(url.searchParams.get('ui') === 'en'));
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': "frame-ancestors 'none'" });
       res.end(renderStudioWorkbenchHtml({
         ui: url.searchParams.get('ui'),
@@ -636,9 +740,10 @@ async function ensureStudioServer(gameDir) {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify({
         gameId: meta.id,
+        gameKey,
         title: meta.title,
         dir: key,
-        studioUrl: `http://localhost:${shellPort}/_studio/`,
+        studioUrl: `http://localhost:${shellPort}/_studio/?game=${gameKey}`,
       }));
       return;
     }
@@ -772,6 +877,7 @@ async function ensureStudioServer(gameDir) {
 
   const entry = {
     gameDir: key,
+    gameKey,
     shellPort,
     contentPort,
     shellOrigin: `http://localhost:${shellPort}`,
@@ -852,26 +958,29 @@ async function handleInit(params) {
 }
 
 async function handlePreviewStart(params) {
-  const gameDir = resolveGameDir(params.workdir, params.dir);
+  const gameDir = resolveSessionGameDir(params);
   // 目录菜单里的「Play Studio」：文件夹里没有游戏就不开空工作台
   if (params.requireGame && !fs.existsSync(path.join(gameDir, 'game.json'))) return { ok: false, error: 'no_game', gameDir };
   const srv = await ensureStudioServer(gameDir);
+  if (params.sessionId) rememberSessionGame(params.sessionId, srv.gameDir);
   const meta = srv.readGameMeta();
   const view = params.view === 'wall' ? 'wall' : 'single';
   const preset = params.preset || 'iphone';
   const runtimeMode = params.runtimeMode === 'mock-sdk' ? 'mock-sdk' : 'sandbox';
-  const studioUrl = `${srv.shellOrigin}/_studio/?view=${encodeURIComponent(view)}&preset=${encodeURIComponent(preset)}&mode=${encodeURIComponent(runtimeMode)}`;
+  const gk = encodeURIComponent(srv.gameKey);
+  const studioUrl = `${srv.shellOrigin}/_studio/?game=${gk}&view=${encodeURIComponent(view)}&preset=${encodeURIComponent(preset)}&mode=${encodeURIComponent(runtimeMode)}`;
   return {
     ok: true,
     gameDir: srv.gameDir,
+    gameKey: srv.gameKey,
     gameId: meta.id,
     title: meta.title,
     view,
     preset,
     runtimeMode,
     studioUrl,
-    wallUrl: `${srv.shellOrigin}/_studio/?view=wall&mode=${encodeURIComponent(runtimeMode)}`,
-    mockSdkUrl: `${srv.shellOrigin}/_studio/?view=${encodeURIComponent(view)}&preset=${encodeURIComponent(preset)}&mode=mock-sdk`,
+    wallUrl: `${srv.shellOrigin}/_studio/?game=${gk}&view=wall&mode=${encodeURIComponent(runtimeMode)}`,
+    mockSdkUrl: `${srv.shellOrigin}/_studio/?game=${gk}&view=${encodeURIComponent(view)}&preset=${encodeURIComponent(preset)}&mode=mock-sdk`,
     // 宿主在电脑上取文件，用 127.0.0.1（localhost 可能先解析到 ::1，而服务只监听 IPv4）
     mobilePreviewUrl: `http://127.0.0.1:${srv.shellPort}/_m/index.html`,
     mobilePoster: srv.mobileCoverPath(),
@@ -887,7 +996,7 @@ function handlePreviewStop(params) {
     for (const s of [...studios.values()]) s.close();
     return { ok: true, stopped: count };
   }
-  const gameDir = resolveGameDir(params.workdir, params.dir);
+  const gameDir = resolveSessionGameDir(params);
   const key = fs.existsSync(gameDir) ? fs.realpathSync(gameDir) : gameDir;
   const s = studios.get(key);
   if (s) { s.close(); return { ok: true, stopped: 1, gameDir: key }; }
@@ -965,7 +1074,7 @@ async function handleCover(params) {
   else throw new Error(`unknown cover action: ${action}`);
   const srv = studios.get(key);
   if (srv && action !== 'status') srv.sse('look', {});
-  return { ok: true, action, gameDir: key, ...look, studioUrl: srv ? `${srv.shellOrigin}/_studio/?tab=look` : null };
+  return { ok: true, action, gameDir: key, ...look, studioUrl: srv ? `${srv.shellOrigin}/_studio/?game=${encodeURIComponent(srv.gameKey)}&tab=look` : null };
 }
 
 function devTestHintForCheck(res) {
@@ -1151,7 +1260,7 @@ function shapeQuality(q, { key, fingerprint, quick, srv, durationMs }) {
     nextSteps: q.nextSteps || q.next || [],
     files: q.files || null,
     reportUrl: srv && q.files?.report ? `${srv.shellOrigin}/_studio/quality/report.html` : null,
-    studioUrl: srv ? `${srv.shellOrigin}/_studio/` : null,
+    studioUrl: srv ? `${srv.shellOrigin}/_studio/?game=${encodeURIComponent(srv.gameKey)}` : null,
     unpublishedChanges: null,
   };
 }
@@ -1185,7 +1294,7 @@ function runQuality(gameDir, { quick = false, fresh = false, resume = false, lis
   const previous = qualityCache.get(key);
   if (!fresh && !resume && previous?.fingerprint === fingerprint && reusableReport(previous, quick)) {
     return ensureStudioServer(key).then(srv => ({ ...previous.result, cached: true,
-      studioUrl: srv.shellOrigin + '/_studio/', reportUrl: srv.shellOrigin + '/_studio/quality/report.html' }));
+      studioUrl: `${srv.shellOrigin}/_studio/?game=${encodeURIComponent(srv.gameKey)}`, reportUrl: srv.shellOrigin + '/_studio/quality/report.html' }));
   }
   const listeners = new Set(listener ? [listener] : []);
   const onProgress = progress => {

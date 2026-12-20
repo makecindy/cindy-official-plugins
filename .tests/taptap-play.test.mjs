@@ -1085,8 +1085,8 @@ test('重复预览默认重新打开指定视图，并复用同一张预览卡',
   await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'second', args: { view: 'wall', session_context: sc } });
   await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'third', args: { view: 'single', openBrowser: false, session_context: sc } });
   assert.deepEqual(opened, [
-    { url: 'http://localhost:8792/_studio/?view=single', sessionId: 'sess-origin', reuseExisting: true },
-    { url: 'http://localhost:8792/_studio/?view=wall', sessionId: 'sess-origin', reuseExisting: true },
+    { url: 'http://localhost:8792/_studio/?view=single', sessionId: 'sess-origin', reuseExisting: true, slot: 'studio', reload: true },
+    { url: 'http://localhost:8792/_studio/?view=wall', sessionId: 'sess-origin', reuseExisting: true, slot: 'studio', reload: true },
   ]);
   assert.equal(previewParams[0].workdir, '/workspace');
   assert.equal('session_context' in previewParams[0], false);
@@ -2769,4 +2769,140 @@ test('check progress is forwarded to Cindy only for the active verification', as
   assert.equal(progress[0].progress,1);
   assert.equal(progress[0].total,2);
   assert.equal(sent.find(m=>m.type==='tool-result').ok,true);
+});
+
+test('缺少 sessionId 时不盲挂右侧栏，避免串到其他会话', async () => {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const opened = [];
+  let dispatch;
+  const cindy = {
+    request: strictHostRequest,
+    preview: async req => { opened.push({ ...req }); return { ok: true }; },
+    send: async () => ({ ok: true }),
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method }) => {
+      if (method === 'preview/start') {
+        return { ok: true, result: { ok: true, gameDir: '/workspace', studioUrl: 'http://localhost:8792/_studio/?game=abcdef123456&view=single' } };
+      }
+      return { ok: true, result: {} };
+    } },
+  };
+  vm.runInNewContext(plugin, { cindy, URL });
+  await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'no-sid', args: { view: 'single' } });
+  assert.deepEqual(opened, []);
+});
+
+test('同工作区多会话各自记住绑定的游戏，且重启换端口后旧标签按 game 指纹重定向不串台', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-session-game-bind-'));
+  const stateFile = path.join(tmp, 'plugin-state.json');
+  const dirA = path.join(tmp, 'out', 'game-a');
+  const dirB = path.join(tmp, 'out', 'game-b');
+  fs.mkdirSync(dirA, { recursive: true });
+  fs.mkdirSync(dirB, { recursive: true });
+  fs.writeFileSync(path.join(dirA, 'game.json'), JSON.stringify({ title: 'Game Alpha' }));
+  fs.writeFileSync(path.join(dirA, 'index.html'), '<h1>Alpha</h1>');
+  fs.writeFileSync(path.join(dirB, 'game.json'), JSON.stringify({ title: 'Game Beta' }));
+  fs.writeFileSync(path.join(dirB, 'index.html'), '<h1>Beta</h1>');
+
+  let worker = startWorker(tmp, undefined, { TAPTAP_PLAY_STATE_FILE: stateFile });
+  let previewA;
+  let previewB;
+  try {
+    previewA = await worker.request('preview/start', { workdir: tmp, dir: 'out/game-a', sessionId: 'sess-a' });
+    previewB = await worker.request('preview/start', { workdir: tmp, dir: 'out/game-b', sessionId: 'sess-b' });
+    assert.equal(previewA.title, 'Game Alpha');
+    assert.equal(previewB.title, 'Game Beta');
+    assert.ok(previewA.gameKey && previewB.gameKey && previewA.gameKey !== previewB.gameKey);
+    assert.equal(new URL(previewA.studioUrl).searchParams.get('game'), previewA.gameKey);
+    assert.equal(new URL(previewB.studioUrl).searchParams.get('game'), previewB.gameKey);
+
+    // 未传 dir（例如目录菜单 open_studio）时，sess-a 仍打开 Game Alpha 而不是最近修改的 Game Beta
+    const reopenedA = await worker.request('preview/start', { workdir: tmp, sessionId: 'sess-a', requireGame: true });
+    assert.equal(reopenedA.gameDir, previewA.gameDir);
+    assert.equal(reopenedA.title, 'Game Alpha');
+
+    const reopenedB = await worker.request('preview/start', { workdir: tmp, sessionId: 'sess-b', requireGame: true });
+    assert.equal(reopenedB.gameDir, previewB.gameDir);
+    assert.equal(reopenedB.title, 'Game Beta');
+  } finally {
+    await worker.close();
+  }
+
+  // 模拟插件重启后：Game Beta 先启动，占用了原本 Game Alpha 的端口
+  worker = startWorker(tmp, undefined, { TAPTAP_PLAY_STATE_FILE: stateFile });
+  try {
+    const betaAfterRestart = await worker.request('preview/start', { workdir: tmp, dir: 'out/game-b', sessionId: 'sess-b' });
+    const staleAlphaOnBetaPort = new URL(betaAfterRestart.studioUrl);
+    staleAlphaOnBetaPort.searchParams.set('game', previewA.gameKey);
+    const redirected = await fetch(staleAlphaOnBetaPort, { redirect: 'manual' });
+    assert.equal(redirected.status, 302);
+    const location = redirected.headers.get('location');
+    assert.ok(location && location !== betaAfterRestart.studioUrl);
+    assert.equal(new URL(location).searchParams.get('game'), previewA.gameKey);
+    const targetRes = await fetch(location);
+    assert.equal(targetRes.status, 200);
+    const html = await targetRes.text();
+    assert.match(html, /document\.title = label \+ ' · Play Studio'/);
+
+    // 未知/已删除的 game 指纹返回 409，绝不把 Game Beta 错显示给旧标签
+    const unknownOnBetaPort = new URL(betaAfterRestart.studioUrl);
+    unknownOnBetaPort.searchParams.set('game', '000000000000');
+    const conflict = await fetch(unknownOnBetaPort, { redirect: 'manual' });
+    assert.equal(conflict.status, 409);
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('桌面端点击旧预览卡按钮先刷新实时服务地址再在原会话原地更新标签', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-desktop-card-refresh-'));
+  const stateFile = path.join(tmp, 'plugin-state.json');
+  const gameDir = path.join(tmp, 'game');
+  fs.mkdirSync(gameDir);
+  fs.writeFileSync(path.join(gameDir, 'game.json'), JSON.stringify({ title: 'Desktop Refresh Game' }));
+  fs.writeFileSync(path.join(gameDir, 'index.html'), '<h1>ok</h1>');
+  const worker = startWorker(tmp, undefined, { TAPTAP_PLAY_STATE_FILE: stateFile });
+  const opened = [];
+  const state = {
+    kind: 'preview',
+    workdir: tmp,
+    sessionId: 'sess-desktop',
+    data: {
+      gameDir,
+      title: 'Desktop Refresh Game',
+      view: 'single',
+      preset: 'iphone',
+      runtimeMode: 'sandbox',
+      studioUrl: 'http://localhost:1/_studio/?view=single',
+      wallUrl: 'http://localhost:1/_studio/?view=wall',
+    },
+  };
+  let dispatch;
+  const cindy = {
+    request: strictHostRequest,
+    preview: async req => { opened.push({ ...req }); return { ok: true }; },
+    send: async () => ({ ok: true }),
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => ({ ok: true, result: method === 'card/get'
+      ? { state: structuredClone(state) }
+      : await worker.request(method, params) }) },
+  };
+  try {
+    vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy, URL });
+    await dispatch({ type: 'event', name: 'card-action', actionId: 'open_wall', callId: 'old-card', sessionId: 'sess-desktop' });
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0].sessionId, 'sess-desktop');
+    assert.equal(opened[0].slot, 'studio');
+    assert.equal(opened[0].reload, true);
+    assert.equal(opened[0].reuseExisting, true);
+    const liveUrl = new URL(opened[0].url);
+    assert.notEqual(liveUrl.port, '1');
+    assert.equal(liveUrl.searchParams.get('view'), 'wall');
+    assert.ok(liveUrl.searchParams.get('game'));
+    assert.equal((await fetch(liveUrl)).status, 200);
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

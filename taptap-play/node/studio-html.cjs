@@ -985,7 +985,9 @@ async function bootInfo() {
   try {
     const info = await studioApi('/_studio/api/info').then(r => r.json());
     state.info = info;
-    el('gameTitleBadge').textContent = info.title || info.gameId || 'Local Game';
+    const label = info.title || info.gameId || 'Local Game';
+    el('gameTitleBadge').textContent = label;
+    document.title = label + ' · Play Studio';
   } catch {}
 }
 
@@ -1157,6 +1159,7 @@ try {
     el('mErr').textContent = '0';
     el('mErr').className = 'v ok';
     mountStage();
+    bootInfo();
     runStaticCheck();
   });
 } catch {}
