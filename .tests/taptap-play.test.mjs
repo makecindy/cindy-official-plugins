@@ -1370,6 +1370,83 @@ test('session_context 透传 sessionId 并按 workdir_is_local 与 workdir_is_re
   assert.equal(nodeCalls.find(c => c.method === 'game/check')?.params.workdir, '/workspace');
 });
 
+test('创作者协议可在远程卡上阅读，只有原会话的明确点击能确认对应版本并发布一次', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-terms-'));
+  const ops = [], messages = [];
+  const game = { id: 'u-abcdefghjk', title: '测试' };
+  const snapshot = { id: 'aaaaaaaaaaaaaaaaaaaa', check: 'pending' };
+  const me = { invited: true, termsAccepted: false, termsVersion: 'v1', termsUrl: 'https://example.test/terms/#creator',
+    termsDevice: { account: '31', nickname: 'Creator' }, termsText: { zh: '正文 <b>不是标签</b>', en: 'Creator terms' } };
+  const server = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const request = JSON.parse(raw);
+    ops.push(request);
+    if (request.op === 'open.terms.confirmDevice') me.termsAccepted = true;
+    const result = {
+      'open.me': me, 'open.terms.confirmDevice': { ok: true },
+      'open.game.create': { game }, 'open.push.begin': { push: 'fixture-push', missing: [] },
+      'open.push.community': { game, snapshot }, 'open.game.get': { game, snapshots: [snapshot] },
+    }[request.op] || {};
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(result));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const worker = startWorker(tmp, undefined, { TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') });
+  try {
+    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, autoFollow: false, public: true };
+    await worker.request('game/init', { workdir: tmp, dir: 'game', example: 'play' });
+    fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
+    const { confirm } = (await worker.request('game/publish', params)).termsConfirmation;
+    let dispatch;
+    const cindy = {
+      request: strictHostRequest,
+      send: async msg => { messages.push(msg); return { ok: true }; },
+      onHostMessage: fn => { dispatch = fn; },
+      node: { request: async ({ method, params }) => ({ ok: true, result: await worker.request(method, params) }) },
+    };
+    const boot = () => vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy, URL });
+    boot();
+    const call = callId => dispatch({ type: 'tool-call', tool: 'publish_game', callId,
+      args: { ...params, creatorApproval: confirm, session_context: localSessionContext({ workdir: tmp }) } });
+    const card = () => messages.findLast(m => m.type === 'card-update').html;
+    const action = () => /data-ghost-action="(terms_accept:[a-f0-9]{64})"/.exec(card())[1];
+    const event = (callId, actionId, clickId, sessionId = 'session') =>
+      dispatch({ type: 'event', name: 'card-action', callId, sessionId, clickId, actionId, mobilePageId: 'remote' });
+    await call('one');
+    const result = messages.find(m => m.type === 'tool-result').result;
+    assert.equal(result.pending, 'creator_terms');
+    assert.ok(!JSON.stringify(result).includes(confirm));
+    assert.match(card(), /同意并发布/);
+    assert.doesNotMatch(card(), /正文|retry_after_terms/);
+    const first = action();
+    await event('one', 'terms_read', 'read');
+    assert.match(card(), /正文 &lt;b&gt;/);
+    await event('one', 'retry_after_terms', 'retry');
+    await event('one', first, 'wrong-session', 'other');
+    assert.ok(messages.some(m => m.clickId === 'wrong-session' && m.status === 'rejected'));
+    me.termsVersion = 'v2';
+    await event('one', first, 'stale');
+    assert.match(card(), /重新发起发布/);
+    await call('two');
+    const second = action();
+    await event('two', first, 'wrong-version');
+    assert.equal(ops.some(b => b.op !== 'open.me'), false);
+    boot();
+    await Promise.all([event('two', second, 'remote'), event('two', second, 'duplicate')]);
+    assert.deepEqual(ops.filter(b => b.op === 'open.terms.confirmDevice'), [
+      { op: 'open.terms.confirmDevice', account: '31', version: 'v2', accept: true },
+    ]);
+    assert.equal(ops.filter(b => b.op === 'open.push.community').length, 1);
+  } finally {
+    await worker.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('发布卡直达同站作品页，跨设备重试未确认时提醒核对网页账号', async () => {
   const messages = [], attempts = [];
   let dispatch;

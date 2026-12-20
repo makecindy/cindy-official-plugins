@@ -8,7 +8,7 @@
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
   "version": "0.13.1",
   "author": "zqchris",
-  "releaseNotes": "The creator agreement card now opens My community games, where you can read and accept the terms with your publishing account before returning to publish.",
+  "releaseNotes": "Read the creator terms and select Agree & publish on the card, including in remote sessions. Tools without separate permission still link to My community games.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
