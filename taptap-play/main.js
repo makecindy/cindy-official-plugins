@@ -1610,7 +1610,13 @@ async function showWishChoice(callId, r, base) {
 
 // 授权或协议卡上点了「继续」：接着发布，卡片换成对应的下一步（协议 / 发布结果）
 async function continuePublish(callId, st, sessionId, doneNote) {
-  const r = await nodeCall('game/publish', { ...st.args, workdir: st.workdir, dir: cardGameDir(st), wishChoice: st.wishChoice }, undefined, 330000);
+  let r = await nodeCall('game/publish', { ...st.args, workdir: st.workdir, dir: cardGameDir(st), wishChoice: st.wishChoice }, undefined, 330000);
+  // 首次发布时作品是在补授权前创建的，作品编号已进入确认值，旧确认值必然失效。
+  // 不让作者重新发起发布：丢掉旧确认值，向 CLI 要一张新的确认卡，回复内容和发布选项仍来自原参数。
+  if (r.error === 'wish_changed' && st.requestedInteract && st.wishChoice && !st.wishChoice.skip) {
+    st.wishChoice = undefined;
+    r = await nodeCall('game/publish', { ...st.args, workdir: st.workdir, dir: cardGameDir(st) }, undefined, 330000);
+  }
   if (r.error === 'wish_confirmation_required') return showWishChoice(callId, r, st);
   if (r.error === 'token_scope_required' && st.wishChoice && !st.wishChoice.skip && !st.requestedInteract && r.required?.includes('comments:write')) {
     const auth = await nodeCall('game/manage', { workdir: st.workdir, server: st.args.server, action: 'login', interact: true }, undefined, 25000);

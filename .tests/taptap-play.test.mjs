@@ -641,6 +641,88 @@ test('愿望从 CLI 进入发布卡，作者确认前不写平台、不丢本地
   }
 });
 
+test('首次发布带愿望：补授权前已建作品，授权后重新确认并保留回复，不要求重新发起发布', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-publish-wish-first-'));
+  const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
+  const game = { id: 'u-abcdefghjk', title: '发布测试' };
+  const snapshot = { id: 'aaaaaaaaaaaaaaaaaaaa', check: 'pending' };
+  const ops = [];
+  const server = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const request = JSON.parse(raw);
+    const { op } = request;
+    ops.push(request);
+    if (op === 'open.game.wish') {
+      if (!ops.some(r => r.op === 'auth.device.start')) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'token_scope_required', required: ['comments:write'] }));
+      }
+      game.wish = { id: request.id, announced: false };
+    }
+    const result = {
+      'auth.device.start': { deviceCode: 'pending', userCode: 'TEST', verifyUrl: 'https://example.test/sign-in', scopes: request.scopes },
+      'wishes.list': { items: [{ id: '123' }], ...(request.id && { wish: { id: request.id } }) },
+      'open.game.create': { game },
+      'open.push.begin': { push: 'fixture-push', missing: [] },
+      'open.push.community': { game, snapshot },
+      'open.game.get': { game, snapshots: [snapshot] },
+    }[op] || {};
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(result));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const worker = startWorker(tmp, cli, { TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') });
+  try {
+    const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, autoFollow: false, public: true };
+    const requests = name => ops.filter(r => r.op === name);
+    const saved = () => JSON.parse(fs.readFileSync(path.join(tmp, 'game/.taptap-play.json'), 'utf8'));
+    await worker.request('game/init', { workdir: tmp, dir: 'game', example: 'play' });
+    assert.equal((await worker.request('game/manage', { ...params, action: 'wishes_save', wishId: '123' })).saved, true);
+    fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
+    assert.equal(saved().game, undefined);
+    const messages = [];
+    let dispatch;
+    const cindy = {
+      request: strictHostRequest,
+      send: async msg => { messages.push(msg); return { ok: true }; },
+      onHostMessage: fn => { dispatch = fn; },
+      node: { request: async ({ method, params }) => ({ ok: true, result: await worker.request(method, params) }) },
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy });
+    const wishReply = '做出了你想玩的 <双人> 模式。';
+    await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'first', args: { ...params, wishReply, session_context: localSessionContext({ workdir: tmp }) } });
+    const card = () => messages.findLast(m => m.type === 'card-update' && m.callId === 'first').html;
+    const click = actionId => dispatch({ type: 'event', name: 'card-action', callId: 'first', actionId });
+    assert.match(card(), /wish_link/);
+    assert.equal(requests('open.game.create').length, 0);
+
+    await click('wish_link');
+    assert.equal(requests('open.game.create').length, 1);
+    assert.match(card(), /retry_after_auth/);
+    assert.equal(saved().game, game.id);
+    // 授权前作品编号已经变化：授权后应换一张新的确认卡，而不是以“愿望已变化”失败。
+    await click('retry_after_auth');
+    assert.match(card(), /wish_link/);
+    assert.match(card(), /&lt;双人&gt;/);
+    assert.equal(requests('open.push.community').length, 0);
+    assert.equal(requests('open.game.create').length, 1);
+
+    await click('wish_link');
+    assert.equal(requests('open.game.create').length, 1);
+    assert.equal(requests('open.game.wish').at(-1).id, '123');
+    assert.equal(requests('open.game.wish').at(-1).message, wishReply);
+    assert.equal(requests('open.push.community').length, 1);
+    assert.equal(saved().wishBound, game.id);
+  } finally {
+    await worker.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('跟进查询先发出时，同目录发布等查询收尾并保留新的待检查版本', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-publish-race-'));
   const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
