@@ -90,6 +90,16 @@
   .custom-path-row input:focus-visible { outline: 2px solid var(--focus-ring, #4c8bf5); outline-offset: 2px; }
   .custom-path-row button { padding: 0 14px; }
   .custom-path .note { margin: 6px 0 0; font-size: 12px; }
+  .env-vars textarea {
+    display: block; width: 100%; min-height: 88px; padding: 8px 10px; box-sizing: border-box; resize: vertical;
+    border: 1px solid var(--border-default, #e4e4e0); border-radius: 8px;
+    background: transparent; color: var(--text-primary, #1a1a1a); line-height: 1.6;
+  }
+  .env-vars textarea:focus-visible { outline: 2px solid var(--focus-ring, #4c8bf5); outline-offset: 2px; }
+  .env-vars textarea::placeholder { color: var(--text-tertiary, #8a8a86); }
+  .env-vars .env-actions { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; }
+  .env-vars .env-actions button { padding: 0 14px; }
+  .env-vars .note { margin: 4px 0 0; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -128,6 +138,14 @@
       </div>
       <p class="note" id="custom-path-note" role="status" aria-live="polite" hidden></p>
     </dd>
+    <dt class="cli-version-label"><label id="label-env" for="env-input"></label></dt>
+    <dd class="env-vars">
+      <textarea id="env-input" class="mono" rows="4" spellcheck="false" autocomplete="off"></textarea>
+      <div class="env-actions">
+        <button type="button" id="env-save"></button>
+      </div>
+      <p class="note" id="env-note" role="status" aria-live="polite" hidden></p>
+    </dd>
   </dl>
 
   <section class="accounts-guide" id="accounts-guide" aria-labelledby="accounts-guide-title" hidden>
@@ -146,5 +164,6 @@
 
   <script src="cli-settings.js"></script>
   <script src="settings.js"></script>
+  <script src="env-settings.js"></script>
 </body>
 </html>
