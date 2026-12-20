@@ -135,10 +135,6 @@
           "title": "API Server",
           "description": "Optional override for TapTap Play API URL (defaults to https://play.taptap.com/api/xd/)."
         },
-        "/properties/autoFollow": {
-          "title": "Auto Follow",
-          "description": "If the game has a recommendation or update review in progress, keep following it with the new version (default true)."
-        },
         "/properties/public": {
           "title": "Publish publicly",
           "description": "Required. Pass true only when the author explicitly asked to publish the community version publicly. Without it nothing is uploaded."
@@ -208,10 +204,6 @@
         "/properties/server": {
           "title": "API Server",
           "description": "Optional override for TapTap Play API URL."
-        },
-        "/properties/autoFollow": {
-          "title": "Auto Follow",
-          "description": "For recommend_apply: follow the review in the background afterwards (default true)."
         },
         "/properties/autoFix": {
           "title": "Auto Fix",

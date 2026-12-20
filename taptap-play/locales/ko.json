@@ -135,10 +135,6 @@
           "title": "서버 주소",
           "description": "TapTap Play API 주소를 선택적으로 덮어씁니다(기본값 https://play.taptap.com/api/xd/)."
         },
-        "/properties/autoFollow": {
-          "title": "자동 후속 처리",
-          "description": "작품에 진행 중인 추천 심사나 업데이트 심사가 있으면 새 버전으로 계속 후속 처리합니다(기본값 true)."
-        },
         "/properties/public": {
           "title": "공개 게시",
           "description": "필수입니다. 작성자가 커뮤니티 버전의 공개를 명시적으로 요청한 경우에만 true를 전달하세요. 전달하지 않으면 아무것도 업로드되지 않습니다."
@@ -208,10 +204,6 @@
         "/properties/server": {
           "title": "서버 주소",
           "description": "TapTap Play API 주소를 선택적으로 덮어씁니다."
-        },
-        "/properties/autoFollow": {
-          "title": "자동 후속 처리",
-          "description": "recommend_apply 전용: 신청 후 백그라운드에서 심사를 후속 처리합니다(기본값 true)."
         },
         "/properties/autoFix": {
           "title": "자동 수정",

@@ -135,10 +135,6 @@
           "title": "サーバーアドレス",
           "description": "TapTap Play API のアドレスを任意で上書きします（既定は https://play.taptap.com/api/xd/）。"
         },
-        "/properties/autoFollow": {
-          "title": "自動フォロー",
-          "description": "作品におすすめ審査または更新審査が進行中なら、新しいバージョンでフォローを続けます（既定は true）。"
-        },
         "/properties/public": {
           "title": "公開して投稿",
           "description": "必須。作者がコミュニティ版の公開を明示的に求めた場合のみ true を渡します。渡さない場合は何もアップロードされません。"
@@ -208,10 +204,6 @@
         "/properties/server": {
           "title": "サーバーアドレス",
           "description": "TapTap Play API のアドレスを任意で上書きします。"
-        },
-        "/properties/autoFollow": {
-          "title": "自動フォロー",
-          "description": "recommend_apply のみ：申請後にバックグラウンドで審査をフォローします（既定は true）。"
         },
         "/properties/autoFix": {
           "title": "自動修正",

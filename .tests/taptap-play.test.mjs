@@ -1774,15 +1774,18 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, ov
       return { release, sending };
     },
     store: F.createStore(path.join(tmp, 'follow')),
-    publish(callId, { check = 'pending', live = false, game = {}, next, report, sessionId = 'sess', autoFollow, submitForReview, reviewPending } = {}) {
+    publish(callId, { check = 'pending', live = false, game = {}, next, report, sessionId = 'sess', autoFollow, submitForReview, reviewPending, application, applied, released, public: pub } = {}) {
       published = {
         ok: true, gameDir, files: 6, next,
-        ...(reviewPending ? { reviewPending } : submitForReview ? { releasePreview: { game: GID, snapshot: 's2', base: 's1', candidate: null, review: false, apply: true } } : {}),
+        ...(reviewPending ? { reviewPending } : submitForReview && !application ? { releasePreview: { game: GID, snapshot: 's2', base: 's1', candidate: null, review: false, apply: true } } : {}),
+        ...(application ? { application } : {}),
+        ...(applied !== undefined ? { applied } : {}),
+        ...(released !== undefined ? { released } : {}),
         game: { id: GID, title: '弹射球星', url: 'https://play.example/g/u-abcdefghjk', live: live ? 's2' : 's1', ...game },
         snapshot: { id: 's2', check, live, ...(report ? { report } : {}) },
         testBuild: { snapshot: 's2', url: 'https://play.example/playtest.html#t-s2', expiresAt: '2026-12-24T00:00:00Z' },
       };
-      return call('publish_game', callId, { autoFollow, submitForReview }, sessionId);
+      return call('publish_game', callId, { autoFollow, submitForReview, ...(pub !== undefined ? { public: pub } : {}) }, sessionId);
     },
     call,
     click: (callId, actionId, extra = {}) => dispatch({ type: 'event', name: 'card-action', callId, actionId, sessionId: 'sess', ...extra }),
@@ -1841,11 +1844,12 @@ test('项目概览只刷新当前任务同目录已有的卡，展示本地变�
     account: { name: 'should-not-be-rendered' },
   };
   const h = followHarness({ overview });
+  h.store.putSettings({ autoFollow: false });
   const inspect = (id, session) => h.call('manage_game', id, { action: 'overview' }, session);
   try {
     await inspect('empty');
     assert.equal(h.card('empty'), undefined);
-    await h.publish('pub', { autoFollow: false });
+    await h.publish('pub');
     const initial = h.card('pub');
     await inspect('other-task', 'elsewhere');
     overview.dir = '/another/game';
@@ -2116,20 +2120,85 @@ test('申请推荐后开始跟进；撤回结束跟进', async () => {
   } finally { await h.close(); }
 });
 
-test('本次发布或申请关掉自动跟进时，不建自动化，作品卡仍显示实际状态并可以手动跟进', async () => {
+test('用户在设置里关掉自动跟进时，不建自动化，社区版送审和单独申请都展示实际状态并露出「跟进」按钮', async () => {
   const h = followHarness();
+  h.store.putSettings({ autoFollow: false });
   try {
-    await h.publish('pub', { autoFollow: false });
+    await h.publish('pub');
     assert.equal(h.sched.length, 0);
     assert.match(h.card('pub').html, /发布检查中/);
+    assert.match(h.card('pub').html, /gc:follow/);
+    const communityUrl = 'https://play.example/p/u-abcdefghjk';
+    const community = { snapshot: 's2', channel: 'p', check: 'passed', url: communityUrl, played: false };
+    const app = { id: 909, game: GID, snapshot: 's2', kind: 'recommend', status: 'queued', position: 1 };
+    await h.publish('pub-community', {
+      check: 'passed', live: true, public: true, submitForReview: true, applied: true, released: 's2',
+      application: app, game: { url: communityUrl, community, application: app },
+    });
+    assert.equal(h.sched.length, 0);
+    assert.match(h.card('pub').html, /社区版已公开/);
+    assert.match(h.card('pub').html, /推荐评审排队第 1 位/);
+    assert.match(h.card('pub').html, /gc:follow/);
     h.setStatus(st('passed', { live: true, app: 'queued' }), discuss('queued', 'wait', null, { state: 'queued', position: 2 }));
-    await h.call('manage_game', 'apply', { action: 'recommend_apply', autoFollow: false });
+    await h.call('manage_game', 'apply', { action: 'recommend_apply' });
     assert.equal(h.sched.length, 0);
     assert.match(h.card('pub').html, /推荐评审排队第 2 位/);
     assert.match(h.card('pub').html, /gc:follow/);
     await h.click('pub', 'gc:follow');
     assert.equal(h.rows.size, 1);
   } finally { await h.close(); }
+});
+
+test('AI 传 autoFollow: false 不能关掉用户的自动跟进；社区版发布并送审会建自动化并收到上游整改意见', async () => {
+  const h = followHarness();
+  try {
+    const communityUrl = 'https://play.example/p/u-abcdefghjk';
+    const community = { snapshot: 's2', channel: 'p', check: 'passed', url: communityUrl, played: false };
+    const app = { id: 909, game: GID, snapshot: 's2', kind: 'recommend', status: 'queued', position: 1 };
+    h.setStatus(
+      st('passed', { live: true, app: 'reviewing', game: { url: communityUrl, community } }),
+      discuss('reviewing', 'wait', null, { state: 'reviewing', application: { id: 909, snapshot: 's2', kind: 'recommend', status: 'reviewing' } }),
+    );
+    const pubRes = await h.publish('pub', {
+      check: 'passed', live: true, public: true, submitForReview: true, autoFollow: false,
+      applied: true, released: 's2', application: app,
+      game: { url: communityUrl, community, application: app },
+    });
+    assert.equal(h.sched.filter(s => s.tool === 'schedule_create').length, 1);
+    assert.equal(h.store.get(GID).state, 'active');
+    assert.equal(h.store.get(GID).applicationId, 909);
+    assert.equal(pubRes.result.follow?.state, 'active');
+    assert.match(h.card('pub').html, /data-ghost-live/);
+    assert.match(h.card('pub').html, /推荐评审中/);
+
+    // 上游返回 changes_requested，前置检查叫醒任务，follow_status 返回完整阻断项和修复说明
+    h.setStatus(
+      st('passed', { live: true, app: 'changes_requested', game: { url: communityUrl, community } }),
+      discuss('needs_changes', 'fix', 7720, { application: { id: 909, snapshot: 's2', kind: 'recommend', status: 'changes_requested' } }),
+    );
+    const wake = await runGate({
+      gameId: GID,
+      store: h.store,
+      runCli: async args => (args[0] === 'status'
+        ? st('passed', { live: true, app: 'changes_requested', game: { url: communityUrl, community } })
+        : discuss('needs_changes', 'fix', 7720, { application: { id: 909, snapshot: 's2', kind: 'recommend', status: 'changes_requested' } })),
+    });
+    assert.equal(wake.exit, 0);
+    assert.equal(wake.wake, 'fix');
+    const followStatus = await h.call('manage_game', 'wake', { action: 'follow_status' });
+    assert.equal(followStatus.result.todo, 'fix');
+    assert.equal(followStatus.result.phase, 'needs_changes');
+    assert.equal(followStatus.result.event.blocking.length, 1);
+  } finally { await h.close(); }
+
+  // 单独 recommend_apply 时 AI 传 autoFollow: false 同样不能关掉用户的自动跟进
+  const h2 = followHarness();
+  try {
+    h2.setStatus(st('passed', { live: true, app: 'queued' }), discuss('queued', 'wait', null, { state: 'queued', position: 2 }));
+    await h2.call('manage_game', 'apply', { action: 'recommend_apply', autoFollow: false });
+    assert.equal(h2.sched.filter(s => s.tool === 'schedule_create').length, 1);
+    assert.equal(h2.store.get(GID).state, 'active');
+  } finally { await h2.close(); }
 });
 
 test('旧版插件进程里的跟进搬到自动化：有任务的建自动化，没任务的等作者点，目录不在的记失败', async () => {
@@ -2315,10 +2384,11 @@ test('较早的作品卡发送已开始时，结束状态在它之后送达', as
 
 test('copy and open on a submitted update use the candidate link, not the recommended build', async () => {
   const h = followHarness();
+  h.store.putSettings({ autoFollow: false });
   try {
     const url = 'https://play.example/g/abc234-game';
     const latestUrl = 'https://play.example/p/abc234-game';
-    await h.publish('pub', { check: 'passed', autoFollow: false, game: { recommended: true, url, latestUrl, candidate: { snapshot: 's2' } } });
+    await h.publish('pub', { check: 'passed', game: { recommended: true, url, latestUrl, candidate: { snapshot: 's2' } } });
     const html = h.card('pub').html;
     assert.ok(html.includes(`data-ghost-copy-link="${latestUrl}"`));
     assert.ok(html.includes(`class="gc-title" href="${latestUrl}"`));

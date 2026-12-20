@@ -363,9 +363,25 @@ function obsFromPublish(d) {
   const community = snap.id && game.community?.snapshot === snap.id ? game.community : null;
   const app = d.application || game.application || game.candidate?.application;
   const active = ['queued', 'reviewing', 'changes_requested', 'needs_changes', 'awaiting_decision', 'review_failed'].includes(app?.status) ? app : null;
-  const phase = ['removed', 'hidden'].includes(game.status) ? game.status : community && !(live && game.recommended) ? 'community' : live ? 'live' : check === 'rejected' ? 'check_failed' : check === 'manual' ? 'manual'
-    : check === 'superseded' ? 'superseded' : check === 'passed' && candidate === snap.id ? 'candidate'
-    : check === 'passed' && game.canRelease && snap.id ? 'test_ready' : 'checking';
+  const reviewStage = s => (s === 'changes_requested' ? 'needs_changes' : s);
+  const review = active && active.snapshot === snap.id
+    ? { id: active.id, kind: active.kind, stage: reviewStage(active.status), position: active.position }
+    : d.applied && live
+      ? { id: d.application?.id ?? game.application?.id, kind: 'recommend', stage: reviewStage(game.application?.status || 'queued'), position: game.application?.position }
+    : d.mode === 'review' && candidate === snap.id
+      ? { id: game.candidate?.application?.id, kind: 'update', stage: reviewStage(game.candidate?.application?.status || 'queued') }
+    : null;
+  const phase = ['removed', 'hidden'].includes(game.status) ? game.status
+    : check === 'rejected' ? 'check_failed'
+    : check === 'manual' ? 'manual'
+    : check === 'superseded' ? 'superseded'
+    : snap.id && !live && !community && (check === 'pending' || check === 'running' || !check) ? 'checking'
+    : review && review.stage && review.stage !== 'none' ? review.stage
+    : community && !(live && game.recommended) ? 'community'
+    : live ? 'live'
+    : check === 'passed' && candidate === snap.id ? 'candidate'
+    : check === 'passed' && game.canRelease && snap.id ? 'test_ready'
+    : 'checking';
   return {
     phase, community, replace: active && active.snapshot !== snap.id ? active.snapshot : null, title: game.title || null, url: community?.url || game.url || null, snapshot: snap.id || null, check, live, liveSnapshot: game.live || null,
     candidateUrl: candidate && candidate === snap.id && !live ? community?.url || (!('community' in game) && game.latestUrl) || null : null,
@@ -374,8 +390,7 @@ function obsFromPublish(d) {
     testNoExpiry: testLinkOf(d)?.expiresAt === null,
     testUrl: community || phase === 'check_failed' || phase === 'superseded' ? null : testLinkOf(d)?.url || null,
     rules: (snap.report?.rules || []).filter(r => r.level === 'block' || r.definite).map(r => ({ path: r.path, message: r.message || r.id })),
-    review: active && active.snapshot === snap.id ? { kind: active.kind, stage: active.status === 'changes_requested' ? 'needs_changes' : active.status, position: active.position } : d.applied && live ? { kind: 'recommend', stage: game.application?.status || 'queued', position: game.application?.position }
-      : d.mode === 'review' && candidate === snap.id ? { kind: 'update', stage: game.candidate?.application?.status || 'queued' } : null,
+    review,
   };
 }
 
@@ -1077,9 +1092,12 @@ async function afterPublish(callId, r, base) {
     try {
       const cur = await followGet({ gameId });
       const prev = cur.follow;
+      const obs = obsFromPublish(r);
       const keep = prev && ['active', 'unbound', 'failed', 'starting'].includes(prev.state);
-      if (base.args?.autoFollow !== false && (keep || (cur.settings.autoFollow !== false && wantsFollow(obsFromPublish(r))))) {
-        rec = await startFollow({ gameId, gameDir: r.gameDir, title: r.game.title, url: obsFromPublish(r).url, server: base.args?.server, sessionId: base.sessionId, automatic: 'publish', releasedSnapshot: r.released || obsFromPublish(r).community?.snapshot || null,
+      // 自动跟进由用户卡片设置控制，不因 AI 误传 autoFollow: false 而静默关闭。
+      if (keep || (cur.settings.autoFollow !== false && wantsFollow(obs))) {
+        rec = await startFollow({ gameId, gameDir: r.gameDir, title: r.game.title, url: obs.url, server: base.args?.server, sessionId: base.sessionId, automatic: 'publish', releasedSnapshot: r.released || obs.community?.snapshot || null,
+          ...(obs.review?.id != null ? { applicationId: obs.review.id } : {}),
           reviewOnReady: pendingReview(r, base.args),
           previous: prev });
         if (rec?.state === 'active') await followCheck(gameId);
@@ -1119,7 +1137,7 @@ async function afterManage(callId, args, r, base) {
       pubAt: new Date().toISOString(),
       data: { game: r.game || { title: meta.title, url: meta.url }, ...(r.game?.community && r.application?.snapshot ? { snapshot: { id: r.application.snapshot, check: 'passed' }, applied: true } : {}), gameDir: meta.gameDir, application: r.application || { status: 'queued' }, state: r.state },
     };
-    if (args.autoFollow !== false && cur.settings.autoFollow !== false) {
+    if (cur.settings.autoFollow !== false) {
       rec = await startFollow({ gameId: cur.gameId, gameDir: meta.gameDir, title: meta.title, url: meta.url, server: args.server,
         sessionId: base.sessionId, applicationId: r.application?.id, automatic: 'apply', releasedSnapshot: r.application?.snapshot, reviewOnReady: null, previous: rec });
       if (rec?.state === 'active') await followCheck(cur.gameId);
