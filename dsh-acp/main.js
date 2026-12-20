@@ -171,6 +171,11 @@
   /** Only metadata leaves the plugin: never the executable path or a command. */
   function harnessEntry(result) {
     var entry = { id: HARNESS_ID, available: result.available === true };
+    // Cindy replaces the static harness record with every runtime publication. Keep the
+    // provider entry visible even while detection is unavailable (for example while the
+    // user is configuring dsh); otherwise a transient unavailable result removes the
+    // standalone provider and leaves the engine picker with a stale, non-switchable row.
+    entry.standaloneProvider = true;
     if (entry.available) entry.reportsUsage = true;
     // dsh-acp.js can run tasks whose files are on another computer or shared with friends (remote-workspace.js).
     if (entry.available) {
@@ -178,9 +183,6 @@
       entry.guestWorkspace = true;
       // dsh-acp.js can route model calls through Cindy's host-model proxy (dsh-host-routing.js).
       entry.hostModelRouting = { protocols: ['openai-responses', 'openai-chat'] };
-      // Keep the runtime declaration in sync with ghost.json. Cindy replaces the
-      // static harness record when availability is published.
-      entry.standaloneProvider = true;
     }
 
     if (!entry.available) {

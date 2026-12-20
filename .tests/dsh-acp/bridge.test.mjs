@@ -484,7 +484,7 @@ describe('dsh-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
     assert.deepEqual(puts[0], {
       url: '/harnesses',
       method: 'PUT',
-      body: { harnesses: [{ id: 'dsh', available: false, reason: 'not-installed', message: ZH }] },
+      body: { harnesses: [{ id: 'dsh', available: false, standaloneProvider: true, reason: 'not-installed', message: ZH }] },
     });
 
     const page = new TrackedChannel('dsh-acp');
