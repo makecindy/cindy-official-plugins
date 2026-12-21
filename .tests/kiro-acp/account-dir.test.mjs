@@ -18,6 +18,7 @@ function startWorker(env) {
   });
   let buf = '';
   const pending = new Map();
+  const notifications = [];
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk) => {
     buf += chunk;
@@ -27,6 +28,10 @@ function startWorker(env) {
       buf = buf.slice(idx + 1);
       if (!line) continue;
       const msg = JSON.parse(line);
+      if (msg.id === undefined || msg.id === null) {
+        notifications.push(msg);
+        continue;
+      }
       const resolver = pending.get(msg.id);
       if (resolver) {
         pending.delete(msg.id);
@@ -46,7 +51,7 @@ function startWorker(env) {
     child.once('close', (code) => resolve(code));
     child.stdin.end();
   });
-  return { child, call, close };
+  return { child, call, close, notifications };
 }
 
 function runEntry(args, env) {
@@ -275,7 +280,11 @@ test('worker accountLoginCancel stops a hanging login cleanly', async (t) => {
     '',
   ].join('\n'), { mode: 0o755 });
 
-  const worker = startWorker({ HOME: hostHome, PATH: `${bin}:/usr/bin:/bin` });
+  const worker = startWorker({
+    HOME: hostHome,
+    PATH: `${bin}:/usr/bin:/bin`,
+    KIRO_ACP_LOGIN_PROGRESS_INTERVAL_MS: '50',
+  });
   t.after(() => worker.close());
 
   const loginPromise = worker.call(1, 'accountLogin', { harnessId: 'kiro', methodId: 'kiro-cli', accountDir: acct });
@@ -284,11 +293,82 @@ test('worker accountLoginCancel stops a hanging login cleanly', async (t) => {
     if (Date.now() >= deadline) throw new Error('mock login did not start');
     await new Promise((r) => setTimeout(r, 15));
   }
+  while (worker.notifications.length < 2 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.ok(worker.notifications.length >= 2, 'login should emit periodic progress while waiting');
+  for (const note of worker.notifications) {
+    assert.deepEqual(note, { jsonrpc: '2.0', method: 'progress', params: { stage: 'waiting-for-browser' } });
+  }
   const cancelRes = await worker.call(2, 'accountLoginCancel', { harnessId: 'kiro', accountDir: acct });
   assert.deepEqual(cancelRes.result, { ok: true });
   const loginRes = await loginPromise;
   assert.deepEqual(loginRes.result, { ok: false, error: 'cancelled' });
   assert.equal(accountDir.isIsolationUnverified(acct), true);
+  const countAfterCancel = worker.notifications.length;
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(worker.notifications.length, countAfterCancel, 'progress timer stops after cancel');
+});
+
+test('worker accountLogin emits periodic progress and stops the timer after exit or failure', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-worker-progress-'));
+  const bin = path.join(dir, 'bin');
+  const hostHome = path.join(dir, 'host-home');
+  const acctOk = path.join(dir, 'acct-ok');
+  const acctFail = path.join(dir, 'acct-fail');
+  for (const d of [bin, hostHome, acctOk, acctFail]) fs.mkdirSync(d, { recursive: true });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  fs.writeFileSync(path.join(bin, 'kiro-cli'), [
+    '#!/bin/sh',
+    'if [ "$1" = "--version" ]; then echo "kiro-cli 3.11.1"; exit 0; fi',
+    'store="$HOME/Library/Application Support/kiro-cli"',
+    'if [ "$1" = "login" ]; then',
+    '  if [ "$HOME" = "' + acctOk + '" ]; then',
+    '    sleep 0.25',
+    '    mkdir -p "$store"',
+    '    echo "ok@example.test" > "$store/auth.mock"',
+    '    exit 0',
+    '  fi',
+    '  sleep 0.25',
+    '  echo "sign-in failed" >&2',
+    '  exit 1',
+    'fi',
+    'if [ "$1" = "whoami" ]; then',
+    '  if [ -f "$store/auth.mock" ]; then',
+    '    email=$(cat "$store/auth.mock")',
+    '    printf \'{"email":"%s"}\\n\' "$email"; exit 0',
+    '  fi',
+    '  echo "Not logged in" >&2; exit 1',
+    'fi',
+    'exit 0',
+    '',
+  ].join('\n'), { mode: 0o755 });
+
+  const worker = startWorker({
+    HOME: hostHome,
+    PATH: `${bin}:/usr/bin:/bin`,
+    KIRO_ACP_LOGIN_PROGRESS_INTERVAL_MS: '50',
+  });
+  t.after(() => worker.close());
+
+  const ok = await worker.call(1, 'accountLogin', { harnessId: 'kiro', methodId: 'kiro-cli', accountDir: acctOk });
+  assert.deepEqual(ok.result, { ok: true });
+  const okProgress = worker.notifications.length;
+  assert.ok(okProgress >= 2, 'login should emit periodic progress while waiting');
+  for (const note of worker.notifications) {
+    assert.deepEqual(note, { jsonrpc: '2.0', method: 'progress', params: { stage: 'waiting-for-browser' } });
+  }
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(worker.notifications.length, okProgress, 'progress timer stops after login exits');
+
+  const failed = await worker.call(2, 'accountLogin', { harnessId: 'kiro', methodId: 'kiro-cli', accountDir: acctFail });
+  assert.equal(failed.result.ok, false);
+  assert.equal(failed.result.error, 'failed');
+  const failedProgress = worker.notifications.length;
+  assert.ok(failedProgress > okProgress, 'failing login should still emit progress while waiting');
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(worker.notifications.length, failedProgress, 'progress timer stops after login failure');
 });
 
 test('worker accountLoginCancel also cancels during the final whoami verification', async (t) => {

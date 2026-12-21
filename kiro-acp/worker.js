@@ -10,6 +10,7 @@
  *   usageDetail(params)      -> { ok, cached?, usage, detail, error?, message?, stale? }
  *   accountStatus(params)    -> { state, identity?, plan?, fingerprint? } | null
  *   accountLogin(params)     -> { ok: true } | { ok: false, error, message? }
+ *     Sends `progress` { stage: 'waiting-for-browser' } notifications every 10 s while waiting.
  *   accountLoginCancel(params) -> { ok: true }
  *   setKiroPath({ path })    -> { ok: true, path, version? } | { ok: false, error, path?, detail? }
  *   clearKiroPath()          -> { ok: true } | { ok: false, error, detail? }
@@ -49,6 +50,7 @@ const HARNESS_ID = 'kiro';
 const ACCOUNT_LOGIN_METHOD = 'kiro-cli';
 const ACCOUNT_LOGIN_TIMEOUT_MS = 5 * 60_000;
 const ACCOUNT_LOGIN_CANCEL_GRACE_MS = 2_000;
+const DEFAULT_LOGIN_PROGRESS_INTERVAL_MS = 10_000;
 const MAX_LOGIN_MESSAGE = 200;
 const USAGE_PROBE_TIMEOUT_MS = 15_000;
 const USAGE_AUTH_TIMEOUT_MS = 3_000;
@@ -92,6 +94,17 @@ function targetAccountOf(params) {
   };
 }
 
+function loginProgressIntervalMs() {
+  const raw = Number.parseInt(process.env.KIRO_ACP_LOGIN_PROGRESS_INTERVAL_MS || '', 10);
+  return Number.isFinite(raw) && raw >= 20 ? raw : DEFAULT_LOGIN_PROGRESS_INTERVAL_MS;
+}
+
+function clearLoginProgress(loginState) {
+  if (!loginState || !loginState.progressTimer) return;
+  clearInterval(loginState.progressTimer);
+  loginState.progressTimer = null;
+}
+
 function stopLoginChild(child) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   killTree(child, 'SIGTERM');
@@ -111,6 +124,7 @@ function trackChild(child) {
 function stopActiveChildren() {
   if (activeLogin) {
     activeLogin.cancelled = true;
+    clearLoginProgress(activeLogin);
     stopLoginChild(activeLogin.child);
     activeLogin = null;
   }
@@ -383,7 +397,7 @@ const handlers = {
       }
     }
 
-    const loginState = { key, child: null, probeChild: null, cancelled: false, timedOut: false };
+    const loginState = { key, child: null, probeChild: null, progressTimer: null, cancelled: false, timedOut: false };
     activeLogin = loginState;
     observeUsageScope(key, null, null);
 
@@ -400,6 +414,10 @@ const handlers = {
       }
       loginState.child = child;
       trackChild(child);
+      loginState.progressTimer = setInterval(() => {
+        reply({ jsonrpc: '2.0', method: 'progress', params: { stage: 'waiting-for-browser' } });
+      }, loginProgressIntervalMs());
+      if (typeof loginState.progressTimer.unref === 'function') loginState.progressTimer.unref();
 
       const exit = await new Promise((resolve) => {
         let stderrBuf = '';
@@ -408,10 +426,12 @@ const handlers = {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          clearLoginProgress(loginState);
           resolve(result);
         };
         const timer = setTimeout(() => {
           loginState.timedOut = true;
+          clearLoginProgress(loginState);
           stopLoginChild(child);
         }, ACCOUNT_LOGIN_TIMEOUT_MS);
         if (typeof timer.unref === 'function') timer.unref();
@@ -463,6 +483,7 @@ const handlers = {
       observeUsageScope(key, choice.path, auth);
       return { ok: true };
     } finally {
+      clearLoginProgress(loginState);
       if (activeLogin === loginState) activeLogin = null;
     }
   },
@@ -472,6 +493,7 @@ const handlers = {
     const key = params && params.accountDir ? params.accountDir : null;
     if (key && activeLogin.key !== key) return { ok: true };
     activeLogin.cancelled = true;
+    clearLoginProgress(activeLogin);
     stopLoginChild(activeLogin.child);
     stopLoginChild(activeLogin.probeChild);
     return { ok: true };
