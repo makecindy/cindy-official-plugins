@@ -1,10 +1,12 @@
 # TapTap CLI 插件:新游戏创建与资料维护(app-edit)
 
-本手册合并两个业务域:**新游戏创建**(创建草稿、收集厂商/名称/类型/包体方向)与**资料维护**(字段修改、素材规格、包体槽位、审核提交/撤审/发布/定时、草稿重置、创意工坊升级、小游戏基础配置与 Spark 项目绑定、版本历史)。命令行示例按 taptap-suite 手册的映射表转成 call_tool 调用。
+本手册合并两个业务域:**新游戏创建**(创建草稿、收集厂商/名称/类型/包体方向)与**资料维护**(字段修改、素材规格、包体槽位、带包发布、审核提交/撤审/发布/定时、草稿重置、创意工坊升级、小游戏基础配置与 Spark 项目绑定、版本历史)。命令行示例按 taptap-suite 手册的映射表转成 call_tool 调用。
 
 ## 第一部分:新游戏创建
 
 只负责"创建新游戏草稿"。创建成功后的资料字段、包体绑定、提审、玩家测试计划走本手册第二部分或对应手册。
+
+用户说"帮我发布游戏"且已有目标游戏时,直接转本手册第二部分的带包发布流程(`app +publish-game`),不要另建游戏。创建后原请求仍是发布游戏时,沿用目标和本次构建继续,缺项汇总告知。
 
 **CRITICAL — 创建必须 plan-first。厂商角色(developer / author / publisher)、游戏名、游戏类型、包体方向和 developerId 都要有明确来源;缺字段先补齐,用户未明确确认前只能预览。**
 
@@ -54,7 +56,7 @@
 - 创建成功拿到 appId 后,按[游戏物料要求](`ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/material-requirements.md"})`)在同一轮报告当前字段、动态规格和缺失项,并主动提示用户完善素材;不要让用户再次追问尺寸。
 - 创建后读回资料时,从 `analyze-status` 的 `missing_required_fields_summary` 取必填缺项;名称缺失时查当前草稿的字段标签。
 - 如果当前缺失项包含图片素材,紧接着询问用户是否有可用的本地素材或真实游戏截图;用户确认没有后,再询问是否需要生成本地候选图,并转 materials 手册。游戏截图只能使用真实游戏画面。
-- 不要说"已经可以上线"。统一说明:已创建游戏草稿;发布版本不会自动改变分发入口状态。仍显示"敬请期待"的入口,如需开放下载或游玩,请在提审前先调整对应分发状态,随版本一起审核生效。
+- 不要说"已经可以上线"。统一说明:已创建游戏草稿;发布版本不会自动改变分发入口状态。仍显示"敬请期待"的入口,用户已选择带包正式发布时,交给 app-edit 在提审前用 `app +readiness` 的 `play_on`(CLI `--play-on`)核对目标平台和包号,一并保存本次开放设置,随版本审核生效。
 
 ## 第二部分:资料维护与审核发布
 
@@ -68,11 +70,11 @@
 
 **CRITICAL — 创意工坊升级必须由用户明确确认目标游戏、版本及“升级后无法转回关卡”;dry-run、`yes:true` 或隐私声明确认均不能替代升级确认。常规隐私配置优先交接开发者后台;有限“不处理个人信息”声明仅在用户明确选择且能力支持时办理。**
 
-**CRITICAL — 版本发布与分发状态独立。发布前读取 `platform-status`。汇总提审自查时,若 Windows 等可见入口仍为“敬请期待”,在上线安排中说明玩家在该入口仍无法下载或游玩。需要开放时,请用户确认要调整的平台。**
+**明确指令"帮我发布游戏"包含上传、绑定、提审和过审立即开放。按[带包发布](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#带包发布)执行。逐端发布用 [正式发布](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#正式发布) 的 `app +readiness --play-on` 核对包号、平台和档期。保留预约、仅资料和未选平台。已发布不能证明玩家可玩。**
 
 **每次资料、包体、审核、发布或小游戏配置写操作完成后必须输出 handoff:当前阶段、已完成、未完成、用户现在是否需要操作、下一次检查时间、下一步动作和实际返回的页面或试玩入口。审核中不得表述为已上线;定时上线不得表述为已发布。**
 
-**成功提交审核或发布并完成状态读回后,按共享「运营阶段手册交接」补充一个官方手册;阶段识别与完整历史门禁以 `taptap-suite/references/operation-handbooks.md`「识别顺序」为唯一正本。**
+**提审前用 `app list-versions --page-all` 读完整历史。成功提交审核或发布并完成状态读回后,按共享「运营阶段手册交接」补充一个官方手册;阶段识别与完整历史门禁以 `taptap-suite/references/operation-handbooks.md`「识别顺序」为唯一正本,历史不完整时不推断阶段。**
 
 **CRITICAL — 资料提示和提审风险必须区分 `official_rule`、`current_fact`、`historical_review`、`test_evidence` 和 `agent_assessment`。只有两份 v4 官方文档明确写出的内容才能称为官方规范;审核原文不得反向补造成规则。填写或提审前按 review risk checklist(`ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/review-risk-checklist.md"})`)输出可溯源结论。**
 
@@ -86,6 +88,7 @@
 | 绑定 Maker/Spark 项目 | `list-spark-user-projects` → `get-spark-binding-info` → `+bind-spark-project` dry-run → 确认后 apply 并读回；见 [mini-app config](taptap-suite/references/taptap-app-edit/references/mini-app-config.md) |
 | 查小游戏三端准备度（Instant/H5/UrhoX × Android/iOS/PC） | 用 `app +ecosystem-status` 只读聚合，不做提审预检；见 [ecosystem readiness](taptap-suite/references/taptap-app-edit/references/ecosystem-readiness.md) |
 | 创意工坊升级 | 查询条件 → 开发者后台或受限声明办理 → 回流核验 → 单独确认升级 → 提交并读回 |
+| "帮我发布游戏 / 帮我上架" | H5 构建目录、ZIP 或 APK 唯一且目标已确认时,用 `app +publish-game` 带包上传→绑定→提审→过审开放;见 [带包发布](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#带包发布) |
 | "想正式上线 / 还差什么 / 能不能提审" | `call_tool(name:"app +readiness", args:{developer_id, app_id})` → 按需查询模块、包体、版本、资质和历史审核 → 在对话正文说清缺项、资质进度、各平台的玩家可见状态、上线档期和下一步(读 skill analysis 与 review risk checklist) |
 | 查字段、选项、图片/视频规格 | `call_tool(name:"app get-module", args:{dev_id, app_id, data:{module_id:"<module_id>"}})` |
 | 为 H5 开启 PC 分发(`platform-status`、`region_flag_pc`) | 读模块 → 保留全部现有平台并追加 `PC_OFFICIAL` → 写后立即重读 → 仅当 `region_flag_pc` 已实际返回且 `options` 含 `4` 时才按最新 `expected` 写入;H5 不得使用 `windows` 槽 |
@@ -120,7 +123,7 @@
 - 普通游戏提审前按 qualification 手册读取 assessment,开发者认证与豁免以其中的资格结论为准;资格 blocked/unknown 时说明影响与风险,不自行新增客户端硬门禁,最终由正式提交校验。关卡游戏是否豁免以服务端当次返回为准。
 - 预检按顶层 `ok` 判断是否执行成功,再分别核对 `preaudit_status`、`blockers` 和 `warnings`;只有本次 `blockers` 明确为空时才说"阻塞项:无",`preaudit_status === "unavailable"`(机审暂时不可用、本次没审成)说明"本次预检没得出结论,可稍后重试预检,也可直接提交",不得说成内容未通过或要求改资料。不得原样输出 `Blocker`、`preaudit_passed=true` 等机器字段;完整口径见 audit and history 手册(`ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md"})`)。复核返回风险数据不可用且要求确认时展示 warning,`yes:true` 不代表已核对。
 - SCE《创意工坊内容授权协议》由 `analyze-app-status` 提前暴露:关卡 / TapTap 制造游戏未签署时返回 `SCE_AGREEMENT_REQUIRED` blocker,体检阶段就展示协议名称与 url,用户明确同意后调 `app agree-sce-agreement`,再重查确认 blocker 消失;`yes:true` 不代表协议同意。
-- 发布前逐项说明可见 `region_flag_*` 的真实状态。统一说明:"发布版本不会自动改变分发入口状态。当前仍是'敬请期待'的入口,发布后也会保持'敬请期待';如需开放下载或游玩,请在提审前先调整对应分发状态,随本次版本一起审核生效。"
+- 逐项说明可见 `region_flag_*` 的真实状态。单独设置档期不会改变分发入口;带包发布会同步保存所选平台的开放设置,按实际回读说明结果。发布版本不会自动改变未选择的入口状态。用户已选带包正式发布时,在提审前用 `app +readiness` 的 `play_on` 核对包号、平台和档期,一并保存本次开放设置。
 - 生命周期动作先用 `app list-versions` / `app get-version` 读取当前状态;业务事件以 `get-version` 的 `last_event`(或 `logs[].event`)为准,`schedule_cancelled` 不是审核驳回。状态 `6` 为待手动发布:`publish-now` 可确认立即上线,`update-release-settings` 可改为定时或调整发布方式,`cancel-pending-release` 可取消待发并重新编辑。`status="scheduled"` 到点仍未发布时,若新命令不可用再用 `publish-scheduled-release`;所有动作成功后读回版本和分发状态。人工确认后状态漂移必须重新读取。
 - 后续检查必须以当前读取结果或写后读回证据为准:此前建议的上传、回填或补充动作,如果没有对应的成功结果和当前状态证据,仍必须列为未完成。创建成功后、资料或素材写后读回后、正式提审前,主动提示用户按规范完善素材(口径同第一部分"创建后素材提醒");确实缺少图片素材时先询问是否有可用的本地素材或真实游戏截图,确认没有后再询问是否需要生成本地候选图,并转 materials 手册,不得为缺失的游戏截图生成虚构画面。游戏资料或版本审核通过不等于素材审核通过,也不等于已经具备首页推荐资格;素材缺口逐项输出口径、本地候选绝对路径和官方规则引用方式见 execution rules 第 9 节。
 - 写入后按共享规范说明实际改动、审核状态和下一步;不夹带字段名、状态码或命令,也不默认输出完整 raw JSON 或 schema。
@@ -139,7 +142,7 @@
 | app-edit field map | 模块字段、可见性、联动、平台差异和详细包体模型 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-field-map.md"})` |
 | app-edit fields and packages | 资料完整度、文案、图片视频和包体槽位写入 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md"})` |
 | app-edit version lifecycle | 审核、发布、撤审、定时、重置草稿前 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-version-lifecycle.md"})` |
-| app-edit audit and history | 提审、SCE 协议、生命周期细节、版本历史和整套推进 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md"})` |
+| app-edit audit and history | 带包发布、正式发布、提审、SCE 协议、生命周期细节、版本历史和整套推进 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md"})` |
 | review risk checklist | 字段提示、官方规则、历史拒审、测试证据和提审前风险清单 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/review-risk-checklist.md"})` |
 | 游戏物料要求 | 素材规格与合规判断 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/material-requirements.md"})` |
 

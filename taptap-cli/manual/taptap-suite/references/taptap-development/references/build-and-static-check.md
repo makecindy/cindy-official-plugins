@@ -1,6 +1,6 @@
 # 三引擎构建预检与源码静态扫描
 
-适用 **Instant (`mini_app`)**、**H5 (`h5`)**、**UrhoX (`spark` / TapTap 制造)**。不覆盖原生 APK、Windows EXE、IPA 包体上传，也不做本地运行时模拟。
+适用 **Instant (`mini_app`)**、**H5 (`h5`)**、**UrhoX (`spark` / TapTap 制造)**。不覆盖原生 APK、Windows EXE、IPA 包体上传；本节静态检查不运行代码，需要本地浏览器预览或小游戏局域网真机扫码调试时请读 [local preview](taptap-suite/references/taptap-development/references/local-preview.md)。
 
 ## 1. `development build inspect|check`
 
