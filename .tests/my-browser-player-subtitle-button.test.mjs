@@ -372,6 +372,8 @@ function createVideoFixture({
 test('sidepanel and in-player UI define playerSubtitleButton copy for both en and zh-CN', () => {
   assert.match(sidepanelSource, /playerSubtitleButton:'Show subtitle button in video player'/);
   assert.match(sidepanelSource, /playerSubtitleButton:'在播放器内显示字幕按钮'/);
+  assert.match(sidepanelSource, /subtitles:'Subtitles'/);
+  assert.match(sidepanelSource, /subtitles:'字幕'/);
   assert.match(sidepanelSource, /toggleRow\(copy\.autoVideo,'',prefs\.autoVideo!==false,[\s\S]*?toggleRow\(copy\.playerSubtitleButton,'',prefs\.playerSubtitleButton!==false,v=>savePrefs\(\{playerSubtitleButton:v\}\)\)/);
 
   const uiCtx = {globalThis: {}};
@@ -514,5 +516,44 @@ test('autoVideo and active subtitle sessions keep running while player subtitle 
   dm.setPreferences({autoVideo: true, playerSubtitleButton: true});
   assert.equal(dmBar.hidden, false, 'floating session bar reappears when re-enabled');
   dm.setPreferences({autoVideo: true, playerSubtitleButton: false});
-  assert.equal(dmBar.hidden, true, 'floating session bar hides again when disabled');
+  assert.equal(dm.barHidden ?? dmBar.hidden, true, 'floating session bar hides again when disabled');
+});
+
+test('sidepanel cindy-page protocol exposes manual subtitle launch only when in-player button is hidden or absent', async () => {
+  const yt = createVideoFixture({hostname: 'www.youtube.com', preferences: {autoVideo: false, playerSubtitleButton: true}});
+  await settle(); await settle();
+  const sendPage = action => new Promise(resolve => {
+    [...yt.listeners][0]({type: 'cindy-page', action}, {id: 'fixture'}, resolve);
+  });
+
+  // Default on: adapted player has its own entry, so side panel does not duplicate it.
+  const whenVisible = await sendPage('state');
+  assert.equal(whenVisible.ok, true);
+  assert.equal(whenVisible.video, false);
+  assert.equal(whenVisible.videoActive, false);
+
+  // Hidden player button: side panel offers the manual Subtitles button even with autoVideo off.
+  yt.setPreferences({autoVideo: false, playerSubtitleButton: false});
+  const whenHidden = await sendPage('state');
+  assert.equal(whenHidden.ok, true);
+  assert.equal(whenHidden.video, true);
+  assert.equal(whenHidden.videoActive, false);
+
+  // Clicking the side panel Subtitles button starts subtitles and opens settings without showing the hidden player button.
+  const started = await sendPage('video');
+  assert.equal(started.ok, true);
+  assert.equal(started.video, true);
+  assert.equal(started.videoActive, true);
+  assert.equal(yt.captionOverlays().length, 1);
+  assert.equal(yt.entries().length, 0);
+  assert.equal(yt.sessionControls().length, 0);
+  const settingsEl = yt.captionOverlays()[0].shadow.querySelector('.caption-settings');
+  assert.equal(settingsEl.hidden, false, 'manual launch from side panel opens subtitle settings');
+
+  // Re-enabling the player button removes the side panel duplicate and restores the in-player session button.
+  yt.setPreferences({autoVideo: false, playerSubtitleButton: true});
+  const restored = await sendPage('state');
+  assert.equal(restored.video, false);
+  assert.equal(restored.videoActive, true);
+  assert.equal(yt.sessionControls().length, 1);
 });

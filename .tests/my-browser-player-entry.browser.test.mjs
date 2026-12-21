@@ -214,20 +214,21 @@ test('playerSubtitleButton preference toggles control-bar, floating, and active-
     assert.equal(await page.locator('[data-cindy-player-entry]').count(),0,'hover does not re-mount hidden floating button');
     assert.equal(await page.locator('#native-cc').isVisible(),true);
 
-    // Page panel retains manual subtitle entry when in-player button is hidden.
-    const opened=await page.evaluate(()=>new Promise(resolve=>command({type:'cindy-ui',action:'open'},{id:'fixture'},resolve)));
-    assert.equal(opened.ok,true);
-    const cdp=await page.context().newCDPSession(page);
-    const {root}=await cdp.send('DOM.getDocument',{depth:-1,pierce:true});
-    const text=await page.evaluate(()=>CindyUI.copy('zh-CN').videoTranslate);
-    let found=false;
-    (function visit(node){
-      if(node.nodeName==='BUTTON'&&node.children?.some(n=>n.nodeValue===text))found=true;
-      for(const child of [...(node.children||[]),...(node.shadowRoots||[])])visit(child);
-    })(root);
-    assert.equal(found,true,'manual subtitle action stays available in page panel while player button is hidden');
+    // Side panel protocol exposes manual Subtitles launch while the in-player button is hidden,
+    // without triggering webpage translation or relying on cindy-ui.
+    const stateBefore=await page.evaluate(()=>new Promise(resolve=>command({type:'cindy-page',action:'state'},{id:'fixture'},resolve)));
+    assert.equal(stateBefore.ok,true);
+    assert.equal(stateBefore.video,true,'side panel sees manual subtitle action when player button is hidden');
+    assert.equal(stateBefore.videoActive,false);
+    const launched=await page.evaluate(()=>new Promise(resolve=>command({type:'cindy-page',action:'video'},{id:'fixture'},resolve)));
+    assert.equal(launched.ok,true);
+    assert.equal(launched.videoActive,true);
+    await page.locator('[data-cindy-captions]').waitFor();
+    assert.equal(await page.locator('[data-cindy-player-entry]').count(),0,'floating entry stays hidden after manual launch');
+    assert.equal(await page.locator('[data-cindy-translation]').count(),0,'manual subtitle launch does not translate the webpage');
 
     await page.evaluate(()=>setPrefs({playerSubtitleButton:true}));
-    assert.equal(await page.locator('[data-cindy-player-entry]').count(),1,'floating button restores on re-enable');
+    const stateAfter=await page.evaluate(()=>new Promise(resolve=>command({type:'cindy-page',action:'state'},{id:'fixture'},resolve)));
+    assert.equal(stateAfter.video,false,'restoring player button removes the side panel duplicate');
   });
 });

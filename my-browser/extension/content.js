@@ -185,9 +185,10 @@
   // One primary action per page: translating it. Adapted sites and framed YouTube / Vimeo embeds put the
   // subtitle entry in the player itself; the panel offers it only for players that have no entry of their own.
   // The model lives in settings, behind the header button.
-  function showPageHome(preserveWork=false){clear(preserveWork?'settings':'page');const embedded=document.querySelector(embeddedPlayers),media=(site.id==='generic'||!playerSubtitleButtonVisible())&&(allMedia()[0]||embedded&&(!playerSubtitleButtonVisible()||!embedded.matches(framedPlayers)));
+  function pageOffersVideoAction(){const embedded=document.querySelector(embeddedPlayers);return !!((site.id==='generic'||!playerSubtitleButtonVisible())&&(allMedia()[0]||embedded&&(!playerSubtitleButtonVisible()||!embedded.matches(framedPlayers))));}
+  function showPageHome(preserveWork=false){clear(preserveWork?'settings':'page');
     body.append(field(t.target,languageControl()),button(translated?t.restore:t.translatePage,()=>{const work=togglePage();if(host)showPageHome(true);return work;},'primary full'),el('small',translated?t.restoreHint:t.readHint));
-    if(media)body.append(button(t.videoTranslate,()=>showVideo(),'full'));
+    if(pageOffersVideoAction())body.append(button(t.videoTranslate,()=>showVideo(),'full'));
     body.append(field(t.autoSite,switchControl(t.autoSite,prefs.autoSites[location.origin]===true,value=>{if(value)prefs.autoSites[location.origin]=true;else delete prefs.autoSites[location.origin];return savePreferences({autoSites:{[location.origin]:value?true:undefined}});})));}
   // Connection problems get a guide with ways out, not a red sentence in an empty panel.
   const CONNECTION_CODES=new Set(['CINDY_DISCONNECTED','UPDATE_CINDY_CHROME','NATIVE_BINDING_UNAVAILABLE','PAIRING_REQUIRED','BRIDGE_REQUEST_FAILED','SESSION_CHANGED']);
@@ -371,7 +372,8 @@
   // The side panel translates without opening the page panel, and shows the state on its own button.
   let pageError=null;
   async function pageCommand(action){
-    if(action==='state')return {ok:true,translated:translated||translations.size>0};
+    if(action==='state'){await preferencesReady;return {ok:true,translated:translated||translations.size>0,video:pageOffersVideoAction(),videoActive:!!videoSession};}
+    if(action==='video'){await open('video');return {ok:true,translated:translated||translations.size>0,video:pageOffersVideoAction(),videoActive:!!videoSession};}
     if(translated||translations.size){restorePage();return {ok:true,translated:false};}
     await configure();pageError=null;await togglePage();
     return pageError?{ok:false,error:pageError,translated:false}:{ok:true,translated};
@@ -853,7 +855,7 @@
   function download(text,name){const u=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'})),a=el('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);}
   let selectionButton, selectionStart, selectionDragged=false;
   const startupPreferenceRevision=preferenceRevision;
-  extensionCall(()=>api.storage?.local?.get?.('cindyReadingPreferences')||{}).then(data=>{
+  const preferencesReady=extensionCall(()=>api.storage?.local?.get?.('cindyReadingPreferences')||{}).then(data=>{
     if(startupPreferenceRevision===preferenceRevision){
       const stored=data?.cindyReadingPreferences||{};
       prefs.selectionButton=stored.selectionButton===true;
@@ -995,7 +997,7 @@
     agentMarkTimer=setTimeout(endAgentMark,Number.isFinite(ms)&&ms>0?Math.min(ms,AGENT_MARK_MS):AGENT_MARK_MS);
   }
   function onRuntimeMessage(m,_sender,reply){if(!runtimeReady())return;if(m?.type==='cindy-agent-mark'&&_sender.id===api.runtime.id){markAgent(m.hidden===true,m.clear===true,m.opened===true,m.ms,m.task===true).then(()=>reply({ok:true}),()=>reply({ok:false}));return true;}if(m?.type==='cindy-learning-progress'){if(_sender.id===api.runtime.id)progressHandlers.get(m.id)?.(m.progress);return;}// Side panel page commands use their own type: older page scripts open their panel for any unknown cindy-ui action.
-    if(m?.type==='cindy-page'&&_sender.id===api.runtime.id&&!inFrame&&['state','translate'].includes(m.action)){pageCommand(m.action).then(r=>{if(!disposed)reply(r);},e=>{if(!disposed)reply({ok:false,error:e?.message||String(e)});});return true;}
+    if(m?.type==='cindy-page'&&_sender.id===api.runtime.id&&!inFrame&&['state','translate','video'].includes(m.action)){pageCommand(m.action).then(r=>{if(!disposed)reply(r);},e=>{if(!disposed)reply({ok:false,error:e?.message||String(e)});});return true;}
     if(m?.type!=='cindy-ui')return;if(inFrame?!m.frame||!allMedia().length:m.frame)return;open(m.action).then(()=>{if(!disposed)reply({ok:true});},e=>{report(e);if(!disposed)reply({ok:false,error:e.message});}).catch(()=>{});return true;}
   api.runtime.onMessage.addListener(onRuntimeMessage);
   let autoOpening=false,nextAutoAttempt=0,autoTranslatedURL='';
