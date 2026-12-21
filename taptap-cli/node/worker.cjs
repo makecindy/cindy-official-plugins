@@ -583,7 +583,7 @@ const DESCRIPTION_OVERLAY = {
   'upload-apk': '上传 APK 并创建包体记录',
   'upload-pc-package': '上传 Windows 包(不带槽位绑定)',
   'upload-h5-package': '上传 H5 zip 并创建 H5 版本',
-  development: '开发接入、跨端能力与错误码、性能、联机排查与构建检查',
+  development: '开发接入、跨端能力与错误码、本地预览、性能、联机排查与构建检查',
   'game-service': '游戏生态服务:排行榜、成就、内购、分享模板、广告配置、云存档与调试反馈',
   'new-version': '新版本运营:版本预约页、专项礼包、审核、排期与上线',
   'image-gallery': '图集活动:玩家投稿作品、活动页素材、奖品与审核',
@@ -1015,7 +1015,7 @@ const SCOPE_FLAG = {
 // Flags the CLI declares as repeatable. An array value becomes one flag per
 // item (for example `--os android --os ios`), not a JSON string or a joined
 // comma list. Keep this list to flags whose CLI contract is repeatable.
-const REPEATABLE_FLAGS = new Set(['app-id', 'board', 'os', 'launch-arg', 'frame', 'expected-file']);
+const REPEATABLE_FLAGS = new Set(['app-id', 'board', 'os', 'launch-arg', 'frame', 'expected-file', 'play-on', 'level']);
 
 // The two heads the worker orchestrates itself (see login orchestration below),
 // so their risk is not discoverable from any `--help` output.
@@ -1100,6 +1100,20 @@ async function riskPathTokens(runOpts, tokens, args) {
 // working directory, resolving `..` and symlinks — which is why the session
 // workdir is passed as the CLI's cwd. Without a workdir there is no root to
 // confine to, so calls that carry local file arguments are refused.
+// Flag keys may be written in snake_case or kebab-case; buildArgv normalizes
+// both to the same --flag. Normalize here too so neither spelling can bypass
+// the workdir confinement check.
+const LOCAL_FILE_FLAGS = new Set([
+  'output', 'output-dir', 'out', 'file', 'icon-file', 'qr-out', 'manifest',
+]);
+
+function hasLocalFileFlags(args) {
+  if (typeof args.data === 'string' && args.data.startsWith('@')) return true;
+  return Object.entries(args).some(([key, value]) =>
+    LOCAL_FILE_FLAGS.has(key.replace(/_/g, '-'))
+      && typeof value === 'string' && Boolean(value));
+}
+
 function needsLocalFiles(args) {
   if (Array.isArray(args._positional)) {
     // `-` is a flag and `+` is a subcommand marker; everything else is an
@@ -1109,19 +1123,7 @@ function needsLocalFiles(args) {
       return value && !value.startsWith('-') && !value.startsWith('+');
     })) return true;
   }
-  if (typeof args.data === 'string' && args.data.startsWith('@')) return true;
-  for (const key of ['output', 'output_dir', 'output-dir', 'out']) {
-    if (typeof args[key] === 'string' && args[key]) return true;
-  }
-  return false;
-}
-
-function hasLocalFileFlags(args) {
-  if (typeof args.data === 'string' && args.data.startsWith('@')) return true;
-  for (const key of ['output', 'output_dir', 'output-dir', 'out']) {
-    if (typeof args[key] === 'string' && args[key]) return true;
-  }
-  return false;
+  return hasLocalFileFlags(args);
 }
 
 function buildArgv(tokens, args) {

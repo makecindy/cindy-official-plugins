@@ -193,6 +193,8 @@ test('kiro-acp.js isolates guest KIRO_HOME/daemon, denies sharer history/tools, 
             cwd: process.cwd(),
             home: process.env.HOME,
             kiroHome: process.env.KIRO_HOME,
+            kiroDataDir: process.env.KIRO_DATA_DIR || null,
+            xdgDataHome: process.env.XDG_DATA_HOME || null,
             daemonDir: process.env.KIRO_DAEMON_DIR,
             kiroApiKey: process.env.KIRO_API_KEY || null,
             agent,
@@ -243,6 +245,18 @@ test('kiro-acp.js isolates guest KIRO_HOME/daemon, denies sharer history/tools, 
   assert.notEqual(r1.kiroHome, r2.kiroHome);
   assert.notEqual(r1.daemonDir, r2.daemonDir);
   assert.equal(r2.home, acctDir, 'guest mode combined with --cindy-account-dir derives HOME from accountDir');
+  assert.equal(r2.kiroDataDir, path.join(acctDir, 'kiro-data'), 'guest mode reuses KIRO_DATA_DIR from kiro-account-dir.js');
+  assert.equal(r2.xdgDataHome, path.join(acctDir, 'xdg-data'), 'guest mode reuses XDG_DATA_HOME from kiro-account-dir.js');
+  assert.equal(r2.kiroApiKey, null, 'combined guest + accountDir strips ambient KIRO_API_KEY');
+  assert.notEqual(r2.kiroHome, path.join(acctDir, '.kiro'), 'guest mode keeps ephemeral KIRO_HOME sandbox');
+
+  // Unverified --cindy-account-dir fails closed with exit 77 in guest mode.
+  const unverifiedDir = path.join(dir, 'unverified-acct');
+  fs.mkdirSync(unverifiedDir, { recursive: true });
+  fs.writeFileSync(path.join(unverifiedDir, 'cindy-isolation-unverified'), '');
+  const unverified = await runOnce(['--cindy-account-dir', unverifiedDir]);
+  assert.equal(unverified.code, 77);
+  assert.match(unverified.stderr, /Refusing to fall back/i);
 
   // Ephemeral guest directories are cleaned up after exit.
   assert.equal(fs.existsSync(r1.cwd), false);

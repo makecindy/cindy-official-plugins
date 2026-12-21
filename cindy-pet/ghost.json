@@ -1,0 +1,166 @@
+{
+  "schemaVersion": 3,
+  "id": "cindy-pet",
+  "name": "Cindy Pet",
+  "icon": "assets/icon.png",
+  "version": "0.1.4",
+  "minCindyVersion": "0.1.184",
+  "description": "Customize and name a cat in the plugin details, then show it beside supported chat composers.",
+  "entry": "main.js",
+  "settingsHtml": "settings.html",
+  "whenToUse": "Use when a user wants to customize the chat cat or name it.",
+  "mcpApps": {
+    "ui": {
+      "resources": [
+        {
+          "uri": "ui://cindy-pet/cat",
+          "file": "pet.html"
+        },
+        {
+          "uri": "ui://cindy-pet/wardrobe",
+          "file": "wardrobe.html"
+        }
+      ],
+      "tools": {
+        "pet_profile": {
+          "visibility": [
+            "app"
+          ]
+        }
+      }
+    },
+    "host": {
+      "views": [
+        {
+          "id": "cat",
+          "title": "Cindy Pet",
+          "resourceUri": "ui://cindy-pet/cat",
+          "scope": "global"
+        },
+        {
+          "id": "wardrobe",
+          "title": "Cindy Pet",
+          "resourceUri": "ui://cindy-pet/wardrobe",
+          "scope": "global"
+        }
+      ],
+      "composerPet": {
+        "view": "cat",
+        "width": 88,
+        "height": 84,
+        "overhang": 24,
+        "hitArea": [
+          {
+            "x": 29,
+            "y": 25
+          },
+          {
+            "x": 33,
+            "y": 25
+          },
+          {
+            "x": 38,
+            "y": 32
+          },
+          {
+            "x": 45,
+            "y": 32
+          },
+          {
+            "x": 50,
+            "y": 25
+          },
+          {
+            "x": 53,
+            "y": 25
+          },
+          {
+            "x": 54,
+            "y": 46
+          },
+          {
+            "x": 64,
+            "y": 53
+          },
+          {
+            "x": 66,
+            "y": 60
+          },
+          {
+            "x": 29,
+            "y": 60
+          }
+        ],
+        "menu": [
+          {
+            "id": "wardrobe",
+            "title": "Cindy Pet"
+          }
+        ]
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "pet_profile",
+      "description": "Read or save this instance’s cat appearance, name, and perch position for the pet and wardrobe pages.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "enum": [
+              "get",
+              "update",
+              "land"
+            ]
+          },
+          "ratio": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "at": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "patch": {
+            "type": "object",
+            "properties": {
+              "nickname": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "fur": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "eyes": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "collar": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "pattern": {
+                "type": "string",
+                "maxLength": 24
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  }
+}

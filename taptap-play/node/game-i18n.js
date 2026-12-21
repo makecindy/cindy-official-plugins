@@ -12,7 +12,7 @@
     SUPPORTED_SET[SUPPORTED_LOCALES[i].toLowerCase()] = SUPPORTED_LOCALES[i];
   }
   var RTL_LANGS = { ar: true, he: true, fa: true, ur: true };
-  var OPTIONAL_FETCH_TIMEOUT_MS = 1000;
+  var OPTIONAL_FETCH_TIMEOUT_MS = 2300;
   var BASE_FETCH_TIMEOUT_MS = 3000;
   // 基础语种（en / zh-CN）请求暂时失败（超时、断网、5xx）时：先快速重试一次，仍失败就先用另一种基础语种顶着，
   // 并在后台按这个间隔继续重试，拿到后换回正确词表。404 属于「确实没有」，不重试。
@@ -48,7 +48,7 @@
 
     if (base === 'zh') {
       if (parts.indexOf('tw') >= 0 || parts.indexOf('hk') >= 0 || parts.indexOf('mo') >= 0 || parts.indexOf('hant') >= 0) {
-        return ['zh-TW', 'zh-CN'];
+        return ['zh-TW', 'en'];
       }
       return ['zh-CN'];
     }
@@ -323,12 +323,13 @@
 
     var currentLang = detectLang(win, options.lang);
     var requestedLang = currentLang;
+    var dictionaryLang = '';
     var primaryDict = null;
     var fallbackDicts = [];
     var cache = Object.create(null);
     var listeners = [];
     var loadSeq = 0;
-    var loadPending = false;
+    var activeLoad = null;
     var unloading = false;
     var destroyed = false;
     var activeControllers = [];
@@ -338,7 +339,7 @@
 
     function abortInFlight() {
       ++loadSeq;
-      if (loadPending) readyPromise = null;
+      if (activeLoad) readyPromise = null;
       var list = activeControllers.slice();
       activeControllers.length = 0;
       for (var c = 0; c < list.length; c++) {
@@ -421,7 +422,8 @@
       var seq = ++loadSeq;
       if (destroyed) return api;
       clearHealTimer();   // 新的加载接手；healLang 先留着：切换被取消、又回到这个语言时还要继续要
-      loadPending = true;
+      var pendingLoad = { notify: notify };
+      activeLoad = pendingLoad;
       if (unloading) return api;
       var chain = resolveChain(targetLang);
       var resolved = chain[0];
@@ -431,6 +433,7 @@
       if (candidates.indexOf('zh-CN') < 0) candidates.push('zh-CN');
 
       var loaded = [];
+      var loadedLang = '';
       var aborted = false;
       var healTarget = '';
       if (isBaseLocale(resolved)) {
@@ -447,6 +450,7 @@
             if (!baseRes.data && baseRes.transient) healTarget = resolved;
           }
           if (baseRes.data) {
+            loadedLang = candidates[b];
             loaded.push(baseRes.data);
             break;
           }
@@ -457,11 +461,18 @@
         }
       } else {
         // 非基础语种并行请求候选链，网络等待最多是单个语言的两次请求。
+        var startedAt = Date.now();
         var pending = candidates.map(function (lang) { return loadSingleLang(lang, seq); });
         for (var k = 0; k < candidates.length; k++) {
           var res = await pending[k];
           if (seq !== loadSeq) return readyPromise || api;
+          if (!k && !res.data && res.transient) {
+            if (Date.now() - startedAt < OPTIONAL_FETCH_TIMEOUT_MS) res = await loadSingleLang(resolved, seq, BASE_RETRY_TIMEOUT_MS);
+            if (seq !== loadSeq) return readyPromise || api;
+            if (!res.data && res.transient) healTarget = resolved;
+          }
           if (res.data) {
+            if (!loaded.length) loadedLang = candidates[k];
             loaded.push(res.data);
             if (isBaseLocale(candidates[k])) break;
           } else if (res.aborted) {
@@ -470,13 +481,14 @@
         }
       }
 
-      loadPending = false;
+      activeLoad = null;
       if (!loaded.length) {
         readyPromise = null;
         if (aborted || unloading || destroyed) return api;
         if (!inlineFallback || primaryDict) throw new Error('Game locale dictionaries unavailable');
       }
       currentLang = resolved;
+      dictionaryLang = loadedLang;
       primaryDict = loaded[0] || null;
       fallbackDicts = loaded.slice(1);
       syncDocument();
@@ -484,14 +496,14 @@
       healLang = healTarget;   // 这次提交的词表是借来的就记下要补的语种，不是就清掉
       healStep = 0;
       if (healTarget) scheduleHeal();
-      if (notify) notifyListeners();
+      if (pendingLoad.notify) notifyListeners();
       return api;
     }
 
     function notifyListeners() {
       var snapshot = listeners.slice();
       for (var idx = 0; idx < snapshot.length; idx++) {
-        try { snapshot[idx](currentLang, api); } catch (e) {}
+        try { snapshot[idx](api.lang, api); } catch (e) {}
       }
     }
 
@@ -525,7 +537,7 @@
     async function healLocale() {
       healTimer = null;
       var lang = healLang;
-      if (!lang || destroyed || unloading || loadPending) return;
+      if (!lang || destroyed || unloading || activeLoad) return;
       var seq = loadSeq;
       var res = await loadSingleLang(lang, seq);
       // 期间有新的加载 / 切换 / 页面隐藏：那边会自己处理，这里不再插手。
@@ -533,8 +545,9 @@
       if (res.data) {
         healLang = '';
         healStep = 0;
+        fallbackDicts = !isBaseLocale(lang) && primaryDict ? [primaryDict] : [];
         primaryDict = res.data;
-        fallbackDicts = [];
+        dictionaryLang = lang;
         syncDocument();
         notifyListeners();
       } else if (res.transient) {
@@ -625,10 +638,15 @@
 
     function setLocale(nextLang) {
       var resolved = resolveChain(nextLang)[0];
+      // SDK 已经在取首屏词表时，宿主的同语言 init / locale 只需订阅本次结果。
+      if (resolved === requestedLang && activeLoad && readyPromise) {
+        activeLoad.notify = true;
+        return readyPromise;
+      }
       requestedLang = resolved;
       if (resolved === currentLang && primaryDict) {
         ++loadSeq;
-        loadPending = false;
+        activeLoad = null;
         readyPromise = Promise.resolve(api);
         syncDocument();
         // 眼下用的是另一种语言顶着的词表（想要的还没拿到）：外壳再次确认语言时顺手立刻重试一次。
@@ -676,7 +694,7 @@
       if (!unloading) return;
       unloading = false;
       if (healLang) kickHeal();
-      if (loadPending || (!primaryDict && !readyPromise && options.autoLoad !== false && fetchFn)) {
+      if (activeLoad || (!primaryDict && !readyPromise && options.autoLoad !== false && fetchFn)) {
         // 恢复首次加载或未完成的切换，刷新已渲染的文案。
         readyPromise = loadLocale(requestedLang, true);
         readyPromise.catch(function () {});
@@ -690,7 +708,10 @@
     }
 
     var api = {
-      get lang() { return currentLang; },
+      // 作者用 lang 选内联中英文时，跟随实际加载的词表。格式化和方向仍按用户偏好。
+      get lang() { return dictionaryLang === 'en' ? 'en' : currentLang; },
+      get requestedLang() { return requestedLang; },
+      get dictionaryLang() { return dictionaryLang; },
       get dir() { return isRtl(currentLang) ? 'rtl' : 'ltr'; },
       get ready() { return ensureReady(); },
       SUPPORTED_LOCALES: SUPPORTED_LOCALES.slice(),

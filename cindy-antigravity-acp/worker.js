@@ -11,6 +11,11 @@
  *   setCustomPath({ path, locale? }) -> { ok: true, customPath, detection } | { ok: false, error, detail? }
  *     Validates and probes a user-supplied absolute path to agy before saving it, or clears it
  *     when `path` is an empty string, then returns a fresh detection result.
+ *   getEnv() -> { text, invalid? }
+ *     The extra environment variables for agy as settings-page text (KEY=VALUE per line); `invalid`
+ *     when the saved file can't be used (agy then starts without them).
+ *   setEnv({ text }) -> { ok: true, text } | { ok: false, error, line? }
+ *     Validates and saves them (see agy-env-vars.js). Only agy processes started afterwards use them.
  *   listModels({ sessionId? })
  *     -> { supported: true, models: [{ id, name, description?, group?, efforts?, defaultEffort? }],
  *          modes?, defaultMode?, sessionId? }
@@ -47,7 +52,8 @@
 const readline = require('node:readline');
 const maintain = require('./cli-installer.cjs');
 const { accountDirProblem, hasVerifiedIsolatedSignIn } = require('./agy-account-dir.js');
-const { detectAgy, readCustomAgyConfig, runVersion, validateCustomPath, writeCustomAgyPath } = require('./resolve-agy.js');
+const { configFilePath, detectAgy, readCustomAgyConfig, runVersion, validateCustomPath, writeCustomAgyPath } = require('./resolve-agy.js');
+const { formatEnvText, readEnvConfig, writeEnvText } = require('./agy-env-vars.js');
 const { listModels, readModelSession, rememberModelSession } = require('./agy-models.js');
 const account = require('./agy-account.js');
 const { readUsageReport, defaultUsageRetry, defaultStatusRetry } = require('./agy-usage.js');
@@ -408,6 +414,19 @@ const handlers = {
         detail: String((error && error.message) || error).slice(0, 300),
       };
     }
+  },
+  getEnv() {
+    const config = readEnvConfig(configFilePath());
+    if (config.kind === 'invalid') return { text: '', invalid: true };
+    return { text: config.kind === 'configured' ? formatEnvText(config.env) : '' };
+  },
+  setEnv(params) {
+    if (!params || typeof params.text !== 'string') return { ok: false, error: 'invalid' };
+    const saved = writeEnvText(configFilePath(), params.text);
+    if (!saved.ok) return saved;
+    // Quota and status reads may have failed for want of these variables (a proxy, say): read again.
+    clearAccountCaches();
+    return { ok: true, text: formatEnvText(saved.env) };
   },
   adoptModelSession(params) {
     const sessionId = params && params.sessionId;

@@ -1,8 +1,18 @@
 'use strict';
 
 // 子进程模式：Cindy 正式包关了 RunAsNode，worker 不能用 process.execPath 再起 Node。
-// 改由宿主代启本入口（ghost.json node.childSpawn），带 __taptap_cli 标记时只跑一次 CLI 就退出。
-if (process.argv[2] === '__taptap_cli') {
+// 宿主代启本入口，每个子进程只跑一次 CLI。只有 __taptap_quality 从标准输入接收自检浏览器地址。
+if (process.argv[2] === '__taptap_confirm_publish') {
+  const [, , , dir, creatorApproval, ...args] = process.argv;
+  if (!/^[a-f0-9]{64}$/.test(creatorApproval) || args[0] !== 'publish' || !args.includes('--public')) throw Error('Invalid publish confirmation');
+  process.chdir(dir);
+  // Pass a card decision directly to the bundled module. It is never a public CLI option.
+  import('./taptap-play.mjs').then(cli => cli.main(args, { creatorApproval })).then(code => { process.exitCode = code; });
+  return;
+}
+if (process.argv[2] === '__taptap_cli' || process.argv[2] === '__taptap_quality') {
+  const pooled = process.argv[2] === '__taptap_quality';
+  if (pooled && process.argv[4] !== 'quality') throw Error('Invalid self-check command');
   const cliDir = process.argv[3];
   const cliBin = require('node:path').join(__dirname, 'taptap-play.mjs');
   try { if (cliDir) process.chdir(cliDir); } catch {}
@@ -11,7 +21,8 @@ if (process.argv[2] === '__taptap_cli') {
   const pw = require('node:path').join(__dirname, '..', 'vendor', 'playwright-core');
   if (!process.env.XD_QUALITY_PLAYWRIGHT && require('node:fs').existsSync(pw)) process.env.XD_QUALITY_PLAYWRIGHT = pw;
   process.argv = [process.argv[0], cliBin, ...process.argv.slice(4)];
-  import(require('node:url').pathToFileURL(cliBin).href).catch(err => {
+  const ready = pooled ? require('./quality-browser.cjs').connectClient(process.stdin) : Promise.resolve();
+  ready.then(() => import(require('node:url').pathToFileURL(cliBin).href)).catch(err => {
     process.stderr.write(String(err && err.stack || err) + '\n');
     process.exit(1);
   });
@@ -37,6 +48,7 @@ const { renderStudioWorkbenchHtml } = require('./studio-html.cjs');
 const { renderRemoteWallHtml } = require('./remote-wall.cjs');
 const { listGameFiles } = require('./first-screen.cjs');
 const follow = require('./follow.cjs');
+const wishes = require('./wish-followup.cjs');
 const { runGate } = require('./play-gate.cjs');
 const cover = require('./cover.cjs');
 const categories = require('./categories.json');
@@ -107,7 +119,7 @@ function contentTypeFor(relPath) {
   return CONTENT_TYPES[ext] || 'application/octet-stream';
 }
 
-// 与线上 server/shared/open-policy.js 保持一致（见 policy.cjs 与 test/parity.test.mjs）
+// 随 CLI 打包的 server/shared/open-policy.js。
 const sandboxSecurityHeaders = policy.openSecurityHeaders;
 
 function readJsonSafe(filePath) {
@@ -238,48 +250,103 @@ function diag(line) {
 }
 
 // 起一个 CLI 子进程：在 Cindy 里走宿主代启（spawnEntry），普通 Node（测试、命令行）直接 spawn
-async function spawnCliProcess(cliArgs, dir, timeoutMs) {
+const { QualityBrowsers, browserPath } = require('./quality-browser.cjs');
+const qualityBrowsers = new QualityBrowsers({ log: diag });
+
+async function spawnCliProcess(cliArgs, dir, timeoutMs, onProgress, creatorApproval) {
+  const exe = cliArgs[0] === 'quality' && browserPath();
+  if (!exe) return runChild(cliArgs, dir, timeoutMs, null, onProgress, creatorApproval);
+  return qualityBrowsers.run(fs.realpathSync(dir), exe, timeoutMs,
+    lease => {
+      // Queue time counts toward the same deadline. Don't start a run that can't return its report.
+      const index = cliArgs.indexOf('--budget');
+      const seconds = Math.floor((lease.deadline - Date.now() - 20000) / 1000);
+      if (seconds < 1) throw Error('等待浏览器超时，未开始自检。');
+      if (index > 0) cliArgs[index + 1] = String(Math.min(Number(cliArgs[index + 1]), seconds));
+      return runChild(cliArgs, dir, timeoutMs, lease, onProgress);
+    });
+}
+
+async function runChild(cliArgs, dir, timeoutMs, lease, onProgress, creatorApproval) {
   const host = globalThis.__CINDY_NODE__;
+  const entry = creatorApproval !== undefined ? ['__taptap_confirm_publish', dir, creatorApproval, ...cliArgs]
+    : [lease ? '__taptap_quality' : '__taptap_cli', dir, ...cliArgs];
   let child;
   if (host && typeof host.spawnEntry === 'function' && !process.env.TAPTAP_PLAY_CLI_BIN) {
-    child = await host.spawnEntry('node/worker.cjs', ['__taptap_cli', dir, ...cliArgs]);
+    child = await host.spawnEntry('node/worker.cjs', entry);
   } else {
     const env = { ...process.env };
     if (!env.XD_QUALITY_PLAYWRIGHT && fs.existsSync(VENDOR_PLAYWRIGHT)) env.XD_QUALITY_PLAYWRIGHT = VENDOR_PLAYWRIGHT;
-    child = spawn(process.execPath, [CLI_BIN, ...cliArgs], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const argv = lease || creatorApproval !== undefined ? [__filename, ...entry] : [CLI_BIN, ...cliArgs];
+    child = spawn(process.execPath, argv, { cwd: dir, env, stdio: [lease ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
   }
   return new Promise(resolve => {
-    const out = []; const errOut = [];
-    let done = false; let timedOut = false; let exitTimer = null;
+    const out = [], errOut = [];
+    let done = false, exitTimer, parsedTimer, timer;
+    const kill = () => { try { child.kill('SIGKILL'); } catch {} };
     const finish = (code, signal) => {
       if (done) return;
       done = true;
-      clearTimeout(timer); clearTimeout(exitTimer);
+      clearTimeout(timer); clearTimeout(exitTimer); clearTimeout(parsedTimer);
+      lease?.signal.removeEventListener('abort', abort);
+      const timedOut = signal === 'timeout';
       resolve({ code: typeof code === 'number' ? code : (timedOut ? 'timeout' : 1), signal: signal || null, timedOut,
         stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(errOut).toString('utf8') });
     };
-    const timer = setTimeout(() => { timedOut = true; try { child.kill('SIGKILL'); } catch {} finish(null, 'timeout'); }, timeoutMs);
-    try { child.stdin && child.stdin.end && child.stdin.end(); } catch {}
-    // --json 只在最后输出一份完整 JSON：读到能解析的结果就算完成。宿主代启的子进程不一定及时报告退出
-    let parsedTimer = null;
+    const abort = () => { if (!done) { finish(null, 'cancelled'); kill(); } };
+    const expire = () => { if (!done) { finish(null, 'timeout'); kill(); } };
     const onOut = b => {
+      if (done) return;
       out.push(Buffer.from(b));
       if (parsedTimer) return;
       const t = Buffer.concat(out).toString('utf8').trim();
       if (!t.endsWith('}')) return;
       try { JSON.parse(t); } catch { return; }
-      parsedTimer = setTimeout(() => { finish(0, 'json'); try { child.kill(); } catch {} }, 500);
+      parsedTimer = setTimeout(() => { if (!done) { finish(0, 'json'); try { child.kill(); } catch {} } }, 500);
     };
     if (child.stdout) child.stdout.on('data', onOut);
-    if (child.stderr) child.stderr.on('data', b => errOut.push(Buffer.from(b)));
+    let pending = '';
+    if (child.stderr) child.stderr.on('data', b => {
+      if (done) return;
+      if (!onProgress) return errOut.push(Buffer.from(b));
+      const lines = (pending + b.toString()).split('\n');
+      pending = lines.pop().slice(-1024);
+      for (const line of lines) {
+        let event;
+        try { event = JSON.parse(line).qualityProgress; } catch {}
+        // Forward only structured CLI progress, never browser logs or game text.
+        if (event && ['start', 'done'].includes(event.phase)
+            && ['phone', 'small', 'foldable', 'landscape', 'desktop'].includes(event.size)
+            && Number.isInteger(event.total) && event.total > 0 && event.total <= 5
+            && Number.isInteger(event.completed) && event.completed >= 0 && event.completed <= event.total) {
+          const { size, phase, completed, total } = event;
+          onProgress({ size, phase, completed, total });
+        } else errOut.push(Buffer.from(line + '\n'));
+      }
+    });
     child.on('close', (code, signal) => finish(code, signal));
-    // 宿主代启的子进程不一定有 close：exit 后稍等，让最后一段 stdout 中继完
-    child.on('exit', (code, signal) => { exitTimer = setTimeout(() => finish(code, signal), 400); });
-    if (typeof child.on === 'function') child.on('error', e => { errOut.push(Buffer.from(String(e && e.message || e))); finish(1); });
+    child.on('exit', (code, signal) => { if (!done) exitTimer = setTimeout(() => finish(code, signal), 400); });
+    child.on('error', e => { errOut.push(Buffer.from(String(e && e.message || e))); finish(1); });
+    const ms = lease ? lease.deadline - Date.now() : timeoutMs;
+    if (ms <= 0) return expire();
+    timer = setTimeout(expire, ms);
+    if (lease) {
+      if (lease.signal.aborted) return abort();
+      lease.signal.addEventListener('abort', abort, { once: true });
+      child.stdin?.on?.('error', abort);
+      try {
+        child.stdin.write(JSON.stringify({ endpoint: lease.endpoint, executablePath: lease.executablePath }) + '\n');
+        child.stdin.end();
+      } catch { abort(); }
+    } else {
+      try { child.stdin?.end?.(); } catch {}
+    }
   });
 }
 
 const WRITE_STATUS_CHECKS = {
+  'wishes link': '先用 manage_game 的 wishes_check 核对原帖、关联和作者回复。',
+  'wishes comment': '先用 manage_game 的 wishes_check 核对原帖和作者回复。',
   publish: '先用 manage_game 的 list 或 status 核对作品和版本。',
   hide: '先用 manage_game 的 status 核对作品可见性。',
   show: '先用 manage_game 的 status 核对作品可见性。',
@@ -297,10 +364,10 @@ const WRITE_STATUS_CHECKS = {
   'playtest history': '先在平台核对该版本的测试链接。',
 };
 
-async function runCli(args, { cwd, server, timeoutMs = 180000 } = {}) {
+async function runCli(args, { cwd, server, timeoutMs = 180000, onProgress, creatorApproval } = {}) {
   const cliArgs = [...args, '--json'];
   if (server) cliArgs.push('--server', String(server));
-  const command = ['recommend', 'playtest'].includes(args[0]) ? args.slice(0, 2).join(' ') : args[0];
+  const command = ['recommend', 'playtest', 'wishes'].includes(args[0]) ? args.slice(0, 2).join(' ') : args[0];
   const preview = cliArgs.includes('--preview');
   const check = preview ? null : WRITE_STATUS_CHECKS[command];
   const unknown = () => ({
@@ -313,13 +380,15 @@ async function runCli(args, { cwd, server, timeoutMs = 180000 } = {}) {
   const t0 = Date.now();
   let r;
   try {
-    r = await spawnCliProcess(cliArgs, cwd || process.cwd(), timeoutMs);
+    r = await spawnCliProcess(cliArgs, cwd || process.cwd(), timeoutMs, onProgress, creatorApproval);
   } catch (e) {
     if (check) return unknown();
     throw e;
   }
   const text = r.stdout.trim();
   diag(`cli ${args[0]}${args[1] && !String(args[1]).includes('/') ? ' ' + args[1] : ''} ms=${Date.now() - t0} exit=${r.code} out=${text.length} err=${JSON.stringify(r.stderr.slice(0, 300))}`);
+  if (command === 'quality' && r.timedOut) throw new Error(`自检超过 ${Math.round(timeoutMs / 1000)} 秒，已结束本轮自检`);
+  if (command === 'quality' && r.signal === 'cancelled') throw new Error('自检已取消');
   if (text) {
     try {
       const parsed = JSON.parse(text);
@@ -329,7 +398,7 @@ async function runCli(args, { cwd, server, timeoutMs = 180000 } = {}) {
         const failed = parsed.ok === false || !!parsed.error;
         if (!failed && parsed.ok !== true) return unknown();
         // The bundled CLI shares read and write error codes. A lost response may follow a successful write.
-        if (failed && (['network_error', 'server_error', 'internal_error', 'http_408'].includes(parsed.error)
+        if (failed && (['network_error', 'server_error', 'internal_error', 'http_408', 'wish_unconfirmed'].includes(parsed.error)
           || parsed.status === 408 || parsed.status >= 500 || /^http_5\d\d$/.test(parsed.error))) return unknown();
         return { ...parsed, execution: failed ? 'not_executed' : 'executed' };
       }
@@ -345,6 +414,94 @@ async function runCli(args, { cwd, server, timeoutMs = 180000 } = {}) {
 // Managed Studio Servers（按游戏目录复用，热重载，双源隔离）
 // =========================================================================
 const studios = new Map();
+const studioStarts = new Map();
+const GAME_KEY_RE = /^[a-f0-9]{12}$/;
+const DEV_PLAY_HINT = '点预览卡片上的「试玩」，在手机上私下体验。';
+
+function gameKeyOf(gameDir) {
+  return crypto.createHash('sha256').update(String(gameDir)).digest('hex').slice(0, 12);
+}
+
+function isInsideRoot(root, target) {
+  const rel = path.relative(root, target);
+  return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`);
+}
+
+function pruneMapTail(obj, max = 200) {
+  const entries = Object.entries(obj || {});
+  return entries.length > max ? Object.fromEntries(entries.slice(-max)) : { ...(obj || {}) };
+}
+
+function rememberGameDir(gameDir) {
+  const key = gameKeyOf(gameDir);
+  const st = readPluginState();
+  if (st.gameDirs?.[key] === gameDir) return key;
+  const gameDirs = pruneMapTail(st.gameDirs);
+  delete gameDirs[key];
+  gameDirs[key] = gameDir;
+  writePluginState({ gameDirs });
+  return key;
+}
+
+function lookupRegisteredGameDir(gameKey) {
+  if (!GAME_KEY_RE.test(String(gameKey || ''))) return null;
+  const saved = readPluginState().gameDirs?.[gameKey];
+  if (typeof saved !== 'string' || !saved) return null;
+  try {
+    const real = fs.realpathSync(saved);
+    if (!fs.statSync(real).isDirectory()) return null;
+    if (gameKeyOf(real) !== gameKey) return null;
+    return real;
+  } catch {
+    return null;
+  }
+}
+
+function rememberSessionGame(sessionId, gameDir) {
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  if (!sid || !gameDir) return;
+  const st = readPluginState();
+  if (st.sessionGames?.[sid] === gameDir) return;
+  const sessionGames = pruneMapTail(st.sessionGames);
+  delete sessionGames[sid];
+  sessionGames[sid] = gameDir;
+  writePluginState({ sessionGames });
+}
+
+function resolveSessionGameDir(params) {
+  if (params.dir && String(params.dir).trim()) {
+    return resolveGameDir(params.workdir, params.dir);
+  }
+  const sid = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
+  if (sid) {
+    const saved = readPluginState().sessionGames?.[sid];
+    if (typeof saved === 'string' && saved) {
+      try {
+        const realSaved = fs.realpathSync(saved);
+        if (realSaved === saved && fs.statSync(path.join(realSaved, 'game.json')).isFile()
+          && (!params.workdir || isInsideRoot(fs.realpathSync(params.workdir), realSaved))) {
+          return realSaved;
+        }
+      } catch {}
+      throw new Error('此会话绑定的游戏目录已不可用，请指定游戏目录重新打开预览。');
+    }
+  }
+  return resolveGameDir(params.workdir, params.dir);
+}
+
+function renderWrongGameHtml(isEn) {
+  const title = isEn ? 'Preview moved or stopped' : '预览已切换或停止';
+  const heading = isEn ? 'This preview is no longer available' : '这个预览已失效';
+  const body = isEn
+    ? 'Open the preview again from the original conversation.'
+    : '请回到原会话重新打开预览。';
+  return `<!doctype html><html lang="${isEn ? 'en' : 'zh-CN'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>` +
+    '<style>body{box-sizing:border-box;margin:0;min-height:100vh;display:grid;place-items:center;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;background:#111318;color:#e5e7eb;padding:24px}' +
+    '.card{max-width:420px;padding:20px 22px;border-radius:12px;border:1px solid #27272a;background:#181a20}' +
+    '@media(prefers-color-scheme:light){body{background:#f7f7f8;color:#18181b}.card{background:#fff;border-color:#e4e4e7}}' +
+    'h1{margin:0 0 8px;font-size:15px;font-weight:600}p{margin:0;font-size:13px;line-height:1.55;opacity:.82}</style></head>' +
+    `<body><div class="card"><h1>${heading}</h1><p>${body}</p></div></body></html>`;
+}
 
 function listenServer(server, port, host) {
   return new Promise((resolve, reject) => {
@@ -376,8 +533,24 @@ async function listenPair(shellSrv, contentSrv, startPort = 8792) {
 
 async function ensureStudioServer(gameDir) {
   const key = fs.realpathSync(gameDir);
-  const { makeIgnore, readProject, DEFAULT_IGNORE } = await loadPlayHost();
   if (studios.has(key)) return studios.get(key);
+  if (studioStarts.has(key)) return studioStarts.get(key);
+  const starting = startStudioServer(key);
+  studioStarts.set(key, starting);
+  try {
+    return await starting;
+  } finally {
+    studioStarts.delete(key);
+  }
+}
+
+async function startStudioServer(key) {
+  const gameKey = rememberGameDir(key);
+  const { makeIgnore, readProject, DEFAULT_IGNORE } = await loadPlayHost();
+  // 路径也带游戏标识，页面内相对路径加载的资源在端口复用后仍属于原游戏。
+  const sandboxPath = `/${gameKey}/dev/`;
+  const mockPath = `/${gameKey}/sameorigin/`;
+  const qualityPath = `/_studio/quality/${gameKey}/`;
 
   function previewFile(rel) {
     try {
@@ -449,17 +622,22 @@ async function ensureStudioServer(gameDir) {
     try { url = new URL(req.url, `http://${host}`); } catch { res.writeHead(400).end(); return; }
     const readOnly = req.method === 'GET' || req.method === 'HEAD';
     const local = req.socket.remoteAddress === '127.0.0.1';
+    const requestedGame = url.searchParams.get('game');
 
     if (readOnly && url.pathname === '/_studio/feed') {
       if (!local || (host !== `localhost:${shellPort}` && host !== `127.0.0.1:${shellPort}`)) {
         res.writeHead(403).end('Forbidden');
         return;
       }
+      if (requestedGame !== gameKey) {
+        res.writeHead(409, { 'Cache-Control': 'no-store' }).end();
+        return;
+      }
       if (host === `localhost:${shellPort}`) {
         res.writeHead(302, { Location: `http://127.0.0.1:${shellPort}/_studio/feed${url.search}` }).end();
         return;
       }
-      await serveFeed(req, res, url, 'sandbox', `http://127.0.0.1:${contentPort}/game/dev/index.html`);
+      await serveFeed(req, res, url, 'sandbox', `http://127.0.0.1:${contentPort}${sandboxPath}index.html`);
       return;
     }
 
@@ -499,6 +677,15 @@ async function ensureStudioServer(gameDir) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
 
     if (url.pathname === '/_studio/events') {
+      if (requestedGame !== gameKey) {
+        if (GAME_KEY_RE.test(requestedGame || '')) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+          res.end('event: moved\ndata: {}\n\n');
+        } else {
+          res.writeHead(409, { 'Cache-Control': 'no-store' }).end();
+        }
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
       res.write(': connected\n\n');
       sseClients.add(res);
@@ -507,9 +694,28 @@ async function ensureStudioServer(gameDir) {
     }
 
     if (url.pathname === '/_studio' || url.pathname === '/_studio/' || url.pathname === '/') {
+      if (requestedGame !== gameKey) {
+        const targetDir = lookupRegisteredGameDir(requestedGame);
+        if (targetDir) {
+          try {
+            const targetSrv = await ensureStudioServer(targetDir);
+            if (targetSrv.gameKey === requestedGame) {
+              res.writeHead(302, {
+                Location: `${targetSrv.shellOrigin}${url.pathname}${url.search}`,
+                'Cache-Control': 'no-store',
+              }).end();
+              return;
+            }
+          } catch {}
+        }
+        res.writeHead(409, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': "frame-ancestors 'none'" });
+        res.end(req.method === 'HEAD' ? undefined : renderWrongGameHtml(url.searchParams.get('ui') === 'en'));
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': "frame-ancestors 'none'" });
       res.end(renderStudioWorkbenchHtml({
         ui: url.searchParams.get('ui'),
+        gameKey,
         studioToken,
         feedOrigin: `http://127.0.0.1:${shellPort}`,
         mockOrigin: `http://127.0.0.1:${contentPort}`,
@@ -525,7 +731,7 @@ async function ensureStudioServer(gameDir) {
           res.end(JSON.stringify(cached ? { ok: true, cached: true, ...cached.result } : { ok: false, cached: false }));
           return;
         }
-        const result = await runQuality(key, { quick: url.searchParams.get('quick') === '1' });
+        const result = await runQuality(key, { quick: url.searchParams.get('quick') === '1', fresh: true, resume: url.searchParams.get('resume') === '1' });
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify(result));
       } catch (e) {
@@ -536,8 +742,8 @@ async function ensureStudioServer(gameDir) {
     }
 
     // 自检报告和截图：只读 <游戏>/.xd-quality 里的 report.html 和 shots/*.jpg|png
-    if (url.pathname.startsWith('/_studio/quality/')) {
-      const rel = url.pathname.slice('/_studio/quality/'.length);
+    if (url.pathname.startsWith(qualityPath)) {
+      const rel = url.pathname.slice(qualityPath.length);
       const ok = rel === 'report.html' || /^shots\/[A-Za-z0-9._-]+\.(jpe?g|png|webp)$/.test(rel);
       const file = path.join(key, '.xd-quality', rel);
       if (!ok || !fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() || fs.realpathSync(file) !== file) {
@@ -579,15 +785,20 @@ async function ensureStudioServer(gameDir) {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify({
         gameId: meta.id,
+        gameKey,
         title: meta.title,
         dir: key,
-        studioUrl: `http://localhost:${shellPort}/_studio/`,
+        studioUrl: `http://localhost:${shellPort}/_studio/?game=${gameKey}`,
       }));
       return;
     }
 
     // 上架外观：Studio、卡片和对话都只处理作者看到的那份草稿。
     if (url.pathname === '/_studio/look/cover' || url.pathname === '/_studio/look/draft') {
+      if (requestedGame !== gameKey) {
+        res.writeHead(409, { 'Cache-Control': 'no-store' }).end();
+        return;
+      }
       const file = cover.coverFile(key, url.pathname.endsWith('draft') ? 'draft' : 'cover');
       if (!file || !cover.IMAGE_EXT_RE.test(file) || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
       res.writeHead(200, { 'Content-Type': contentTypeFor(file), 'Cache-Control': 'no-store' });
@@ -614,11 +825,12 @@ async function ensureStudioServer(gameDir) {
       return;
     }
 
-    if (url.pathname === '/_studio/api/check') {
+    if (url.pathname === '/_studio/api/check' || url.pathname === '/_studio/api/guide') {
       try {
-        const check = await runCli(['check', '.'], { cwd: key, timeoutMs: 30000 });
+        const args = url.pathname.endsWith('/guide') ? ['guide'] : ['check', '.'];
+        const result = await runCli(args, { cwd: key, timeoutMs: 30000 });
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify(check));
+        res.end(JSON.stringify(result));
       } catch (e) {
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: false, message: e.message }));
@@ -637,7 +849,7 @@ async function ensureStudioServer(gameDir) {
       res.writeHead(403).end('Forbidden');
       return;
     }
-    const prefix = `http://${contentHost}/game/dev/`;
+    const prefix = `http://${contentHost}${sandboxPath}`;
     const parents = [`http://localhost:${shellPort}`, `http://127.0.0.1:${shellPort}`];
     const sec = sandboxSecurityHeaders(prefix, parents);
 
@@ -650,15 +862,19 @@ async function ensureStudioServer(gameDir) {
     try { url = new URL(req.url, `http://${contentHost}`); } catch { res.writeHead(400).end(); return; }
     // SDK v2 的游戏和模拟外壳需要同源，但这里是内容端口，与工作台管理页面隔离。
     const mockFeed = url.pathname === '/_studio/feed' && url.searchParams.get('mode') === 'mock-sdk';
-    const mockGame = url.pathname.startsWith('/game-sameorigin/');
+    const mockGame = url.pathname.startsWith(mockPath);
     const mockI18n = url.pathname === '/sdk/i18n.js';
     if (mockFeed) {
-      await serveFeed(req, res, url, 'mock-sdk', '/game-sameorigin/index.html');
+      if (url.searchParams.get('game') !== gameKey) {
+        res.writeHead(409, { ...sec, 'Cache-Control': 'no-store' }).end();
+        return;
+      }
+      await serveFeed(req, res, url, 'mock-sdk', mockPath + 'index.html');
       return;
     }
     // 第一方游戏通过 ../../sdk/i18n.js 引用这份随插件发布的共享脚本。
     if (mockGame || mockI18n) {
-      const rel = mockI18n ? 'game-i18n.js' : url.pathname.slice('/game-sameorigin/'.length) || 'index.html';
+      const rel = mockI18n ? 'game-i18n.js' : url.pathname.slice(mockPath.length) || 'index.html';
       const found = mockI18n ? resolveStaticFile(__dirname, rel) : previewFile(rel);
       const done = trackRequest('same', res, found ? found.rel : rel, req);
       if (!found) { res.writeHead(404); res.end('Not found'); done(404); return; }
@@ -670,12 +886,12 @@ async function ensureStudioServer(gameDir) {
       return;
     }
 
-    if (!url.pathname.startsWith('/game/dev/')) {
+    if (!url.pathname.startsWith(sandboxPath)) {
       res.writeHead(404, { ...sec, 'Cache-Control': 'no-store' });
       res.end('Not found');
       return;
     }
-    const rel = url.pathname.slice('/game/dev/'.length) || 'index.html';
+    const rel = url.pathname.slice(sandboxPath.length) || 'index.html';
     const found = previewFile(rel);
     const done = trackRequest('content', res, found ? found.rel : rel, req);
     if (!found) {
@@ -715,6 +931,7 @@ async function ensureStudioServer(gameDir) {
 
   const entry = {
     gameDir: key,
+    gameKey,
     shellPort,
     contentPort,
     shellOrigin: `http://localhost:${shellPort}`,
@@ -790,37 +1007,45 @@ async function handleInit(params) {
   if (params.title) args.push('--title', String(params.title));
   if (params.force) args.push('--force');
   if (params.example === 'play') args.push('--example', 'play');
+  if (params.wishId != null) {
+    if (typeof params.wishId !== 'string' || !/^[1-9]\d{0,17}$/.test(params.wishId)) return { ok: false, error: 'wish_invalid_id', execution: 'not_executed' };
+    if (!wishes.capabilities(await wishHelp()).init) return { ok: false, error: 'wish_cli_unsupported', execution: 'not_executed' };
+    args.push('--wish=' + params.wishId);
+  }
   const res = await runCli(args, { cwd: params.workdir || process.cwd() });
   return { ...res, dir: targetDir };
 }
 
 async function handlePreviewStart(params) {
-  const gameDir = resolveGameDir(params.workdir, params.dir);
+  const gameDir = resolveSessionGameDir(params);
   // 目录菜单里的「Play Studio」：文件夹里没有游戏就不开空工作台
   if (params.requireGame && !fs.existsSync(path.join(gameDir, 'game.json'))) return { ok: false, error: 'no_game', gameDir };
   const srv = await ensureStudioServer(gameDir);
+  if (params.sessionId) rememberSessionGame(params.sessionId, srv.gameDir);
   const meta = srv.readGameMeta();
   const view = params.view === 'wall' ? 'wall' : 'single';
   const preset = params.preset || 'iphone';
   const runtimeMode = params.runtimeMode === 'mock-sdk' ? 'mock-sdk' : 'sandbox';
-  const studioUrl = `${srv.shellOrigin}/_studio/?view=${encodeURIComponent(view)}&preset=${encodeURIComponent(preset)}&mode=${encodeURIComponent(runtimeMode)}`;
+  const gk = encodeURIComponent(srv.gameKey);
+  const studioUrl = `${srv.shellOrigin}/_studio/?game=${gk}&view=${encodeURIComponent(view)}&preset=${encodeURIComponent(preset)}&mode=${encodeURIComponent(runtimeMode)}`;
   return {
     ok: true,
     gameDir: srv.gameDir,
+    gameKey: srv.gameKey,
     gameId: meta.id,
     title: meta.title,
     view,
     preset,
     runtimeMode,
     studioUrl,
-    wallUrl: `${srv.shellOrigin}/_studio/?view=wall&mode=${encodeURIComponent(runtimeMode)}`,
-    mockSdkUrl: `${srv.shellOrigin}/_studio/?view=${encodeURIComponent(view)}&preset=${encodeURIComponent(preset)}&mode=mock-sdk`,
+    wallUrl: `${srv.shellOrigin}/_studio/?game=${gk}&view=wall&mode=${encodeURIComponent(runtimeMode)}`,
+    mockSdkUrl: `${srv.shellOrigin}/_studio/?game=${gk}&view=${encodeURIComponent(view)}&preset=${encodeURIComponent(preset)}&mode=mock-sdk`,
     // 宿主在电脑上取文件，用 127.0.0.1（localhost 可能先解析到 ::1，而服务只监听 IPv4）
     mobilePreviewUrl: `http://127.0.0.1:${srv.shellPort}/_m/index.html`,
     mobilePoster: srv.mobileCoverPath(),
     remoteWallUrl: `http://127.0.0.1:${srv.shellPort}/_mv/wall.html`,
     phoneHint: '用户在手机上时，请他点预览卡片上的「试玩」：Cindy 会经自己的通道把游戏传到手机打开，不需要同一网络，也不用扫码。不要让用户扫码或手动输入本机地址。',
-    testBuildHint: '除了本地预览，开发过程中也可以随时调用 publish_game 上传私密测试版，把 TapTap Play 测试链接交给作者在手机、线上真实环境或转发他人实测（不公开上架、不替换正式版、不影响评审，随时可撤销）。',
+    devPlayHint: DEV_PLAY_HINT,
   };
 }
 
@@ -830,7 +1055,7 @@ function handlePreviewStop(params) {
     for (const s of [...studios.values()]) s.close();
     return { ok: true, stopped: count };
   }
-  const gameDir = resolveGameDir(params.workdir, params.dir);
+  const gameDir = resolveSessionGameDir(params);
   const key = fs.existsSync(gameDir) ? fs.realpathSync(gameDir) : gameDir;
   const s = studios.get(key);
   if (s) { s.close(); return { ok: true, stopped: 1, gameDir: key }; }
@@ -908,16 +1133,16 @@ async function handleCover(params) {
   else throw new Error(`unknown cover action: ${action}`);
   const srv = studios.get(key);
   if (srv && action !== 'status') srv.sse('look', {});
-  return { ok: true, action, gameDir: key, ...look, studioUrl: srv ? `${srv.shellOrigin}/_studio/?tab=look` : null };
+  return { ok: true, action, gameDir: key, ...look, studioUrl: srv ? `${srv.shellOrigin}/_studio/?game=${encodeURIComponent(srv.gameKey)}&tab=look` : null };
 }
 
 function devTestHintForCheck(res) {
   if (res && res.ok) {
-    return '静态检查已通过。开发过程中也可以随时调用 publish_game 上传私密测试版，把 TapTap Play 测试链接发给作者实测（不公开上架、不替换正式版、不影响评审，随时可撤销）。';
+    return DEV_PLAY_HINT;
   }
   const blocks = Array.isArray(res?.issues) ? res.issues.filter(i => i && i.level === 'block') : [];
   if (blocks.length > 0 && blocks.every(i => i.id === 'config.cover')) {
-    return '开发早期还没画正式封面时，可先用实机截图（如 verify_game 截图）调用 set_cover，即可立刻用 publish_game 生成私密 TapTap Play 测试链接；正式发布前再换精绘封面。';
+    return '可用 verify_game 的实机截图或现有图片调用 set_cover，再查看外观。';
   }
   return '';
 }
@@ -925,19 +1150,18 @@ function devTestHintForCheck(res) {
 async function handleCheck(params) {
   const gameDir = resolveGameDir(params.workdir, params.dir);
   const res = await runCli(['check', '.'], { cwd: gameDir, timeoutMs: 30000 });
-  const testBuildHint = devTestHintForCheck(res);
-  const next = Array.isArray(res?.next) ? res.next.slice() : [];
-  if (testBuildHint && !next.includes(testBuildHint)) next.push(testBuildHint);
-  return { ...res, gameDir, ...(testBuildHint ? { testBuildHint } : {}), ...(next.length ? { next } : {}) };
+  const devPlayHint = devTestHintForCheck(res);
+  return { ...res, gameDir, ...(devPlayHint ? { devPlayHint } : {}) };
 }
 
 // 作者自己作品的最新评论和游玩数据（taptap-play stats）。只读：不改文件，也不向平台写入。
 async function handleStats(params) {
   const args = ['stats'];
   let cwd = params.workdir || process.cwd();
-  if (params.game) {
-    if (!/^u-[a-z0-9]{4,32}$/.test(String(params.game))) throw new Error('game 需要是作品 ID（u-...）');
-    args.push('--game', String(params.game));
+  if (params.game != null) {
+    const game = String(params.game).trim();
+    if (!game || game.length > 160 || /[\x00-\x1f]/.test(game) || /^(?:\.\.?[\\/]|[\\/])/.test(game)) throw new Error('请提供作品 ID 或完整标题。');
+    args.push('--game=' + game);
   } else if (params.dir) {
     cwd = fs.realpathSync(resolveGameDir(params.workdir, params.dir));
     args.push('.');
@@ -953,6 +1177,13 @@ async function handleStats(params) {
   if (params.limit != null) args.push('--limit', posIntArg(params.limit, 'limit'));
   if (params.before != null && params.before !== '') args.push('--before', posIntArg(params.before, 'before'));
   const res = await runCli(args, { cwd, server: params.server, timeoutMs: 45000 });
+  if (res.error === 'ambiguous_game') {
+    const ids = (res.candidates || []).map(g => g.id).join(', ');
+    return { ...res, message: '存在同名作品，请改用作品 ID：' + ids };
+  }
+  if (res.error === 'work_lookup_unavailable' && res.dashboardUrl) {
+    return { ...res, message: '当前服务尚不支持按作品查找，请打开作者看板：' + res.dashboardUrl };
+  }
   if (res.error === 'token_op_forbidden' || res.error === 'unknown_op') {
     return { ...res, message: '平台还没开放作者数据接口，过一阵再试。' };
   }
@@ -966,7 +1197,7 @@ async function handleStats(params) {
 // 本地自检（taptap-play quality）与状态文件
 // =========================================================================
 const qualityCache = new Map();   // realpath → { fingerprint, quick, result }
-const qualityRunning = new Map(); // realpath|q/f → Promise
+const qualityRunning = new Map(); // one writer per report directory
 const STATE_FILE = process.env.TAPTAP_PLAY_STATE_FILE || path.join(os.homedir(), '.config', 'xd-games', 'taptap-play-plugin.json');
 
 function readPluginState() {
@@ -1032,13 +1263,14 @@ function followMeta(gameDir) {
   return { gameId: proj.game || cfg.id || null, url: proj.url || null, title: cfg.title || path.basename(gameDir) };
 }
 
-// 作品内容指纹：路径、大小和修改时间。内容没变就复用上一次预审结果
+// 作品内容指纹：包含项目配置和文件变更时间，覆盖同大小且还原 mtime 的编辑。内容没变就复用上一次预审结果
 function contentFingerprint(gameDir) {
-  const h = crypto.createHash('sha1');
+  const h = crypto.createHash('sha256');
+  h.update(JSON.stringify(readJsonSafe(path.join(gameDir, '.taptap-play.json'))?.ignore ?? readJsonSafe(path.join(gameDir, '.xd-games.json'))?.ignore ?? null));
   const files = listGameFiles(gameDir).sort((a, b) => (a.rel < b.rel ? -1 : 1));
   for (const f of files) {
     let mt = 0;
-    try { mt = fs.statSync(path.join(gameDir, f.rel)).mtimeMs; } catch {}
+    try { const st = fs.statSync(path.join(gameDir, f.rel)); mt = [st.mtimeMs, st.ctimeMs, st.ino]; } catch {}
     h.update(`${f.rel}\0${f.size}\0${mt}\n`);
   }
   return h.digest('hex').slice(0, 16);
@@ -1050,6 +1282,7 @@ function getCachedQuality(key, { requireFull = false } = {}) {
   const c = qualityCache.get(key) || readPluginState().quality?.[key] || null;
   if (!c) return null;
   if (requireFull && c.quick) return null;
+  if (c.stamp && c.stamp !== reportStamp(c.result?.files?.report)) return null;
   if (c.fingerprint !== contentFingerprint(key)) return null;
   return c;
 }
@@ -1062,6 +1295,10 @@ function shapeQuality(q, { key, fingerprint, quick, srv, durationMs }) {
     engine: 'taptap-play quality',
     purpose: q.purpose || null,
     quick,
+    partial: !!q.partial,
+    remaining: q.remaining || [],
+    resumed: q.resumed || [],
+    ...(q.partial ? { retry: { quick, resume: true } } : {}),
     checkedAt: q.generatedAt || new Date().toISOString(),
     durationMs,
     gameDir: key,
@@ -1079,20 +1316,57 @@ function shapeQuality(q, { key, fingerprint, quick, srv, durationMs }) {
     sizes: (q.sizes || []).map(z => ({ name: z.name, label: z.label, width: z.width, height: z.height, skipped: !!z.skipped, shots: (z.shots || []).map(x => ({ file: x.file, label: x.label })) })),
     nextSteps: q.nextSteps || q.next || [],
     files: q.files || null,
-    reportUrl: srv && q.files?.report ? `${srv.shellOrigin}/_studio/quality/report.html` : null,
-    studioUrl: srv ? `${srv.shellOrigin}/_studio/` : null,
+    reportUrl: srv && q.files?.report ? `${srv.shellOrigin}/_studio/quality/${srv.gameKey}/report.html` : null,
+    studioUrl: srv ? `${srv.shellOrigin}/_studio/?game=${encodeURIComponent(srv.gameKey)}` : null,
     unpublishedChanges: null,
   };
 }
 
-function runQuality(gameDir, { quick = false } = {}) {
+function reportStamp(report) {
+  if (!report) return null;
+  try {
+    const stat = fs.statSync(report);
+    return [stat.size, stat.ctimeMs, stat.ino].join(':');
+  } catch { return null; }
+}
+
+function reusableReport(entry, quick) {
+  const r = entry?.result;
+  if (!r?.ok || r.partial || !r.browser?.used || !r.sizes.length || r.sizes.some(s => s.skipped)
+      || r.quick !== quick || !r.files?.report || !entry.completedAt || Date.now() - entry.completedAt > 600000) return false;
+  return entry.stamp && reportStamp(r.files.report) === entry.stamp && r.sizes.every(s => s.shots.every(shot => r.files.shots && fs.existsSync(path.join(r.files.shots, shot.file))));
+}
+
+function runQuality(gameDir, { quick = false, fresh = false, resume = false, listener } = {}) {
   const key = fs.realpathSync(gameDir);
-  const runKey = `${key}|${quick ? 'q' : 'f'}`;
-  if (qualityRunning.has(runKey)) return qualityRunning.get(runKey);
+  const current = qualityRunning.get(key);
+  const fingerprint = contentFingerprint(key);
+  if (current) {
+    if (current.quick !== quick || current.fingerprint !== fingerprint || current.resume !== resume) {
+      return Promise.resolve({ ok: false, error: 'game_busy', message: '另一轮自检正在写入同一份报告，请等待本轮结束再试。' });
+    }
+    if (listener) current.listeners.add(listener);
+    return current.job;
+  }
+  const previous = qualityCache.get(key);
+  if (!fresh && !resume && previous?.fingerprint === fingerprint && reusableReport(previous, quick)) {
+    return ensureStudioServer(key).then(srv => ({ ...previous.result, cached: true,
+      studioUrl: `${srv.shellOrigin}/_studio/?game=${encodeURIComponent(srv.gameKey)}`,
+      reportUrl: `${srv.shellOrigin}/_studio/quality/${srv.gameKey}/report.html` }));
+  }
+  const listeners = new Set(listener ? [listener] : []);
+  const onProgress = progress => {
+    studios.get(key)?.sse('quality', progress);
+    for (const id of listeners) reply({ jsonrpc: '2.0', method: 'quality/progress', params: { callId: id, ...progress } });
+  };
   const job = (async () => {
-    const fingerprint = contentFingerprint(key);
     const t0 = Date.now();
-    const q = await runCli(['quality', '.', ...(quick ? ['--quick'] : [])], { cwd: key, timeoutMs: 330000 });
+    // Reserve time for the report, browser cleanup and delivery before Cindy's 330s deadline.
+    const args = ['quality', '.', '--progress', '--budget', '270'];
+    if (quick) args.push('--quick');
+    if (resume) args.push('--resume');
+    qualityCache.delete(key);
+    const q = await runCli(args, { cwd: key, timeoutMs: 300000, onProgress });
     if (q.ok === false && q.error) return { ...q, engine: 'taptap-play quality', gameDir: key };
     let srv = null;
     try { srv = await ensureStudioServer(key); } catch {}
@@ -1100,22 +1374,24 @@ function runQuality(gameDir, { quick = false } = {}) {
     const published = readPluginState().published?.[key];
     result.unpublishedChanges = published ? published.fingerprint !== fingerprint : null;
     const played = result.browser?.used && result.sizes.some(size => !size.skipped);
-    const needsFixes = result.check?.ok === false || result.observations.some(observation => observation.level === 'fix');
     const playStatus = played ? '' : '本次未完成浏览器试玩。';
-    const publishWhen = needsFixes ? '修完报告中的问题后，' : '开发过程中';
     const coverHint = played && result.files?.shots ? '尚未设置封面时，可用本次试玩截图调用 set_cover。' : '';
-    result.testBuildHint = `${playStatus}${publishWhen}也可以调用 publish_game 上传私密测试版，把 TapTap Play 测试链接发给作者实测（不公开上架、不影响正式版与评审）。${coverHint}`;
-    qualityCache.set(key, { fingerprint, quick, result });
+    result.devPlayHint = `${playStatus}${DEV_PLAY_HINT}${coverHint}`;
+    if (result.partial) result.devPlayHint = '已有部分实测结果。可在原目录按 retry 参数补测。';
+    if (fingerprint !== contentFingerprint(key)) return { ...result, stale: true, devPlayHint: '自检期间内容已更改，请对当前版本重测。' };
+    const stamp = reportStamp(result.files?.report);
+    qualityCache.set(key, { fingerprint, quick, result, stamp, completedAt: Date.now() });
+    if (qualityCache.size > 20) qualityCache.delete(qualityCache.keys().next().value);
     try {
       const saved = { ...(readPluginState().quality || {}) };
-      saved[key] = { fingerprint, quick, result: { ...result, playQuestions: [], sizes: result.sizes.map(z => ({ ...z, shots: z.shots.slice(0, 3) })) } };
+      saved[key] = { fingerprint, quick, stamp, result: { ...result, playQuestions: [], sizes: result.sizes.map(z => ({ ...z, shots: z.shots.slice(0, 3) })) } };
       const keys = Object.keys(saved);
       for (const k of keys.slice(0, Math.max(0, keys.length - 20))) delete saved[k]; // 只留最近 20 款
       writePluginState({ quality: saved });
     } catch {}
     return result;
-  })().finally(() => qualityRunning.delete(runKey));
-  qualityRunning.set(runKey, job);
+  })().finally(() => qualityRunning.delete(key));
+  qualityRunning.set(key, { job, quick, fingerprint, resume, listeners });
   return job;
 }
 
@@ -1126,18 +1402,21 @@ function qualityHint(key) {
   const r = c.result;
   const fix = (r.observations || []).filter(o => o.level === 'fix');
   return {
-    ran: true,
+    ran: !!r.browser?.used,
+    blocking: r.check?.blocking || 0,
+    partial: !!r.partial,
+    remaining: r.remaining || [],
     quick: !!c.quick,
     checkedAt: r.checkedAt,
     summary: r.summary,
     fix: fix.slice(0, 6).map(o => ({ id: o.id, title: o.title, finding: o.finding })),
-    note: fix.length ? `本地自检实测到 ${fix.length} 个问题。自检不拦发布和申请；值得在继续前告诉作者，由作者决定。` : '本地自检没有实测到必须修的问题。',
+    note: r.check?.blocking ? '发布前请用 check_game 查看并修复阻断项。' : r.partial ? '自检尚未完成，请用 resume 补测剩余尺寸。' : !r.browser?.used ? '未完成浏览器试玩。' : fix.length ? `本地自检实测到 ${fix.length} 个问题。自检不拦发布和申请；值得在继续前告诉作者，由作者决定。` : '本地自检没有实测到必须修的问题。',
   };
 }
 
 async function handleVerify(params) {
   const gameDir = resolveGameDir(params.workdir, params.dir);
-  return runQuality(gameDir, { quick: !!params.quick });
+  return runQuality(gameDir, { quick: !!params.quick, fresh: !!params.fresh, resume: !!params.resume, listener: params.progressCallId });
 }
 
 // 跟进查询和发布共用目录锁，前置检查和插件即时查询也走同一入口。
@@ -1166,23 +1445,37 @@ async function runProjectCli(args, options, budgetMs = options.timeoutMs, minimu
 }
 
 async function handlePublish(params) {
+  if (params.public !== true) return { ok: false, error: 'public_required', execution: 'not_executed' };
   const gameDir = resolveGameDir(params.workdir, params.dir);
   const key = fs.realpathSync(gameDir);
   const waitSec = params.waitSeconds == null ? null : Math.min(180, Math.max(0, Number(params.waitSeconds)));
-  const args = ['publish', '.', '--no-wish'];
+  const { readProject } = await loadPlayHost();
+  if ((readProject(key)?.wishId || params.wishReply != null || params.wishChoice) && !wishes.capabilities(await wishHelp()).publish) {
+    return { ok: false, error: 'wish_cli_unsupported', execution: 'not_executed' };
+  }
+  const args = ['publish', '.', '--ask-wish'];
+  if (params.wishReply != null) args.push('--message=' + params.wishReply);
+  if (params.wishChoice) {
+    args.push('--confirm=' + params.wishChoice.confirm);
+    if (params.wishChoice.skip) args.push('--no-wish');
+  }
   if (waitSec !== null) args.push('--wait', String(waitSec));
+  // 公开授权必须由调用方明确给出：旧调用、旧项目说明和升级前保存的授权卡都没有它，CLI 会在上传前拒绝。
+  args.push('--public');
   if (params.submitForReview === true) args.push('--submit-review');
   if (params.force) args.push('--force');
   const timeoutMs = ((waitSec ?? 180) + 45) * 1000;
-  const res = await runProjectCli(args, { cwd: key, server: params.server, timeoutMs }, 325000, timeoutMs);
+  const res = await runProjectCli(args, { cwd: key, server: params.server, timeoutMs, creatorApproval: params.creatorApproval }, 325000, timeoutMs);
   if (res.error === 'authorization_pending' && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
   }
-  if (res.ok && res.game?.url) {
+  const uploaded = res.snapshot?.id || res.snapshot;
+  if (uploaded && res.game?.community?.snapshot === uploaded) {
+    res.execution = 'executed';
     try {
       const st = readPluginState();
       const fp = contentFingerprint(key);
-      writePluginState({ published: { ...(st.published || {}), [key]: { fingerprint: fp, snapshot: res.snapshot?.id || null, at: new Date().toISOString() } } });
+      writePluginState({ published: { ...(st.published || {}), [key]: { fingerprint: fp, snapshot: uploaded, at: new Date().toISOString() } } });
       // 发布后，缓存里的自检结果不再算「有没发布的改动」（内存和落盘两份都改）
       const mem = qualityCache.get(key);
       if (mem && mem.fingerprint === fp) mem.result = { ...mem.result, unpublishedChanges: false };
@@ -1205,19 +1498,95 @@ const snapArg = (v, name = 'snapshot') => {
   return String(v);
 };
 
+// One user request, no login or review side effects. Status reconciles the local binding under its usual lock.
+async function projectOverview(cwd, server) {
+  const { readProject } = await loadPlayHost();
+  const project = readProject(cwd);
+  const bound = !!project?.game;
+  const options = { cwd, server, timeoutMs: 45000 };
+  const me = await runCli(['whoami', '--if-signed-in'], { ...options, timeoutMs: 10000 })
+    .catch(() => ({ ok: false, error: 'account_unavailable' }));
+  const account = me.ok === false || me.error || me.signedIn === false
+    ? { available: false, error: me.error || 'login_required', message: me.message, next: me.next }
+    : { available: true, user: me.user && { id: me.user.id, nickname: me.user.nickname },
+        scopes: me.scopes, termsAccepted: me.termsAccepted, paused: me.paused, suspended: me.suspended, next: me.next };
+  const status = !bound ? { ok: true, game: null, next: ['check_game'] }
+    : !account.available ? { ok: true, game: null, statusAvailable: false, next: account.next || [] }
+    : await runProjectCli(['status', '.'], options);
+  const id = status.game?.id;
+  const record = follow.GAME_ID_RE.test(id) && followStore.get(id);
+  const tracking = record && record.gameDir === cwd ? {
+    state: record.state, autoFix: record.autoFix !== false, checkedAt: followStore.gate(id)?.checkedAt,
+  } : null;
+  if (status.testBuild) delete status.testBuild.qr;
+  return { ...status, request: 'overview', dir: cwd, bound, wishId: project?.wishId, account, tracking, quality: qualityHint(cwd) };
+}
+
+function manageDirectory(params) {
+  const { workdir, dir, action, gameId } = params;
+  if (action === 'pull' && workdir && dir && follow.GAME_ID_RE.test(gameId)) {
+    const target = resolveGameDir(workdir, dir, { allowEmptyTarget: true });
+    if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
+    // Recheck the actual destination after creation. Existing content still goes through CLI conflict checks.
+  }
+  return fs.realpathSync(resolveGameDir(workdir, dir));
+}
+
+// Capability discovery is offline. Never probe support by trying a write.
+let wishHelpText;
+async function wishHelp() {
+  if (wishHelpText) return wishHelpText;
+  const r = await runCli(['help'], { cwd: __dirname, timeoutMs: 5000 }).catch(() => null);
+  if (r?.ok && typeof r.raw === 'string') wishHelpText = r.raw;
+  return wishHelpText || '';
+}
+const wishFlow = wishes.createWishFlow({
+  runCli, help: wishHelp, stateDir: FOLLOW_DIR,
+  async projectAt(params) {
+    const cwd = manageDirectory(params);
+    const { readProject } = await loadPlayHost();
+    return { ...readProject(cwd), cwd };
+  },
+});
+
 async function handleManage(params) {
   const action = String(params.action || '');
-  const needDir = !['whoami', 'login', 'logout', 'list', 'guide'].includes(action);
-  const cwd = needDir ? fs.realpathSync(resolveGameDir(params.workdir, params.dir)) : (params.workdir || process.cwd());
+  if (wishes.ACTIONS.has(action)) return wishFlow.preview(params);
+  const needDir = !['whoami', 'login', 'logout', 'list', 'guide', 'wishes_list', 'wishes_show'].includes(action);
+  const cwd = needDir ? manageDirectory(params) : (params.workdir || process.cwd());
+  if (action === 'overview') return projectOverview(cwd, params.server);
   let args;
   let timeoutMs = 60000;
   let extra = {};
   switch (action) {
     case 'whoami': args = ['whoami']; break;
-    case 'login': args = ['login', '--start']; break;
+    case 'login': args = ['login', '--start']; if (params.interact === true) args.push('--interact'); break;
     case 'logout': args = ['logout']; break;
     case 'list': args = ['list']; break;
     case 'guide': args = ['guide']; break;
+    case 'brief': args = ['brief', '.']; break;
+    case 'wishes_list':
+      args = ['wishes', 'list'];
+      if (params.limit != null) args.push('--limit=' + params.limit);
+      if (params.after) args.push('--before=' + params.after);
+      break;
+    case 'wishes_show':
+    case 'wishes_save':
+      if (typeof params.wishId !== 'string' || !/^[1-9]\d{0,17}$/.test(params.wishId)) return { ok: false, error: 'wish_invalid_id', execution: 'not_executed' };
+      if (!wishes.capabilities(await wishHelp())[action === 'wishes_show' ? 'show' : 'save']) {
+        return { ok: false, error: 'wish_cli_unsupported', execution: 'not_executed' };
+      }
+      args = ['wishes', action === 'wishes_show' ? 'show' : 'save', params.wishId];
+      if (action === 'wishes_show') {
+        if (params.thread && params.worksBefore) return { ok: false, error: 'wish_invalid_id', execution: 'not_executed' };
+        for (const [k, flag] of [['after', 'before'], ['thread', 'thread'], ['worksBefore', 'works-before']]) {
+          if (params[k] == null) continue;
+          if (typeof params[k] !== 'string' || !/^[1-9]\d{0,17}$/.test(params[k])) return { ok: false, error: 'wish_invalid_id', execution: 'not_executed' };
+          args.push('--' + flag + '=' + params[k]);
+        }
+        if (params.limit != null) args.push('--limit=' + posIntArg(params.limit, 'limit'));
+      }
+      break;
     case 'sdk': args = ['sdk', '.']; break;
     case 'status': args = ['status', '.']; break;
     case 'hide': args = ['hide', '.']; break;
@@ -1280,6 +1649,8 @@ async function handleManage(params) {
       break;
     case 'recommend_apply':
       args = ['recommend', 'apply', '--dir', '.'];
+      if (params.snapshot) args.push('--snapshot', snapArg(params.snapshot));
+      if (params.replace) args.push('--replace', snapArg(params.replace));
       extra.quality = qualityHint(cwd);
       break;
     case 'recommend_status': {
@@ -1312,13 +1683,19 @@ async function handleManage(params) {
       throw new Error(`不支持的操作：${action}`);
   }
   const options = { cwd, server: params.server, timeoutMs };
-  const res = ['status', 'recommend_leave', 'release'].includes(action)
+  const res = ['status', 'recommend_leave', 'release', 'wishes_save'].includes(action)
     ? await runProjectCli(args, options, timeoutMs - 5000) : await runCli(args, options);
   if ((res.error === 'authorization_pending' || res.status === 'pending') && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
   }
   // 二维码只适合终端；卡片和手机上直接给链接
   if (res.testBuild && res.testBuild.qr) delete res.testBuild.qr;
+  if (action === 'wishes_list' || action === 'wishes_show') {
+    extra.untrusted = wishes.WARN;
+    if (res.error === 'usage' && /unknown command|unsupported|unknown option/i.test(res.message || '')) {
+      return { ok: false, error: 'wish_cli_unsupported', execution: 'not_executed' };
+    }
+  }
   // action 留给 CLI（recommend status 的下一步：wait / fix / …），插件收到的操作名放在 request
   return { ...res, ...extra, request: action, dir: cwd };
 }
@@ -1340,8 +1717,8 @@ rl.on('line', async line => {
   try { req = JSON.parse(line); }
   catch { reply({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); return; }
 
-  // 长请求期间每 15 秒往 stderr 打一行，配合 main.js 的 maxTotalMs「有动静就续期」
-  const beat = setInterval(() => process.stderr.write(`[taptap-play] working: ${req.method}\n`), 15000);
+  // JSON-RPC activity keeps long node requests alive without logging warnings.
+  const beat = setInterval(() => reply({ jsonrpc: '2.0', method: 'worker/heartbeat', params: {} }), 15000);
   try {
     let result;
     const p = req.params || {};
@@ -1423,6 +1800,7 @@ rl.on('line', async line => {
     else if (req.method === 'game/verify') result = await handleVerify(p);
     else if (req.method === 'game/publish') result = await handlePublish(p);
     else if (req.method === 'game/manage') result = await handleManage(p);
+    else if (req.method === 'wish/confirm') result = await wishFlow.execute(p.approval);
     else {
       reply({ jsonrpc: '2.0', id: req.id, error: { code: -32601, message: `Unknown method: ${req.method}` } });
       return;
@@ -1441,6 +1819,15 @@ function cleanup() {
   for (const s of [...studios.values()]) s.close();
   for (const release of followStarts.values()) { try { release(); } catch {} }
 }
-rl.on('close', () => { cleanup(); process.exit(0); });
-process.once('SIGTERM', () => { cleanup(); process.exit(0); });
-process.once('SIGINT', () => { cleanup(); process.exit(0); });
+let stopping = false;
+async function stopWorker() {
+  if (stopping) return;
+  stopping = true;
+  try {
+    const close = qualityBrowsers.close();
+    cleanup();
+    await close;
+  } finally { process.exit(0); }
+}
+rl.on('close', stopWorker);
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.once(sig, stopWorker);

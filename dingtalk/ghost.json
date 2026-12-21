@@ -1,0 +1,321 @@
+{
+  "schemaVersion": 3,
+  "id": "dingtalk",
+  "name": "钉钉",
+  "description": "以你本人的身份，通过钉钉官方 MCP 读写钉钉消息、文档、表格、日程、审批、邮件、会议纪要等；支持以本人身份私聊或发群邀请同事协助，以及发消息后自动跟进对方回复。需组织开启钉钉「CLI 访问」。",
+  "whenToUse": "需要读写钉钉消息、文档、表格、多维表、日程、待办、审批、日志、邮件、钉盘、AI 听记或通讯录，以本人身份私聊或发群，邀请同事协助当前会话，或发消息后自动跟进钉钉回复时使用。先到插件详情连接钉钉账号。",
+  "version": "1.0.0",
+  "releaseNotes": "首个版本：以本人身份接入钉钉官方 MCP 的 27 个服务；组织开启插件授权时直接「连接账号」，也可用 Cindy 官方应用或自己的钉钉应用；未开启 CLI 访问时给出开通指引并可一键申请；支持邀请协助和基于个人消息订阅的任务跟进。",
+  "author": "Cindy plugin contributor",
+  "minCindyVersion": "0.1.176",
+  "icon": "assets/icon.png",
+  "entry": "dist/plugin.js",
+  "command": "dingtalk",
+  "settingsHtml": "settings.html",
+  "fs": true,
+  "notify": true,
+  "card": {},
+  "sessionContext": true,
+  "setup": {
+    "requires": []
+  },
+  "agent": {
+    "hostTools": ["scheduler"]
+  },
+  "network": {
+    "hosts": [
+      "mcp-gw.dingtalk.com",
+      "mcp.dingtalk.com",
+      "wss-open-connection.dingtalk.com",
+      "feishu-hook.cindy.app",
+      "feishu-hook-dev.cindy.com.cn"
+    ],
+    "secrets": [
+      {
+        "key": "dingtalk_account",
+        "label": "钉钉账号",
+        "source": "oauth",
+        "hint": "到本插件详情页连接钉钉账号：组织已开启时直接点「连接账号」，也可以用 Cindy 官方应用或填入你自己钉钉应用的 AppKey / AppSecret；令牌由 Cindy 主机托管并自动刷新。",
+        "inject": {
+          "header": "x-user-access-token",
+          "format": "{value}",
+          "hosts": ["mcp-gw.dingtalk.com", "mcp.dingtalk.com"]
+        },
+        "oauth": {
+          "authorizeUrl": "https://feishu-hook.cindy.app/dingtalk/plugin/oauth/authorize",
+          "tokenUrl": "https://feishu-hook.cindy.app/dingtalk/plugin/oauth/token",
+          "redirectPort": 53685,
+          "scopes": ["openid", "corpid"],
+          "pkce": true,
+          "identity": {
+            "url": "https://feishu-hook.cindy.app/dingtalk/plugin/oauth/userinfo",
+            "labelPath": "unionId",
+            "displayTemplate": "{nick}",
+            "avatarPath": "avatarUrl"
+          }
+        }
+      }
+    ]
+  },
+  "node": {
+    "entry": "node/dingtalk-worker.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 60,
+    "secretBindings": [
+      {
+        "oauthSecret": "dingtalk_account",
+        "key": "dingtalk_token",
+        "label": "钉钉访问令牌",
+        "hint": "由 Cindy 在请求时注入，仅供本地进程调用钉钉官方 MCP。",
+        "methods": ["mcp/list", "mcp/call", "access/status", "access/admins", "access/apply", "event/subscribe", "event/cancel", "stream/start"]
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_tools",
+      "description": "列出钉钉官方 MCP 服务。不传 server 查看服务目录与使用规则；传 server 读取该服务的真实工具名、参数和读写属性。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "server": { "type": "string", "maxLength": 64 },
+          "refresh": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "call_tool",
+      "description": "以本人身份调用钉钉官方 MCP 工具（消息、文档、表格、日程、审批、邮件、会议纪要等）。写操作须用户确认后传 confirmed: true；结果未知先在钉钉核对，禁止重试。不传 server 时可调用 access_status、request_access、whoami。大于 50 KiB 的结果写入会话工作目录。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "server": { "type": "string", "maxLength": 64 },
+          "name": { "type": "string", "maxLength": 128 },
+          "args": { "type": "object" },
+          "confirmed": { "type": "boolean" },
+          "out_file": { "type": "string", "maxLength": 240 }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_prepare",
+      "description": "准备邀请同事协助当前会话（先读 helping 手册）。为本次求助建立 UUID v4，Agent 自动整理 summary，用两到四句说明问题、进展、原因和希望对方做什么。将 Cindy 共享工具返回的邀请回执放入 sharing。用户在页面选择钉钉同事或群，预览后以本人身份发送。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": { "type": "string", "maxLength": 36 },
+          "title": { "type": "string", "maxLength": 100 },
+          "summary": { "type": "string", "minLength": 1, "maxLength": 1600 },
+          "recipientQuery": { "type": "string", "maxLength": 100 },
+          "sharing": {
+            "type": "object",
+            "properties": {
+              "sourceSessionId": { "type": "string", "maxLength": 160 },
+              "sharedTaskId": { "type": "string", "maxLength": 128 },
+              "invitationLink": { "type": "string", "maxLength": 2048 }
+            },
+            "required": ["sourceSessionId", "sharedTaskId", "invitationLink"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["requestId", "summary"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_attach_invitation",
+      "description": "将 Cindy create_shared_task_invitation 真正返回的邀请附入当前会话的原草稿。将 sessionId 映射为 sourceSessionId，原样传 sharedTaskId 和 invitationLink。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": { "type": "string", "maxLength": 36 },
+          "sourceSessionId": { "type": "string", "maxLength": 160 },
+          "sharedTaskId": { "type": "string", "maxLength": 128 },
+          "invitationLink": { "type": "string", "maxLength": 2048 }
+        },
+        "required": ["requestId", "sourceSessionId", "sharedTaskId", "invitationLink"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_get",
+      "description": "按原请求编号重新打开当前会话的求助草稿或发送结果。",
+      "parameters": {
+        "type": "object",
+        "properties": { "requestId": { "type": "string", "maxLength": 36 } },
+        "required": ["requestId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_record_answer",
+      "description": "用户带回同事的答复后，记录到已发送的求助上。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": { "type": "string", "maxLength": 36 },
+          "summary": { "type": "string", "minLength": 1, "maxLength": 4000 }
+        },
+        "required": ["requestId", "summary"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_read_form",
+      "description": "由求助页面调用，读取当前会话的表单和预览。",
+      "parameters": {
+        "type": "object",
+        "properties": { "requestId": { "type": "string", "maxLength": 36 } },
+        "required": ["requestId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_search_people",
+      "description": "由求助页面调用，按姓名搜索钉钉同事或按名称搜索群。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": { "type": "string", "maxLength": 36 },
+          "query": { "type": "string", "maxLength": 100 },
+          "kind": { "type": "string", "enum": ["person", "group"] }
+        },
+        "required": ["requestId", "query"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_review",
+      "description": "由求助页面调用，保存所选对象与补充，生成以本人身份发送的预览。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": { "type": "string", "maxLength": 36 },
+          "note": { "type": "string", "maxLength": 600 },
+          "selectionToken": { "type": "string", "maxLength": 64 }
+        },
+        "required": ["requestId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "help_send",
+      "description": "由求助页面在用户确认预览和共享范围后调用，以本人身份发送钉钉邀请。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "requestId": { "type": "string", "maxLength": 36 },
+          "reviewToken": { "type": "string", "maxLength": 64 },
+          "shareAcknowledged": { "type": "boolean" },
+          "retrySameRequest": { "type": "boolean" }
+        },
+        "required": ["requestId", "reviewToken", "shareAcknowledged"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "follow_card",
+      "description": "在对话中发起或更新「钉钉任务跟进」卡片（先读 follow-up 手册）。以本人身份发出请求后需要等待对方回复时调用：群聊传 chat_id（openConversationId），单聊传 user_open_id（对方 openDingTalkId）。插件订阅本人的钉钉消息事件并按需保持长连接；达成目标传 finish=true。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "card_id": { "type": "string", "maxLength": 128 },
+          "chat_id": { "type": "string", "maxLength": 128 },
+          "user_open_id": { "type": "string", "maxLength": 128 },
+          "target_name": { "type": "string", "maxLength": 60 },
+          "goal": { "type": "string", "maxLength": 240 },
+          "auto_start": { "type": "boolean" },
+          "max_turns": { "type": "integer", "minimum": 1, "maximum": 50 },
+          "duration_hours": { "type": "integer", "minimum": 1, "maximum": 168 },
+          "auto_reply": { "type": "boolean" },
+          "pause_on_self_reply": { "type": "boolean" },
+          "status_note": { "type": "string", "maxLength": 200 },
+          "finish": { "type": "boolean" },
+          "to_latest": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "follow_settings",
+      "description": "只读查询本机钉钉任务跟进默认设置、当前任务的跟进卡片和事件长连接状态。",
+      "parameters": { "type": "object", "properties": {}, "additionalProperties": false }
+    },
+    {
+      "name": "set_follow_settings",
+      "description": "修改本机钉钉任务跟进默认设置（auto_start / max_turns / duration_hours / auto_reply / pause_on_self_reply）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "auto_start": { "type": "boolean" },
+          "max_turns": { "type": "integer", "minimum": 1, "maximum": 50 },
+          "duration_hours": { "type": "integer", "minimum": 1, "maximum": 168 },
+          "auto_reply": { "type": "boolean" },
+          "pause_on_self_reply": { "type": "boolean" }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "follow_read_replies",
+      "description": "读取跟进期间收到的钉钉消息原文（按 card_id，或按 chat_id 查找卡片：群为 openConversationId，单聊为对方 openDingTalkId）。被跟进事件唤醒后先调用本工具。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "card_id": { "type": "string", "maxLength": 128 },
+          "chat_id": { "type": "string", "maxLength": 128 },
+          "since_ms": { "type": "integer", "minimum": 0 },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+        },
+        "additionalProperties": false
+      }
+    }
+  ],
+  "routineEvents": {
+    "events": [
+      {
+        "type": "im.message.received",
+        "name": "收到钉钉消息",
+        "fields": ["chat_id", "message_id", "sender_id", "sender_name", "chat_type", "from_self", "msg_type"]
+      }
+    ]
+  },
+  "manual": {
+    "items": [
+      { "dir": "manual/helping", "name": "helping", "description": "以本人身份在钉钉邀请同事或群协助当前 Cindy 会话。" },
+      { "dir": "manual/follow-up", "name": "follow-up", "description": "钉钉任务跟进卡片：个人消息订阅、长连接与回复读取规范。" },
+      { "dir": "manual/setup", "name": "setup", "description": "连接钉钉账号（组织应用、官方应用或自建应用）、CLI 访问开通与故障排查。" }
+    ]
+  },
+  "mcpApps": {
+    "ui": {
+      "resources": [
+        {
+          "uri": "ui://dingtalk/help/v1",
+          "file": "ui/help.html",
+          "prefersBorder": true,
+          "csp": { "connectDomains": [], "resourceDomains": [] }
+        }
+      ],
+      "tools": {
+        "help_prepare": { "resourceUri": "ui://dingtalk/help/v1", "visibility": ["model"] },
+        "help_attach_invitation": { "resourceUri": "ui://dingtalk/help/v1", "visibility": ["model"] },
+        "help_get": { "resourceUri": "ui://dingtalk/help/v1", "visibility": ["model"] },
+        "help_read_form": { "visibility": ["app"] },
+        "help_search_people": { "visibility": ["app"] },
+        "help_review": { "visibility": ["app"] },
+        "help_send": { "visibility": ["app"] }
+      }
+    }
+  },
+  "locales": {
+    "zh-CN": "locales/zh-CN.json",
+    "en": "locales/en.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  }
+}

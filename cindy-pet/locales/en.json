@@ -1,0 +1,10 @@
+{
+  "name": "Cindy Pet",
+  "description": "Customize and name your cat in the plugin details, then keep it beside supported chat composers.",
+  "whenToUse": "Use when a user wants to change the chat cat's coat, pattern, eyes, collar, or name.",
+  "tools": {
+    "pet_profile": {
+      "description": "Read or save this instance’s cat appearance, name, and perch position for the pet and wardrobe pages."
+    }
+  }
+}

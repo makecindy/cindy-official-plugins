@@ -48,6 +48,25 @@ taptap-cli game-service achievement set-order --dev-id <developerId> --app-id <a
 
 - `delete` 与 `reset` 是高影响写操作：先 `get` 确认目标，再 `--dry-run` 预览，用户明确确认后才 `--yes`。
 
+## 本地自动上传图标与声明式批量同步
+
+```bash
+# quality-gate: dry-run-skip=requires-input-file
+taptap-cli game-service achievement +create --dev-id <developerId> --app-id <appId> \
+  --display-id first_win --title "首胜" --icon-file ./icons/first_win.png \
+  --idempotency-key <create-key> --dry-run
+# quality-gate: dry-run-skip=requires-input-file
+taptap-cli game-service achievement +update --dev-id <developerId> --app-id <appId> \
+  --achievement-id <achievement-id> --title "首胜" --icon-file ./icons/first_win.png \
+  --idempotency-key <update-key> --dry-run
+# quality-gate: dry-run-skip=requires-input-file
+taptap-cli game-service achievement +sync --dev-id <developerId> --app-id <appId> \
+  --file ./achievements.json --idempotency-key <sync-key> --dry-run --offline
+```
+
+- `+create` / `+update` 支持 `--icon-file`（PNG/JPEG/WebP ≤ 10MB，离线校验文件头与扩展名一致，自动调用上传接口并拼装完整 `icon` 对象，缺失 `image_ave.rgb` 时明确报错，不伪造默认值）；`+update` 不传 `--icon-file` 时自动读取线上已有 `icon`。
+- `+sync` 支持 JSON/CSV 声明式配置，按 `display_id` 幂等 diff（创建/更新/跳过，默认不删除远端多余项），可配 `--sync-icons` 强制重传图标、`--sync-order` 同步排序、`--fail-fast` 遇错即停；发布请单独走 `achievement +publish`；`--dry-run` 默认只读 diff（不上传不写入），加 `--offline` 做零网络本地校验。
+
 ## 白金成就
 
 ```bash

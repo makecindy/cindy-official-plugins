@@ -26,12 +26,20 @@ const {
   writeModelCatalogCache,
 } = require('./resolve-kiro.js');
 const { GUEST_AGENT_NAME, REMOTE_AGENT_NAME, createBridgeState } = require('./bridge.js');
+const {
+  ACCOUNT_DIR_EXIT_CODE,
+  accountDirProblem,
+  buildAccountEnv,
+  cindyStoreDirOf,
+  ensureAccountSubdirs,
+  isIsolationUnverified,
+  parseAccountDirArg,
+} = require('./kiro-account-dir.js');
 
 const STDIN_END_GRACE_MS = 5_000;
 const SIGNAL_GRACE_MS = 1_500;
 const FLUSH_TIMEOUT_MS = 2_000;
 const NOT_FOUND_EXIT_CODE = 127;
-const ACCOUNT_DIR_EXIT_CODE = 77;
 const REMOTE_WORKSPACE_EXIT_CODE = 78;
 const DEFAULT_SILENCE_WARN_MS = 15_000;
 const SILENCE_WARN_ATTEMPTS = 3;
@@ -104,54 +112,10 @@ function listenForStop(stop) {
   };
 }
 
-function resolveGuestAccountDir(args) {
-  let found;
-  for (let i = 2; i < args.length; i += 1) {
-    if (args[i] !== '--cindy-account-dir') continue;
-    if (found !== undefined) return { present: true, error: '--cindy-account-dir was passed more than once' };
-    const next = args[i + 1];
-    if (typeof next !== 'string' || !next.trim()) {
-      return { present: true, error: '--cindy-account-dir requires an absolute directory path' };
-    }
-    found = next;
-    i += 1;
-  }
-  if (found === undefined) return { present: false };
-  if (!path.isAbsolute(found)) return { present: true, error: 'account directory must be an absolute path' };
-  let stat;
-  try {
-    stat = fs.statSync(found);
-    if (!stat.isDirectory()) return { present: true, error: 'account directory path is not a directory' };
-    fs.accessSync(found, fs.constants.R_OK | fs.constants.W_OK);
-  } catch (error) {
-    return { present: true, error: `account directory is not accessible (${describe(error)})` };
-  }
-  try {
-    fs.lstatSync(path.join(found, 'cindy-isolation-unverified'));
-    return { present: true, error: 'isolated account sign-in has not been verified inside its directory' };
-  } catch (error) {
-    if (!error || error.code !== 'ENOENT') {
-      return { present: true, error: 'isolated account verification marker could not be checked' };
-    }
-  }
-  return { present: true, accountDir: found };
-}
-
-function buildGuestEnv(sandbox, baseEnv, accountDir) {
+function buildGuestEnv(sandbox, baseEnv) {
   const env = { ...(baseEnv || process.env) };
   delete env.KIRO_API_KEY;
   delete env.KIRO_TEST_DB_PATH;
-  if (accountDir) {
-    env.HOME = accountDir;
-    env.XDG_DATA_HOME = path.join(accountDir, 'xdg-data');
-    if (process.platform === 'win32') {
-      delete env.HOMEDRIVE;
-      delete env.HOMEPATH;
-      env.USERPROFILE = accountDir;
-      env.APPDATA = path.join(accountDir, 'AppData', 'Roaming');
-      env.LOCALAPPDATA = path.join(accountDir, 'AppData', 'Local');
-    }
-  }
   env.KIRO_HOME = sandbox.kiroHome;
   env.KIRO_DAEMON_DIR = sandbox.daemonDir;
   env.XDG_CONFIG_HOME = sandbox.kiroHome;
@@ -219,7 +183,8 @@ function createWorkspaceSandbox(guest) {
   return { dir: workDir, root, kiroHome, daemonDir, writeAgentConfig, cleanup };
 }
 
-function run(kiroPath, guestAccountDir) {
+function run(kiroPath, account) {
+  const cacheOpts = account ? { cacheRoot: account.cacheRoot } : undefined;
   let remoteSandbox = null;
   if (isRemoteWorkspace) {
     try {
@@ -234,11 +199,10 @@ function run(kiroPath, guestAccountDir) {
   }
 
   const spawnArgs = isRemoteWorkspace ? REMOTE_ACP_ARGS : ACP_ARGS;
-  const childEnv = isGuestWorkspace
-    ? buildGuestEnv(remoteSandbox, process.env, guestAccountDir)
-    : process.env;
+  const baseEnv = account ? account.env : process.env;
+  const childEnv = isGuestWorkspace ? buildGuestEnv(remoteSandbox, baseEnv) : baseEnv;
   let child;
-  log(`starting ${kiroPath} ${spawnArgs.join(' ')}${isGuestWorkspace ? ' (guest isolated)' : ''}`);
+  log(`starting ${kiroPath} ${spawnArgs.join(' ')}${isGuestWorkspace ? ' (guest isolated)' : ''}${account ? ' (isolated account)' : ''}`);
   try {
     child = spawnKiro(kiroPath, spawnArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -279,7 +243,7 @@ function run(kiroPath, guestAccountDir) {
     }
   }
 
-  const cachedCatalog = isGuestWorkspace ? null : readModelCatalogCache();
+  const cachedCatalog = isGuestWorkspace ? null : readModelCatalogCache(cacheOpts);
   const initialContextWindows = cachedCatalog && cachedCatalog.contextWindows && typeof cachedCatalog.contextWindows === 'object'
     ? cachedCatalog.contextWindows
     : null;
@@ -355,7 +319,7 @@ function run(kiroPath, guestAccountDir) {
   });
 
   if (!isGuestWorkspace) {
-    touchActiveTimestamp();
+    touchActiveTimestamp(Date.now(), cacheOpts);
   }
 
   const maybeRefreshCatalogAsync = () => {
@@ -367,6 +331,7 @@ function run(kiroPath, guestAccountDir) {
     if (catalogAgeMs <= 30 * 60 * 1000) return;
     runKiroCommand(kiroPath, ['chat', '--list-models', '-f', 'json'], 8000, {
       cwd: os.tmpdir(),
+      env: childEnv,
     }).then((res) => {
       if (!res.ok) return;
       const parsed = parseListModelsJson(res.stdout);
@@ -376,7 +341,7 @@ function run(kiroPath, guestAccountDir) {
           updatedAt: Date.now(),
           defaultModel: parsed.defaultModel,
           contextWindows: parsed.contextWindows,
-        });
+        }, cacheOpts);
       }
     }).catch(() => {});
   };
@@ -529,23 +494,49 @@ if (isHostToolsOnly) {
     REMOTE_WORKSPACE_EXIT_CODE,
   );
 } else {
-  let guestAccountDir = null;
-  if (isGuestWorkspace) {
-    const parsed = resolveGuestAccountDir(argv);
-    if (parsed.present) {
-      if (parsed.error) {
-        exitAfterStderr(
-          `[kiro-acp] Invalid account directory for guest workspace: ${parsed.error}. Refusing to fall back to the default Kiro login.`,
-          ACCOUNT_DIR_EXIT_CODE,
-        );
-        return;
-      }
-      guestAccountDir = parsed.accountDir;
+  let account = null;
+  const parsedAccount = parseAccountDirArg(argv);
+  if (parsedAccount.present) {
+    if (parsedAccount.error) {
+      exitAfterStderr(
+        `[kiro-acp] Invalid account directory argument: ${parsedAccount.error}. Refusing to fall back to the default Kiro login.`,
+        ACCOUNT_DIR_EXIT_CODE,
+      );
+      return;
     }
+    const problem = accountDirProblem(parsedAccount.accountDir);
+    if (problem) {
+      exitAfterStderr(
+        `[kiro-acp] Isolated account directory is unavailable: ${problem}. Refusing to fall back to the default Kiro login.`,
+        ACCOUNT_DIR_EXIT_CODE,
+      );
+      return;
+    }
+    if (isIsolationUnverified(parsedAccount.accountDir)) {
+      exitAfterStderr(
+        '[kiro-acp] Isolated account sign-in has not been verified inside its directory. Sign in again in Cindy Model Providers; refusing to fall back to the default Kiro login.',
+        ACCOUNT_DIR_EXIT_CODE,
+      );
+      return;
+    }
+    try {
+      ensureAccountSubdirs(parsedAccount.accountDir);
+    } catch (error) {
+      exitAfterStderr(
+        `[kiro-acp] Could not prepare isolated account directory (${describe(error)}). Refusing to fall back to the default Kiro login.`,
+        ACCOUNT_DIR_EXIT_CODE,
+      );
+      return;
+    }
+    account = {
+      dir: parsedAccount.accountDir,
+      env: buildAccountEnv(parsedAccount.accountDir, process.env),
+      cacheRoot: cindyStoreDirOf(parsedAccount.accountDir),
+    };
   }
   const choice = resolveKiroLaunchChoice();
   if (choice.path) {
-    run(choice.path, guestAccountDir);
+    run(choice.path, account);
   } else if (choice.source === 'chosen') {
     exitAfterStderr(
       `[kiro-acp] The kiro-cli chosen in plugin settings is no longer available at ${choice.chosen}. Update it in Kiro Harness settings or switch back to automatic search, then start the task again.`,
