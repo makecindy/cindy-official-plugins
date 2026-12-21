@@ -6,6 +6,8 @@
 
 - **成员权限与当前身份**：问当前登录账号可见哪些厂商或游戏，走 `taptap-identity`。问厂商有哪些成员、某人能否给指定游戏改资料或传包，以及添加、移除、改角色或查变更历史，走 [`taptap-member`](taptap-suite/references/taptap-member/MANUAL.md)。
 - **资料编辑 ≠ 创建游戏**：还没有 appId、只是要新建游戏时走 `taptap-publish-game`；已有 appId 后要改资料、换包体、提交审核或处理版本生命周期时走 `taptap-app-edit`
+- **带包发布**：用户明确要求“帮我发布游戏”时，已有游戏和唯一构建直接转 `app-edit` 的 `app +publish-game`，包含上传、绑定、提审和过审后开放。未创建游戏先走创建流程，保留原发布意图。询问流程、只上传或自测不触发。
+- **本地预览调试 ≠ 云端包体自测二维码**：改完代码尚未上传时，用 `development` 的 `development preview` 启动本机 H5/WebGL 浏览器预览（含安全区检查、日志抓取与画布截屏）或小游戏局域网扫码调试（需开发者中心真实 `miniapp_id` 且手机账号有测试权限）；已上传云端包体要查状态或生成线上自测二维码，走 `package-management` 手册
 - **准备上线与提交审核**：按用户请求推进当前准备阶段。用户明确要求提交游戏资料审核时，转 `taptap-app-edit` 处理提审
 - **发布状态 ≠ 玩家测试计划**：用户说「开公开测试 / 开放测试 / 小范围邀请测试 / 封闭测试 / 公测 / 封测 / 邀请测试 / 内测」时，一律走 `taptap-test-plan` 建玩家测试计划，**严禁改 `region_flag_*`**——把 `region_flag_*` 改成 `0`/`4` 只会让游戏直接以「正式上线」状态对玩家可见，不是测试。反过来，用户说「正式上线 / 开放试玩 / 提供游玩 / 开放下载」时才走 `taptap-app-edit` 的分发状态。H5 与关卡当前都不能建玩家测试计划，必须显式拦截并只给自测二维码
 - **包体管理 ≠ 资料草稿包体切换**：查"包体管理页 / 当前线上包 / Windows 或 H5 包列表 / 云玩或 TapPlay 用哪个包"走 `taptap-package-management`；改资料版本草稿绑定哪个包体走 `taptap-app-edit`
@@ -16,7 +18,7 @@
 - **物料上传 ≠ 资料写入或包体绑定**：目录/zip 或多种本地物料走 `taptap-materials` 盘点和逐项上传；图片和视频再交给 `taptap-app-edit` 写入字段，包体先交给 `taptap-package-management` 查询状态，绑定由 `taptap-app-edit` 按包体槽位契约确认式完成
 - **敏感资质页面填写 ≠ CLI 已执行**：资质工具要求人工填写时，只给完整开发者后台链接并等待用户完成；不要调用前端卡片工具或声称已代填
 - **数据表现只读**：用户问下载量、PV、转化、订单、评分统计等经营数据时走 `taptap-dashboard-stats`；不要把数据查询结果当作资料字段或版本状态写回
-- **商店公开榜单 ≠ 后台排行指标 ≠ 游戏内排行榜配置**：按游戏和平台列出可选榜名、查名次走 `dashboard-stats` 的 `rank list-boards` / `rank app`；后台按日排行指标走 `dashboard-stats get`；配置玩家排行榜、成就、小游戏内购、分享模板、广告、云存档或调试反馈走 `taptap-game-service`。
+- **商店公开榜单 ≠ 后台排行指标 ≠ 游戏内排行榜配置**：按游戏和平台列出可选榜名、查名次走 `dashboard-stats` 的 `rank list-boards` / `rank app`；后台按日排行指标走 `dashboard-stats get`；配置玩家排行榜、成就、小游戏内购、分享模板、广告、云存档或调试反馈，以及导配置常量、同步测试用户等聚合工作流走 `taptap-game-service`。
 - **接入教程 ≠ 资源修改**：接入、性能、联机、构建与排障走 `taptap-development`；实际配置和记录仍在 `taptap-game-service` 或对应业务域。
 - **论坛数据统计 ≠ 论坛帖子/回复内容**：论坛访问量、活跃用户、内容发布/删除/移动、按时间区间的全论坛回复新增量、论坛关注与内容总数等统计走 `taptap-dashboard-stats` 的 `get-forum-stats`；某个帖子当前的回复总数（`moment.stat.comments`）、一级回复与子回复内容走 `taptap-community-management`。回复新增量与回复内容不是同一接口、同一口径，不能互相替代
 - **活动与公告 ≠ 签到/推送**：详情页与 PC 库上的展示条目（公告、反馈、活动、征稿、置顶、排期、上下线、失效检查）走 `taptap-whats-new`；签到活动的奖励、集卡、兑换码与提审走 `taptap-game-sign`，站内推送给关注用户走 `taptap-official-message-push`。系统同步类型（签到/礼包/新版本/抽奖）不能通过 `taptap-whats-new` 创建，只能调整排期、置顶和上下线
