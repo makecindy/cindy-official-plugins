@@ -463,6 +463,44 @@ test('structured error recovery: resetsAt, model, sanitized proxy, action-requir
   assert.equal(authInvalidated, 1);
 
   assert.equal(bridge.detectPseudoSuccessError('Here is how to handle rate limit errors in Express:\n```js\napp.use(limiter)\n```'), null);
+  assert.equal(bridge.detectPseudoSuccessError('Too many requests means the server received more requests than its rate limit allows.'), null);
+  assert.equal(bridge.detectPseudoSuccessError('Authentication required means HTTP 401; send an Authorization header.'), null);
+  assert.equal(
+    bridge.detectPseudoSuccessError('Authentication required. Please run `kiro-cli login`.').cindyMeta.kind,
+    'auth-required',
+  );
+  assert.equal(
+    bridge.detectPseudoSuccessError("Error: You've reached your monthly credit limit.").cindyMeta.kind,
+    'usage-limit',
+  );
+
+  // Explanatory prose in a normal end_turn answer must remain a successful response.
+  let normalAuthInvalidated = 0;
+  const normalState = bridge.createBridgeState(() => {}, {
+    onAuthRequired: () => { normalAuthInvalidated += 1; },
+    maxTransientRetries: 0,
+  });
+  normalState.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 11,
+    method: 'session/prompt',
+    params: { sessionId: 's-normal', prompt: [{ type: 'text', text: 'explain 429' }] },
+  });
+  normalState.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 's-normal',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Too many requests means the server received more requests than its rate limit allows.' },
+      },
+    },
+  });
+  const normalEnd = normalState.handleAgentMessage({ jsonrpc: '2.0', id: 11, result: { stopReason: 'end_turn' } });
+  assert.equal(normalEnd.toClient[0].result?.stopReason, 'end_turn');
+  assert.equal(normalEnd.toClient[0].error, undefined);
+  assert.equal(normalAuthInvalidated, 0);
 });
 
 test('bridge error path invokes onAuthRequired for auth-required responses', () => {
@@ -486,8 +524,56 @@ test('bridge error path invokes onAuthRequired for auth-required responses', () 
   assert.equal(authInvalidated, 1);
 });
 
+test('remote workspace lock errors and timeouts preserve session/load/resume guards', async () => {
+  for (const method of ['session/load', 'session/resume']) {
+    const makeLocked = async (emitted) => {
+      const state = bridge.createBridgeState((msg) => emitted.push(msg), {
+        remoteWorkspace: { dir: '/tmp/fake-remote', writeAgentConfig: () => {} },
+        asyncConfigWaitMs: 10,
+      });
+      const sessionId = `sess-${method}`;
+      state.handleClientMessage({ jsonrpc: '2.0', id: 1, method, params: { sessionId } });
+      const lockOut = state.handleAgentMessage({
+        jsonrpc: '2.0',
+        id: 1,
+        result: {
+          sessionId,
+          configOptions: [{
+            id: 'mode', category: 'mode', type: 'select', currentValue: 'cindy-remote',
+            options: [{ value: 'cindy-remote', name: 'Remote' }],
+          }],
+        },
+      });
+      assert.equal(lockOut.toAgent.length, 1);
+      return { state, lockId: lockOut.toAgent[0].id };
+    };
+
+    const emittedFail = [];
+    const failed = await makeLocked(emittedFail);
+    const failOut = failed.state.handleAgentMessage({
+      jsonrpc: '2.0',
+      id: failed.lockId,
+      error: { code: -32603, message: 'Failed to activate isolated remote workspace agent (cindy-remote): Remote workspace requires Kiro CLI v3' },
+    });
+    assert.equal(failOut.toClient[0].error.data?._meta?.cindy, undefined, `${method} lock failure must stay unclassified`);
+
+    const emittedTimeout = [];
+    const timeoutState = await makeLocked(emittedTimeout);
+    timeoutState.state.handleAgentMessage({ jsonrpc: '2.0', id: timeoutState.lockId, result: {} });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const timeoutErr = emittedTimeout.find((msg) => msg.id === 1 && msg.error);
+    assert.ok(timeoutErr, `${method} should emit the deferred timeout error`);
+    assert.equal(timeoutErr.error.data?._meta?.cindy, undefined, `${method} timeout must stay unclassified`);
+  }
+});
+
 test('retry delay honors Retry-After, clamps bounds, and applies jitter', () => {
   assert.equal(bridge.extractRetryAfterMs({ code: -32603, message: 'Service overloaded', data: { retryAfterMs: 4000 } }), 4000);
+  assert.equal(bridge.extractRetryAfterMs({ code: -32603, message: 'Service overloaded', data: { retryAfterMs: 500 } }), 500);
+  assert.equal(bridge.extractRetryAfterMs({ code: -32603, message: 'Service overloaded', data: { retryAfterMs: 1000 } }), 1000);
+  assert.equal(bridge.extractRetryAfterMs({ code: -32603, message: 'Service overloaded', data: { retry_after_ms: 1001 } }), 1001);
+  assert.equal(bridge.extractRetryAfterMs({ code: -32603, message: 'Service overloaded', data: { retryAfter: 1 } }), 1000);
+  assert.equal(bridge.extractRetryAfterMs({ code: -32603, message: 'Service overloaded', data: { retryAfter: 1200 } }), 15000);
   assert.equal(bridge.extractRetryAfterMs({ code: -32603, message: 'Retry-After: 2s' }), 2000);
   assert.equal(bridge.extractRetryAfterMs({ code: -32603, message: 'Retry-After: 999s' }), 15000);
   assert.equal(bridge.computeRetryDelayMs(1500, { code: -32603, message: 'bad', data: { retryAfterMs: 4000 } }), 4000);

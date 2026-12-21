@@ -370,10 +370,14 @@ function serializeErrorText(errorObj) {
 function extractRetryAfterMs(errorObj) {
   const err = asRecord(errorObj);
   const data = asRecord(err.data);
-  const raw = data.retryAfterMs ?? data.retry_after_ms ?? data.retryAfter ?? data.retry_after;
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-    const ms = raw > 1000 ? raw : raw * 1000;
-    return Math.min(MAX_RETRY_AFTER_MS, Math.max(250, Math.round(ms)));
+  const clamp = (ms) => Math.min(MAX_RETRY_AFTER_MS, Math.max(250, Math.round(ms)));
+  const msRaw = data.retryAfterMs ?? data.retry_after_ms;
+  if (typeof msRaw === 'number' && Number.isFinite(msRaw) && msRaw > 0) {
+    return clamp(msRaw);
+  }
+  const secRaw = data.retryAfter ?? data.retry_after;
+  if (typeof secRaw === 'number' && Number.isFinite(secRaw) && secRaw > 0) {
+    return clamp(secRaw * 1000);
   }
   const text = serializeErrorText(errorObj);
   const m = text.match(/retry[- ]after[:=\s]+(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds)?/i);
@@ -382,7 +386,7 @@ function extractRetryAfterMs(errorObj) {
     if (Number.isFinite(val) && val > 0) {
       const unit = (m[2] || 's').toLowerCase();
       const ms = unit === 'ms' ? val : val * 1000;
-      return Math.min(MAX_RETRY_AFTER_MS, Math.max(250, Math.round(ms)));
+      return clamp(ms);
     }
   }
   return null;
@@ -642,12 +646,36 @@ function classifyCindyError(errorObj, precomputedText, context = {}) {
   return null;
 }
 
+function isStandaloneErrorBanner(text) {
+  const normalized = String(text || '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^(?:error\s*:\s*|warning\s*:\s*|⚠️\s*)/i, '');
+  if (!normalized) return false;
+  const tail = String.raw`(?:\s*\.\s*(?:please\s+)?(?:try\s+again(?:\s+later)?|wait\s+and\s+try\s+again)\.?)?\.?`;
+  const patterns = [
+    String.raw`^you(?:'ve| have) reached your (?:monthly |weekly |daily )?(?:credit|usage|rate) limit${tail}$`,
+    String.raw`^(?:usage|credit) limit(?: reached| exceeded)?${tail}$`,
+    String.raw`^quota exceeded${tail}$`,
+    String.raw`^out of credits${tail}$`,
+    String.raw`^rate limit exceeded${tail}$`,
+    String.raw`^too many requests${tail}$`,
+    String.raw`^not logged in\.?$`,
+    "^authentication required(?:\\.\\s*please run [`'\"]?kiro-cli login[`'\"]*)?\\.?$",
+    "^your session has expired(?:\\.\\s*please run [`'\"]?kiro-cli login[`'\"]*)?\\.?$",
+    "^please run [`'\"]?kiro-cli login[`'\"]*\\.?$",
+    String.raw`^service (?:is )?(?:currently )?(?:temporarily )?(?:overloaded|unavailable)${tail}$`,
+  ];
+  return patterns.some((pattern) => new RegExp(pattern, 'i').test(normalized));
+}
+
 function detectPseudoSuccessError(visibleText, context = {}) {
   const trimmed = typeof visibleText === 'string' ? visibleText.trim() : '';
   if (!trimmed || trimmed.length > MAX_PSEUDO_ERROR_TEXT_CHARS) return null;
   if (trimmed.includes('```')) return null;
-  const standaloneBanner = /^(?:error\s*:\s*|warning\s*:\s*|⚠️\s*)?(?:you(?:'ve| have) reached your (?:monthly |weekly |daily )?(?:credit|usage|rate) limit|usage limit(?: reached| exceeded)?|credit limit(?: reached| exceeded)?|quota exceeded|out of credits|rate limit exceeded|too many requests|not logged in|authentication required|your session has expired|please run [`'"]?kiro-cli login[`'"]?|service (?:is )?(?:currently )?(?:overloaded|unavailable))/i;
-  if (!standaloneBanner.test(trimmed)) return null;
+  if (!isStandaloneErrorBanner(trimmed)) return null;
   const cindyMeta = classifyCindyError({ code: -32603, message: trimmed }, trimmed, context);
   if (!cindyMeta || (cindyMeta.kind !== 'usage-limit' && cindyMeta.kind !== 'auth-required' && cindyMeta.kind !== 'overloaded')) {
     return null;
@@ -1766,7 +1794,7 @@ function createBridgeState(emitCallback, options = {}) {
             jsonrpc: '2.0',
             id: reqInfo.originalResponse.id,
             error: { code: -32603, message: errMsg },
-          }, { method: 'session/new' })],
+          }, { method: reqInfo.method || 'session/new' })],
           toAgent: [],
         };
       }
@@ -1793,7 +1821,7 @@ function createBridgeState(emitCallback, options = {}) {
         if (timer.unref) timer.unref();
         deferredSessionOpen = {
           sessionId: reqInfo.sessionId,
-          method: 'session/new',
+          method: reqInfo.method || 'session/new',
           response: mergedOriginal,
           buffered: Array.isArray(reqInfo.buffered) ? [...reqInfo.buffered] : [],
           timer,
@@ -2098,6 +2126,7 @@ function createBridgeState(emitCallback, options = {}) {
         const lockReqId = `kiro-acp-remote-lock-${++internalPromptSeq}`;
         pendingRemoteModeLocks.set(idKey(lockReqId), {
           sessionId,
+          method: reqInfo.method,
           originalResponse: {
             ...msg,
             result: {
