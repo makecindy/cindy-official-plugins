@@ -22,9 +22,11 @@
  *      We filter leaked tags across streaming chunks (preserving fenced code
  *      blocks) and automatically trigger at most one recovery prompt within
  *      the same turn so the model invokes the tool properly.
- *   5. Error tagging & detail surfacing: Adds `error.data._meta.cindy` for
- *      auth / quota / overload / network errors and surfaces readable
- *      `error.data` details when upstream returns generic "Internal error".
+ *   5. Structured error recovery & detail surfacing: Adds `error.data._meta.cindy`
+ *      for auth / quota / overload / network errors (with reset time, current model,
+ *      and sanitized proxy when available), actionable `action-required` guidance
+ *      with bounded localized messages, pseudo-success detection, and readable
+ *      `error.data` details for generic "Internal error" responses.
  *   6. Real-time context usage ring & manual compaction:
  *      - Translates Kiro v3 `session_info_update` (`_meta.kiro.kind === "context_usage"`)
  *        into standard ACP `usage_update` (`{ used, size }`) using exact per-model
@@ -37,6 +39,12 @@
 const ASYNC_CONFIG_WAIT_MS = 5000;
 const MAX_TRANSIENT_RETRIES = 2;
 const DEFAULT_RETRY_DELAYS_MS = Object.freeze([1500, 3000]);
+const MAX_RETRY_AFTER_MS = 15_000;
+const MAX_RESET_HORIZON_MS = 35 * 24 * 60 * 60 * 1000;
+const MAX_ACTION_REQUIRED_MESSAGE_CHARS = 300;
+const MAX_ACTION_REQUIRED_LOCALES = 16;
+const MAX_PSEUDO_ERROR_TEXT_CHARS = 400;
+const MAX_VISIBLE_SAMPLE_CHARS = 2048;
 const DEFAULT_CONTEXT_WINDOW_FALLBACK = 200000;
 const BUILTIN_CONTEXT_WINDOWS = Object.freeze({
   'auto': 1000000,
@@ -351,6 +359,44 @@ function normalizeModeConfigOptions(configOptions) {
   return { configOptions: next, mappedVibeToDefault };
 }
 
+function serializeErrorText(errorObj) {
+  const err = asRecord(errorObj);
+  const dataStr = typeof err.data === 'string'
+    ? err.data
+    : (err.data !== undefined ? JSON.stringify(err.data) : '');
+  return `${err.message || ''} ${dataStr}`.toLowerCase();
+}
+
+function extractRetryAfterMs(errorObj) {
+  const err = asRecord(errorObj);
+  const data = asRecord(err.data);
+  const raw = data.retryAfterMs ?? data.retry_after_ms ?? data.retryAfter ?? data.retry_after;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    const ms = raw > 1000 ? raw : raw * 1000;
+    return Math.min(MAX_RETRY_AFTER_MS, Math.max(250, Math.round(ms)));
+  }
+  const text = serializeErrorText(errorObj);
+  const m = text.match(/retry[- ]after[:=\s]+(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds)?/i);
+  if (m) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val > 0) {
+      const unit = (m[2] || 's').toLowerCase();
+      const ms = unit === 'ms' ? val : val * 1000;
+      return Math.min(MAX_RETRY_AFTER_MS, Math.max(250, Math.round(ms)));
+    }
+  }
+  return null;
+}
+
+function computeRetryDelayMs(baseDelayMs, errorObj, disableJitter = false) {
+  const retryAfter = extractRetryAfterMs(errorObj);
+  if (retryAfter !== null) return retryAfter;
+  if (!baseDelayMs || baseDelayMs <= 0) return 0;
+  if (disableJitter) return baseDelayMs;
+  const jitter = 0.8 + Math.random() * 0.4;
+  return Math.max(1, Math.round(baseDelayMs * jitter));
+}
+
 function isRetryablePromptError(errorObj) {
   if (!errorObj || typeof errorObj !== 'object') return false;
   const code = errorObj.code;
@@ -359,15 +405,11 @@ function isRetryablePromptError(errorObj) {
     return false;
   }
 
-  const cindyErr = classifyCindyError(errorObj);
+  const text = serializeErrorText(errorObj);
+  const cindyErr = classifyCindyError(errorObj, text, { method: 'session/prompt' });
   if (cindyErr) {
     return cindyErr.kind === 'network-error' || cindyErr.kind === 'overloaded';
   }
-
-  const dataStr = typeof errorObj.data === 'string'
-    ? errorObj.data
-    : JSON.stringify(errorObj.data || '');
-  const text = `${errorObj.message || ''} ${dataStr}`.toLowerCase();
 
   // Never retry deterministic non-transient errors.
   if (/context length|token limit|too large|payload too large|invalid argument|invalid request|bad request|unsupported|forbidden|permission denied|cancelled|canceled|aborted/i.test(text)) {
@@ -387,13 +429,185 @@ function isRetryablePromptError(errorObj) {
   return false;
 }
 
-function classifyCindyError(errorObj) {
+const ACTION_REQUIRED_TEMPLATES = Object.freeze({
+  'v3-required': {
+    userMessage: 'Remote or restricted workspaces require Kiro CLI v3. Update kiro-cli or switch the engine setting to Auto/v3 in Kiro Harness settings.',
+    userMessages: {
+      en: 'Remote or restricted workspaces require Kiro CLI v3. Update kiro-cli or switch the engine setting to Auto/v3 in Kiro Harness settings.',
+      'zh-CN': '远程或受限工作区需要 Kiro CLI v3。请升级 kiro-cli，或在 Kiro Harness 插件设置中将引擎模式切换为自动/v3。',
+      ja: 'リモートまたは制限付きワークスペースには Kiro CLI v3 が必要です。kiro-cli を更新するか、Kiro Harness プラグイン設定でエンジンを自動/v3 に切り替えてください。',
+      ko: '원격 또는 제한 작업 공간에는 Kiro CLI v3가 필요합니다. kiro-cli를 업데이트하거나 Kiro Harness 플러그인 설정에서 엔진을 자동/v3로 전환하세요.',
+    },
+  },
+  'remote-agent-missing': {
+    userMessage: 'Kiro CLI could not load the isolated workspace agent. Check kiro-cli version and engine settings in Kiro Harness plugin settings.',
+    userMessages: {
+      en: 'Kiro CLI could not load the isolated workspace agent. Check kiro-cli version and engine settings in Kiro Harness plugin settings.',
+      'zh-CN': 'Kiro CLI 未能加载隔离工作区代理。请打开 Kiro Harness 插件设置检查 kiro-cli 版本和引擎设置。',
+      ja: 'Kiro CLI が隔離ワークスペースのエージェントを読み込めませんでした。Kiro Harness プラグイン設定で kiro-cli のバージョンとエンジン設定を確認してください。',
+      ko: 'Kiro CLI가 격리된 작업 공간 에이전트를 불러오지 못했습니다. Kiro Harness 플러그인 설정에서 kiro-cli 버전과 엔진 설정을 확인하세요.',
+    },
+  },
+  'no-model-catalog': {
+    userMessage: 'Kiro CLI returned no model catalog for this session. Check sign-in or network proxy in Kiro Harness plugin settings.',
+    userMessages: {
+      en: 'Kiro CLI returned no model catalog for this session. Check sign-in or network proxy in Kiro Harness plugin settings.',
+      'zh-CN': 'Kiro CLI 未返回当前会话的模型目录。请打开 Kiro Harness 插件设置检查登录状态或网络代理。',
+      ja: 'Kiro CLI がこのセッションのモデル一覧を返しませんでした。Kiro Harness プラグイン設定でサインイン状態またはネットワークプロキシを確認してください。',
+      ko: 'Kiro CLI가 이 세션의 모델 목록을 반환하지 않았습니다. Kiro Harness 플러그인 설정에서 로그인 상태나 네트워크 프록시를 확인하세요.',
+    },
+  },
+  'cli-config-error': {
+    userMessage: 'Kiro CLI reported a configuration or engine compatibility problem. Open Kiro Harness plugin settings to check the setup.',
+    userMessages: {
+      en: 'Kiro CLI reported a configuration or engine compatibility problem. Open Kiro Harness plugin settings to check the setup.',
+      'zh-CN': 'Kiro CLI 报告了配置或引擎兼容性问题。请打开 Kiro Harness 插件设置检查配置。',
+      ja: 'Kiro CLI で設定またはエンジン互換性の問題が発生しました。Kiro Harness プラグイン設定を開いて設定を確認してください。',
+      ko: 'Kiro CLI에서 설정 또는 엔진 호환성 문제가 발생했습니다. Kiro Harness 플러그인 설정을 열어 설정을 확인하세요.',
+    },
+  },
+});
+
+function cleanActionMessage(value, maxChars = MAX_ACTION_REQUIRED_MESSAGE_CHARS) {
+  if (typeof value !== 'string') return '';
+  const flat = value
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const chars = Array.from(flat);
+  if (chars.length <= maxChars) return flat;
+  return chars.slice(0, maxChars - 1).join('') + '…';
+}
+
+function buildActionRequiredMeta(templateKey) {
+  const tpl = ACTION_REQUIRED_TEMPLATES[templateKey] || ACTION_REQUIRED_TEMPLATES['cli-config-error'];
+  const userMessages = {};
+  let count = 0;
+  for (const [locale, text] of Object.entries(tpl.userMessages || {})) {
+    if (count >= MAX_ACTION_REQUIRED_LOCALES) break;
+    const cleaned = cleanActionMessage(text);
+    if (cleaned) {
+      userMessages[locale] = cleaned;
+      count += 1;
+    }
+  }
+  const userMessage = cleanActionMessage(tpl.userMessage || tpl.userMessages.en || '') || 'Kiro CLI needs attention in plugin settings.';
+  return {
+    kind: 'action-required',
+    userMessage,
+    ...(Object.keys(userMessages).length > 0 ? { userMessages } : {}),
+    action: 'open-plugin-settings',
+  };
+}
+
+function sanitizeProxyEndpoint(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/^["'<(]+|[.,;:'")>]+$/g, '');
+  if (!trimmed) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (!parsed.hostname) return null;
+      const host = parsed.hostname.includes(':') && !parsed.hostname.startsWith('[')
+        ? `[${parsed.hostname}]`
+        : parsed.hostname;
+      const portPart = parsed.port ? `:${parsed.port}` : '';
+      return `${parsed.protocol}//${host}${portPart}`.slice(0, 120);
+    } catch {
+      return null;
+    }
+  }
+  const stripped = trimmed.includes('@') ? trimmed.slice(trimmed.lastIndexOf('@') + 1) : trimmed;
+  const hostPortMatch = stripped.match(/^(\[?[A-Za-z0-9._:-]+\]?:\d{1,5})$/);
+  return hostPortMatch ? hostPortMatch[1].slice(0, 120) : null;
+}
+
+function extractSanitizedProxy(text, proxyEnv) {
+  const s = typeof text === 'string' ? text : '';
+  const urlInText = s.match(/(?:proxy(?:connect)?[^a-z0-9]*|via\s+)(https?:\/\/[^\s"'<>]+|socks5h?:\/\/[^\s"'<>]+)/i);
+  if (urlInText) {
+    const clean = sanitizeProxyEndpoint(urlInText[1]);
+    if (clean) return clean;
+  }
+  const tcpInText = s.match(/proxyconnect\s+tcp:\s*dial\s+tcp\s+([^\s:]+:\d{1,5}|\[[^\]]+\]:\d{1,5})/i);
+  if (tcpInText) {
+    const clean = sanitizeProxyEndpoint(tcpInText[1]);
+    if (clean) return clean;
+  }
+  const env = proxyEnv && typeof proxyEnv === 'object' ? proxyEnv : process.env;
+  if (env) {
+    for (const key of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy']) {
+      const val = env[key];
+      if (typeof val === 'string' && val.trim()) {
+        const clean = sanitizeProxyEndpoint(val);
+        if (clean) return clean;
+      }
+    }
+  }
+  return null;
+}
+
+function parseResetTimestampMs(text, dataObj, nowMs = Date.now()) {
+  const data = asRecord(dataObj);
+  if (typeof data.resetsAt === 'number' && Number.isFinite(data.resetsAt)) {
+    const ms = data.resetsAt > 1e12 ? Math.floor(data.resetsAt) : Math.floor(data.resetsAt * 1000);
+    if (ms > nowMs && ms - nowMs <= MAX_RESET_HORIZON_MS) return ms;
+  }
+  if (typeof data.resetsAt === 'string' && data.resetsAt.trim()) {
+    const parsed = Date.parse(data.resetsAt.trim());
+    if (Number.isFinite(parsed) && parsed > nowMs && parsed - nowMs <= MAX_RESET_HORIZON_MS) return parsed;
+  }
+  if (typeof data.retryAfter === 'number' && Number.isFinite(data.retryAfter) && data.retryAfter > 0) {
+    const ms = Math.floor(nowMs + data.retryAfter * 1000);
+    if (ms - nowMs <= MAX_RESET_HORIZON_MS) return ms;
+  }
+
+  const s = typeof text === 'string' ? text : '';
+  const isoMatch = s.match(/\b(\d{4}-\d{2}-\d{2}[tT]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[zZ]|[+-]\d{2}:?\d{2}))\b/);
+  if (isoMatch) {
+    const parsed = Date.parse(isoMatch[1].toUpperCase());
+    if (Number.isFinite(parsed) && parsed > nowMs && parsed - nowMs <= MAX_RESET_HORIZON_MS) return parsed;
+  }
+  const relMatch = s.match(/(?:retry[- ]after|try again in|resets? in|wait)\s+(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d)\b/i);
+  if (relMatch) {
+    const amount = Number(relMatch[1]);
+    const unit = relMatch[2].toLowerCase();
+    let mult = 1000;
+    if (unit.startsWith('m')) mult = 60 * 1000;
+    else if (unit.startsWith('h')) mult = 60 * 60 * 1000;
+    else if (unit.startsWith('d')) mult = 24 * 60 * 60 * 1000;
+    if (Number.isFinite(amount) && amount > 0) {
+      const ms = Math.floor(nowMs + amount * mult);
+      if (ms > nowMs && ms - nowMs <= MAX_RESET_HORIZON_MS) return ms;
+    }
+  }
+  return null;
+}
+
+function classifyCindyError(errorObj, precomputedText, context = {}) {
   const err = asRecord(errorObj);
   const data = asRecord(err.data);
   const existingMeta = asRecord(asRecord(data._meta).cindy);
   if (existingMeta.kind) return null;
 
-  const text = `${err.message || ''} ${typeof err.data === 'string' ? err.data : JSON.stringify(data || '')}`.toLowerCase();
+  const ctx = asRecord(context);
+  const method = typeof ctx.method === 'string' ? ctx.method : '';
+  const isHistoryOpen = method === 'session/load' || method === 'session/resume';
+  const allowsActionRequired = method === 'session/new' || method === 'session/prompt';
+  const currentModelId = typeof ctx.currentModelId === 'string' && ctx.currentModelId.trim()
+    ? ctx.currentModelId.trim()
+    : null;
+  const nowMs = typeof ctx.nowMs === 'number' && Number.isFinite(ctx.nowMs) ? ctx.nowMs : Date.now();
+  const text = typeof precomputedText === 'string' ? precomputedText : serializeErrorText(errorObj);
+
+  if (/proxyconnect|socks connect|http 407|proxy authentication|econnreset|econnrefused|enotfound|etimedout|eai_again|socket hang up|fetch failed|request timed out|connection closed|connection reset|network error|proxy error|dns/i.test(text)) {
+    // Avoid non-account network-error on history open so older Cindy hosts do not
+    // misclassify transient connectivity issues as unrecoverable history.
+    if (isHistoryOpen) return null;
+    const proxy = extractSanitizedProxy(text, ctx.proxyEnv);
+    return proxy ? { kind: 'network-error', proxy } : { kind: 'network-error' };
+  }
   if (
     err.code === -32000 ||
     /not logged in|unauthenticated|authentication required|auth required|expired token|invalid token|credentials|unauthorized|please log in|kiro-cli login/i.test(text)
@@ -401,15 +615,44 @@ function classifyCindyError(errorObj) {
     return { kind: 'auth-required' };
   }
   if (/usage limit|credit limit|quota exceeded|rate limit|too many requests|monthly limit|out of credits/i.test(text)) {
-    return { kind: 'usage-limit' };
+    const resetsAt = parseResetTimestampMs(text, data, nowMs);
+    return {
+      kind: 'usage-limit',
+      ...(resetsAt ? { resetsAt } : {}),
+      ...(currentModelId ? { model: currentModelId } : {}),
+    };
   }
   if (/overloaded|service unavailable|temporarily unavailable|capacity|throttl/i.test(text)) {
     return { kind: 'overloaded' };
   }
-  if (/econnreset|econnrefused|enotfound|etimedout|eai_again|socket hang up|fetch failed|request timed out|connection closed|connection reset|network error|proxy error|dns/i.test(text)) {
-    return { kind: 'network-error' };
+  if (allowsActionRequired) {
+    if (/requires kiro cli v3|unsupported agent engine|agent engine v3/i.test(text)) {
+      return buildActionRequiredMeta('v3-required');
+    }
+    if (/did not load the isolated|failed to activate isolated remote workspace agent/i.test(text)) {
+      return buildActionRequiredMeta('remote-agent-missing');
+    }
+    if (/returned no model catalog/i.test(text)) {
+      return buildActionRequiredMeta('no-model-catalog');
+    }
+    if (/invalid agent config|failed to parse agent|kiro-cli.*not found|config file.*corrupt/i.test(text)) {
+      return buildActionRequiredMeta('cli-config-error');
+    }
   }
   return null;
+}
+
+function detectPseudoSuccessError(visibleText, context = {}) {
+  const trimmed = typeof visibleText === 'string' ? visibleText.trim() : '';
+  if (!trimmed || trimmed.length > MAX_PSEUDO_ERROR_TEXT_CHARS) return null;
+  if (trimmed.includes('```')) return null;
+  const standaloneBanner = /^(?:error\s*:\s*|warning\s*:\s*|⚠️\s*)?(?:you(?:'ve| have) reached your (?:monthly |weekly |daily )?(?:credit|usage|rate) limit|usage limit(?: reached| exceeded)?|credit limit(?: reached| exceeded)?|quota exceeded|out of credits|rate limit exceeded|too many requests|not logged in|authentication required|your session has expired|please run [`'"]?kiro-cli login[`'"]?|service (?:is )?(?:currently )?(?:overloaded|unavailable))/i;
+  if (!standaloneBanner.test(trimmed)) return null;
+  const cindyMeta = classifyCindyError({ code: -32603, message: trimmed }, trimmed, context);
+  if (!cindyMeta || (cindyMeta.kind !== 'usage-limit' && cindyMeta.kind !== 'auth-required' && cindyMeta.kind !== 'overloaded')) {
+    return null;
+  }
+  return { message: trimmed, cindyMeta };
 }
 
 function extractReadableErrorDetail(data) {
@@ -426,9 +669,9 @@ function extractReadableErrorDetail(data) {
   return null;
 }
 
-function enrichErrorIfNeeded(msg) {
+function enrichErrorIfNeeded(msg, context = {}) {
   if (!msg || !msg.error || typeof msg.error !== 'object') return msg;
-  const cindyError = classifyCindyError(msg.error);
+  const cindyError = classifyCindyError(msg.error, undefined, context);
 
   let nextMessage = msg.error.message;
   if (
@@ -452,6 +695,7 @@ function enrichErrorIfNeeded(msg) {
     ...msg,
     error: {
       ...msg.error,
+      ...(cindyError && cindyError.kind === 'action-required' ? { code: -32603 } : {}),
       message: nextMessage,
       ...(cindyError
         ? {
@@ -818,6 +1062,8 @@ function createBridgeState(emitCallback, options = {}) {
   }
   const sendAgentCallback = typeof options.sendToAgent === 'function' ? options.sendToAgent : null;
   const logStderr = typeof options.logStderr === 'function' ? options.logStderr : null;
+  const proxyEnv = options.proxyEnv && typeof options.proxyEnv === 'object' ? options.proxyEnv : process.env;
+  const onAuthRequired = typeof options.onAuthRequired === 'function' ? options.onAuthRequired : null;
   const asyncConfigWaitMs =
     typeof options.asyncConfigWaitMs === 'number' &&
     Number.isFinite(options.asyncConfigWaitMs) &&
@@ -887,6 +1133,15 @@ function createBridgeState(emitCallback, options = {}) {
       clearTimeout(promptState.retryTimer);
       promptState.retryTimer = null;
     }
+  }
+
+  function enrichAndNotify(msg, context = {}) {
+    const enriched = enrichErrorIfNeeded(msg, { proxyEnv, ...context });
+    const kind = asRecord(asRecord(asRecord(asRecord(enriched && enriched.error).data)._meta).cindy).kind;
+    if (kind === 'auth-required' && onAuthRequired) {
+      try { onAuthRequired(); } catch { /* ignore */ }
+    }
+    return enriched;
   }
 
   function applyOutboundConfigNormalization(configOptions, sessionId) {
@@ -1117,6 +1372,9 @@ function createBridgeState(emitCallback, options = {}) {
         return [];
       }
       activePrompt.hadVisibleOutput = true;
+      if (activePrompt.visibleTextSample.length < MAX_VISIBLE_SAMPLE_CHARS) {
+        activePrompt.visibleTextSample += filteredText.slice(0, MAX_VISIBLE_SAMPLE_CHARS - activePrompt.visibleTextSample.length);
+      }
       if (filteredText !== update.content.text) {
         return [{
           ...msg,
@@ -1192,14 +1450,14 @@ function createBridgeState(emitCallback, options = {}) {
     const held = deferredSessionOpen;
     deferredSessionOpen = null;
     if (held.timer) clearTimeout(held.timer);
-    emit({
+    emit(enrichAndNotify({
       jsonrpc: '2.0',
       id: held.response.id,
       error: {
         code: -32001,
         message: 'Kiro returned no model catalog for this session',
       },
-    });
+    }, { method: held.method || 'session/new' }));
   }
 
   function buildTrailingFlushNotification(promptState) {
@@ -1318,6 +1576,7 @@ function createBridgeState(emitCallback, options = {}) {
           transientRetryCount: 0,
           retryTimer: null,
           cancelled: false,
+          visibleTextSample: '',
         };
       }
       return { forward: msg };
@@ -1412,7 +1671,10 @@ function createBridgeState(emitCallback, options = {}) {
     const attemptsMade = promptState.transientRetryCount;
     activePrompt = null;
 
-    let enriched = enrichErrorIfNeeded({ ...msg, id: originalClientId });
+    let enriched = enrichAndNotify({ ...msg, id: originalClientId }, {
+      method: 'session/prompt',
+      currentModelId: sessions.get(promptState.sessionId)?.currentModelId || null,
+    });
     if (attemptsMade > 0 && enriched.error && typeof enriched.error.message === 'string') {
       enriched = {
         ...enriched,
@@ -1490,7 +1752,7 @@ function createBridgeState(emitCallback, options = {}) {
       if (Array.isArray(kiroCaps.extensionMethods) && kiroCaps.extensionMethods.includes('_kiro/session/compact')) {
         supportsKiroCompact = true;
       }
-      return { toClient: [msg.error ? enrichErrorIfNeeded(msg) : msg], toAgent: [] };
+      return { toClient: [msg.error ? enrichAndNotify(msg, { method: 'initialize' }) : msg], toAgent: [] };
     }
 
     if (key && pendingRemoteModeLocks.has(key)) {
@@ -1500,11 +1762,11 @@ function createBridgeState(emitCallback, options = {}) {
         const errMsg = `Failed to activate isolated remote workspace agent (${REMOTE_AGENT_NAME}): ${msg.error.message || 'unknown error'}`;
         if (logStderr) logStderr(`[kiro-acp] ${errMsg}`);
         return {
-          toClient: [{
+          toClient: [enrichAndNotify({
             jsonrpc: '2.0',
             id: reqInfo.originalResponse.id,
             error: { code: -32603, message: errMsg },
-          }],
+          }, { method: 'session/new' })],
           toAgent: [],
         };
       }
@@ -1531,6 +1793,7 @@ function createBridgeState(emitCallback, options = {}) {
         if (timer.unref) timer.unref();
         deferredSessionOpen = {
           sessionId: reqInfo.sessionId,
+          method: 'session/new',
           response: mergedOriginal,
           buffered: Array.isArray(reqInfo.buffered) ? [...reqInfo.buffered] : [],
           timer,
@@ -1564,7 +1827,10 @@ function createBridgeState(emitCallback, options = {}) {
         sessionState.sawUsageDuringCompact = false;
       }
       if (msg.error) {
-        return { toClient: [enrichErrorIfNeeded({ ...msg, id: reqInfo.clientId })], toAgent: [] };
+        return { toClient: [enrichAndNotify({ ...msg, id: reqInfo.clientId }, {
+          method: 'session/prompt',
+          currentModelId: sessions.get(reqInfo.sessionId)?.currentModelId || null,
+        })], toAgent: [] };
       }
       const toClient = [];
       if (!sawUsage && sessionState && sessionState.lastUsage) {
@@ -1624,7 +1890,9 @@ function createBridgeState(emitCallback, options = {}) {
             params: retryParams,
           };
 
-          const delayMs = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)] || 1500;
+          const configuredDelay = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)];
+          const baseDelayMs = typeof configuredDelay === 'number' ? configuredDelay : 1500;
+          const delayMs = computeRetryDelayMs(baseDelayMs, msg.error);
           if (logStderr) {
             logStderr(
               `[kiro-acp] transient session/prompt error (code=${msg.error.code}): retry ${attempt}/${maxTransientRetries} in ${delayMs}ms`,
@@ -1690,6 +1958,43 @@ function createBridgeState(emitCallback, options = {}) {
         sessionState.compacting = false;
         sessionState.sawUsageDuringCompact = false;
       }
+      const trailingText = trailing && trailing.params && trailing.params.update && trailing.params.update.content
+        ? trailing.params.update.content.text
+        : '';
+      const fullVisibleSample = `${promptState.visibleTextSample || ''}${trailingText || ''}`;
+      if (
+        !wasCompactTurn &&
+        !promptState.hadToolCall &&
+        !promptState.xmlRecoveryUsed &&
+        !promptState.cancelled &&
+        (!stopReason || stopReason === 'end_turn')
+      ) {
+        const pseudoErr = detectPseudoSuccessError(fullVisibleSample, {
+          method: 'session/prompt',
+          currentModelId: sessionState ? sessionState.currentModelId : null,
+          proxyEnv,
+        });
+        if (pseudoErr) {
+          activePrompt = null;
+          if (pseudoErr.cindyMeta.kind === 'auth-required' && onAuthRequired) {
+            try { onAuthRequired(); } catch { /* ignore */ }
+          }
+          toClient.push({
+            jsonrpc: '2.0',
+            id: originalClientId,
+            error: {
+              code: -32603,
+              message: pseudoErr.message,
+              data: {
+                _meta: {
+                  cindy: pseudoErr.cindyMeta,
+                },
+              },
+            },
+          });
+          return { toClient, toAgent: [] };
+        }
+      }
       if (
         wasCompactTurn &&
         !sawUsageDuringCompact &&
@@ -1741,7 +2046,7 @@ function createBridgeState(emitCallback, options = {}) {
       pendingSessionOpens.delete(key);
 
       if (msg.error) {
-        return { toClient: [enrichErrorIfNeeded(msg)], toAgent: [] };
+        return { toClient: [enrichAndNotify(msg, { method: reqInfo.method })], toAgent: [] };
       }
 
       const result = asRecord(msg.result);
@@ -1754,14 +2059,14 @@ function createBridgeState(emitCallback, options = {}) {
       if (remoteWorkspace) {
         if (!sessionId || !hasNativeConfigOptions) {
           return {
-            toClient: [{
+            toClient: [enrichAndNotify({
               jsonrpc: '2.0',
               id: msg.id,
               error: {
                 code: -32603,
                 message: 'Remote workspace requires Kiro CLI v3 with configOptions to disable built-in tools.',
               },
-            }],
+            }, { method: reqInfo.method })],
             toAgent: [],
           };
         }
@@ -1771,14 +2076,14 @@ function createBridgeState(emitCallback, options = {}) {
         const hasRemoteAgent = Boolean(modeOpt && modeOpt.options.some((o) => o && o.value === REMOTE_AGENT_NAME));
         if (!hasRemoteAgent) {
           return {
-            toClient: [{
+            toClient: [enrichAndNotify({
               jsonrpc: '2.0',
               id: msg.id,
               error: {
                 code: -32603,
                 message: `Kiro CLI did not load the isolated "${REMOTE_AGENT_NAME}" agent; refusing to run remote workspace with built-in tools.`,
               },
-            }],
+            }, { method: reqInfo.method })],
             toAgent: [],
           };
         }
@@ -1849,6 +2154,7 @@ function createBridgeState(emitCallback, options = {}) {
           if (timer.unref) timer.unref();
           deferredSessionOpen = {
             sessionId,
+            method: reqInfo.method,
             response: msg,
             buffered: [],
             timer,
@@ -1873,6 +2179,7 @@ function createBridgeState(emitCallback, options = {}) {
         if (timer.unref) timer.unref();
         deferredSessionOpen = {
           sessionId,
+          method: reqInfo.method,
           response: msg,
           buffered: [],
           timer,
@@ -1888,7 +2195,7 @@ function createBridgeState(emitCallback, options = {}) {
       pendingSetModels.delete(key);
 
       if (msg.error) {
-        return { toClient: [enrichErrorIfNeeded(msg)], toAgent: [] };
+        return { toClient: [enrichAndNotify(msg, { method: 'session/set_config_option' })], toAgent: [] };
       }
 
       const sessionState = sessions.get(reqInfo.sessionId);
@@ -1930,7 +2237,7 @@ function createBridgeState(emitCallback, options = {}) {
       pendingSetConfigs.delete(key);
 
       if (msg.error) {
-        return { toClient: [enrichErrorIfNeeded(msg)], toAgent: [] };
+        return { toClient: [enrichAndNotify(msg, { method: 'session/set_config_option' })], toAgent: [] };
       }
 
       const result = asRecord(msg.result);
@@ -1979,7 +2286,7 @@ function createBridgeState(emitCallback, options = {}) {
     }
 
     if (msg.error) {
-      return { toClient: [enrichErrorIfNeeded(msg)], toAgent: [] };
+      return { toClient: [enrichAndNotify(msg)], toAgent: [] };
     }
 
     return { toClient: [msg], toAgent: [] };
@@ -2017,10 +2324,13 @@ module.exports = {
   buildUsageUpdateFromKiroContextInfo,
   buildUsageUpdateFromPercent,
   classifyCindyError,
+  computeRetryDelayMs,
   createBridgeState,
   createLeakedXmlStreamFilter,
+  detectPseudoSuccessError,
   enrichErrorIfNeeded,
   extractCurrentModelId,
+  extractRetryAfterMs,
   hasPopulatedModelOption,
   isAllowedRemoteToolCall,
   isCompactPromptParams,

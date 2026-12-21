@@ -359,6 +359,144 @@ test('bridge retries transient prompt failures and enriches Cindy error metadata
   assert.equal(finalFail.toClient[0].error.data._meta.cindy.kind, 'usage-limit');
 });
 
+test('structured error recovery: resetsAt, model, sanitized proxy, action-required, legacy guard, and pseudo-success', () => {
+  const nowMs = Date.parse('2026-12-17T06:00:00Z');
+
+  const limitMeta = bridge.classifyCindyError(
+    { code: -32603, message: 'Monthly usage limit reached. Resets at 2026-12-18T00:00:00Z' },
+    undefined,
+    { method: 'session/prompt', currentModelId: 'claude-sonnet-4.6', nowMs },
+  );
+  assert.equal(limitMeta.kind, 'usage-limit');
+  assert.equal(limitMeta.model, 'claude-sonnet-4.6');
+  assert.equal(limitMeta.resetsAt, Date.parse('2026-12-18T00:00:00Z'));
+
+  const relMeta = bridge.classifyCindyError(
+    { code: -32603, message: 'Rate limit exceeded, retry after 10 minutes' },
+    undefined,
+    { method: 'session/prompt', nowMs },
+  );
+  assert.equal(relMeta.kind, 'usage-limit');
+  assert.equal(relMeta.resetsAt, nowMs + 10 * 60 * 1000);
+
+  const netMeta = bridge.classifyCindyError(
+    { code: -32603, message: 'proxyconnect tcp: failed via http://user:secretpass@127.0.0.1:7890/path' },
+    undefined,
+    { method: 'session/prompt', proxyEnv: {} },
+  );
+  assert.equal(netMeta.kind, 'network-error');
+  assert.equal(netMeta.proxy, 'http://127.0.0.1:7890');
+  assert.ok(!netMeta.proxy.includes('secretpass'));
+
+  // Legacy host compatibility: suppress network-error & action-required on load/resume.
+  assert.equal(
+    bridge.classifyCindyError({ code: -32603, message: 'ECONNRESET network error' }, undefined, { method: 'session/load' }),
+    null,
+  );
+  assert.equal(
+    bridge.classifyCindyError({ code: -32603, message: 'Remote workspace requires Kiro CLI v3' }, undefined, { method: 'session/resume' }),
+    null,
+  );
+  assert.equal(
+    bridge.classifyCindyError({ code: -32000, message: 'Not logged in' }, undefined, { method: 'session/load' }).kind,
+    'auth-required',
+  );
+
+  const actionEnriched = bridge.enrichErrorIfNeeded(
+    { jsonrpc: '2.0', id: 9, error: { code: -32001, message: 'Kiro returned no model catalog for this session' } },
+    { method: 'session/new' },
+  );
+  assert.equal(actionEnriched.error.code, -32603);
+  const cindyMeta = actionEnriched.error.data._meta.cindy;
+  assert.equal(cindyMeta.kind, 'action-required');
+  assert.equal(cindyMeta.action, 'open-plugin-settings');
+  assert.ok(cindyMeta.userMessage && Array.from(cindyMeta.userMessage).length <= 300);
+  for (const locale of ['en', 'zh-CN', 'ja', 'ko']) {
+    assert.ok(cindyMeta.userMessages[locale]);
+    assert.ok(Array.from(cindyMeta.userMessages[locale]).length <= 300);
+  }
+  assert.ok(Object.keys(cindyMeta.userMessages).length <= 16);
+
+  const loadEnriched = bridge.enrichErrorIfNeeded(
+    { jsonrpc: '2.0', id: 10, error: { code: -32001, message: 'Kiro returned no model catalog for this session' } },
+    { method: 'session/load' },
+  );
+  assert.equal(loadEnriched.error.data, undefined);
+
+  // session/new error path preserves method context and maps action-required.
+  const openState = bridge.createBridgeState(() => {});
+  openState.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/new', params: {} });
+  const openErr = openState.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    error: { code: -32001, message: 'Kiro returned no model catalog for this session' },
+  });
+  assert.equal(openErr.toClient[0].error.code, -32603);
+  assert.equal(openErr.toClient[0].error.data._meta.cindy.kind, 'action-required');
+
+  // Pseudo-success end_turn detection + onAuthRequired callback.
+  let authInvalidated = 0;
+  const b = bridge.createBridgeState(() => {}, {
+    onAuthRequired: () => { authInvalidated += 1; },
+    maxTransientRetries: 0,
+  });
+  b.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 10,
+    method: 'session/prompt',
+    params: { sessionId: 's-pseudo', prompt: [{ type: 'text', text: 'hi' }] },
+  });
+  b.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 's-pseudo',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Authentication required. Please run `kiro-cli login`.' },
+      },
+    },
+  });
+  const endResp = b.handleAgentMessage({ jsonrpc: '2.0', id: 10, result: { stopReason: 'end_turn' } });
+  assert.equal(endResp.toClient[0].error.code, -32603);
+  assert.equal(endResp.toClient[0].error.data._meta.cindy.kind, 'auth-required');
+  assert.equal(authInvalidated, 1);
+
+  assert.equal(bridge.detectPseudoSuccessError('Here is how to handle rate limit errors in Express:\n```js\napp.use(limiter)\n```'), null);
+});
+
+test('bridge error path invokes onAuthRequired for auth-required responses', () => {
+  let authInvalidated = 0;
+  const state = bridge.createBridgeState(() => {}, {
+    onAuthRequired: () => { authInvalidated += 1; },
+    maxTransientRetries: 0,
+  });
+  state.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'session/prompt',
+    params: { sessionId: 's-auth', prompt: [{ type: 'text', text: 'hi' }] },
+  });
+  const out = state.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    error: { code: -32000, message: 'Not logged in' },
+  });
+  assert.equal(out.toClient[0].error.data._meta.cindy.kind, 'auth-required');
+  assert.equal(authInvalidated, 1);
+});
+
+test('retry delay honors Retry-After, clamps bounds, and applies jitter', () => {
+  assert.equal(bridge.extractRetryAfterMs({ code: -32603, message: 'Service overloaded', data: { retryAfterMs: 4000 } }), 4000);
+  assert.equal(bridge.extractRetryAfterMs({ code: -32603, message: 'Retry-After: 2s' }), 2000);
+  assert.equal(bridge.extractRetryAfterMs({ code: -32603, message: 'Retry-After: 999s' }), 15000);
+  assert.equal(bridge.computeRetryDelayMs(1500, { code: -32603, message: 'bad', data: { retryAfterMs: 4000 } }), 4000);
+  assert.equal(bridge.computeRetryDelayMs(0, { code: -32603, message: 'bad' }), 0);
+  const sampled = bridge.computeRetryDelayMs(1500, { code: -32603, message: 'bad' }, false);
+  assert.ok(sampled >= 1200 && sampled <= 1800);
+  assert.equal(bridge.computeRetryDelayMs(1500, { code: -32603, message: 'bad' }, true), 1500);
+});
+
 test('bridge preserves model catalog arriving via config_option_update during remote mode lock', () => {
   const state = bridge.createBridgeState(() => {}, {
     remoteWorkspace: {

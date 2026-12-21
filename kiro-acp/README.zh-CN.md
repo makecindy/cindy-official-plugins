@@ -27,7 +27,7 @@ Ask 模式下，我们用一条 shell 命令验证了审批流程。执行 `slee
 - 设置页支持读取目录、登录检测与重新检测。可选模型由本机 CLI 和账号决定。
 - 支持本机工作区与远程工作区（`--cindy-remote-workspace`，通过独立沙箱内的 `cindy-remote` Agent 禁用 Kiro 本地内置工具，仅允许挂载的 Cindy 远程 MCP 工具）。跨账号访客与仅宿主工具模式仍在启动时 fail-closed 拒绝。
 - 支持套餐/赠送额度余量查询（`usage` / `usageDetail`）、实时上下文窗口环形进度（兼容 ACP V2 与 V3），以及原生 `/compact` 上下文压缩。
-- 对实验模型偶发泄出的工具调用 XML 文本做流式过滤与单次自动纠偏重试，并对瞬时网络/超时错误自动退避重试。
+- 对实验模型偶发泄出的工具调用 XML 文本做流式过滤与单次自动纠偏重试，并对瞬时网络/超时错误自动退避重试。ACP 错误附带结构化 `error.data._meta.cindy` 元数据（`usage-limit` 重置时间/模型、脱敏 `network-error` 代理、`auth-required`、`overloaded` 及可操作的 `action-required` 提示），重试遵循 `Retry-After` 并带抖动，且绝不重放工具副作用状态不明的请求。
 
 ## 实现结构
 

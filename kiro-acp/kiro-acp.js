@@ -16,6 +16,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   INSTALL_COMMAND,
+  clearUsageCache,
   killTree,
   parseListModelsJson,
   readModelCatalogCache,
@@ -274,6 +275,9 @@ function run(kiroPath, account) {
     remoteWorkspace: remoteSandbox
       ? { dir: remoteSandbox.dir, writeAgentConfig: remoteSandbox.writeAgentConfig }
       : null,
+    onAuthRequired: () => {
+      clearUsageCache(cacheOpts);
+    },
     onRemoteViolation: () => {
       stop('SIGTERM', REMOTE_WORKSPACE_EXIT_CODE);
     },
