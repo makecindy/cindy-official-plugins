@@ -12,6 +12,16 @@
 
 Antigravity 生成的图片一保存就会显示在 Cindy 里，本机任务和远程、分享任务都一样。远程和分享任务（agy 1.5.19 及以上，hooks 模式）里，Antigravity 可以生成图片，也可以编辑同一会话里的图片：用户附上的图片、通过 `cindy_exec` `Read` 读到的图片和它之前生成的图片。fail-closed 的 `PreToolUse` 校验会拒绝 agy 所在电脑上的其他任何文件。任务所在电脑上的 Cindy 支持时，模型用 `cindy_exec` `Write` 加 `media_url` 把生成的图片存进项目：插件把图片路径换成它在 Cindy 里的地址，由 Cindy 写入它已为该任务保存的图片；不支持时图片只留在聊天里。
 
+## 通过 Cindy 自定义 Gemini 连接使用网关
+
+使用 agy 1.5.29 或更高版本。在插件设置里开启「通过 Enterprise Gateway 使用 Cindy 的 Gemini 连接」。在 Cindy 的「模型供应商」里为每个账号新建一个有清晰名称的连接，在 Cindy 中填写基础地址和 API 密钥（建议使用 HTTPS），选择 Gemini 原生协议（`google-generative-ai`），启用网关提供的准确型号。选择目标供应商、模型和 **Antigravity** 引擎。切换供应商即可切换凭证。原有 Antigravity 入口保留 Google 登录和 Gemini API 模式。
+
+该引擎只用于本机，插件只接收短期会话凭证。上游需接受 Cindy 使用的 Gemini API 密钥认证方式。系统受管配置优先，此时独立连接会停止启动。如需调整受管配置，请联系管理员。网关发现失败并回退至内置列表时，插件会停止会话，避免把请求交给其它模型。
+
+## 系统管理的 Enterprise Gateway
+
+当官方 `agy` 在账号检查中明确报告已通过 Enterprise Gateway 认证时，插件会在账号信息中标注 Enterprise Gateway。若同次检查还能确认网关地址，账号名称会显示 `Gateway · gateway.example.test` 这样的主机名。插件不会展示路径、查询参数或密钥，也不会把 Google 订阅额度当作企业余额。网关和密钥仍由 `agy` 使用的企业配置管理，切换 Google 账号不能覆盖管理员策略。
+
 ## Gemini 额度
 
 Cindy 优先通过 `agy` 的 `/usage` 查询额度。在 macOS 和 Linux 上，如果打印模式提示当前地区无法使用 Antigravity，Cindy 会尝试从同一账号的 [CLI 状态栏](https://antigravity.google/docs/cli/statusline/) 读取 Gemini 的五小时和每周额度。需要系统提供 `/usr/bin/script` 和 `/usr/bin/mkfifo`，且当前 `agy` 版本能在状态栏中提供额度数据。无需打开 Gemini 窗口。

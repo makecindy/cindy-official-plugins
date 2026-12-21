@@ -249,6 +249,8 @@
   function sanitizeResult(raw) {
     var result = {
       available: raw.available === true,
+      gatewayMode: raw.gatewayMode,
+      systemSettings: raw.systemSettings === true,
       path: shortString(raw.path, 1024),
       customPath: shortString(raw.customPath, 1024),
       customPathConfigured: raw.customPathConfigured === true,
@@ -636,6 +638,15 @@
       if (handleCliMaintenance(data)) return;
       if (!data || typeof data !== 'object') return;
       if (typeof data.reqId !== 'string' || data.reqId.length > 64) return;
+      if (data.type === 'gateway-mode-request') {
+        channel.postMessage({ type: 'gateway-mode-ack', reqId: data.reqId });
+        if (!remember(data.reqId)) return;
+        nodeCall('saveGatewayMode', { params: { mode: data.mode } }).then(function (saved) {
+          if (saved && saved.ok && lastResult) lastResult.gatewayMode = saved.mode;
+          channel.postMessage({ type: 'gateway-mode-result', reqId: data.reqId, ok: Boolean(saved && saved.ok), mode: saved && saved.mode });
+        });
+        return;
+      }
       if (data.type === 'detect-request') {
         channel.postMessage({ type: 'detect-ack', reqId: data.reqId });
         if (!remember(data.reqId)) return;

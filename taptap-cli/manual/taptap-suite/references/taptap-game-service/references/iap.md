@@ -102,6 +102,17 @@ taptap-cli game-service iap update-product-status --dev-id <developerId> --app-i
 - `cancel-submit-product` 撤回提审，`delete-product` 是高影响删除；都要先读回商品并预览确认。
 - 订单查询/退款不在当前 CLI 暴露范围内；不要在文档或代码中假设存在订单查询命令，以服务端订单与发货回调为准。
 
+## 声明式批量同步商品
+
+```bash
+# quality-gate: dry-run-skip=requires-input-file
+taptap-cli game-service iap +sync-products --dev-id <developerId> --app-id <appId> \
+  --file ./products.json --idempotency-key <sync-key> --dry-run --offline
+```
+
+- `+sync-products` 支持 JSON/CSV 批量声明商品与 SKU（支持 `image_file` 本地图片上传）：先全量拉取 `list-products` 与 `get-product-draft` 做整单合并（保留已有 `sku_id` 及未声明远端 SKU，仅显式 `--prune-skus` 才裁剪）。
+- 默认只建商品/保存草稿（跳过 `audit_status=1` 审核中商品）；显式传 `--submit`（可选 `--create-sandbox`）才在保存后读回并提审（高影响写操作，需确认并传 `--yes`）。`--dry-run` 默认只读 diff，加 `--offline` 做零网络本地校验。
+
 ## 白名单测试用户
 
 ```bash

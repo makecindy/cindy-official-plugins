@@ -163,7 +163,7 @@ test('main.js turns a model probe failure into a recoverable failed state', asyn
   assert.equal(recovered.snapshots().at(-1).modelsCount, 1);
 });
 
-test('main.js reports not-signed-in when the model probe is refused, without keeping stale models', async () => {
+test('main.js keeps account pool available when default login is signed out, without publishing stale models', async () => {
   const driver = await loadMain({
     detect: AVAILABLE,
     listModels: Promise.resolve({ ok: true, result: { supported: false, reason: 'not-signed-in' } }),
@@ -176,8 +176,9 @@ test('main.js reports not-signed-in when the model probe is refused, without kee
   assert.equal(signedOut.result.available, false);
   assert.equal(signedOut.result.reason, 'not-signed-in');
   const published = driver.publishes.at(-1).harnesses[0];
-  assert.equal(published.available, false);
-  assert.equal(published.reason, 'not-signed-in');
+  assert.equal(published.available, true);
+  assert.equal(published.reason, undefined);
+  assert.deepEqual(published.accounts.methods.map((m) => m.id), ['kiro-cli']);
   assert.equal(published.models, undefined);
 });
 

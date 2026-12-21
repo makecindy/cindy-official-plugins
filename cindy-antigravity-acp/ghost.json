@@ -4,7 +4,7 @@
   "name": "Antigravity",
   "description": "Run Cindy tasks with the Google Antigravity CLI (agy) installed on this computer, either signed in with your Google account or paired with Cindy's Gemini API providers. Remote and shared tasks use the Cindy tools provided for the task.",
   "version": "0.9.0",
-  "releaseNotes": "On macOS and Linux, Cindy can read Gemini quota and reset times from the signed-in CLI’s status line when the print command reports a location error.",
+  "releaseNotes": "Use Cindy Gemini provider connections in Enterprise Gateway mode. Show managed gateway status without Google quota and block silent fallback to a different model. On macOS and Linux, Cindy can read Gemini quota and reset times from the signed-in CLI’s status line when the print command reports a location error.",
   "minCindyVersion": "0.1.148",
   "icon": "icon.png",
   "locales": {

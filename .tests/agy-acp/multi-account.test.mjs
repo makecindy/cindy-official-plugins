@@ -51,6 +51,10 @@ const appDataName = appDataIdx !== -1 ? args[appDataIdx + 1] : 'antigravity-cli'
 const logIdx = args.indexOf('--log-file');
 const logFile = logIdx !== -1 ? args[logIdx + 1] : null;
 function logSignedIn(tok) {
+  if (logFile && process.env.FAKE_GATEWAY) {
+    fs.appendFileSync(logFile, process.env.FAKE_GATEWAY);
+    return;
+  }
   if (!logFile || !tok || !tok.id_token_email) return;
   fs.appendFileSync(logFile, 'I1127 15:13:05.876398      68 server_oauth.go:221] applyAuthResult: email=' + tok.id_token_email + ', authMethod=consumer, quotaProject=\\n'
     + 'I1127 15:13:05.876413      68 server_oauth.go:226] OAuth: authenticated successfully as ' + tok.id_token_email + '\\n');
@@ -784,6 +788,37 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     assert.equal(verified.state, 'signed-in');
     assert.equal(verified.verification, undefined);
     assert.equal((await worker.call('usage', { harnessId: 'agy', accountDir: acct })).result.windows[0].remainingPercent, 60);
+  });
+
+  test('managed Gateway reports only its host and never queries Google subscription quota', async (t) => {
+    const fx = makeMultiFixture(t, {
+      FAKE_GATEWAY: 'I1214 12:00:00.000001  12 auth.go:187] ChainedAuth: authenticated via gateway (effective: gateway)\n'
+        + 'I1214 12:00:00.000002  17 model_discovery.go:155] [ModelConfig] Resolving models from Tier 3 (Gateway discovery at https://gw.example.test:8443/api?key=private, wireProtocol: genai)\n',
+    });
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'old@example.test' }));
+    const worker = startWorker(fx.env);
+    t.after(() => worker.close());
+    const params = { harnessId: 'agy' };
+    assert.deepEqual((await worker.call('accountStatus', params)).result, {
+      state: 'signed-in', identity: { name: 'Gateway · gw.example.test:8443' }, plan: 'Enterprise Gateway',
+    });
+    assert.equal((await worker.call('usage', params)).result, null);
+    assert.equal(fs.existsSync(fx.usageLog), false);
+    const accountDir = path.join(fx.dir, 'empty');
+    fs.mkdirSync(accountDir);
+    assert.equal((await worker.call('accountStatus', { ...params, accountDir })).result.state, 'signed-out');
+  });
+
+  test('Gateway identity requires effective auth and excludes endpoint credentials and stale OAuth identities', () => {
+    const { statusIdentityFromLog } = require(path.join(root, 'agy-account.js'));
+    const auth = 'I1214 12:00:00.000001  12 auth.go:187] ChainedAuth: authenticated via gateway (effective: gateway)\n';
+    const discovery = 'I1214 12:00:00.000002  17 model_discovery.go:155] [ModelConfig] Resolving models from Tier 3 (Gateway discovery at ';
+    const email = 'OAuth: authenticated successfully as old@example.test\n';
+    assert.deepEqual(statusIdentityFromLog(email + auth), { gateway: true });
+    assert.deepEqual(statusIdentityFromLog(auth + discovery + 'https://bad:fake@example.test, wireProtocol: genai)'), { gateway: true });
+    assert.deepEqual(statusIdentityFromLog(auth + discovery + 'https://gw.example.test, wireProtocol: genai)'), { gateway: 'gw.example.test' });
+    assert.deepEqual(statusIdentityFromLog(auth + auth.replace('effective: gateway', 'effective: consumer') + email), { email: 'old@example.test' });
+    assert.equal(statusIdentityFromLog(discovery + 'https://gw.example.test)'), undefined);
   });
 
   test('worker signs in two isolated accounts independently, deduplicates same email via fingerprint, and reads per-account usage', async (t) => {

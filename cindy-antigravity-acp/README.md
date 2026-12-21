@@ -12,6 +12,16 @@ On Cindy versions that support `google-generative-ai` host model routing, Antigr
 
 Images Antigravity generates are shown in Cindy as soon as they are saved, in tasks on this computer and in remote and shared tasks alike. In remote and shared tasks (agy 1.5.19 or later, under hooks) Antigravity can generate images and edit images of the same conversation: images the user attached, images read with `cindy_exec` `Read` and images it generated earlier. A fail-closed `PreToolUse` check refuses any other file of the computer agy runs on. When the Cindy on the task's computer supports it, the model saves a generated image into the project with `cindy_exec` `Write` and `media_url`; the plugin turns the image's path into its Cindy address, and Cindy writes the bytes it already holds for the task. Otherwise the image stays in the chat.
 
+## Use a Cindy Gemini provider connection with a gateway
+
+Use agy 1.5.29 or later. Turn on **Use Enterprise Gateway for Cindy Gemini connections** in plugin settings. Add a separate named connection under Cindy’s **Model Providers** for each account. Enter the base URL and API key in Cindy (prefer HTTPS), choose the Gemini native protocol (`google-generative-ai`), and enable the exact model IDs offered by that service. Select the desired provider, model and **Antigravity** engine. Switch providers to switch credentials. The existing Antigravity engine retains its Google login and Gemini API behavior.
+
+This local engine receives only a short-lived session token. The upstream must accept Cindy’s Gemini API key authentication. A managed Antigravity configuration takes precedence and blocks independent connections. Ask your administrator before changing it. If model discovery falls back to the built-in catalog, the plugin stops the session instead of sending a prompt to another model.
+
+## System-managed Enterprise Gateway
+
+When `agy` confirms Enterprise Gateway authentication during an account check, the plugin identifies the account as Enterprise Gateway. When the same check reports the discovery endpoint, the account name includes only its host, for example `Gateway · gateway.example.test`. The plugin omits paths, query strings and credentials and does not present Google subscription quota as a gateway balance. The enterprise configuration used by `agy` still controls the endpoint and key. Switching Google accounts cannot override administrator policy.
+
 ## Gemini quota readings
 
 Cindy first asks `agy` for `/usage`. On macOS and Linux, if print mode reports that Antigravity is unavailable in the current location, Cindy can read the same account’s five-hour and weekly Gemini limits from the [CLI status line](https://antigravity.google/docs/cli/statusline/). This requires `/usr/bin/script`, `/usr/bin/mkfifo` and an `agy` version that reports quota in its status line. It does not require an open Gemini window.

@@ -22,6 +22,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { accountModelSessionFileOf } = require('./agy-account-dir.js');
 const { isSignInRequired, openAgy, tierFromMeta } = require('./agy-client.js');
+const { gatewayLogReader, openStatusLog } = require('./agy-probe-log.js');
 const { configFilePath } = require('./resolve-agy.js');
 
 const PROBE_FOLDER = 'cindy-agy-model-list';
@@ -189,6 +190,17 @@ function rememberModelSession(sessionId, options) {
  *   modes?: string[], defaultMode?: string, tier?: { name: string }, sessionId?: string } | { supported: false, reason: string }>}
  */
 async function listModels(params, options) {
+  const log = openStatusLog();
+  try {
+    const result = await probeModels(params, log ? { ...options, logFile: log.file } : options);
+    if (gatewayLogReader(log?.file)().blocked) return { supported: true, error: 'list-failed', detail: 'Enterprise Gateway model discovery failed.' };
+    return result;
+  } finally {
+    log?.remove();
+  }
+}
+
+async function probeModels(params, options) {
   const agy = await openAgy(options);
   if (!agy) return { supported: false, reason: 'not-installed' };
   const { call, init } = agy;

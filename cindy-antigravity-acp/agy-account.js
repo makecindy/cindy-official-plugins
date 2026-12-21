@@ -34,6 +34,7 @@ const {
 } = require('./agy-account-dir.js');
 const { isSignInRequired, openAgy, tierFromMeta } = require('./agy-client.js');
 const { probeFolder } = require('./agy-models.js');
+const { gatewayDiagnostics, openStatusLog } = require('./agy-probe-log.js');
 
 /** agy's "Log in with Google" method. */
 const GOOGLE_METHOD = 'oauth-personal';
@@ -67,8 +68,6 @@ function stopAgy(child) {
 }
 
 const MAX_EMAIL = 254;
-/** Enough for the start of a run; the sign-in line comes with the first request that uses it. */
-const MAX_STATUS_LOG_BYTES = 1024 * 1024;
 const EMAIL_SHAPE = /^[^\s@<>"',;:]+@[^\s@<>"',;:]+\.[^\s@<>"',;:]+$/;
 const LOG_EMAIL_PATTERNS = [
   /OAuth: authenticated successfully as (\S+)/g,
@@ -94,45 +93,30 @@ function fingerprintOf(email) {
   return crypto.createHash('sha256').update(`antigravity-google:${email.toLowerCase()}`).digest('hex').slice(0, 32);
 }
 
-/**
- * A private temporary file for the log of one sign-in check: { file, readEmail(), remove() }, or
- * null when it cannot be created (the check then runs without it and reports no identity).
- */
-function openStatusLog() {
-  let dir;
-  try {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-agy-status-'));
-  } catch {
-    return null;
+const GATEWAY_PLAN = 'Enterprise Gateway';
+
+function statusIdentityFromLog(text) {
+  const { authenticated, target } = gatewayDiagnostics(text);
+  if (!authenticated) {
+    const email = emailFromAgyLog(text);
+    return email ? { email } : undefined;
   }
-  const file = path.join(dir, 'agy.log');
-  return {
-    file,
-    readEmail() {
-      let handle;
-      try {
-        handle = fs.openSync(file, 'r');
-        const buffer = Buffer.alloc(Math.min(fs.fstatSync(handle).size, MAX_STATUS_LOG_BYTES));
-        fs.readSync(handle, buffer, 0, buffer.length, 0);
-        return emailFromAgyLog(buffer.toString('utf8'));
-      } catch {
-        return undefined;
-      } finally {
-        if (handle !== undefined) fs.closeSync(handle);
+  if (target) {
+    try {
+      const url = new URL(target);
+      if (!url.username && !url.password && url.hostname.length <= 253 && /^[a-z0-9.:[\]-]+$/i.test(url.host)) {
+        return { gateway: url.host };
       }
-    },
-    remove() {
-      // agy may still hold the file for a moment after it was asked to stop (Windows refuses to delete it then).
-      fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }, () => {});
-    },
-  };
+    } catch {}
+  }
+  return { gateway: true };
 }
 
 /** The log is written by agy, not by the reply: give the line a moment to reach the file. */
-async function readStatusEmail(log) {
+async function readStatusIdentity(log) {
   for (let attempt = 0; attempt < 4; attempt += 1) {
-    const email = log.readEmail();
-    if (email) return email;
+    const identity = statusIdentityFromLog(log.readText() || '');
+    if (identity) return identity;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return undefined;
@@ -180,8 +164,8 @@ async function status(params, options) {
       } catch { /* ignore */ }
       return { ...base, signedIn: false };
     }
-    const email = log ? await readStatusEmail(log) : undefined;
-    return { ...base, signedIn: true, ...(tier ? { tier } : {}), ...(email ? { email } : {}) };
+    const identity = log ? await readStatusIdentity(log) : undefined;
+    return { ...base, signedIn: true, ...(tier ? { tier } : {}), ...identity };
   };
   try {
     if (sessionId && sessionCaps.resume) {
@@ -227,6 +211,10 @@ async function accountStatus(params, options) {
   const current = await status(params, options);
   if (!current.supported) return null;
   if (!current.signedIn) return { state: 'signed-out' };
+  if (current.gateway) {
+    const name = current.gateway === true ? GATEWAY_PLAN : ('Gateway · ' + current.gateway).slice(0, 80);
+    return { state: 'signed-in', identity: { name }, plan: GATEWAY_PLAN };
+  }
   const rawPlan = (current.tier && current.tier.name)
     || (params && typeof params.fallbackPlan === 'string' ? params.fallbackPlan : undefined);
   const plan = typeof rawPlan === 'string' && !/[\u0000-\u001f\u007f-\u009f]/.test(rawPlan)
@@ -517,4 +505,4 @@ function cancelLogin(options) {
   return { ok: true, cancelled: true };
 }
 
-module.exports = { GOOGLE_METHOD, accountStatus, cancelLogin, emailFromAgyLog, login, status };
+module.exports = { GATEWAY_PLAN, statusIdentityFromLog, GOOGLE_METHOD, accountStatus, cancelLogin, emailFromAgyLog, login, status };
