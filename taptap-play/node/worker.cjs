@@ -2,6 +2,14 @@
 
 // 子进程模式：Cindy 正式包关了 RunAsNode，worker 不能用 process.execPath 再起 Node。
 // 宿主代启本入口，每个子进程只跑一次 CLI。只有 __taptap_quality 从标准输入接收自检浏览器地址。
+if (process.argv[2] === '__taptap_confirm_publish') {
+  const [, , , dir, creatorApproval, ...args] = process.argv;
+  if (!/^[a-f0-9]{64}$/.test(creatorApproval) || args[0] !== 'publish' || !args.includes('--public')) throw Error('Invalid publish confirmation');
+  process.chdir(dir);
+  // Pass a card decision directly to the bundled module. It is never a public CLI option.
+  import('./taptap-play.mjs').then(cli => cli.main(args, { creatorApproval })).then(code => { process.exitCode = code; });
+  return;
+}
 if (process.argv[2] === '__taptap_cli' || process.argv[2] === '__taptap_quality') {
   const pooled = process.argv[2] === '__taptap_quality';
   if (pooled && process.argv[4] !== 'quality') throw Error('Invalid self-check command');
@@ -245,9 +253,9 @@ function diag(line) {
 const { QualityBrowsers, browserPath } = require('./quality-browser.cjs');
 const qualityBrowsers = new QualityBrowsers({ log: diag });
 
-async function spawnCliProcess(cliArgs, dir, timeoutMs, onProgress) {
+async function spawnCliProcess(cliArgs, dir, timeoutMs, onProgress, creatorApproval) {
   const exe = cliArgs[0] === 'quality' && browserPath();
-  if (!exe) return runChild(cliArgs, dir, timeoutMs, null, onProgress);
+  if (!exe) return runChild(cliArgs, dir, timeoutMs, null, onProgress, creatorApproval);
   return qualityBrowsers.run(fs.realpathSync(dir), exe, timeoutMs,
     lease => {
       // Queue time counts toward the same deadline. Don't start a run that can't return its report.
@@ -259,16 +267,17 @@ async function spawnCliProcess(cliArgs, dir, timeoutMs, onProgress) {
     });
 }
 
-async function runChild(cliArgs, dir, timeoutMs, lease, onProgress) {
+async function runChild(cliArgs, dir, timeoutMs, lease, onProgress, creatorApproval) {
   const host = globalThis.__CINDY_NODE__;
-  const mode = lease ? '__taptap_quality' : '__taptap_cli';
+  const entry = creatorApproval !== undefined ? ['__taptap_confirm_publish', dir, creatorApproval, ...cliArgs]
+    : [lease ? '__taptap_quality' : '__taptap_cli', dir, ...cliArgs];
   let child;
   if (host && typeof host.spawnEntry === 'function' && !process.env.TAPTAP_PLAY_CLI_BIN) {
-    child = await host.spawnEntry('node/worker.cjs', [mode, dir, ...cliArgs]);
+    child = await host.spawnEntry('node/worker.cjs', entry);
   } else {
     const env = { ...process.env };
     if (!env.XD_QUALITY_PLAYWRIGHT && fs.existsSync(VENDOR_PLAYWRIGHT)) env.XD_QUALITY_PLAYWRIGHT = VENDOR_PLAYWRIGHT;
-    const argv = lease ? [__filename, mode, dir, ...cliArgs] : [CLI_BIN, ...cliArgs];
+    const argv = lease || creatorApproval !== undefined ? [__filename, ...entry] : [CLI_BIN, ...cliArgs];
     child = spawn(process.execPath, argv, { cwd: dir, env, stdio: [lease ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
   }
   return new Promise(resolve => {
@@ -355,7 +364,7 @@ const WRITE_STATUS_CHECKS = {
   'playtest history': '先在平台核对该版本的测试链接。',
 };
 
-async function runCli(args, { cwd, server, timeoutMs = 180000, onProgress } = {}) {
+async function runCli(args, { cwd, server, timeoutMs = 180000, onProgress, creatorApproval } = {}) {
   const cliArgs = [...args, '--json'];
   if (server) cliArgs.push('--server', String(server));
   const command = ['recommend', 'playtest', 'wishes'].includes(args[0]) ? args.slice(0, 2).join(' ') : args[0];
@@ -371,7 +380,7 @@ async function runCli(args, { cwd, server, timeoutMs = 180000, onProgress } = {}
   const t0 = Date.now();
   let r;
   try {
-    r = await spawnCliProcess(cliArgs, cwd || process.cwd(), timeoutMs, onProgress);
+    r = await spawnCliProcess(cliArgs, cwd || process.cwd(), timeoutMs, onProgress, creatorApproval);
   } catch (e) {
     if (check) return unknown();
     throw e;
@@ -1456,7 +1465,7 @@ async function handlePublish(params) {
   if (params.submitForReview === true) args.push('--submit-review');
   if (params.force) args.push('--force');
   const timeoutMs = ((waitSec ?? 180) + 45) * 1000;
-  const res = await runProjectCli(args, { cwd: key, server: params.server, timeoutMs }, 325000, timeoutMs);
+  const res = await runProjectCli(args, { cwd: key, server: params.server, timeoutMs, creatorApproval: params.creatorApproval }, 325000, timeoutMs);
   if (res.error === 'authorization_pending' && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
   }

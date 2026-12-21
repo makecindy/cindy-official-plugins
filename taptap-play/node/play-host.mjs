@@ -59,6 +59,20 @@ const GAME_MARK_MAX_CHARS = 4;
 const GAME_TEXT_FORBIDDEN_RE = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
 const GAME_WIDE_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Extended_Pictographic}\u3000-\u303f\uff00-\uffef]/u;
 
+// 路径段最多 71 位，短码和分隔符占 7 位。手写短名不做隐式截断或路径清洗。
+function validGameSlug(slug){
+  return typeof slug === 'string' && slug.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug);
+}
+
+function gameTitleSlug(title){
+  if (typeof title !== 'string') return '';
+  const text = title.normalize('NFKD').replace(/\p{M}+/gu, '');
+  // 混排标题不能只剩数字或缩写（如「国足，第93分钟」）。
+  if (/[^\x00-\x7f]/u.test(text.replace(/[^\p{L}\p{N}]/gu, ''))) return '';
+  return text.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-/, '').slice(0, 64).replace(/-$/, '');
+}
+
 // 作品标题和简介本身的语言，用于推荐分发与评审提示。
 const KANA_HANGUL_RE = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const HAN_RE = /\p{Script=Han}/u;
@@ -375,7 +389,7 @@ function checkGameInputsAndPlatforms(rawInputs, rawPlatforms, { allowFirstParty 
   return { ok: !issues.length, issues, inputs: inputsOk ? inputs : null, platforms: platformsOk ? platforms : null };
 }
 
-return { MiB, validGamepadKeys, GAME_FIRST_PARTY_INPUTS, GAME_OPEN_INPUTS, GAME_INPUTS, GAME_OPEN_MOBILE_INPUTS, GAME_MOBILE_INPUTS, GAME_DESKTOP_INPUTS, GAME_PLATFORMS, gameChannel, GAME_ORIENTATIONS, GAME_DEFAULT_ORIENTATION, GAME_POSTER_RE, GAME_MARK_MAX_CHARS, GAME_TEXT_FORBIDDEN_RE, GAME_WIDE_CHAR_RE, textLocale, GAME_TEXT_WIDTH_SCALE, GAME_TEXT_CHAR_LIMITS, GAME_TEXT_WIDTH_LIMITS, GAME_COVER_MAX_BYTES, GAME_COVER_EXTS, GAME_COVER_TYPES, GAME_COVER_PATH_RE, GAME_CONFIG_MAX_BYTES, GAME_DEMO_MIN_MS, GAME_DEMO_MAX_MS, GAME_DEMO_ENDS, GAME_TAKEOVERS, GAME_DEFAULT_TAKEOVER, validGameTakeover, GAME_SIZE_LIMITS, GAME_RUNTIME_LIMITS, GAME_FIT_CLASSES, GAME_PERF_TIERS, GAME_RECOMMEND_LIMITS, classifyGamePerfTier, sanitizeGameFit, measuredColdStart, sanitizeGamePerf, feedPerf, sanitizeGameProfile, GAME_COMPRESSIBLE_PATH_RE, GAME_COMPRESSIBLE_MIME_RE, gameTextWidth, checkGameTextField, checkGameDisplayText, validGameDemo, normalizeGameDemo, checkGameInputsAndPlatforms };
+return { MiB, validGamepadKeys, GAME_FIRST_PARTY_INPUTS, GAME_OPEN_INPUTS, GAME_INPUTS, GAME_OPEN_MOBILE_INPUTS, GAME_MOBILE_INPUTS, GAME_DESKTOP_INPUTS, GAME_PLATFORMS, gameChannel, GAME_ORIENTATIONS, GAME_DEFAULT_ORIENTATION, GAME_POSTER_RE, GAME_MARK_MAX_CHARS, GAME_TEXT_FORBIDDEN_RE, GAME_WIDE_CHAR_RE, validGameSlug, gameTitleSlug, textLocale, GAME_TEXT_WIDTH_SCALE, GAME_TEXT_CHAR_LIMITS, GAME_TEXT_WIDTH_LIMITS, GAME_COVER_MAX_BYTES, GAME_COVER_EXTS, GAME_COVER_TYPES, GAME_COVER_PATH_RE, GAME_CONFIG_MAX_BYTES, GAME_DEMO_MIN_MS, GAME_DEMO_MAX_MS, GAME_DEMO_ENDS, GAME_TAKEOVERS, GAME_DEFAULT_TAKEOVER, validGameTakeover, GAME_SIZE_LIMITS, GAME_RUNTIME_LIMITS, GAME_FIT_CLASSES, GAME_PERF_TIERS, GAME_RECOMMEND_LIMITS, classifyGamePerfTier, sanitizeGameFit, measuredColdStart, sanitizeGamePerf, feedPerf, sanitizeGameProfile, GAME_COMPRESSIBLE_PATH_RE, GAME_COMPRESSIBLE_MIME_RE, gameTextWidth, checkGameTextField, checkGameDisplayText, validGameDemo, normalizeGameDemo, checkGameInputsAndPlatforms };
 })();
 
 // ---- server/shared/open-play.js

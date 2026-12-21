@@ -8,7 +8,7 @@
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
   "version": "0.13.1",
   "author": "zqchris",
-  "releaseNotes": "Start a project from a wish, check the original post and creator replies, and link an existing live game without another release. Preview a localized reply or a separate feedback invitation before approving it.",
+  "releaseNotes": "Read the creator terms and select Agree & publish on the card, including in remote sessions. Tools without separate permission still link to My community games.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
