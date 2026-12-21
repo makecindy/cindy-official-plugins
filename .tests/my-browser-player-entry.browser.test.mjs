@@ -127,3 +127,107 @@ test('automatic video entries stay inside adapted controls',{
     assert.equal(await page.locator('[data-cindy-player-entry]').count(),0);
   });
 });
+
+test('playerSubtitleButton preference toggles control-bar, floating, and active-session buttons in real Chromium',{
+  skip:!process.env.PLAYWRIGHT_CORE,timeout:30000,
+},async t=>{
+  const {chromium}=require(process.env.PLAYWRIGHT_CORE);
+  const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH});
+  t.after(()=>browser.close());
+
+  async function mountSite({url,markup,initialPrefs={webTarget:'zh-CN',autoVideo:false,videoMode:'both'}}){
+    const page=await browser.newPage({viewport:{width:1100,height:720}});
+    t.after(()=>page.close());
+    await page.route('https://**/*',route=>route.fulfill({contentType:'text/html',body:`
+      <meta charset="utf-8"><style>body{margin:0;font:16px sans-serif}.player{position:relative;width:800px;height:450px;background:#334}
+      video{display:block;width:100%;height:100%}.ytp-right-controls{position:absolute;bottom:0;right:0;height:40px;display:flex;align-items:center}
+      </style>${markup}`}));
+    await page.goto(url);
+    await page.evaluate(({brandURL,initialPrefs})=>{
+      const listeners=new Set();
+      let stored={...initialPrefs};
+      globalThis.setPrefs=next=>{
+        const oldValue=stored;stored={...stored,...next};
+        for(const fn of listeners)fn({cindyReadingPreferences:{oldValue,newValue:stored}},'local');
+      };
+      globalThis.getPrefs=()=>stored;
+      globalThis.browser={runtime:{id:'fixture',getURL:()=>brandURL,
+        onMessage:{addListener(fn){globalThis.command=fn;},removeListener(){}},
+        async sendMessage(m){return m.type==='cindy-learning'?{ok:true,locale:'zh-CN',features:[]}:{ok:true,enabled:false,cues:[]};}},
+        storage:{local:{async get(){return {cindyReadingPreferences:{...stored}};},async set(v){globalThis.setPrefs(v.cindyReadingPreferences);}},
+          onChanged:{addListener(fn){listeners.add(fn);},removeListener(fn){listeners.delete(fn);}}}};
+    },{brandURL,initialPrefs});
+    for(const file of ['brand-icon.js','learning-core.js','subtitle-playback.js','ui.js','reading-ui.js','content.js'])
+      await page.addScriptTag({path:path.join(extension,file)});
+    return page;
+  }
+
+  await t.test('control-bar entry hides immediately, survives SPA/reload, preserves native CC, and restores clickable entry',async()=>{
+    const page=await mountSite({
+      url:'https://www.youtube.com/watch?v=one',
+      markup:'<div id="movie_player" class="player"><video></video><div class="ytp-right-controls"><button class="ytp-subtitles-button">CC</button></div></div>',
+    });
+    assert.equal(await page.locator('.ytp-right-controls > [data-cindy-player-entry]').count(),1);
+    await page.evaluate(()=>setPrefs({playerSubtitleButton:false}));
+    assert.equal(await page.locator('[data-cindy-player-entry]').count(),0);
+    assert.equal(await page.locator('.ytp-subtitles-button').isVisible(),true,'native caption control stays visible');
+    assert.equal(await page.evaluate(()=>getPrefs().autoVideo),false,'autoVideo is unchanged');
+
+    await page.evaluate(()=>{history.pushState({},'','/watch?v=two');document.dispatchEvent(new Event('yt-navigate-finish'));});
+    await page.waitForTimeout(1200);
+    assert.equal(await page.locator('[data-cindy-player-entry]').count(),0,'remains hidden after SPA transition and timer tick');
+
+    await page.evaluate(()=>setPrefs({playerSubtitleButton:true}));
+    assert.equal(await page.locator('.ytp-right-controls > [data-cindy-player-entry]').count(),1,'restores immediately on re-enable');
+    await page.locator('[data-cindy-player-entry]').click();
+    await page.locator('[data-cindy-captions]').waitFor();
+    assert.equal(await page.locator('.ytp-right-controls > [data-cindy-player-control]').count(),1);
+
+    // Turning off while a subtitle session is active hides the session control without killing subtitles.
+    await page.evaluate(()=>setPrefs({playerSubtitleButton:false}));
+    assert.equal(await page.locator('[data-cindy-player-control]').count(),0);
+    assert.equal(await page.locator('[data-cindy-captions]').count(),1);
+    await page.evaluate(()=>setPrefs({playerSubtitleButton:true}));
+    assert.equal(await page.locator('.ytp-right-controls > [data-cindy-player-control]').count(),1);
+
+    // Fresh page load with saved false stays hidden from the start.
+    const reloaded=await mountSite({
+      url:'https://www.youtube.com/watch?v=three',
+      markup:'<div id="movie_player" class="player"><video></video><div class="ytp-right-controls"><button class="ytp-subtitles-button">CC</button></div></div>',
+      initialPrefs:{webTarget:'zh-CN',autoVideo:false,videoMode:'both',playerSubtitleButton:false},
+    });
+    await reloaded.waitForTimeout(1200);
+    assert.equal(await reloaded.locator('[data-cindy-player-entry]').count(),0);
+    assert.equal(await reloaded.locator('.ytp-subtitles-button').isVisible(),true);
+  });
+
+  await t.test('floating video entry hides and restores immediately without breaking manual subtitle launch',async()=>{
+    const page=await mountSite({
+      url:'https://www.dailymotion.com/video/x123',
+      markup:'<div class="player video_player"><video></video><button id="native-cc">CC</button></div>',
+    });
+    assert.equal(await page.locator('[data-cindy-player-entry]').count(),1);
+    await page.evaluate(()=>setPrefs({playerSubtitleButton:false}));
+    assert.equal(await page.locator('[data-cindy-player-entry]').count(),0);
+    await page.locator('video').hover();
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator('[data-cindy-player-entry]').count(),0,'hover does not re-mount hidden floating button');
+    assert.equal(await page.locator('#native-cc').isVisible(),true);
+
+    // Page panel retains manual subtitle entry when in-player button is hidden.
+    const opened=await page.evaluate(()=>new Promise(resolve=>command({type:'cindy-ui',action:'open'},{id:'fixture'},resolve)));
+    assert.equal(opened.ok,true);
+    const cdp=await page.context().newCDPSession(page);
+    const {root}=await cdp.send('DOM.getDocument',{depth:-1,pierce:true});
+    const text=await page.evaluate(()=>CindyUI.copy('zh-CN').videoTranslate);
+    let found=false;
+    (function visit(node){
+      if(node.nodeName==='BUTTON'&&node.children?.some(n=>n.nodeValue===text))found=true;
+      for(const child of [...(node.children||[]),...(node.shadowRoots||[])])visit(child);
+    })(root);
+    assert.equal(found,true,'manual subtitle action stays available in page panel while player button is hidden');
+
+    await page.evaluate(()=>setPrefs({playerSubtitleButton:true}));
+    assert.equal(await page.locator('[data-cindy-player-entry]').count(),1,'floating button restores on re-enable');
+  });
+});

@@ -42,6 +42,14 @@ test('sidepanel chats with the active page and cancels stale work',{skip:!proces
   await page.evaluate(()=>{fixture.stored.cindyReadingPreferences={...fixture.stored.cindyReadingPreferences,autoVideo:false,videoMode:'translation'};});
   await page.getByRole('switch',{name:'选中文字时显示 Cindy 按钮'}).uncheck();await page.getByRole('switch',{name:'选中文字时显示 Cindy 按钮'}).check();
   await page.waitForFunction(()=>fixture.stored.cindyReadingPreferences?.selectionButton===true);
+  // In-player subtitle button switch defaults to on and updates independently of autoVideo.
+  const playerButton=page.getByRole('switch',{name:'在播放器内显示字幕按钮'});
+  assert.equal(await playerButton.isChecked(),true);
+  await playerButton.uncheck();
+  await page.waitForFunction(()=>fixture.stored.cindyReadingPreferences?.playerSubtitleButton===false);
+  assert.equal(await page.evaluate(()=>fixture.stored.cindyReadingPreferences.autoVideo),false);
+  await playerButton.check();
+  await page.waitForFunction(()=>fixture.stored.cindyReadingPreferences?.playerSubtitleButton===true);
   // A change keeps the other preferences the page scripts use.
   assert.equal(await page.evaluate(()=>fixture.stored.cindyReadingPreferences.videoMode),'translation');
   await page.locator('.setting-select').selectOption('ja');

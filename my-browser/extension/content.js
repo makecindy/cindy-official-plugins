@@ -5,7 +5,7 @@
   if(!api?.runtime?.id)return;
   const brandURL=globalThis.CindyBrandIcon||api.runtime.getURL('icons/48.png'),lifecycle=new AbortController();
   globalThis.__cindyReading=true;
-  let disposed=false,navigationTimer,selectionPreferenceRevision=0;
+  let disposed=false,navigationTimer,preferenceRevision=0,playerSubtitleButtonReady=false;
   // A fresh copy of this script (extension update or reload) tells the copy still running on the page to
   // leave. The page shares the DOM and can dispatch the same event, and neither sender's event is trusted,
   // so the event only asks each copy to check itself: a copy whose extension context is gone (the old one)
@@ -31,7 +31,7 @@
     clearTimeout(agentMarkTimer);agentMark?.remove();agentMark=null;agentLabelNode=agentLabelText=agentTaskAction=agentTaskText=null;openedMark?.remove();openedMark=null;clearOpenedTitle();
     try{api?.runtime?.onMessage?.removeListener(onRuntimeMessage);api?.storage?.onChanged?.removeListener(onPreferencesChanged);}catch{}
   }
-  let localeKnown=false,subtitleCacheSupported=false,expandedLanguages=false,prefs={selectionButton:false,videoTarget:'zh-CN',videoMode:'both',videoSize:'medium',autoVideo:true,bufferPause:false,backgroundFill:false,captionTheme:'dark',autoSites:{}},selectionPoint=null,configuring=null,subtitleSegmentation=false,subtitleEditorial=false,locale=/^zh/i.test(globalThis.navigator?.language||'')?'zh-CN':'en',t=U.copy(locale),target='zh-CN',host,shadow,body,status,footer,cancelButton,selected='',selectedContext='',lastResult='',taskKey='',taskPayload='',generation=0,translated=false;
+  let localeKnown=false,subtitleCacheSupported=false,expandedLanguages=false,prefs={selectionButton:false,playerSubtitleButton:true,videoTarget:'zh-CN',videoMode:'both',videoSize:'medium',autoVideo:true,bufferPause:false,backgroundFill:false,captionTheme:'dark',autoSites:{}},selectionPoint=null,configuring=null,subtitleSegmentation=false,subtitleEditorial=false,locale=/^zh/i.test(globalThis.navigator?.language||'')?'zh-CN':'en',t=U.copy(locale),target='zh-CN',host,shadow,body,status,footer,cancelButton,selected='',selectedContext='',lastResult='',taskKey='',taskPayload='',generation=0,translated=false;
   let cueMedia,cueMediaSource='',video,cues=[],activeCue=-1,repeat=false,autoPause=false,previousCue=-1,videoHandler,videoSession,videoTimer;
   const progressHandlers=new Map(),requests=new Set(),translations=new Map();let observer,translateRunning=null;
   function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
@@ -133,12 +133,14 @@
   async function configure(){
     if(configuring)return configuring;
     configuring=(async()=>{const r=await request({op:'config'});subtitleSegmentation=r.features?.includes('subtitle-segmentation-v1')===true;subtitleEditorial=r.features?.includes('subtitle-editorial-v1')===true;subtitleCacheSupported=r.features?.includes('subtitle-cache-v1')===true;expandedLanguages=r.features?.includes('language-target-v1')===true;locale=r.locale||'en';localeKnown=true;t=U.copy(locale);
-      const selectionRevision=selectionPreferenceRevision;
+      const prefRevision=preferenceRevision;
       const stored=(await extensionCall(()=>api.storage.local.get('cindyReadingPreferences'))).cindyReadingPreferences||{};
       const legacy=stored.webTarget?{}:await request({op:'preferences'});
-      const selectionButtonEnabled=selectionRevision===selectionPreferenceRevision?stored.selectionButton===true:prefs.selectionButton;
+      const selectionButtonEnabled=prefRevision===preferenceRevision?stored.selectionButton===true:prefs.selectionButton;
+      const playerSubtitleButtonEnabled=prefRevision===preferenceRevision?stored.playerSubtitleButton!==false:prefs.playerSubtitleButton;
       target=L.validTarget(stored.webTarget)?stored.webTarget:L.validTarget(legacy.target)?legacy.target:'zh-CN';
-      prefs={selectionButton:selectionButtonEnabled,webTarget:target,webMode:stored.webMode==='translation'?'translation':'both',videoTarget:L.validTarget(stored.videoTarget)?stored.videoTarget:target,videoMode:stored.videoMode==='original'?'off':['both','translation','off'].includes(stored.videoMode)?stored.videoMode:'both',lastVideoMode:stored.lastVideoMode==='translation'?'translation':'both',videoSize:['small','medium','large'].includes(stored.videoSize)?stored.videoSize:'medium',autoVideo:stored.autoVideo!==false,bufferPause:stored.bufferPause===true,backgroundFill:stored.backgroundFill===true,captionTheme:stored.captionTheme==='light'?'light':'dark',autoSites:stored.autoSites&&typeof stored.autoSites==='object'?stored.autoSites:{}};
+      prefs={selectionButton:selectionButtonEnabled,playerSubtitleButton:playerSubtitleButtonEnabled,webTarget:target,webMode:stored.webMode==='translation'?'translation':'both',videoTarget:L.validTarget(stored.videoTarget)?stored.videoTarget:target,videoMode:stored.videoMode==='original'?'off':['both','translation','off'].includes(stored.videoMode)?stored.videoMode:'both',lastVideoMode:stored.lastVideoMode==='translation'?'translation':'both',videoSize:['small','medium','large'].includes(stored.videoSize)?stored.videoSize:'medium',autoVideo:stored.autoVideo!==false,bufferPause:stored.bufferPause===true,backgroundFill:stored.backgroundFill===true,captionTheme:stored.captionTheme==='light'?'light':'dark',autoSites:stored.autoSites&&typeof stored.autoSites==='object'?stored.autoSites:{}};
+      playerSubtitleButtonReady=true;syncPlayerSubtitleButton();
     })();try{await configuring;}finally{configuring=null;}
   }
   let preferenceSave=Promise.resolve();
@@ -183,7 +185,7 @@
   // One primary action per page: translating it. Adapted sites and framed YouTube / Vimeo embeds put the
   // subtitle entry in the player itself; the panel offers it only for players that have no entry of their own.
   // The model lives in settings, behind the header button.
-  function showPageHome(preserveWork=false){clear(preserveWork?'settings':'page');const embedded=document.querySelector(embeddedPlayers),media=site.id==='generic'&&(allMedia()[0]||embedded&&!embedded.matches(framedPlayers));
+  function showPageHome(preserveWork=false){clear(preserveWork?'settings':'page');const embedded=document.querySelector(embeddedPlayers),media=(site.id==='generic'||!playerSubtitleButtonVisible())&&(allMedia()[0]||embedded&&(!playerSubtitleButtonVisible()||!embedded.matches(framedPlayers)));
     body.append(field(t.target,languageControl()),button(translated?t.restore:t.translatePage,()=>{const work=togglePage();if(host)showPageHome(true);return work;},'primary full'),el('small',translated?t.restoreHint:t.readHint));
     if(media)body.append(button(t.videoTranslate,()=>showVideo(),'full'));
     body.append(field(t.autoSite,switchControl(t.autoSite,prefs.autoSites[location.origin]===true,value=>{if(value)prefs.autoSites[location.origin]=true;else delete prefs.autoSites[location.origin];return savePreferences({autoSites:{[location.origin]:value?true:undefined}});})));}
@@ -224,15 +226,19 @@
     // A new language from settings (now in the side panel) re-translates a translated page, so it
     // never mixes old-language blocks with new ones loaded while scrolling.
     if(webTargetChanged&&translated){restorePage();togglePage().catch(report);}
-    const prevVideoMode=prefs.videoMode,prevVideoSize=prefs.videoSize,prevCaptionTheme=prefs.captionTheme,prevBufferPause=prefs.bufferPause,prevBackgroundFill=prefs.backgroundFill;
+    const prevVideoMode=prefs.videoMode,prevVideoSize=prefs.videoSize,prevCaptionTheme=prefs.captionTheme,prevBufferPause=prefs.bufferPause,prevBackgroundFill=prefs.backgroundFill,prevPlayerSubtitleButton=prefs.playerSubtitleButton;
     prefs.videoTarget=nextVideoTarget;
     prefs.videoMode=stored.videoMode==='original'?'off':['both','translation','off'].includes(stored.videoMode)?stored.videoMode:prefs.videoMode;
     if(['both','translation'].includes(stored.lastVideoMode))prefs.lastVideoMode=stored.lastVideoMode;
     prefs.videoSize=['small','medium','large'].includes(stored.videoSize)?stored.videoSize:prefs.videoSize;
     prefs.captionTheme=stored.captionTheme==='light'?'light':'dark';
-    selectionPreferenceRevision++;
+    preferenceRevision++;
     prefs.selectionButton=stored.selectionButton===true;
     if(!prefs.selectionButton){selectionButton?.remove();selectionButton=null;}
+    prefs.playerSubtitleButton=stored.playerSubtitleButton!==false;
+    playerSubtitleButtonReady=true;
+    syncPlayerSubtitleButton();
+    if(videoSession&&videoTab==='options'&&!videoSubpage&&prefs.playerSubtitleButton!==prevPlayerSubtitleButton)videoSettings();
     prefs.bufferPause=stored.bufferPause===true;
     prefs.backgroundFill=stored.backgroundFill===true;
     prefs.autoVideo=stored.autoVideo!==false;
@@ -428,8 +434,11 @@
   let translateTimer=null;function queueTranslate(){if(translateTimer)return;translateTimer=setTimeout(()=>{translateTimer=null;translateVisible();},350);}
   window.addEventListener('scroll',()=>{if(translated)queueTranslate();},{passive:true,signal:lifecycle.signal});
   function stopVideo(){if(videoSession)rememberVideo(false);clearTimeout(videoTimer);if(video&&videoSession?.seekHandler)video.removeEventListener('seeked',videoSession.seekHandler);videoSession?.playback?.dispose();videoSession?.overlay?.destroy();videoSession=null;if(video&&videoHandler)video.removeEventListener('timeupdate',videoHandler);videoHandler=null;video=null;activeCue=-1;previousCue=-1;}
+  function playerSubtitleButtonVisible(){return playerSubtitleButtonReady&&prefs.playerSubtitleButton!==false;}
+  function syncPlayerSubtitleButton(){if(!runtimeReady())return;ensureVideoEntry();videoSession?.overlay?.syncControl?.();}
   function ensureVideoEntry(){
     if(!runtimeReady())return;
+    if(!playerSubtitleButtonVisible()){for(const entry of document.querySelectorAll('[data-cindy-player-entry]'))entry.remove();return;}
     // A running subtitle session mounts its own settings toggle in the control
     // bar; the entry must never sit beside it. YouTube fires yt-navigate-finish
     // after the session may already have auto-started, so remove, don't add.
@@ -491,7 +500,7 @@
     bar.append(toggle);
     const controlHost=el('div');controlHost.setAttribute('data-cindy-player-control','');isolateHost(controlHost,{display:'inline-flex',height:'100%','vertical-align':'top'});
     const cr=controlHost.attachShadow({mode:'closed'});cr.append(el('style',U.css+'.cindy-root{display:flex;align-items:center;height:100%;background:transparent}button{color:#fff!important;background:transparent!important;border:0!important;min-height:36px;padding:0 10px}button svg{width:24px;height:24px;display:block}'));const control=el('div',undefined,'cindy-root');cr.append(control);
-    const placeControl=()=>{const slot=controlSlot(player),native=slot?.parent;if(native){if(controlHost.parentElement!==native)native.insertBefore(controlHost,slot.before);if(toggle.parentElement!==control)control.append(toggle);bar.hidden=true;}else{if(toggle.parentElement!==bar)bar.append(toggle);controlHost.remove();bar.hidden=xSite&&media.textTracks?.length>0;}};placeControl();
+    const placeControl=()=>{if(!playerSubtitleButtonVisible()){controlHost.remove();bar.hidden=true;return;}const slot=controlSlot(player),native=slot?.parent;if(native){if(controlHost.parentElement!==native)native.insertBefore(controlHost,slot.before);if(toggle.parentElement!==control)control.append(toggle);bar.hidden=true;}else{if(toggle.parentElement!==bar)bar.append(toggle);controlHost.remove();bar.hidden=xSite&&media.textTracks?.length>0;}};placeControl();
     for(const event of ['click','dblclick','pointerdown','pointerup','keydown','keyup','keypress'])controlHost.addEventListener(event,e=>e.stopPropagation());
     const st=U.subtitleStatusCopy(locale),notice=el('div','', 'caption-notice'),noticeText=el('div','','preparation-error'),codeText=el('div','','detail-code'),retry=button(t.retrySubtitles,()=>videoSession?.retry(),'quiet');retry.hidden=true;const useSite=button(t.useSiteCaptions,()=>videoSession?.retry(),'quiet'),importBtn=button(t.subtitles,importSubtitleFile,'quiet'),actions=el('div',undefined,'caption-actions'),hint=el('div','','caption-hint');hint.hidden=true;useSite.hidden=true;importBtn.hidden=true;let noticeCode='';
     const heading=el('div',undefined,'preparation-heading'),percent=el('span','0%'),track=el('div',undefined,'preparation-track'),fill=el('div',undefined,'preparation-fill'),detail=el('div','','preparation-detail'),cacheDetail=el('div','','preparation-cache');
@@ -604,10 +613,10 @@
     // grid otherwise covers it); closed, captions return below the player's controls and menus.
     const zIndexObserver=new MutationObserver(()=>overlayHost.style.setProperty('z-index',settings.hidden?'60':'2147483000','important'));
     zIndexObserver.observe(settings,{attributes:true,attributeFilter:['hidden']});
-    overlayHost.addEventListener('keydown',e=>{if(e.key==='Escape'){settings.hidden=true;toggle.setAttribute('aria-expanded','false');toggle.focus();}});
+    overlayHost.addEventListener('keydown',e=>{if(e.key==='Escape'){settings.hidden=true;toggle.setAttribute('aria-expanded','false');if(playerSubtitleButtonVisible())toggle.focus();}});
     const outside=e=>{if(!e.composedPath().includes(overlayHost)&&!e.composedPath().includes(controlHost)){settings.hidden=true;toggle.setAttribute('aria-expanded','false');}};document.addEventListener('pointerdown',outside);
     return {
-      update,progress,openSettings(render=true){if(render)videoSettings();settings.hidden=false;toggle.setAttribute('aria-expanded','true');surface.dataset.controls='true';},closeSettings(){settings.hidden=true;toggle.setAttribute('aria-expanded','false');},
+      update,progress,syncControl:placeControl,openSettings(render=true){if(render)videoSettings();settings.hidden=false;toggle.setAttribute('aria-expanded','true');surface.dataset.controls='true';},closeSettings(){settings.hidden=true;toggle.setAttribute('aria-expanded','false');},
       track(track){if(!nativeTracks.has(track))nativeTracks.set(track,track.mode);if(!captionsEnabled()){restoreTracks();return;}if(track.mode!=='hidden')track.mode='hidden';},
       render(cue){const text=cue?.text||'',translated=cue?.translation||'';box.dataset.provisional=String(!!cue?.provisional);currentText=text;box.hidden=!text||!captionsEnabled();original.hidden=prefs.videoMode==='translation'&&!!translated;translation.hidden=!translated||prefs.videoMode==='original';if(original.textContent!==text)original.textContent=text;if(translation.textContent!==translated)translation.textContent=translated;// Off and same-language sessions preserve the site's caption state.
         if(text&&captionsEnabled())suppressNative();else{restoreNodes();if(!captionsEnabled())restoreTracks();}if(!needsTranslation())notice.hidden=true;fitCaption();},
@@ -759,7 +768,7 @@
       body.append(field(t.playbackSpeed,speed),field(t.repeat+' · R',switchControl(t.repeat,repeat,v=>repeat=v)),field(t.pause+' · Q',switchControl(t.pause,autoPause,v=>autoPause=v)),el('small',t.shortcutsHint));
       const documentView=el('details');documentView.append(el('summary',t.readTranscript),el('article',undefined,'subtitle-document'));body.append(documentView,el('div',undefined,'list video-list'));
     }else{
-      body.append(field(t.bufferPause,switchControl(t.bufferPause,prefs.bufferPause,v=>{prefs.bufferPause=v;session.playback?.update();return savePreferences({bufferPause:v});})),field(t.autoVideo,switchControl(t.autoVideo,prefs.autoVideo,v=>{prefs.autoVideo=v;return savePreferences({autoVideo:v});})),field(t.backgroundFill,switchControl(t.backgroundFill,prefs.backgroundFill,v=>{prefs.backgroundFill=v;if(v)translateCues();return savePreferences({backgroundFill:v});})),el('small',t.backgroundFillHint));
+      body.append(field(t.bufferPause,switchControl(t.bufferPause,prefs.bufferPause,v=>{prefs.bufferPause=v;session.playback?.update();return savePreferences({bufferPause:v});})),field(t.autoVideo,switchControl(t.autoVideo,prefs.autoVideo,v=>{prefs.autoVideo=v;return savePreferences({autoVideo:v});})),field(t.playerSubtitleButton,switchControl(t.playerSubtitleButton,prefs.playerSubtitleButton,v=>{preferenceRevision++;prefs.playerSubtitleButton=v;playerSubtitleButtonReady=true;syncPlayerSubtitleButton();return savePreferences({playerSubtitleButton:v});})),field(t.backgroundFill,switchControl(t.backgroundFill,prefs.backgroundFill,v=>{prefs.backgroundFill=v;if(v)translateCues();return savePreferences({backgroundFill:v});})),el('small',t.backgroundFillHint));
       const files=el('div',undefined,'stack');files.append(el('h3',t.subtitleFiles,'section-title'));const fileRow=el('div',undefined,'row');fileRow.append(button(t.subtitles,importSubtitleFile),button(t.export,()=>download(L.exportSubtitles(cues),'subtitles.srt')),...(subtitleCacheSupported?[button(U.subtitleStatusCopy(locale).retranslate,async()=>{cancel();session.paused=true;session.playback?.update();await request({op:'subtitle-cache-clear',target:prefs.videoTarget});if(session!==videoSession)return;resetSubtitleTranslation();})]:[]),session.retryButton);files.append(fileRow);body.append(files);
       body.append(button(t.modelSettings,showSettings,'text-link'));
     }
@@ -843,8 +852,15 @@
   }
   function download(text,name){const u=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'})),a=el('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);}
   let selectionButton, selectionStart, selectionDragged=false;
-  const selectionStartupRevision=selectionPreferenceRevision;
-  extensionCall(()=>api.storage.local.get('cindyReadingPreferences')).then(data=>{if(selectionStartupRevision===selectionPreferenceRevision)prefs.selectionButton=data.cindyReadingPreferences?.selectionButton===true;}).catch(()=>{});
+  const startupPreferenceRevision=preferenceRevision;
+  extensionCall(()=>api.storage?.local?.get?.('cindyReadingPreferences')||{}).then(data=>{
+    if(startupPreferenceRevision===preferenceRevision){
+      const stored=data?.cindyReadingPreferences||{};
+      prefs.selectionButton=stored.selectionButton===true;
+      prefs.playerSubtitleButton=stored.playerSubtitleButton!==false;
+    }
+    playerSubtitleButtonReady=true;syncPlayerSubtitleButton();
+  }).catch(()=>{playerSubtitleButtonReady=true;syncPlayerSubtitleButton();});
   const selectionEventIsOurs=e=>e.composedPath().includes(host)||e.composedPath().some(n=>n instanceof Element&&(n.hasAttribute('data-cindy-captions')||n.hasAttribute('data-cindy-selection-entry')));
   document.addEventListener('mousedown',e=>{
     if(!e.isTrusted||e.button!==0||selectionEventIsOurs(e))return;
