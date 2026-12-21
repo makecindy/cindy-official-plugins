@@ -30,9 +30,9 @@ const ERROR_BACKOFF = [2 * MIN, 5 * MIN, 15 * MIN, 30 * MIN];
 // 同一条申请最多自动修改几轮（安全上限）。同一条意见改了还在，CLI 到第 3 轮就转成 ask_author
 const MAX_AUTO_FIX_ROUNDS = 5;
 // 走到这些阶段，这次送审就结束了：自动化删掉，卡片停在结果上
-const FINAL = new Set(['test_ready', 'live', 'approved', 'rejected', 'withdrawn', 'removed', 'hidden', 'none']);
+const FINAL = new Set(['community', 'test_ready', 'live', 'approved', 'rejected', 'withdrawn', 'removed', 'hidden', 'none']);
 // 作者该知道的节点：进入时叫醒一次，让 AI 把卡片挪到最新处并说一句
-const REPORT = new Set(['test_ready', 'manual', 'live', 'approved', 'rejected', 'ask_author', 'removed']);
+const REPORT = new Set(['community', 'test_ready', 'manual', 'live', 'approved', 'rejected', 'ask_author', 'removed']);
 const GAME_ID_RE = /^u-[A-Za-z0-9]{10}$/;
 const LEGACY_STAGE = { queued: 'queued', reviewing: 'reviewing', changes_requested: 'needs_changes', approved: 'approved', rejected: 'rejected', withdrawn: 'withdrawn', none: 'none' };
 const LEGACY_ACTION = { queued: 'wait', reviewing: 'wait', changes_requested: 'fix', approved: 'done', rejected: 'ask_author', withdrawn: 'idle', none: 'idle' };
@@ -183,12 +183,14 @@ function summarize(res) {
 }
 
 const ACTIVE_APP = new Set(['queued', 'reviewing', 'changes_requested']);
+// 评审还在进行、需要继续跟进的阶段（summarize 的 stage 与旧版申请状态）。
+const ACTIVE_STAGE = new Set(['queued', 'reviewing', 'needs_changes', 'awaiting_decision', 'changes_requested']);
 // 一旦看到申请，直到拿到结束状态前都要读评审结果，即使 status 已不再显示进行中的申请。
 function needsReview(st, previous, applicationId) {
   const g = st?.game || {};
   const app = st?.application;
   return ACTIVE_APP.has(app?.status) || (app && app.snapshot === st.latest?.id) ||
-    !!previous?.review?.applicationId || applicationId != null ||
+    !!previous?.review?.applicationId || !!previous?.watch || applicationId != null ||
     g.recommended === true || g.recommendationPaused === true || !!g.candidate;
 }
 
@@ -196,32 +198,42 @@ function needsReview(st, previous, applicationId) {
  * 平台状态 → 这次送审走到哪一步。
  * st：taptap-play status --json；rv：taptap-play recommend status --json（没有进行中的评审时为 null）
  */
-function observe(st, rv, released) {
+function observe(st, rv, released, prevObs) {
   const game = st?.game || {};
   // A selected historical build can go live while another test is the newest upload.
-  const latest = released && (released === game.live || released === game.candidate?.snapshot)
+  const latest = released && (released === game.community?.snapshot || released === game.live || released === game.candidate?.snapshot)
     ? { id: released, check: 'passed' } : st?.latest || null;
   const snap = latest?.id || null;
   const check = latest?.check || null;
   const live = !!snap && game.live === snap;
   // A confirmed release target is never a plain test build: once it was sent, keep reading its review
   // outcome even after an update review rejected and dropped the candidate.
-  const trial = !released && game.canRelease && snap && !live && snap !== game.candidate?.snapshot;
-  const review = !trial && rv && !rv.error ? summarize(rv) : null;
+  const community = snap && game.community?.snapshot === snap ? game.community : null;
+  const trial = !community && !released && game.canRelease && snap && !live && snap !== game.candidate?.snapshot;
+  const result = !trial && rv && !rv.error ? summarize(rv) : null;
+  const review = result && (!('community' in game) || result.snapshot === snap) ? result : null;
+  const active = ACTIVE_APP.has(st.application?.status) ? st.application : ACTIVE_STAGE.has(result?.stage) ? result : null;
   const base = {
-    title: str(game.title, 200), url: str(game.url, 500), gameStatus: game.status || null,
+    title: str(game.title, 200), community, replace: active && active.snapshot !== snap ? active.snapshot : null, url: str(community?.url || game.url, 500), gameStatus: game.status || null,
     snapshot: snap, check, live, liveSnapshot: game.live || null,
     recommended: game.recommended === true, recommendationPaused: game.recommendationPaused === true,
-    candidateUrl: snap && snap === game.candidate?.snapshot && !live ? str(game.latestUrl, 500) : null,
+    candidateUrl: snap && snap === game.candidate?.snapshot && !live ? str(community?.url || (!('community' in game) && game.latestUrl), 500) : null,
     canReleaseAndApply: game.canReleaseAndApply === true && ['draft', 'live'].includes(game.status),
     candidate: game.candidate?.snapshot || null, canPublishNow: game.canPublishNow === true,
     testNoExpiry: st?.testBuild?.snapshot === snap && st.testBuild?.expiresAt === null,
-    testUrl: st?.testBuild?.snapshot === snap ? str(st.testBuild.url, 500) : null,
+    testUrl: !community && st?.testBuild?.snapshot === snap ? str(st.testBuild.url, 500) : null,
     rules: (latest?.report?.rules || []).filter(r => r.level === 'block' || r.definite).slice(0, 10)
       .map(r => ({ id: String(r.id || ''), ...(r.path ? { path: String(r.path) } : {}), message: String(r.message || r.id || '').slice(0, 400) })),
     review,
   };
-  const at = phase => ({ ...base, phase, final: FINAL.has(phase) });
+  // 社区版发布和原来那条还在进行的评审是两件事：发布新版不能结束对原评审的跟进。
+  // 上一轮看到另一版在评审时记下它（watch），之后它通过、被驳回或撤回也要汇报一次，再结束跟进。
+  const watched = prevObs?.watch || null;
+  const prior = community && result && result.snapshot !== snap && result.stage !== 'none' && result.stage !== 'unknown' &&
+    (ACTIVE_STAGE.has(result.stage) || (watched && result.snapshot === watched.snapshot)) ? result : null;
+  // 终态也保留绑定：前置检查和 follow_status 会连续读同一结果，到跟进结束才清除。
+  base.watch = prior ? { snapshot: prior.snapshot } : null;
+  const at = (phase, extra) => ({ ...base, ...extra, phase, final: FINAL.has(phase) && !(phase === 'community' && (prior || base.replace)) });
   if (game.status === 'removed') return at('removed');
   if (trial && check === 'passed') return at('test_ready');
   if (game.status === 'hidden') return at('hidden');
@@ -231,14 +243,18 @@ function observe(st, rv, released) {
     if (check === 'manual') return at('manual');
     if (check === 'rejected') return at('check_failed');
   }
-  if (review && review.stage !== 'none') {
-    if (review.actionReason === 'new_version_checking') return at('checking');
-    if (review.action === 'ask_author' && review.stage !== 'rejected') return at('ask_author');
-    const s = review.stage;
-    if (s === 'needs_changes') return at(review.action === 'fix' ? 'needs_changes' : 'ask_author');
-    if (['queued', 'reviewing', 'awaiting_decision', 'review_failed', 'approved', 'rejected', 'withdrawn'].includes(s)) return at(s);
-    return at('unknown');
-  }
+  const reviewPhase = (rv, extra) => {
+    if (rv.actionReason === 'new_version_checking') return at('checking', extra);
+    if (rv.action === 'ask_author' && rv.stage !== 'rejected') return at('ask_author', extra);
+    const s = rv.stage;
+    if (s === 'needs_changes') return at(rv.action === 'fix' ? 'needs_changes' : 'ask_author', extra);
+    if (['queued', 'reviewing', 'awaiting_decision', 'review_failed', 'approved', 'rejected', 'withdrawn'].includes(s)) return at(s, extra);
+    return at('unknown', extra);
+  };
+  if (review && review.stage !== 'none') return reviewPhase(review);
+  // 原评审要作者处理时照常叫醒；排队或评审中则继续跟进，社区版状态不变。
+  if (prior && !['queued', 'reviewing', 'changes_requested'].includes(prior.stage)) return reviewPhase(prior, { review: prior });
+  if (community && !(live && game.recommended)) return at('community');
   if (!snap) return at('none');
   if (live) return at(game.recommended ? 'approved' : 'live');
   // 过了检查但没上线：已推荐作品的新版本在等更新评审（还没查到申请时按检查中看）

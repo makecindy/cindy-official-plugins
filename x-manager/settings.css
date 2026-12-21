@@ -297,6 +297,13 @@ body {
   text-transform: uppercase;
 }
 
+.scope-note {
+  flex-basis: 100%;
+  padding-inline-start: 28px;
+  color: var(--text-secondary, #757575);
+  font-size: 12px;
+}
+
 .account-label {
   flex: 1 1 90px;
   min-width: 0;

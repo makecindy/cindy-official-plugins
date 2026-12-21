@@ -7,13 +7,13 @@
  *     network.secrets[].inject 注入请求头;沙箱里拿不到明文。
  *   - 这里只经同源只读端点判断"某条凭证配没配、连没连"(/oauth、/secrets 的
  *     状态回查本身零令牌字节),用来给 agent 出结构化指引。
- *   - /kv 只写聚合数字与路由名,绝不写凭证;也不打日志、不进 BroadcastChannel。
+ *   - /kv 只写用量、路由及去重摘要与回执,绝不写凭证;也不打日志、不进 BroadcastChannel。
  * ==========================================================================*/
 
 /* ── 1. 常量:路由与端点(研究文档 xai-oauth.md §4;集中一处便于升级)────── */
 
 const PLUGIN_ID = 'x-manager';
-const PLUGIN_VERSION = '1.0.16';
+const PLUGIN_VERSION = '1.2.0';
 const SETTINGS_PATH = '「插件」面板 → X Manager';
 const SETTINGS_PATH_EN = 'Plugins panel → X Manager';
 
@@ -65,7 +65,7 @@ const XAI_CONSOLE = 'https://console.x.ai/';
  *    (1 USD = 1e10 ticks),已含 prompt caching 折扣与全部 server-side tool
  *    费用(x_search 等)。所以本插件不再自己乘单价估算,直接累加它。
  *  - X 发帖的真实日额度在响应头 `x-user-limit-24hour-limit/-remaining` 里。
- *  - 拿不到的:X credits 余额(无 API,只能去 console 看)、Grok 订阅剩余额度
+ *  - 拿不到的:Grok 订阅剩余额度
  *    (无公开接口)、x_search 剩余次数(不存在这个计数器)。一律显示"不可查",
  *    绝不用估算值冒充。
  * ------------------------------------------------------------------------ */
@@ -330,11 +330,7 @@ function pickEntry(list, key) {
   return null;
 }
 
-/**
- * 凭证状态按**默认账号**判定。cindy.fetch 不带 authAccount,主机用的就是默认
- * 账号;若按"任一账号已连接"判定,会在"默认账号过期、另一个还连着"时误报可用
- * ——搜索会悄悄降级到计费的 API key 路由,发帖则直接失败。
- */
+// 搜索走默认账号。X 发帖独立匹配每个指定账号。
 function oauthStatusOf(entry) {
   if (!entry) return 'absent';
   const accounts = Array.isArray(entry.accounts) ? entry.accounts : [];
@@ -361,7 +357,7 @@ async function readCredentialState() {
       detection: 'unavailable',
       grok: 'unknown',
       key: 'unknown',
-      xapi: 'unknown',
+      xapi: 'unknown', posters: [],
       grokClient: null,
       xapiClient: null,
     };
@@ -373,13 +369,14 @@ async function readCredentialState() {
     detection: 'introspect',
     grok: oauthList === null ? 'unknown' : oauthStatusOf(grokEntry),
     key: secretList === null ? 'unknown' : keyEntry && keyEntry.saved ? 'saved' : 'absent',
-    xapi: oauthList === null ? 'unknown' : oauthStatusOf(xapiEntry),
+    posters: Array.isArray(xapiEntry?.accounts) ? xapiEntry.accounts : [],
+    xapi: oauthList === null ? 'unknown' : xapiEntry?.accounts?.some(a => a.status === 'connected') ? 'connected' : oauthStatusOf(xapiEntry),
     grokClient: grokEntry ? grokEntry.clientConfigured !== false : null,
     xapiClient: xapiEntry ? xapiEntry.clientConfigured !== false : null,
   };
 }
 
-/* ── 6. 本地记账(/kv;只存聚合值,不存流水、不存凭证)─────────────────── */
+/* ── 6. 本地记账和发布去重（不存正文、附件或凭证）─────────────────── */
 
 function emptyUsage(month) {
   return {
@@ -425,7 +422,8 @@ function recordUsage(mutate) {
 
 async function recordUsageLocked(mutate) {
   try {
-    const kv = (await readJson('/kv')) || {};
+    const kv = await readJson('/kv');
+    if (!kv || typeof kv !== 'object') return;
     const month = currentMonth();
     let usage = kv && typeof kv.usage === 'object' && kv.usage ? kv.usage : null;
     if (!usage || usage.month !== month) {
@@ -491,6 +489,7 @@ function usageReport(usage) {
           remaining: usage.x_post_quota.remaining,
           limit: usage.x_post_quota.limit,
           at: usage.x_post_quota.at,
+          account: usage.x_post_quota.account || null,
           source: 'x-api-response-header',
           note: tx({
             zh: 'X 在发帖响应头里给的 24 小时发帖额度(真实值,取自最近一次发帖)。这是条数配额,不是余额。',
@@ -499,10 +498,6 @@ function usageReport(usage) {
         }
       : null,
     not_available: {
-      x_credits_balance: tx({
-        zh: 'X 的 credits 余额没有任何 API 可查,只能去 console.x.com 的 Billing 看。',
-        en: 'X exposes no API for the credits balance; check Billing at console.x.com.',
-      }),
       grok_subscription_quota: tx({
         zh: 'Grok 订阅的剩余额度没有公开接口,查不到。',
         en: 'There is no public endpoint for remaining Grok subscription quota.',
@@ -836,7 +831,12 @@ async function toolStatus(msg) {
     x_api: state.xapi,
     x_api_client_configured: state.xapiClient,
     search_route: route,
-    post_available: state.xapi === 'unknown' ? null : state.xapi === 'connected',
+    post_available: state.xapi === 'unknown' ? null : state.posters.some(a => !!findPoster(state, a.label)),
+    posting_accounts: state.posters.map(a => ({
+      account: a.label, status: a.status, is_default: !!a.isDefault,
+      reconnect_for_media: !!a.scopeStale, selectable: !!findPoster(state, a.label),
+    })),
+    x_credits: msg.args?.credits_for ? await readCredits(msg, state) : null,
     detection: state.detection,
     probe: probe,
     usage_this_month: usageReport(usage),
@@ -851,8 +851,8 @@ async function toolStatus(msg) {
         en: 'x_search over the Grok OAuth route is empirically verified to work; if an account is blocked by xAI\'s subscription-tier 403 gate, the tool falls back to the API key and reports route_used plus the downgrade reason.',
       }),
       tx({
-        zh: '金额取 xAI 每次响应回报的真实计费额,不是估算;调用次数是本插件本地计数。X 的 credits 余额与 Grok 订阅剩余额度都没有可查接口,见 not_available。',
-        en: 'Amounts come from the actual billed cost xAI reports on each response, not estimates; call counts are this plugin\'s local tally. Neither the X credits balance nor the remaining Grok subscription quota is queryable — see not_available.',
+        zh: '金额取 xAI 每次响应回报的真实计费额,不是估算;调用次数是本插件本地计数。传 credits_for 可按需查询开发者应用余额，搜索订阅单独计费。',
+        en: 'Amounts come from the actual billed cost xAI reports on each response, not estimates; call counts are this plugin\'s local tally. Use credits_for to check X developer credits separately from search.',
       }),
     ],
     advice: statusAdvice(state, route),
@@ -1133,6 +1133,165 @@ async function toolSearch(msg) {
 
 /* ── 12. 工具:x_post ────────────────────────────────────────────────── */
 
+function handle(value) {
+  const name = typeof value === 'string' ? value.trim().replace(/^@/, '') : '';
+  return /^[a-zA-Z0-9_]{1,15}$/.test(name) ? '@' + name.toLowerCase() : '';
+}
+
+function findPoster(state, requested) {
+  const name = handle(requested);
+  if (!name || state.xapiClient === false) return null;
+  const matches = state.posters.filter(a => handle(a.label) === name);
+  return matches.length === 1 && matches[0].id && matches[0].status === 'connected' ? matches[0] : null;
+}
+
+async function xRequest(msg, account, path, method = 'GET', data) {
+  const res = await cindy.fetch({
+    url: 'https://api.x.com/2/' + path, method, callId: msg.callId, authAccount: account.id,
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    ...(data === undefined ? {} : { body: JSON.stringify(data) }), timeoutMs: 45000,
+  });
+  if (!res || !res.ok || res.status < 200 || res.status >= 300) {
+    throw new Error('X API ' + path.split(/[/?]/)[0] + ' HTTP ' + (res?.status || 'unavailable') +
+      (res?.status === 403 ? tx({ zh: '。请核对应用权限和账号授权。', en: '. Check app permissions and reconnect the account.' }) : ''));
+  }
+  if (!res.body) return null;
+  const parsed = JSON.parse(res.body);
+  if (parsed.errors?.length) throw new Error('X API ' + path.split('/')[0] + ' rejected');
+  return parsed.data;
+}
+
+async function readCredits(msg, state) {
+  const account = findPoster(state, msg.args.credits_for);
+  if (!account) return { available: false, reason: 'ACCOUNT_NOT_CONNECTED' };
+  try {
+    const data = await xRequest(msg, account, 'usage/credits');
+    if (Number.isFinite(data?.total_balance)) {
+      return { available: true, via: account.label, payer: 'developer_app', total_usd: data.total_balance };
+    }
+  } catch (_) { /* Some apps cannot query payer credits with user OAuth. */ }
+  return { available: false, console: X_API.developerPortal };
+}
+
+async function readPart(file, offset) {
+  const result = await cindy.host.call('cindy_helper', 'storage_request', {
+    op: 'call', provider: file.provider, request: { op: 'read', ref: file.ref, offset },
+  });
+  const part = JSON.parse(result.content.find(c => c.type === 'text').text);
+  if (!offset && file.provider === 'media' && part.errorCode === 'MEDIA_UNAVAILABLE') return null;
+  if (result.isError || !part.ok || !part.base64 || !Number.isSafeInteger(part.size) ||
+      (file.size && part.size !== file.size) || (part.sha256 && part.sha256 !== file.hash)) {
+    throw new Error('Attachment unavailable');
+  }
+  const bytes = atob(part.base64);
+  const next = offset + bytes.length;
+  if (!bytes.length || next > part.size || (next < part.size ? part.nextOffset !== next : part.nextOffset != null)) {
+    throw new Error('Incomplete attachment');
+  }
+  return { bytes, size: part.size };
+}
+
+// The host supplies hashes without extensions. Only look up that exact blob in
+// plugin-owned storage. A handoff already carries its own storage reference.
+async function inspectMedia(hash, handoff) {
+  if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) throw new Error('Missing attachment hash');
+  const file = { hash, provider: handoff ? 'handoff' : 'media' };
+  let first;
+  if (handoff) {
+    file.ref = handoff.ref;
+    first = await readPart(file, 0);
+  } else {
+    for (const ext of ['mp4', 'png', 'jpg', 'webp', 'jpeg']) {
+      file.ref = 'cindy-media://blobs/' + hash + '.' + ext;
+      first = await readPart(file, 0);
+      if (first) break;
+    }
+  }
+  const bytes = first?.bytes || '';
+  let mime;
+  if (bytes.startsWith('\x89PNG\r\n\x1a\n') && bytes.slice(12, 16) === 'IHDR') mime = 'image/png';
+  else if (bytes.startsWith('\xff\xd8\xff')) mime = 'image/jpeg';
+  else if (bytes.startsWith('RIFF') && bytes.slice(8, 12) === 'WEBP') mime = 'image/webp';
+  else if (bytes.slice(4, 8) === 'ftyp' && /^(iso[m2-9]|mp4[12]|avc1|M4V |dash)/.test(bytes.slice(8, 12))) mime = 'video/mp4';
+  else throw new Error(tx({ zh: '无法读取附件，请提供 PNG、JPEG、WebP 或 MP4。', en: 'Cannot read attachment. Use PNG, JPEG, WebP or MP4.' }));
+  if (mime === 'video/mp4') {
+    if (first.size > 512000000) throw new Error('MP4 exceeds 512 MB');
+  } else if (first.size > 5000000) {
+    throw new Error(tx({ zh: '每张图片不能超过 5 MB。', en: 'Each image must be 5 MB or smaller.' }));
+  }
+  return { ...file, mime, size: first.size, first: bytes };
+}
+
+async function postMedia(args) {
+  const hashes = args.attachments ?? [];
+  const files = args.cindy_handoff_files ?? [];
+  if (!Array.isArray(hashes) || !Array.isArray(files) || hashes.length + files.length > 4 ||
+      (hashes.length && files.length)) throw new Error('Supply up to four images together or one MP4');
+  const items = [];
+  for (const hash of hashes) items.push(await inspectMedia(hash));
+  for (const file of files) items.push(await inspectMedia(file?.sha256, file));
+  if (items.length > 1 && items.some(item => item.mime === 'video/mp4')) {
+    throw new Error(tx({ zh: '可发 1–4 张图片或一条 MP4，不能混发。', en: 'Use 1–4 images or one MP4, not both.' }));
+  }
+  return items;
+}
+
+async function uploadMedia(msg, account, file) {
+  const api = (path, body) => xRequest(msg, account, 'media/upload/' + path, 'POST', body);
+  const init = await api('initialize', { media_type: file.mime,
+    media_category: file.mime === 'video/mp4' ? 'tweet_video' : 'tweet_image', total_bytes: file.size });
+  if (typeof init?.id !== 'string' || !/^\d{1,25}$/.test(init.id)) throw new Error('Missing media ID');
+  let segment = 0, offset = 0;
+  while (offset < file.size) {
+    let chunk = '';
+    while (offset < file.size && chunk.length < 3 * 1024 * 1024) {
+      const bytes = offset ? (await readPart(file, offset)).bytes : file.first;
+      chunk += bytes;
+      offset += bytes.length;
+    }
+    await api(init.id + '/append', { segment_index: segment++, media: btoa(chunk) });
+  }
+  let result = await api(init.id + '/finalize');
+  const deadline = Date.now() + 120000;
+  for (;;) {
+    if (!result || result.id !== init.id) throw new Error('Invalid media receipt');
+    const info = result.processing_info;
+    if (!info || info.state === 'succeeded') return init.id;
+    if (!['pending', 'in_progress'].includes(info.state)) throw new Error('Media processing failed');
+    const wait = Math.max(1, Number(info.check_after_secs) || 2) * 1000;
+    if (Date.now() + wait > deadline) throw new Error('Media processing timed out');
+    await new Promise(resolve => setTimeout(resolve, wait));
+    result = await xRequest(msg, account, 'media/upload?command=STATUS&media_id=' + init.id);
+  }
+}
+
+async function fingerprint(parts) {
+  const data = new TextEncoder().encode(JSON.stringify(parts));
+  const hash = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Serialize reservations with usage updates. Persist only content digests, times and receipts.
+function receipt(key, action, id) {
+  const run = usageWriteChain.then(async () => {
+    const kv = await readJson('/kv');
+    if (!kv || typeof kv !== 'object' || Array.isArray(kv)) throw new Error('Post history unavailable');
+    const recent = (kv.recentPosts || []).filter(row => Date.now() - row.at < 86400000);
+    const prior = recent.find(row => row.key === key);
+    if (action === 'reserve' && prior) return prior;
+    kv.recentPosts = recent.filter(row => row.key !== key);
+    if (action !== 'remove') {
+      if (kv.recentPosts.length >= 160) throw new Error('Post history full');
+      kv.recentPosts.push({ key, at: Date.now(), id: id || null });
+    }
+    const saved = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
+    if (!saved.ok) throw new Error('Cannot save post history');
+    return null;
+  });
+  usageWriteChain = run.catch(() => {});
+  return run;
+}
+
 async function toolPost(msg) {
   const args = msg.args || {};
   const text = typeof args.text === 'string' ? args.text : '';
@@ -1143,7 +1302,7 @@ async function toolPost(msg) {
     ]);
     return;
   }
-  const length = weightedLengthLowerBound(trimmed);
+  const length = weightedLengthLowerBound(text);
   if (length > MAX_POST_CHARS) {
     fail(msg.callId, 'TEXT_TOO_LONG', [
       tx({
@@ -1154,7 +1313,7 @@ async function toolPost(msg) {
     return;
   }
   const replyTo = typeof args.reply_to_id === 'string' ? args.reply_to_id.trim() : '';
-  if (replyTo && !/^\d{1,25}$/.test(replyTo)) {
+  if (args.reply_to_id !== undefined && !/^\d{1,25}$/.test(replyTo)) {
     fail(msg.callId, 'INVALID_ARGS', [
       tx({
         zh: 'reply_to_id 必须是纯数字的帖子 id(取帖子 URL 末段的数字)。',
@@ -1165,50 +1324,69 @@ async function toolPost(msg) {
   }
 
   const state = await readCredentialState();
-  if (state.xapi === 'absent' || state.xapi === 'no_client') {
-    fail(msg.callId, 'X_API_NOT_CONNECTED', [
-      tx({
-        zh: '发帖不可用:X 官方 API 还没连接(发帖必须走用户自己的 X developer app,本插件不内置)。',
-        en: 'Posting is unavailable: the X API is not connected (posting requires the user\'s own X developer app; none is bundled).',
-      }),
-      xApiSetupHint(state.xapiClient !== true),
-      tx({
-        zh: '配好后重试。不要改用其它方式代发,也不要把文案当成已发布。',
-        en: 'Retry after that. Do not post through any other channel, and do not report the copy as published.',
-      }),
-    ]);
-    return;
-  }
-  if (state.xapi === 'expired') {
-    fail(msg.callId, 'X_API_AUTH_EXPIRED', [
-      tx({
-        zh: '发帖不可用:X 账号授权已过期(access token 只有 2 小时,续期需要 offline.access 授权仍在场)。',
-        en: 'Posting is unavailable: the X account authorization expired (access tokens last 2 hours; silent refresh needs offline.access still granted).',
-      }),
-      xApiSetupHint(false),
-      tx({ zh: '用户重新连接后重试。', en: 'Retry after the user reconnects.' }),
-    ]);
-    return;
-  }
-
-  const body = { text: trimmed };
-  if (replyTo) body.reply = { in_reply_to_tweet_id: replyTo };
-
+  const account = findPoster(state, args.account);
+  const publishing = args.publish === true;
   const stopHeartbeat = startHeartbeat(msg.callId);
-  let res;
+  let res, key, reserved = false, dispatched = false, video, images;
   try {
+    const media = await postMedia(args);
+    video = media[0]?.mime === 'video/mp4' ? media[0] : null;
+    images = video ? [] : media;
+    // Preserve existing text/video receipts. Image order is part of both checks.
+    const identity = images.length ? images.map(item => item.hash) : video?.hash;
+    const blocked = !account ? 'ACCOUNT_NOT_CONNECTED' : media.length && account.scopeStale ? 'RECONNECT_FOR_MEDIA' : null;
+    const preview = await fingerprint([account?.id, handle(args.account), text, replyTo, identity]);
+    if (!publishing) {
+      return ok(msg.callId, {
+        posted: false, preview_only: true, account: account?.label || handle(args.account) || null,
+        text, reply_to_id: replyTo || null, video: video ? { bytes: video.size, sha256: video.hash } : null,
+        images: images.map(item => ({ mime: item.mime, bytes: item.size, sha256: item.hash })),
+        weighted_length_lower_bound: length, blocker: blocked, preview_id: blocked ? null : preview,
+        billing: 'X developer app', contains_url: /https?:\/\//i.test(text),
+      });
+    }
+    if (blocked) return fail(msg.callId, blocked, tx({
+      zh: '未发布。请在发帖设置中连接指定的 X 账号，发图或视频需要授权媒体权限。不会改用默认账号。',
+      en: 'Not posted. Connect the specified X account and grant media access for images or video. No fallback to the default account.',
+    }));
+    if (args.preview_id !== preview) return fail(msg.callId, 'PREVIEW_MISMATCH', tx({
+      zh: '未发布。请先预览并确认相同的账号、文案、回复对象与附件。', en: 'Not posted. Preview and confirm the same account, text, reply target and attachment.',
+    }));
+    key = await fingerprint([account.id, trimmed, replyTo, identity]);
+    const prior = await receipt(key, 'reserve');
+    if (prior) return fail(msg.callId, 'DUPLICATE_POST', [
+      tx({ zh: '24 小时内已有相同发布请求，已阻止重复提交。', en: 'Duplicate request blocked within 24 hours.' }),
+      prior.id ? 'https://x.com/i/web/status/' + prior.id : tx({ zh: '上次结果未确认，请先核对时间线。', en: 'Prior result unconfirmed. Check the timeline.' }),
+    ]);
+    reserved = true;
+    const me = await xRequest(msg, account, 'users/me');
+    if (!me?.id || handle(me.username) !== handle(args.account)) throw new Error('ACCOUNT_MISMATCH');
+    const body = { text };
+    if (replyTo) body.reply = { in_reply_to_tweet_id: replyTo };
+    if (media.length) {
+      const ids = [];
+      for (const item of media) ids.push(await uploadMedia(msg, account, item));
+      body.media = { media_ids: ids };
+    }
+    dispatched = true;
     res = await cindy.fetch({
-      url: X_API.tweetsUrl,
-      method: 'POST',
+      url: X_API.tweetsUrl, authAccount: account.id, method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(body),
-      timeoutMs: 30000,
-      callId: msg.callId,
+      body: JSON.stringify(body), timeoutMs: 30000, callId: msg.callId,
     });
+  } catch (e) {
+    if (dispatched) throw e;
+    if (reserved) await receipt(key, 'remove').catch(() => {});
+    return fail(msg.callId, 'POST_NOT_DISPATCHED', [
+      tx({ zh: '检查或上传失败，未发帖。', en: 'Check or upload failed. No post sent.' }),
+      String(e?.message || 'Unable to prepare the post').slice(0, 140),
+    ]);
   } finally {
     stopHeartbeat();
   }
-
+  if (res?.ok && res.status >= 400 && res.status < 500 && res.status !== 408) {
+    await receipt(key, 'remove').catch(() => {});
+  }
   if (!res || res.ok !== true) {
     const why = String((res && res.message) || '').slice(0, 300);
     /* 只有能确定"请求根本没离开本机"时才敢说没发布:凭证没配、域名不在白名单
@@ -1216,10 +1394,11 @@ async function toolPost(msg) {
      * 只是响应丢了**——这时候断言"未发布 + 去重试"会造成重复公开发帖。 */
     const preflightRejected = /凭证|credential|白名单|not allowed|whitelist|未配置|not configured/i.test(why);
     if (preflightRejected) {
+      await receipt(key, 'remove').catch(() => {});
       fail(msg.callId, 'POST_NOT_DISPATCHED', [
         tx({ zh: '发帖请求没能发出(主机在出网前就拒了)。原因:', en: 'The post request never left the machine (the host rejected it before dispatch). Reason:' }) + ' ' + why,
         xApiSetupHint(state.xapiClient !== true),
-        tx({ zh: '文案确定没有发布,配好凭证后可以安全重试。', en: 'Nothing was published; it is safe to retry once the credential is configured.' }),
+        tx({ zh: '未发帖。请检查账号授权。', en: 'Nothing was published; it is safe to retry once the credential is configured.' }),
       ]);
       return;
     }
@@ -1246,21 +1425,24 @@ async function toolPost(msg) {
     try {
       const json = JSON.parse(res.body);
       if (json && json.data) {
-        id = String(json.data.id || '');
+        id = typeof json.data.id === 'string' ? json.data.id : '';
         if (typeof json.data.text === 'string') postedText = json.data.text;
       }
     } catch (_) {
-      /* 成功但响应不可解析:仍算发出去了 */
+      /* 不能确认帖子 ID，保留去重记录 */
     }
     /* X 在响应头里给 24 小时发帖额度的真实值(调研 §A4),存下来供用量页展示 */
+    if (!/^\d{1,25}$/.test(id)) throw new Error('Missing X post ID');
+    await receipt(key, 'posted', id).catch(() => {});
     const quota = readPostQuota(res.headers);
+    if (quota) quota.account = account.label;
     await recordUsage(function (u) {
       u.x_post_calls += 1;
       u.last_route = 'x_api';
-      if (quota) u.x_post_quota = quota;
+      u.x_post_quota = quota;
     });
     ok(msg.callId, {
-      posted: true,
+      posted: true, account: account.label, video: !!video, image_count: images.length,
       tweet_id: id || null,
       url: id ? 'https://x.com/i/web/status/' + id : null,
       text: postedText,
@@ -1324,8 +1506,8 @@ async function toolPost(msg) {
     } else {
       lines.push(
         tx({
-          zh: '发帖被拒(403)。按可能性从高到低排查:app 不在 Production 环境、app 没挂在 Project 下、App permissions 不是 Read and write(改过权限必须让用户重新授权一次)、X 账户余额不足(2026 年起发帖按条计费,余额为 0 直接拦)。都排查过仍 403 的,是 X 侧账号状态问题(已知有 package 写入限制、24 小时写入上限等),插件绕不过,建议用户带 App ID 去 devcommunity.x.com 报障。',
-          en: 'Post rejected (403). Check in this order: the app is not in the Production environment, the app is not attached to a Project, App permissions are not Read and write (changing them requires the user to re-authorize), or the X account is out of credit (posting is billed per post since 2026 and is blocked at zero balance). If all of those check out, it is an account-state issue on X\'s side (known cases include backend write restrictions and 24-hour write caps) that the plugin cannot work around — advise the user to report it with the App ID at devcommunity.x.com.',
+          zh: '发帖被拒(403)。按可能性从高到低排查:app 不在 Production 环境、app 没挂在 Project 下、App permissions 不是 Read and write(改过权限必须让用户重新授权一次)、开发者应用余额不足(2026 年起发帖按条计费,余额为 0 直接拦)。都排查过仍 403 的,是 X 侧账号状态问题(已知有 package 写入限制、24 小时写入上限等),插件绕不过,建议用户带 App ID 去 devcommunity.x.com 报障。',
+          en: 'Post rejected (403). Check in this order: the app is not in the Production environment, the app is not attached to a Project, App permissions are not Read and write (changing them requires the user to re-authorize), or the developer app is out of credit (posting is billed per post since 2026 and is blocked at zero balance). If all of those check out, it is an account-state issue on X\'s side (known cases include backend write restrictions and 24-hour write caps) that the plugin cannot work around — advise the user to report it with the App ID at devcommunity.x.com.',
         })
       );
       lines.push(xApiSetupHint(false));
@@ -1338,7 +1520,7 @@ async function toolPost(msg) {
         en: 'Rate limited (429): the X posting quota is exhausted; wait for the window to reset instead of retrying in a loop.',
       })
     );
-  } else if (status >= 500) {
+  } else if (status >= 500 || status === 408) {
     /* 5xx 同样是不确定态:X 可能已经建好了帖子,只是生成响应时出错。
      * 当成"没发出去 + 稍后重试"会造成重复公开发帖。 */
     indeterminate = true;
@@ -1389,7 +1571,7 @@ cindy.onHostMessage(async function (msg) {
     /* 发帖的异常兜底不能笼统建议"重试一次":异常可能抛在 POST 已经发出之后
      * (例如 cindy.fetch 直接 reject 而不是返回 ok:false),那时帖子可能已经
      * 建好了,重试就是重复公开发帖。与 toolPost 内部的超时 / 5xx 同一口径。 */
-    if (msg.tool === 'x_post') {
+    if (msg.tool === 'x_post' && msg.args?.publish === true) {
       fail(msg.callId, 'POST_DELIVERY_UNKNOWN', [
         tx({
           zh: 'X Manager 内部出错,发帖结果不确定:' + detail,

@@ -69,15 +69,16 @@ var DICT = {
   'key.placeholder': { zh: '粘贴 xAI API key', en: 'Paste your xAI API key' },
   'key.console': { zh: '前往 xAI 控制台创建 API key ↗', en: 'Create an API key in the xAI console ↗' },
 
+  'xapi.media': { zh: '发图或视频需重新授权', en: 'Reconnect for media' },
   'xapi.title': { zh: 'X 官方 API', en: 'X API' },
   'xapi.hint': {
-    zh: '只有发帖需要,用你自己的 X developer app;不配也能搜索。发帖按条计费,由你的 X 账户承担。',
-    en: 'Only needed for posting, using your own X developer app; search works without it. Posting is billed per post to your own X account.',
+    zh: '同一开发者应用可为多个账号付费。连接要署名的账号，发布时指定 @用户名即可，无需更换默认账号。',
+    en: 'One developer app can pay for multiple accounts. Connect each author and specify their @handle when posting. You can keep your default account.',
   },
   'xapi.guideSummary': { zh: '怎么拿到 Client ID(约 5 分钟)', en: 'How to get the Client ID (about 5 minutes)' },
   'xapi.step1': {
-    zh: '打开 console.x.com(X 的新开发者后台,旧的 developer.x.com 后台已于 2026 年 2 月停用),用你要发帖的那个 X 账号登录。首次进入会让你先建一个 Project,按提示填完即可。',
-    en: 'Open console.x.com — X\'s new developer console, which replaced the old developer.x.com portal in February 2026 — and sign in with the X account you want to post from. On first visit it asks you to create a Project; fill in the prompts.',
+    zh: '登录 console.x.com，选择负责付费的开发者账号。已有应用可直接复用，无需为每个发帖账号建应用。',
+    en: 'Sign in to console.x.com as the paying developer. Reuse an existing app across posting accounts or create one below.',
   },
   'xapi.step2': {
     zh: '左侧 Apps → Create App,填个名字,Environment 必须选 Production(Development / Staging 环境的 app 发帖会被 X 拒绝)。建完会弹出 Consumer Key / Secret Key / Bearer Token —— 那是 OAuth 1.0a 的凭证,本插件用不到,可以直接关掉。',
@@ -92,8 +93,8 @@ var DICT = {
     en: 'After saving, the page does not navigate anywhere and shows no confirmation. Go back to the app\'s Keys and tokens page yourself, scroll to the OAuth 2.0 Keys section at the very bottom, and copy the Client ID into the field below. A Native App has only a Client ID and no Client Secret — that is expected.',
   },
   'xapi.step5': {
-    zh: '左侧 Billing 充值。2026 年起 X API 没有免费额度:授权登录不花钱,但每发一条帖约 $0.015(带链接的帖约 $0.20),余额为 0 时发帖直接失败。',
-    en: 'Top up under Billing in the left menu. Since 2026 the X API has no free tier: signing in is free, but each post costs about $0.015 (about $0.20 with a link), and posting fails outright at zero balance.',
+    zh: '在 Billing 确认开发者余额。点击连接时，请在 X 授权页核对发帖账号和媒体权限。',
+    en: 'Check the developer balance under Billing. Verify the posting account and media permission on the X consent page.',
   },
   'xapi.troubleTitle': { zh: '卡住了?', en: 'Stuck?' },
   'xapi.trouble': {
@@ -102,7 +103,7 @@ var DICT = {
   },
   'xapi.clientId': { zh: 'Client ID', en: 'Client ID' },
   'xapi.clientSecret': { zh: 'Client Secret(Native App 没有,留空)', en: 'Client Secret (none for a Native App)' },
-  'xapi.clientSaved': { zh: '应用身份已保存(Client ID 在主机保险库里,取不回来)', en: 'App identity saved (the Client ID lives in the host vault and cannot be read back)' },
+  'xapi.clientSaved': { zh: '已保存开发者应用', en: 'Developer app saved' },
   'xapi.connect': { zh: '连接 X 账号', en: 'Connect X account' },
   'xapi.connectMore': { zh: '连接另一个 X 账号', en: 'Connect another X account' },
   'xapi.needClientFirst': { zh: '先保存上面的 Client ID,才能连接账号。', en: 'Save the Client ID above before connecting an account.' },
@@ -110,15 +111,15 @@ var DICT = {
 
   'usage.title': { zh: '用量', en: 'Usage' },
   'usage.note': {
-    zh: '「API」= xAI / X 接口回报的真实数字;「本地」= 本插件自己数的次数。X 的 credits 余额和 Grok 订阅剩余额度都没有可查接口,只能去各自控制台看。',
-    en: '"API" values are real numbers reported by the xAI / X endpoints; "local" values are counts this plugin keeps itself. Neither the X credits balance nor the remaining Grok subscription quota is queryable — check the respective consoles.',
+    zh: '发帖次数和最近一次的发帖限额分别统计。X 开发者余额可按需查询，与 Grok 搜索订阅分开。',
+    en: 'The latest posting limit is separate from local counts. X developer credits can be checked on request and are separate from Grok search.',
   },
   'usage.billed': { zh: 'xAI 实际扣费', en: 'xAI billed' },
   'usage.billedGap': {
     zh: '有 {n} 次调用未回报金额,未计入',
     en: '{n} call(s) reported no amount and are excluded',
   },
-  'usage.postQuota': { zh: 'X 发帖余额(24 小时)', en: 'X posts left (24h)' },
+  'usage.postQuota': { zh: 'X 剩余发帖数（24 小时）', en: 'X posts left (24h)' },
   'usage.noData': { zh: '发过帖后才有', en: 'available after the first post' },
   'src.api': { zh: 'API', en: 'API' },
   'src.header': { zh: 'API', en: 'API' },
@@ -295,6 +296,7 @@ function renderAccounts(containerId, secretKey, entry, feedbackId) {
         await refreshCredentials();
       });
       row.appendChild(cut);
+      if (secretKey === 'x_api_oauth' && account.scopeStale) row.appendChild(el('span', 'scope-note', t('xapi.media')));
 
       box.appendChild(row);
     })(accounts[i] || {});
@@ -364,7 +366,8 @@ async function refreshCredentials() {
 
     var xapiEntry = findEntry(oauthList, 'x_api_oauth');
     var hasClient = !!(xapiEntry && xapiEntry.clientConfigured);
-    var xapiState = oauthTone(xapiEntry);
+    var xapiState = xapiEntry && Array.isArray(xapiEntry.accounts) && xapiEntry.accounts.some(function (a) { return a.status === 'connected'; })
+      ? { key: 'state.connected', tone: 'on' } : oauthTone(xapiEntry);
     if (!hasClient) xapiState = { key: 'state.noclient', tone: 'off' };
     setPill('#xapi-pill', xapiState.key, xapiState.tone);
     renderAccounts('#xapi-accounts', 'x_api_oauth', xapiEntry, '#xapi-feedback');
@@ -420,7 +423,7 @@ async function refreshUsage() {
         ? (quota.remaining === null ? '?' : String(quota.remaining)) + ' / ' + (quota.limit === null ? '?' : String(quota.limit))
         : t('usage.noData'),
       tag: quota ? 'src.header' : null,
-      sub: quota && quota.at ? String(quota.at).slice(0, 16).replace('T', ' ') : '',
+      sub: quota && quota.at ? (quota.account ? quota.account + ' · ' : '') + String(quota.at).slice(0, 16).replace('T', ' ') : '',
     },
     { label: t('usage.searchCalls'), value: String(usage.x_search_calls || 0), tag: 'src.local' },
     { label: t('usage.postCalls'), value: String(usage.x_post_calls || 0), tag: 'src.local' },

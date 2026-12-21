@@ -1,0 +1,65 @@
+{
+  "name": "钉钉",
+  "description": "以你本人的身份，通过钉钉官方 MCP 读写钉钉消息、文档、表格、日程、审批、邮件、会议纪要等；支持以本人身份私聊或发群邀请同事协助，以及发消息后自动跟进对方回复。需组织开启钉钉「CLI 访问」。",
+  "whenToUse": "需要读写钉钉消息、文档、表格、多维表、日程、待办、审批、日志、邮件、钉盘、AI 听记或通讯录，以本人身份私聊或发群，邀请同事协助当前会话，或发消息后自动跟进钉钉回复时使用。先到插件详情连接钉钉账号。",
+  "tools": {
+    "list_tools": {
+      "description": "列出钉钉官方 MCP 服务。不传 server 查看服务目录与使用规则；传 server 读取该服务的真实工具名、参数和读写属性。"
+    },
+    "call_tool": {
+      "description": "以本人身份调用钉钉官方 MCP 工具（消息、文档、表格、日程、审批、邮件、会议纪要等）。写操作须用户确认后传 confirmed: true；结果未知先在钉钉核对，禁止重试。不传 server 时可调用 access_status、request_access、whoami。大于 50 KiB 的结果写入会话工作目录。"
+    },
+    "help_prepare": {
+      "description": "准备邀请同事协助当前会话（先读 helping 手册）。为本次求助建立 UUID v4，Agent 自动整理 summary，用两到四句说明问题、进展、原因和希望对方做什么。将 Cindy 共享工具返回的邀请回执放入 sharing。用户在页面选择钉钉同事或群，预览后以本人身份发送。"
+    },
+    "help_attach_invitation": {
+      "description": "将 Cindy create_shared_task_invitation 真正返回的邀请附入当前会话的原草稿。将 sessionId 映射为 sourceSessionId，原样传 sharedTaskId 和 invitationLink。"
+    },
+    "help_get": {
+      "description": "按原请求编号重新打开当前会话的求助草稿或发送结果。"
+    },
+    "help_record_answer": {
+      "description": "用户带回同事的答复后，记录到已发送的求助上。"
+    },
+    "help_read_form": {
+      "description": "由求助页面调用，读取当前会话的表单和预览。"
+    },
+    "help_search_people": {
+      "description": "由求助页面调用，按姓名搜索钉钉同事或按名称搜索群。"
+    },
+    "help_review": {
+      "description": "由求助页面调用，保存所选对象与补充，生成以本人身份发送的预览。"
+    },
+    "help_send": {
+      "description": "由求助页面在用户确认预览和共享范围后调用，以本人身份发送钉钉邀请。"
+    },
+    "follow_card": {
+      "description": "在对话中发起或更新「钉钉任务跟进」卡片（先读 follow-up 手册）。以本人身份发出请求后需要等待对方回复时调用：群聊传 chat_id（openConversationId），单聊传 user_open_id（对方 openDingTalkId）。插件订阅本人的钉钉消息事件并按需保持长连接；达成目标传 finish=true。"
+    },
+    "follow_settings": {
+      "description": "只读查询本机钉钉任务跟进默认设置、当前任务的跟进卡片和事件长连接状态。"
+    },
+    "set_follow_settings": {
+      "description": "修改本机钉钉任务跟进默认设置（auto_start / max_turns / duration_hours / auto_reply / pause_on_self_reply）。"
+    },
+    "follow_read_replies": {
+      "description": "读取跟进期间收到的钉钉消息原文（按 card_id，或按 chat_id 查找卡片：群为 openConversationId，单聊为对方 openDingTalkId）。被跟进事件唤醒后先调用本工具。"
+    }
+  },
+  "network": {
+    "secrets": {
+      "dingtalk_account": {
+        "label": "钉钉账号",
+        "hint": "到本插件详情页连接钉钉账号：组织已开启时直接点「连接账号」，也可以用 Cindy 官方应用或填入你自己钉钉应用的 AppKey / AppSecret；令牌由 Cindy 主机托管并自动刷新。"
+      }
+    }
+  },
+  "node": {
+    "secretBindings": {
+      "dingtalk_token": {
+        "label": "钉钉访问令牌",
+        "hint": "由 Cindy 在请求时注入，仅供本地进程调用钉钉官方 MCP。"
+      }
+    }
+  }
+}

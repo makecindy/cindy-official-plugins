@@ -30,6 +30,12 @@ const MODEL_REFERENCE_PRICES = Object.freeze({
     outputPerMtok: 7.5,
     cacheReadPerMtok: 0.075,
   }),
+  'gemini-helium': Object.freeze({
+    currency: 'USD',
+    inputPerMtok: 1.5,
+    outputPerMtok: 7.5,
+    cacheReadPerMtok: 0.075,
+  }),
   'gemini-4-argon': Object.freeze({
     currency: 'USD',
     inputPerMtok: 4,
