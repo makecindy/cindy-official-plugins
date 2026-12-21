@@ -4,7 +4,7 @@
   "name": "Antigravity",
   "description": "Run Cindy tasks with the Google Antigravity CLI (agy) installed on this computer, either signed in with your Google account or paired with Cindy's Gemini API providers. Remote and shared tasks use the Cindy tools provided for the task.",
   "version": "0.9.0",
-  "releaseNotes": "Adds reference pricing for gemini-helium (matching gemini-4-hydrogen) so Cindy can estimate usage cost for gemini-helium sessions.",
+  "releaseNotes": "Use Cindy Gemini provider connections in Enterprise Gateway mode. Show managed gateway status without Google quota and block silent fallback to a different model.",
   "minCindyVersion": "0.1.148",
   "icon": "icon.png",
   "locales": {
