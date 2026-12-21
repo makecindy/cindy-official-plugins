@@ -64,9 +64,11 @@ APK、Windows、H5、Tap 小游戏、Spark 共用 `get-assessment` 判断要求�
 
    用户确认扫描后，将同一次调用的 `dry_run` 换为 `yes` 执行。
 
-5. 准备结果为 `state_analyzed` 或 `state_partial` 且返回同一包体版本的 `report_key` 时，继续核对提交条件。`state_partial` 表示扫描只有部分结果，先结合限制人工核对隐私声明与游戏实际处理的个人信息。
+5. 准备结果按包体类型区分：
+   - H5 / Tap 小游戏返回 `state_analyzed` 或 `state_partial` 且带同一包体版本的 `report_key` 时，可继续核对提交条件；`state_partial` 表示扫描覆盖有限，先结合 `limitations` 人工核对隐私声明与游戏实际处理的个人信息。
+   - Spark（Maker）仅在 `state_analyzed` 且无任何 `limitations` 时返回 `report_key`；遇到 `state_partial` 或存在 `limitations` 时不会下发 `report_key`，须先按限制原因排查脚本/资源问题并重新扫描，不要直接提审。
 
-   `state_unavailable` 或未返回 `report_key` 时，暂停提交并核对所选包体的归属和解析状态。包体未就绪时先完成包体流程。包体已就绪但仍无报告时，向用户说明扫描服务尚未提供可用报告，请维护者核查该游戏、版本和请求记录；不要反复准备、重传包体或改隐私声明碰运气。接口未返回具体原因时明确“原因尚未确认”，不猜成网络故障或缺少联系人。扫描有局限不能推断不处理个人信息；报告过期或与包体不一致时，确认目标包体后再按需准备。实际提交还会由业务服务校验完整已保存声明与报告是否一致。
+   `state_unavailable` 或未返回 `report_key` 时，暂停提交并核对所选包体的归属、解析状态和 `limitations`。包体未就绪时先完成包体流程。包体已就绪但仍无报告时，向用户说明扫描服务尚未提供可用报告，请维护者核查该游戏、版本和请求记录；不要反复准备、重传包体或改隐私声明碰运气。接口未返回具体原因时明确“原因尚未确认”，不猜成网络故障或缺少联系人。扫描有局限不能推断不处理个人信息；报告过期或与包体不一致时，确认目标包体后再按需准备。实际提交还会由业务服务校验完整已保存声明与报告是否一致。
 6. 再读隐私进度，核对 `submit_blockers`。提交用的 `expected_snapshot` 取自草稿保存后最新进度中的 `data.result.snapshot`。`version_id` 和 `report_key` 取自同一次扫描。按 `schema` 中的 `qualification submit-privacy-review` 用这三项和本次提交的幂等键先 `dry_run:true`，用户确认提审后用同一输入和幂等键执行 `yes:true`。
 7. 提交成功即给出审核中回执及本游戏的只读查询命令。用户需要回读时查询隐私进度和 assessment，不自动等待。查询只能确认当时的审核与生效状态，实际提交包体以同次请求与成功回执为准。结果未知时先按原目标只读核实。需要判断能否提交整版资料时，以本次资料预检的阻塞项和提醒为准。隐私在审本身不能用来推断线上生效情况或整版提审资格。
 8. 本次隐私审核被驳回时，原样展示隐私进度返回的 `reject_reason`；缺失或为空时，说明“本次隐私审核未通过，当前查不到具体原因”。若没有提交阻塞，说明可核对声明和包体，重新扫描后再提交；需要本人补填时，说明补什么、在哪里填。仅查询结果时停在回读，重新申请按第 4 至 6 步办理。
@@ -90,6 +92,13 @@ APK、Windows、H5、Tap 小游戏、Spark 共用 `get-assessment` 判断要求�
 | `contacts_required` / `retention_required` | 当前声明缺少联系人或保存期限；请用户本人补充对应内容，保存后再查阻塞项 |
 | `independent_review_required` | 当前不是可单独撤回的隐私审核；草稿、已结束审核无需撤回，随版本审核按上方整版核对流程办理；未知状态先查清 |
 | `qualification_domain_unsupported` | 当前通用资质入口不支持此材料域；查询对应专用命令及进度，不直接要求用户重新填材料 |
+| `PRIVACY_SCAN_REPORT_EXPIRED_OR_MISMATCH` | 扫描报告过期或与目标包体不匹配；核对 `version_id` 并重跑 `prepare-privacy-scan` 取新 `report_key` 后再提交 |
+| `PRIVACY_DECLARATION_PURPOSE_MISMATCH` / `PRIVACY_DECLARATION_ITEMS_INVALID` | 已保存隐私草稿中的个人信息条目或用途说明未通过校验（空项、重复、非法类型、超 50 字或不符合平台规则）；请用户在开发者后台核对并更新草稿，CLI 重查 `get-privacy-progress` 取新 `snapshot` 后再提交 |
+| `PRIVACY_MAKER_SCAN_INCOMPLETE` / `PRIVACY_MAKER_SCRIPT_CHANGED` | Spark/Maker 扫描不完整（含 `state_partial` / `limitations`）或脚本在扫描后变更；排查限制后重跑 `prepare-privacy-scan`，确认 `state_analyzed` 且返回 `report_key` 后再提交 |
+| `PRIVACY_MAKER_DECLARATION_MISMATCH` | Spark/Maker 已保存声明与扫描结果不一致（已检出个人信息时不能声明不处理）；请用户在开发者后台按扫描结果更新草稿，重查进度后再提交 |
+| `PRIVACY_REVIEW_ALREADY_PENDING` / `PRIVACY_STATE_NOT_EDITABLE` | 已有待审隐私声明或当前状态不可提交；运行 `get-privacy-progress` 核对审核态，切勿重复提交 |
+| `PRIVACY_SCAN_UNAVAILABLE` | 当前包体或引擎暂不支持扫描校验；核对包体列表 `version_id` 或前往开发者后台核查 |
+| `PRIVACY_SUBMISSION_PRECONDITION_FAILED` / `PRIVACY_SUBMISSION_INVALID_ARGUMENT` 或无原因码的通用 400/422 | 切勿连续盲目重试；先只读查 `get-privacy-progress`、核对 `prepare-privacy-scan` 的 `state` / `limitations` 及后台草稿，保留 `log_id`（`request_id`）交维护者定位 |
 
 只有创意工坊升级场景走 app-edit 的升级隐私办理流程。普通游戏单独保存声明，扫描和隐私提审按用户授权接续。
 

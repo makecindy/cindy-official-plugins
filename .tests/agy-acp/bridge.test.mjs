@@ -2407,6 +2407,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     });
     // Stands in for main.js: agy is installed and signed in.
     const main = new Channel(pluginId);
+    const gatewayRequests = [];
     const requests = [];
     const maintenance = [];
     let version = '1.5.11';
@@ -2415,6 +2416,13 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     let signInRequired = false;
     const account = { signedIn: true, tier: 'Google AI Pro', canSignIn: true, canSignOut: true, busy: null };
     main.onmessage = ({ data }) => {
+      if (data.type === 'gateway-mode-request') {
+        gatewayRequests.push(data);
+        if (gatewayRequests.length > 1) {
+          main.postMessage({ type: 'gateway-mode-ack', reqId: data.reqId });
+          main.postMessage({ type: 'gateway-mode-result', reqId: data.reqId, ok: true, mode: data.mode });
+        }
+      }
       if (data.type === 'detect-request') {
         main.postMessage({ type: 'detect-ack', reqId: data.reqId });
         main.postMessage({ type: 'detect-result', reqId: data.reqId, snapshot: { ok: true, ...(official ? {} : { account }),
@@ -2453,6 +2461,13 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
       assert.equal(element('accounts-guide').hidden, false);
       assert.equal(element('accounts-guide-title').textContent, '账号');
       assert.match(element('accounts-guide-text').textContent, /设置 → 模型供应商 → Antigravity/);
+      assert.doesNotMatch(element('accounts-guide-text').textContent, /添加账号 → Enterprise Gateway/);
+      element('gateway-mode').checked = true;
+      element('gateway-mode').listeners.change();
+      await waitFor(() => gatewayRequests.length === 2 && !element('gateway-mode').disabled, 3000, 'retry mode change');
+      assert.equal(gatewayRequests[0].reqId, gatewayRequests[1].reqId);
+      assert.equal(gatewayRequests[1].mode, 'gateway');
+      assert.equal(element('gateway-mode').checked, true);
       assert.equal(element('accounts-guide-text').attributes['data-tone'], 'neutral');
       await new Promise((resolve) => setTimeout(resolve, 50));
       assert.deepEqual(requests, [], 'the page sends no account request');
@@ -2723,6 +2738,10 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.equal(saved.result.detection.available, true);
     assert.equal(saved.result.detection.version, '9.9.9');
     assert.equal(saved.result.detection.customPathConfigured, true);
+    if (official) {
+      assert.equal(saved.result.detection.gatewayAccounts, undefined);
+      assert.equal(saved.result.detection.gatewayMode, 'api');
+    }
     assert.ok(samePath(saved.result.detection.path, customBin));
     assert.ok(samePath(saved.result.detection.customPath, customBin));
 
@@ -3847,6 +3866,9 @@ if (official) test('usage polling scopes both quota periods to the account’s a
       FAKE_USAGE_GROUPS: JSON.stringify(groups), FAKE_MODEL_CATALOG: JSON.stringify(catalog) });
     t.after(() => worker.close());
     const { result } = await worker.call({ jsonrpc: '2.0', id: 1, method: 'usage' });
+    const methods = fs.readFileSync(state + '.log', 'utf8').trim().split(/\r?\n/);
+    assert.ok(methods.includes('session/new'));
+    assert.equal(methods.includes('session/set_config_option'), false, 'quota refresh must not switch models');
     const scopes = result.windows.map(window => window.models);
     assert.deepEqual(scopes, [...expected, undefined, undefined]);
     assert.deepEqual(result.windows.map(window => window.remainingPercent), [84, 88, 0, 50, 100, 100]);

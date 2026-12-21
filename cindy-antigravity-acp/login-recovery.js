@@ -48,7 +48,8 @@ function watchLogin(agy, log, notify, execute = run) {
   }
   async function check(remaining) {
     if (!live()) return;
-    port = log.read(onboardingPort);
+    const text = log.readText();
+    port = typeof text === 'string' ? onboardingPort(text) : null;
     if (!port) {
       if (remaining) timer = setTimeout(() => check(remaining - 1), 2000);
       return;

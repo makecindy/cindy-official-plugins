@@ -237,7 +237,7 @@ let liked = false;
 const replacedSaveDocuments = new WeakSet();
 
 const STORE_KEY = 'taptap-play-studio:save:' + BOOT.id;
-const SAVE_LIMIT_BYTES = 64 * 1024;
+const SAVE_LIMIT_BYTES = ${policy.SAVE_MAX_BYTES};
 
 function emitStudio(kind, data) {
   try {

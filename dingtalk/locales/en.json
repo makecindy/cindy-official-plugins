@@ -1,0 +1,65 @@
+{
+  "name": "DingTalk",
+  "description": "Read and write your DingTalk messages, docs, sheets, calendar, approvals, mail and meeting minutes as yourself through DingTalk's official MCP. Invite colleagues or groups to help, and follow up on replies after you send a message. Requires your organization to allow DingTalk CLI access.",
+  "whenToUse": "Use for DingTalk messages, docs, sheets, AI tables, calendar, to-dos, approvals, reports, mail, Drive, AI minutes or contacts, messaging people or groups as yourself, inviting colleagues to help, or following up on DingTalk replies. Connect a DingTalk account in plugin settings first.",
+  "tools": {
+    "list_tools": {
+      "description": "List DingTalk official MCP servers. Without server, returns the server catalog and usage rules; with server, returns its real tool names, parameters and whether each tool only reads."
+    },
+    "call_tool": {
+      "description": "Call a DingTalk official MCP tool as yourself. Writes need the user's approval and confirmed: true; check an unknown outcome in DingTalk and never retry it. Without server, runs access_status, request_access or whoami. Results over 50 KiB go to the task workspace."
+    },
+    "help_prepare": {
+      "description": "Prepare an invitation for a colleague to help here (read the helping manual first). Use a UUID v4 request ID and a two-to-four sentence summary of the problem, progress and ask. Put the Cindy sharing receipt in sharing. The user picks a colleague or group, previews and sends as themselves."
+    },
+    "help_attach_invitation": {
+      "description": "Attach the invitation actually returned by Cindy create_shared_task_invitation to this session's draft. Map sessionId to sourceSessionId and pass sharedTaskId and invitationLink unchanged."
+    },
+    "help_get": {
+      "description": "Reopen this session's help draft or sending result by its original request ID."
+    },
+    "help_record_answer": {
+      "description": "Record the answer a colleague gave, after the user brings it back, on a sent help request."
+    },
+    "help_read_form": {
+      "description": "Called by the help page to read this session's form and preview."
+    },
+    "help_search_people": {
+      "description": "Called by the help page to search DingTalk colleagues by name or groups by title."
+    },
+    "help_review": {
+      "description": "Called by the help page to save the chosen recipient and note and build a preview sent as the user."
+    },
+    "help_send": {
+      "description": "Called by the help page after the user confirms the preview and sharing scope; sends the DingTalk invitation as the user."
+    },
+    "follow_card": {
+      "description": "Start or update a DingTalk follow-up card (read the follow-up manual first) after sending a request as yourself. Pass chat_id (openConversationId) for a group or user_open_id (openDingTalkId) for a one-to-one chat. The plugin subscribes to your message events while needed; finish=true ends it."
+    },
+    "follow_settings": {
+      "description": "Read this computer's DingTalk follow-up defaults, the follow-up cards of the current task and the event connection status."
+    },
+    "set_follow_settings": {
+      "description": "Change this computer's DingTalk follow-up defaults (auto_start / max_turns / duration_hours / auto_reply / pause_on_self_reply)."
+    },
+    "follow_read_replies": {
+      "description": "Read the DingTalk messages received during a follow-up, by card_id or by chat_id (group openConversationId or the other person's openDingTalkId). Call this first when a follow-up event wakes you."
+    }
+  },
+  "network": {
+    "secrets": {
+      "dingtalk_account": {
+        "label": "DingTalk account",
+        "hint": "Connect in this plugin's details: “Connect account” if your organization enabled it, otherwise Cindy's official app or your own app's AppKey / AppSecret. Cindy keeps the token."
+      }
+    }
+  },
+  "node": {
+    "secretBindings": {
+      "dingtalk_token": {
+        "label": "DingTalk access token",
+        "hint": "Injected by Cindy per request, only for the local process calling DingTalk's official MCP."
+      }
+    }
+  }
+}

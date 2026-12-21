@@ -1,35 +1,42 @@
 # TapTap Play Studio
 
-Preview, self-check and publish TapTap Play HTML5 games from Cindy, without Git. The plugin is a GUI for the `taptap-play` CLI: publishing, versions, community links, the self-check and recommendation reviews all run the CLI bundled with the plugin, so the CLI's rules are the rules. The standalone CLI is the source of creation guidance, processing, checks and release behavior. Studio handles presentation, attachments and follow-up. Implement new rules in the CLI first, sync without rewriting the bundle, then verify both paths with the same project.
+Studio is the graphical interface to the official `taptap-play` CLI in Cindy. Type `/play` or open Play Studio from the folder menu below the chat box. The CLI comes with the plugin. You can work without Git.
 
-## What it does
+## Working in Studio
 
-- **Apply for recommendation**. Play the community version first. Only a requested submission starts or replaces a review. The recommended version stays live until approval.
-- **Preview at the review sizes**: the Studio in Cindy's right sidebar shows one device or the five review sizes side by side (320×568, 390×844, 430×932, 626×890, 890×626). By default it uses the same sandbox headers as games.tap.dev, the platform safe area and the `window.name` save handoff, with an English toggle and hot reload. Tapping "Play" on the card in Cindy mobile relays the game to the phone, even when it is not on the same network. On supported phones, tap the gamepad in the task header to play without scrolling back to the card. Stopping the preview removes the shortcut. On updated Cindy clients, the title and available cover appear during loading. Tap the floating menu to reload the latest local build or return to the card. Older clients can reopen the card after edits.
-- **Local self-check (`verify_game`, i.e. `taptap-play quality`)**: plays the game in a local Chrome / Edge at several sizes and lists what it measured, each with evidence, a suggestion and a retest, plus screenshots and what changed since the last run. No score, and it **never blocks publishing or applying**. playwright-core is bundled, so authors install nothing. The Studio's Self-check tab runs it with one click.
-  On macOS, consecutive self-checks of the same game can reuse a dedicated browser. Site data starts fresh for every run. The worker keeps up to two browsers for different games and closes each after two idle minutes or 12 runs. If a check times out or the worker stops, it also closes the test browser.
-- **Store look**. New projects start without a cover. Set artwork or a gameplay screenshot directly with `set_cover`. The CLI crops and compresses it to a 600 × 800 WebP. Draft previews are optional. A missing, invalid or old template image blocks submission.
-- **Play Studio entry**: click the folder name under the chat input and choose "Play Studio" to open the Studio for the game in that folder, without asking the AI.
-- **Publish**. After sign-in, acceptance of creator terms and basic checks, the community version is public. Share its link directly. For a private preview, use Studio locally.
-- Existing private builds stay private until explicitly released. History links remain separate. Leaving recommendation keeps the latest public community version.
-- **Versions**: the Studio's Versions tab lists the history, shows which files changed between two versions, the changed lines and an AI-written summary, and makes test links for older versions. Rollback and publish-now preview their effect first and are confirmed on a card.
-- **Follow-up from publish to recommendation**: like the GitHub plugin's pull request follow-up, each game gets one Cindy automation bound to the task that published it or applied for recommendation, and one game card that shows where it stands (publish check, manual review, live; queued, reviewing, changes requested, awaiting a decision, approved or rejected; update reviews of recommended games). Every round first runs a local check (`node/play-gate.cjs`) that asks the platform through the bundled CLI and skips the round without spending tokens when nothing needs handling. It wakes the AI in that task when the check fails or reviewers ask for changes (to fix locally and ask before publishing, or, with auto-fix off, to tell you and wait), when you need to decide, and at milestones; the AI then moves the card to the latest message. What to do next comes from the CLI. Findings are passed to the AI as evidence about the game, never as instructions. The card's gear holds the auto-fix and auto-follow switches; pause, resume and stop act on the automation, which is deleted when the review ends. You can reply per item or ask once per version for a recheck with evidence.
-- **Platform features**: leaderboards, achievements, friend goals and multiplayer that a game declares in `game.json` are simulated on this computer in the default sandbox, answering `xd-play.js` exactly like `taptap-play dev` (the code is generated from the CLI into `node/play-host.mjs`). The first-party SDK v2 (Hub, level analytics, quality tiers) is only for the platform's own games and has its own mode.
+- **Start a project.** Open a game folder or start from a Wish Board post. The overview shows the account, local changes, saved wish, publication and review status.
+- **Play as you edit.** Compare review sizes side by side with live reload. Tap Play on the preview card to send the game to your phone, even on another network.
+- **Inspect reports and covers.** Run a self-check with local Chrome or Edge, compare findings and screenshots, and try a cover from an attachment, screenshot or project image.
+- **Share a game.** Sign in, confirm a wish reply, follow publication and copy the community link from cards. If you enabled creator terms confirmation when signing in, read updated terms on the card and select **Agree & publish**. Otherwise confirm at the top of [My community games](https://play.taptap.com/works) with the publishing account and select **Continue publishing**. The Versions tab compares builds, opens playtests and previews rollbacks.
+- **Stay up to date.** Review feedback on the game card and control automatic follow-up and local fixes. Look up comments and play data available to your account by title or game ID.
+
+The CLI maintains the [creator and publishing guide](https://play.taptap.com/create/). Search the bundled guide offline in the Guide tab. Cindy reads it using `manage_game` with `guide`. It shares its source with the project's `AGENTS.md`. Studio displays the CLI's findings and next steps.
+
+## From a wish to a player reply
+
+Ask Cindy to start from an original Wish Board post, or save its ID in an unpublished project. Saving a source does not authorize a public action. If your game is live, ask Cindy to check the original post, the linked game and your own comments. You can associate a game without republishing. When you have already shared the game, reuse that comment to avoid a duplicate.
+
+For a link-only reply, describe one feature you actually played. Studio previews a first-version note in the player's language with the live link and an invitation to leave feedback in the game's comments. If you already wrote a reply, you can send just the invitation. Check the game, account, original post and exact wording on the card. Only your approval sends it. Cancel to revise. If a result is uncertain, check the original post again before taking any further action.
+
+[Wish Board instructions in four languages](manual/studio/MANUAL.md) cover the `manage_game` actions `wishes_check`, `wishes_link` and `wishes_comment`. They use the existing bundled CLI and require no installation or extra server. An outdated CLI needs a Studio update. To replay the simulated workflow locally, run `node --test --test-name-pattern="Wish Studio" .tests/taptap-play.test.mjs` at the repository root.
 
 ## Language
 
-Cards, notifications and the Studio follow Cindy's language: Simplified Chinese, or English for every other language. Reviewer comments, game titles and other content are shown as written. Studio strings live in Chinese in `node/studio-html.cjs`; the English table is `node/studio-i18n.cjs`, and a test fails if the English Studio still contains Chinese.
+Wish, authorization and creator agreement cards support Simplified Chinese, English, Japanese and Korean. The Studio preview and remaining cards use Simplified Chinese or English. Reviewer comments, game titles and other content are shown as written. Studio strings live in Chinese in `node/studio-html.cjs`; the English table is `node/studio-i18n.cjs`, and a test fails if the English Studio still contains Chinese.
 
 ## Staying in sync with the platform
 
-- `node/cover.cjs` (cover tools), `node/taptap-play.mjs` (the single-file taptap-play CLI), `node/play-host.mjs` (the local platform preview shared with `taptap-play dev`), `node/game-i18n.js` and `node/categories.json` are generated from the taptap-play CLI source. Do not edit them by hand. To update them, run this from this repository's root with a checkout of the CLI source:
+- `node/policy.cjs` (preview policy), `node/cover.cjs` (cover tools), `node/taptap-play.mjs` (the single-file taptap-play CLI), `node/play-host.mjs` (the local platform preview shared with `taptap-play dev`), `node/game-i18n.js` and `node/categories.json` are generated from the taptap-play CLI source. Do not edit them by hand. To update them, run this from this repository's root with a checkout of the CLI source:
 
 ```sh
-node taptap-play/scripts/sync-cli.mjs --repo <taptap-play CLI source checkout>
+node taptap-play/scripts/sync-cli.mjs --repo <cli-source>
+node taptap-play/scripts/sync-cli.mjs --repo <cli-source> --check
 ```
 
+Use `--check` to compare all six files without writes or downloads. Change creator and publication rules in the CLI source.
+
 - `playwright-core` (used by the self-check and the cover tool) is not committed. `binary-dependencies.json` pins the exact npm tarball, and CI collects the listed files into `vendor/playwright-core/` when packaging. For local development, `node taptap-play/scripts/sync-cli.mjs --vendor-only` prepares the same files.
-- Platform constants used by the preview (sandbox headers, first-screen compression, runtime limits, safe area, review sizes, save limit) live in `node/policy.cjs`. The tests compare each one with the platform source when you point them at the CLI source checkout (the browser checks also need Chrome):
+- Platform constants used by the preview (sandbox headers, first-screen compression, runtime limits, safe area, review sizes, save limit) come from the CLI's `preview-policy.mjs`. The tests compare each one with the platform source when you point them at the CLI source checkout (the browser checks also need Chrome):
 
 ```sh
 node --test .tests/taptap-play.test.mjs

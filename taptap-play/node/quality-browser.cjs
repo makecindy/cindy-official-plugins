@@ -197,6 +197,9 @@ class QualityBrowsers {
       if (this.stopped || slot.dead || !healthy || slot.uses >= this.maxRuns) {
         await this.retire(slot);
       } else {
+        // pump() retires the first idle slot. Keep recently used games at the end.
+        this.slots.delete(slot);
+        this.slots.add(slot);
         slot.idle = setTimeout(() => void this.retire(slot), this.idleMs);
         slot.idle.unref?.();
         this.pump();

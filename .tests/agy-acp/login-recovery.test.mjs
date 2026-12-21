@@ -30,7 +30,7 @@ test('one click rechecks the listener and only opens the reconstructed URL for a
   const calls = [];
   const offers = [];
   const agy = { init: { agentInfo: { version: '1.5.32' } }, child: { pid: 123, exitCode: null, signalCode: null } };
-  const log = { read: parse => parse(line(entry)) };
+  const log = { readText: () => line(entry) };
   const notify = id => offers.push(id);
   let owner = 'p123\nf1\nn127.0.0.1:53124\n';
   const execute = async (file, args) => {
@@ -41,7 +41,7 @@ test('one click rechecks the listener and only opens the reconstructed URL for a
     assert.equal(recovery.watchLogin({ init: { agentInfo: { version } } }, log, notify, execute), null);
   }
   assert.equal(recovery.watchLogin(agy, null, notify, execute), null);
-  const missing = recovery.watchLogin(agy, { read: () => undefined }, notify, execute);
+  const missing = recovery.watchLogin(agy, { readText: () => undefined }, notify, execute);
   t.mock.timers.tick(10000);
   missing.stop();
   assert.equal(offers.length, 0);

@@ -15,12 +15,24 @@ const __mod4_game_rules_js = (() => {
 
 const MiB = 1048576;
 
+// Optional partial overrides for the platform's keyboard compatibility mode.
+// Never synthesize shell/navigation keys, browser shortcuts or arbitrary chords.
+function validGamepadKeys(keys, inputs) {
+  if (keys === undefined) return true;
+  if (!Array.isArray(inputs) || !inputs.includes('keyboard') || inputs.includes('gamepad')) return false;
+  if (keys === false) return true;
+  if (!keys || typeof keys !== 'object' || Array.isArray(keys)) return false;
+  return Object.entries(keys).every(([button, code]) =>
+    /^(?:up|down|left|right|a|b|x|y|lb|rb|lt|rt|ls|rs|start)$/.test(button) &&
+    (code === null || (typeof code === 'string' && /^(?:Arrow(?:Up|Down|Left|Right)|Space|Enter|ShiftLeft|Key[A-Z]|Digit[0-9])$/.test(code))));
+}
+
 const GAME_FIRST_PARTY_INPUTS = Object.freeze(['mic', 'camera']);
 const GAME_OPEN_INPUTS = Object.freeze([
-  'tap', 'drag', 'drag-x', 'swap', 'swipe', 'tilt', 'gyro', 'shake', 'keyboard', 'mouse',
+  'tap', 'drag', 'drag-x', 'swap', 'swipe', 'tilt', 'gyro', 'shake', 'keyboard', 'mouse', 'gamepad',
 ]);
 const GAME_INPUTS = Object.freeze([
-  'tap', 'drag', 'drag-x', 'swap', 'swipe', 'tilt', 'gyro', 'shake', 'mic', 'camera', 'keyboard', 'mouse',
+  'tap', 'drag', 'drag-x', 'swap', 'swipe', 'tilt', 'gyro', 'shake', 'mic', 'camera', 'keyboard', 'mouse', 'gamepad',
 ]);
 const GAME_OPEN_MOBILE_INPUTS = Object.freeze([
   'tap', 'drag', 'drag-x', 'swap', 'swipe', 'tilt', 'gyro', 'shake',
@@ -46,6 +58,20 @@ const GAME_MARK_MAX_CHARS = 4;
 // 控制字符、换行和改变文字方向的字符不能出现在展示文字与 mark 里。
 const GAME_TEXT_FORBIDDEN_RE = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
 const GAME_WIDE_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Extended_Pictographic}\u3000-\u303f\uff00-\uffef]/u;
+
+// 路径段最多 71 位，短码和分隔符占 7 位。手写短名不做隐式截断或路径清洗。
+function validGameSlug(slug){
+  return typeof slug === 'string' && slug.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug);
+}
+
+function gameTitleSlug(title){
+  if (typeof title !== 'string') return '';
+  const text = title.normalize('NFKD').replace(/\p{M}+/gu, '');
+  // 混排标题不能只剩数字或缩写（如「国足，第93分钟」）。
+  if (/[^\x00-\x7f]/u.test(text.replace(/[^\p{L}\p{N}]/gu, ''))) return '';
+  return text.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-/, '').slice(0, 64).replace(/-$/, '');
+}
 
 // 作品标题和简介本身的语言，用于推荐分发与评审提示。
 const KANA_HANGUL_RE = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
@@ -363,7 +389,7 @@ function checkGameInputsAndPlatforms(rawInputs, rawPlatforms, { allowFirstParty 
   return { ok: !issues.length, issues, inputs: inputsOk ? inputs : null, platforms: platformsOk ? platforms : null };
 }
 
-return { MiB, GAME_FIRST_PARTY_INPUTS, GAME_OPEN_INPUTS, GAME_INPUTS, GAME_OPEN_MOBILE_INPUTS, GAME_MOBILE_INPUTS, GAME_DESKTOP_INPUTS, GAME_PLATFORMS, gameChannel, GAME_ORIENTATIONS, GAME_DEFAULT_ORIENTATION, GAME_POSTER_RE, GAME_MARK_MAX_CHARS, GAME_TEXT_FORBIDDEN_RE, GAME_WIDE_CHAR_RE, textLocale, GAME_TEXT_WIDTH_SCALE, GAME_TEXT_CHAR_LIMITS, GAME_TEXT_WIDTH_LIMITS, GAME_COVER_MAX_BYTES, GAME_COVER_EXTS, GAME_COVER_TYPES, GAME_COVER_PATH_RE, GAME_CONFIG_MAX_BYTES, GAME_DEMO_MIN_MS, GAME_DEMO_MAX_MS, GAME_DEMO_ENDS, GAME_TAKEOVERS, GAME_DEFAULT_TAKEOVER, validGameTakeover, GAME_SIZE_LIMITS, GAME_RUNTIME_LIMITS, GAME_FIT_CLASSES, GAME_PERF_TIERS, GAME_RECOMMEND_LIMITS, classifyGamePerfTier, sanitizeGameFit, measuredColdStart, sanitizeGamePerf, feedPerf, sanitizeGameProfile, GAME_COMPRESSIBLE_PATH_RE, GAME_COMPRESSIBLE_MIME_RE, gameTextWidth, checkGameTextField, checkGameDisplayText, validGameDemo, normalizeGameDemo, checkGameInputsAndPlatforms };
+return { MiB, validGamepadKeys, GAME_FIRST_PARTY_INPUTS, GAME_OPEN_INPUTS, GAME_INPUTS, GAME_OPEN_MOBILE_INPUTS, GAME_MOBILE_INPUTS, GAME_DESKTOP_INPUTS, GAME_PLATFORMS, gameChannel, GAME_ORIENTATIONS, GAME_DEFAULT_ORIENTATION, GAME_POSTER_RE, GAME_MARK_MAX_CHARS, GAME_TEXT_FORBIDDEN_RE, GAME_WIDE_CHAR_RE, validGameSlug, gameTitleSlug, textLocale, GAME_TEXT_WIDTH_SCALE, GAME_TEXT_CHAR_LIMITS, GAME_TEXT_WIDTH_LIMITS, GAME_COVER_MAX_BYTES, GAME_COVER_EXTS, GAME_COVER_TYPES, GAME_COVER_PATH_RE, GAME_CONFIG_MAX_BYTES, GAME_DEMO_MIN_MS, GAME_DEMO_MAX_MS, GAME_DEMO_ENDS, GAME_TAKEOVERS, GAME_DEFAULT_TAKEOVER, validGameTakeover, GAME_SIZE_LIMITS, GAME_RUNTIME_LIMITS, GAME_FIT_CLASSES, GAME_PERF_TIERS, GAME_RECOMMEND_LIMITS, classifyGamePerfTier, sanitizeGameFit, measuredColdStart, sanitizeGamePerf, feedPerf, sanitizeGameProfile, GAME_COMPRESSIBLE_PATH_RE, GAME_COMPRESSIBLE_MIME_RE, gameTextWidth, checkGameTextField, checkGameDisplayText, validGameDemo, normalizeGameDemo, checkGameInputsAndPlatforms };
 })();
 
 // ---- server/shared/open-play.js
@@ -686,20 +712,360 @@ function playReport(local, game){
 return { capabilitiesFor, describePlay, PLAY_ELIGIBILITY, playReport };
 })();
 
+// ---- sdk/gamepad.js
+const __mod5_gamepad_js = (() => {
+
+// The player and local preview use the same sampler. Keep it self-contained so the
+// single-file CLI can embed it in the preview page. No device ID leaves this function.
+function watchGamepad(target, change, connection = () => {}, previewPad = null, native = false) {
+  if (!native && !previewPad && typeof navigator.getGamepads !== 'function') return;
+  // Chromium's Android UnknownGamepadMappings fills the canonical slots even
+  // though isStandard() returns false. Other platforms can use arbitrary layouts.
+  const androidChrome = /Android/i.test(navigator.userAgent) && /Chrome\//.test(navigator.userAgent);
+  const usable = p => p?.connected && (p.mapping === 'standard' ||
+    (androidChrome && p.mapping === '' && p.buttons?.length >= 16 && p.axes?.length >= 4));
+  let nativePad = null, subscribed = false;
+  let raf = 0, slot = null, owner = null, previous = null, blocked = false;
+  const buttons = ['a', 'b', 'x', 'y', 'lb', 'rb', 'lt', 'rt', 'select', 'start', 'ls', 'rs', 'up', 'down', 'left', 'right'];
+  const round = n => Math.round(n * 100) / 100;
+  function stick(axes, i) {
+    const x = Number.isFinite(axes[i]) ? axes[i] : 0, y = Number.isFinite(axes[i + 1]) ? axes[i + 1] : 0;
+    const length = Math.hypot(x, y);
+    if (length <= .18) return [0, 0];
+    const scale = (Math.min(1, length) - .18) / (.82 * length);
+    return [round(x * scale), round(y * scale)];
+  }
+  function sample(gp) {
+    const [lx, ly] = stick(gp.axes, 0), [rx, ry] = stick(gp.axes, 2);
+    const p = { lx, ly, rx, ry };
+    for (let i = 0; i < buttons.length; i++) {
+      const b = gp.buttons[i];
+      // The on-screen tester supplements a connected controller.
+      const virtual = previewPad?.buttons[i];
+      p[buttons[i]] = !!(b?.pressed || virtual?.pressed);
+      if (i === 6 || i === 7) p[i === 6 ? 'ltValue' : 'rtValue'] = round(Math.min(1, Math.max(0, b?.value || 0, virtual?.value || 0)));
+    }
+    // Hysteresis prevents a stick near the threshold from firing a second press.
+    for (const [key, value] of [['left', -lx], ['right', lx], ['up', -ly], ['down', ly]]) {
+      p[key] ||= value >= (previous?.[key] ? .35 : .55);
+    }
+    return Object.freeze(p);
+  }
+  function clear() {
+    const last = previous, old = owner;
+    owner = previous = null;
+    if (last) change(old, null, last);
+  }
+  function stop() {
+    cancelAnimationFrame(raf);
+    raf = 0;
+    blocked = true;
+    clear();
+  }
+  function poll() {
+    raf = 0;
+    if (document.hidden || !document.hasFocus()) return stop();
+    let gp = nativePad;
+    if (!subscribed) {
+      let pads;
+      try { pads = Array.from(navigator.getGamepads?.() || []); } catch { pads = []; }
+      gp = pads.find(p => usable(p) && p.index === slot) || pads.find(usable) || previewPad;
+    }
+    if (!gp) {
+      clear();
+      if (slot !== null) connection(false);
+      slot = null;
+      return; // No idle polling. A connect or focus event wakes us.
+    }
+    raf = requestAnimationFrame(poll);
+    if (slot !== gp.index) {
+      clear();
+      slot = gp.index;
+      connection(true);
+    }
+    const next = target();
+    if (owner !== next) {
+      // A held confirm must never become a jump, retry, or a press in another game.
+      if (owner) blocked = true;
+      clear();
+      owner = next;
+    }
+    if (!owner) { blocked = true; return; }
+    const pad = sample(gp);
+    if (blocked) {
+      if (buttons.some(key => pad[key]) || pad.lx || pad.ly || pad.rx || pad.ry || pad.ltValue > .1 || pad.rtValue > .1) return;
+      blocked = false;
+    }
+    if (previous && Object.keys(pad).every(k => previous[k] === pad[k])) return;
+    const last = previous;
+    previous = pad;
+    change(owner, pad, last);
+  }
+  function wake() {
+    if (!raf && !document.hidden && document.hasFocus()) raf = requestAnimationFrame(poll);
+  }
+  function subscribe() {
+    if (subscribed || typeof window.__xdNativeGamepad !== 'function') return;
+    window.__xdNativeGamepad(data => {
+      // Main-frame Android bridge. Once acknowledged it owns all controller
+      // input. Sample on arrival too, so a fast tap survives between frames.
+      subscribed = true;
+      if (!data) nativePad = null;
+      else {
+        const [mask, lx, ly, rx, ry, lt, rt] = data;
+        nativePad = { index: -1, axes: [lx, ly, rx, ry], buttons: buttons.map((_, i) => {
+          const down = !!(mask & (1 << i));
+          const value = down ? 1 : i === 6 ? lt : i === 7 ? rt : 0;
+          return { pressed: value >= .5, value };
+        }) };
+      }
+      cancelAnimationFrame(raf);
+      poll();
+    });
+  }
+  if (native) {
+    window.addEventListener('xd-native-gamepad-ready', subscribe);
+    subscribe();
+  }
+  window.addEventListener('gamepadconnected', wake);
+  window.addEventListener('gamepaddisconnected', e => {
+    if (subscribed) return;
+    if (e.gamepad.index === slot) { stop(); connection(false); slot = null; }
+    wake();
+  });
+  window.addEventListener('blur', () => { if (!document.hasFocus()) stop(); });
+  window.addEventListener('focus', wake);
+  window.addEventListener('pagehide', stop);
+  window.addEventListener('pageshow', wake);
+  document.addEventListener('visibilitychange', () => document.hidden ? stop() : wake());
+  wake();
+  // A mouse click in the local tester can begin and end inside a single frame.
+  if (previewPad) return () => { cancelAnimationFrame(raf); poll(); };
+}
+
+// Keyboard mode never competes with a game's own controller implementation.
+// The same function supplies both the player legend and the actual bindings.
+function gamepadKeyMap(game) {
+  const inputs = game?.inputs, overrides = game?.gamepadKeys;
+  if (!Array.isArray(inputs) || !inputs.includes('keyboard') || inputs.includes('gamepad') ||
+      overrides === false || game.source) return null;
+  const keys = { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight',
+    a: 'Space', b: 'Enter', x: 'KeyZ', y: 'KeyX', lb: 'KeyQ', rb: 'KeyE',
+    lt: 'ShiftLeft', rt: 'KeyF', start: 'KeyP', ls: null, rs: null };
+  for (const button of Object.keys(keys)) {
+    if (Object.hasOwn(overrides || {}, button)) keys[button] = overrides[button];
+    if (typeof keys[button] !== 'string' || !/^(?:Arrow(?:Up|Down|Left|Right)|Space|Enter|ShiftLeft|Key[A-Z]|Digit[0-9])$/.test(keys[button])) delete keys[button];
+  }
+  return keys;
+}
+
+// A snapshot, not a stream of simulated keystrokes. Multiple buttons can own
+// the same key. Only a change of the effective set crosses the sandbox boundary.
+function mappedGamepadKeys(map, send) {
+  const entries = Object.entries(map);
+  let last = [];
+  return pad => {
+    const next = pad ? [...new Set(entries.filter(([button]) => pad[button] === true).map(([, code]) => code))] : [];
+    if (next.length === last.length && next.every(code => last.includes(code))) return;
+    last = next;
+    send(next);
+  };
+}
+
+// Runs in an opted-in keyboard game's document. Keep this function self-contained:
+// opaque frames receive it as a script before the game loads. No parent DOM access.
+function gamepadKeyboard(win, listen = false) {
+  const doc = win.document, held = new Map(), physical = new Set();
+  const fixed = { ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Space: 32, Enter: 13, ShiftLeft: 16 };
+  let blocked = false;
+  // Object methods survive being embedded in a page even when the worker
+  // bundler preserves function names with a helper outside this function.
+  const { editable, emit, update, clear } = {
+    editable(el) { return el?.isContentEditable || el?.closest?.('input,textarea,select,[role="textbox"],[contenteditable="true"]'); },
+    emit(type, code, target, shiftKey) {
+      const key = code === 'Space' ? ' ' : code === 'ShiftLeft' ? 'Shift' :
+        code.startsWith('Key') ? code.slice(-1).toLowerCase() : code.startsWith('Digit') ? code.slice(-1) : code;
+      const keyCode = fixed[code] || code.charCodeAt(code.length - 1);
+      const e = new win.KeyboardEvent(type, { key, code, shiftKey, keyCode, which: keyCode,
+        location: code === 'ShiftLeft' ? 1 : 0, bubbles: true, cancelable: true, composed: true, view: win });
+      (target?.isConnected ? target : doc.body || doc).dispatchEvent(e);
+    },
+    update(codes) {
+      if (!codes.length) blocked = false;
+      else if (doc.hidden || editable(doc.activeElement)) blocked = true;
+      const next = new Set(blocked ? [] : codes);
+      for (const [code, target] of held) {
+        if (next.has(code)) continue;
+        held.delete(code);
+        if (!physical.has(code)) emit('keyup', code, target, next.has('ShiftLeft'));
+      }
+      for (const code of next) {
+        if (blocked || held.has(code) || editable(doc.activeElement)) continue;
+        if (typeof code !== 'string' || !(Object.hasOwn(fixed, code) || /^(?:Key[A-Z]|Digit[0-9])$/.test(code))) continue;
+        const target = doc.activeElement || doc.body || doc;
+        // The controller owns the key even while a physical key is down. Only the
+        // keydown is withheld; releasing the physical key re-sends it below.
+        held.set(code, target);
+        if (!physical.has(code)) emit('keydown', code, target, next.has('ShiftLeft'));
+      }
+    },
+    clear() {
+      const down = held.size > 0;
+      update([]);
+      blocked = down;
+    }
+  };
+  win.addEventListener('keydown', e => { if (e.isTrusted) physical.add(e.code); }, true);
+  win.addEventListener('keyup', e => {
+    if (!e.isTrusted) return;
+    physical.delete(e.code);
+    // The game handles this keyup after us and drops the action. If the controller
+    // still holds the key, press it again once the real event has finished.
+    if (held.has(e.code)) setTimeout(() => {
+      if (held.has(e.code) && !physical.has(e.code)) emit('keydown', e.code, held.get(e.code), held.has('ShiftLeft'));
+    }, 0);
+  }, true);
+  win.addEventListener('blur', () => { physical.clear(); clear(); });
+  win.addEventListener('pagehide', clear);
+  doc.addEventListener('visibilitychange', () => { if (doc.hidden) clear(); });
+  doc.addEventListener('focusin', e => { if (editable(e.target)) clear(); }, true);
+  if (listen) {
+    let human = false, running = false;
+    win.addEventListener('message', e => {
+      if (e.source !== win.parent || win === win.parent || e.data?.__h !== 1) return;
+      const m = e.data;
+      if (m.type === 'init' || m.type === 'mode') human = m.mode === 'human';
+      else if (m.type === 'run') running = !!m.on;
+      else if (m.type === 'gamepadKeys' && Array.isArray(m.codes) && m.codes.length <= 15) {
+        if (!m.codes.length || (human && running)) update(m.codes);
+        return;
+      } else return;
+      if (!human || !running) clear();
+    }, true);
+  }
+  return update;
+}
+
+// Repository sandbox builds and local author previews use the same bridge as
+// the isolated content service. Keep the document type and charset in front.
+function keyboardGameEntry(html, game) {
+  if (!gamepadKeyMap(game) || html.includes('data-xd-pad-keys')) return html;
+  const tag = '<script data-xd-pad-keys>(' + gamepadKeyboard + ')(window,true)</script>';
+  let done = false;
+  return html.replace(/<!--[\s\S]*?-->|<script(?=[\s/>])/gi, match => {
+    if (done || match.startsWith('<!--')) return match;
+    done = true;
+    return tag + match;
+  });
+}
+
+return { watchGamepad, gamepadKeyMap, mappedGamepadKeys, gamepadKeyboard, keyboardGameEntry };
+})();
+
 // ---- tools/cli/lib/play-dev-host.mjs
 const __mod1_play_dev_host_mjs = (() => {
 const { capabilitiesFor } = __mod2_play_features_mjs;
+const { watchGamepad, gamepadKeyMap, mappedGamepadKeys } = __mod5_gamepad_js;
 /* taptap-play dev 的本地平台能力模拟：注入预览外壳，按 sdk/xd-play.js 的消息格式回答游戏。
  * 只在本机预览里有，不进游戏包、不连服务端。成绩和成就存在预览外壳来源的 localStorage 里，好友目标是示例数值，
  * 联机是同一台电脑上几个预览窗口之间的转发（BroadcastChannel，没有裁判），附近联机在网页里一律不可用（和线上网页一致）。
  * 界面上明确标着「本地预览」，避免把它当成平台的真实结果。 */
 
 
-function devPlayHostScript(features, gameId){
-  const cfg = JSON.stringify({ features, caps: capabilitiesFor(features, { native: false }), game: String(gameId) }).replace(/</g, '\\u003c');
+
+// Local only. Use the same sampler and owner transitions as a physical controller.
+// data-pad provides stable selectors for keyboard-only developers and browser tests.
+function previewController(keys, native) {
+  const names = ['a','b','x','y','lb','rb','lt','rt','select','start','ls','rs','up','down','left','right'];
+  const pad = { index: -1, mapping: 'standard', connected: true, axes: [0,0,0,0],
+    buttons: names.map(() => ({ pressed: false, value: 0 })) };
+  const panel = document.createElement('section');
+  panel.id = 'xdPadTester';
+  panel.innerHTML = '<style>' +
+    'body{display:flex;flex-direction:column}#stage{flex:1;min-height:0}' +
+    '#xdPadTester{background:#141923;color:#f4f7fc;border-top:1px solid #334052;padding:9px 12px 12px;touch-action:none}' +
+    '#xdPadTester>div{max-width:840px;margin:auto}#xdPadTester header{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;font-size:12px}' +
+    '#xdPadTester small{color:#acbbcd;font-size:11px;line-height:1.2}#xdPadTester main{display:grid;gap:6px;grid-template-columns:repeat(8,minmax(0,1fr))}' +
+    '#xdPadTester button{font:600 13px system-ui;display:grid;place-items:center;gap:2px;min-height:44px;color:inherit;border-radius:9px;border:1px solid #3a475e;background:#202b3b;cursor:pointer;touch-action:none;-webkit-touch-callout:none}' +
+    '#xdPadTester button[data-pad=a]{border-color:#4fcca7}#xdPadTester button[aria-pressed=true]{background:#245948;border-color:#63dfbd}' +
+    '@media(max-width:570px){#xdPadTester main{grid-template-columns:repeat(4,minmax(0,1fr))}#xdPadTester button{min-height:39px;gap:0}#xdPadTester{padding:8px}}' +
+    '@media(max-height:520px){#xdPadTester button{min-height:28px}#xdPadTester button small{display:none}}</style>' +
+    '<div><header><strong>手柄测试</strong><small></small></header><main></main></div>';
+  panel.querySelector('header small').textContent = (keys ? '键盘映射' : native ? 'SDK' : '未声明键盘或手柄') + ' · A 开玩 · View 退出';
+  const arrows = { left:'←', up:'↑', down:'↓', right:'→', select:'View', start:'Start' };
+  const down = new Map();
+  let refresh = () => {};
+  const change = (id, on) => {
+    // The iframe may have finished loading since pointerup, without an
+    // animation frame in between. Sample the released state before pressing.
+    if (on) refresh();
+    const i = names.indexOf(id);
+    pad.buttons[i] = { pressed: on, value: on ? 1 : 0 };
+    panel.querySelector('[data-pad=' + id + ']').setAttribute('aria-pressed', String(on));
+    refresh();
+  };
+  for (const id of ['left','up','down','right','x','y','b','a','lt','lb','ls','select','start','rs','rb','rt']) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.dataset.pad = id;
+    button.setAttribute('aria-pressed','false');
+    button.textContent = arrows[id] || id.toUpperCase();
+    if (keys?.[id]) {
+      const key = document.createElement('small');
+      key.textContent = keys[id].replace(/^Arrow|^Key|^Digit/,'').replace('ShiftLeft','Shift');
+      button.append(key);
+    }
+    button.onpointerdown = e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      button.setPointerCapture(e.pointerId);
+      down.set(e.pointerId, id);
+      change(id, true);
+    };
+    button.onpointerup = button.onpointercancel = button.onlostpointercapture = e => {
+      if (down.delete(e.pointerId) && ![...down.values()].includes(id)) change(id, false);
+    };
+    button.onclick = e => { if (!e.detail) { change(id, true); change(id, false); } };
+    panel.querySelector('main').append(button);
+  }
+  window.addEventListener('blur', () => {
+    if (document.hasFocus()) return;
+    const ids = new Set(down.values());
+    down.clear();
+    for (const id of ids) change(id, false);
+  });
+  document.body.append(panel);
+  return { pad, bind(fn) { refresh = fn; }, show(snapshot) {
+    for (const button of panel.querySelectorAll('[data-pad]')) {
+      const state = String(!!snapshot?.[button.dataset.pad]);
+      if (button.getAttribute('aria-pressed') !== state) button.setAttribute('aria-pressed', state);
+    }
+  } };
+}
+
+function devPlayHostScript(features, gameId, inputs, gamepadKeys){
+  const cfg = JSON.stringify({ features, keys: gamepadKeyMap({ inputs, gamepadKeys }), caps: capabilitiesFor(features, { native: false }), game: String(gameId) }).replace(/</g, '\\u003c');
   return `<script>(function(){'use strict';
 var C=${cfg},F=C.features,CAPS=C.caps,KEY='xdPlayDev:'+C.game;
 var fr=document.getElementById('fr');if(!fr)return;
+const nativePad = ${Array.isArray(inputs) && inputs.includes('gamepad')};
+const tester = new URLSearchParams(location.search).get('gamepad') === '1' ? (${previewController})(C.keys,nativePad) : null;
+if (tester || typeof navigator.getGamepads === 'function') {
+  if (nativePad) CAPS.gamepad = true;
+  const keys = C.keys && (${mappedGamepadKeys})(C.keys, codes => to({__h:1,type:'gamepadKeys',codes}));
+  const refresh = (${watchGamepad})(() => {
+    if (document.getElementById('xdPlayDevPanel')) return null;
+    if (mode === 'ai') return takeBtn;
+    return mounted && running && loaded ? fr : null;
+  }, (owner, pad, before) => {
+    tester?.show(pad);
+    if (owner === takeBtn) {
+      if ((pad?.a && !before?.a) || (pad?.start && !before?.start)) setMode('human');
+    } else if (pad?.select) setMode('ai');
+    else if (CAPS.gamepad) ev('gamepad', pad);
+    else if (keys) keys(pad);
+  }, undefined, tester?.pad);
+  tester?.bind(refresh);
+}
 var st;try{st=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){st={}}st.best=st.best||{};st.ach=st.ach||{};st.marks=st.marks||{};
 function save(){try{localStorage.setItem(KEY,JSON.stringify(st))}catch(e){}}
 var runs=new Map(),chans=new Map(),peer=Math.random().toString(36).slice(2,10);
@@ -769,7 +1135,7 @@ return { devPlayHostScript };
 })();
 
 // ---- tools/cli/lib/brief.mjs
-const __mod6_brief_mjs = (() => {
+const __mod7_brief_mjs = (() => {
 const fs = __node_fs.default;
 const path = __node_path.default;
 /* 设计简报：写代码之前先回答的几个问题。init 把它放进游戏目录的 DESIGN.md，taptap-play brief 给老项目补上并列出还没回答的。
@@ -846,11 +1212,11 @@ return { BRIEF_FILE, GUIDE_POINTERS, LOCAL_ONLY_FILES, BRIEF_QUESTIONS, briefTem
 })();
 
 // ---- tools/cli/lib/files.mjs
-const __mod5_files_mjs = (() => {
+const __mod6_files_mjs = (() => {
 const fs = __node_fs.default;
 const path = __node_path.default;
 const { createHash } = __node_crypto;
-const { LOCAL_ONLY_FILES } = __mod6_brief_mjs;
+const { LOCAL_ONLY_FILES } = __mod7_brief_mjs;
 /* 列出要推送的文件：跳过以点开头的文件和目录（含 .xd-games.json、.git）、node_modules 以及 .xd-games.json 里 ignore 匹配的路径。
  * 最外层给 AI 看的说明和设计简报（AGENTS.md、CLAUDE.md、GEMINI.md、DESIGN.md）只留在本机，不管 ignore 怎么写都不发布。
  * 其余文件全部算进清单，类型、路径和大小是否合规由 checkOpenManifest 判断，不在这里悄悄丢掉。 */
@@ -940,7 +1306,7 @@ return { wouldPublishOutput, globToRegExp, makeIgnore, sha256, collectFiles, man
 })();
 
 // ---- tools/cli/lib/project.mjs
-const __mod7_project_mjs = (() => {
+const __mod8_project_mjs = (() => {
 const fs = __node_fs.default;
 const path = __node_path.default;
 /* 游戏目录里的 .taptap-play.json（兼容旧版 .xd-games.json）：记录游戏 ID、短码、所基于的线上快照和还在检查中的快照。推送、回退、取回成功后更新。 */
@@ -996,8 +1362,8 @@ return { PROJECT_FILE, LEGACY_PROJECT_FILE, DEFAULT_IGNORE, projectPath, readPro
 // ---- tools/cli/.taptap-play-plugin-host.mjs
 const { devPlayHostScript } = __mod1_play_dev_host_mjs;
 const { normalizeOpenPlay } = __mod3_open_play_js;
-const { collectFiles, makeIgnore } = __mod5_files_mjs;
-const { readProject, DEFAULT_IGNORE } = __mod7_project_mjs;
+const { collectFiles, makeIgnore } = __mod6_files_mjs;
+const { readProject, DEFAULT_IGNORE } = __mod8_project_mjs;
 
 
 
