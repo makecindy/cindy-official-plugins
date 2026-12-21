@@ -1,0 +1,65 @@
+{
+  "name": "DingTalk",
+  "description": "DingTalk 公式 MCP を通じて、あなた本人として DingTalk のメッセージ、ドキュメント、シート、カレンダー、承認、メール、議事録を読み書きします。同僚やグループへの協力依頼、送信後の返信フォローアップにも対応。組織で DingTalk の CLI アクセスを許可している必要があります。",
+  "whenToUse": "DingTalk のメッセージ、ドキュメント、シート、AI テーブル、カレンダー、ToDo、承認、日報、メール、ドライブ、AI 議事録、連絡先を扱うとき、本人として個人やグループに送るとき、同僚に協力を依頼するとき、返信をフォローアップするときに使います。先にプラグイン設定で DingTalk アカウントを接続してください。",
+  "tools": {
+    "list_tools": {
+      "description": "DingTalk 公式 MCP サーバーを一覧表示します。server なしでカタログと利用ルール、server を指定するとそのサーバーの実際のツール名、パラメーター、読み取り専用かどうかを返します。"
+    },
+    "call_tool": {
+      "description": "DingTalk 公式 MCP ツールを本人として呼び出します（メッセージ、ドキュメント、シート、カレンダー、承認、メール、議事録など）。書き込みはユーザーの承認後に confirmed: true が必要です。結果が不明なら DingTalk で確認し、再試行しないでください。server なしで access_status、request_access、whoami を実行できます。50 KiB を超える結果はタスクのワークスペースに保存します。"
+    },
+    "help_prepare": {
+      "description": "このセッションへの協力依頼を準備します（先に helping マニュアルを読むこと）。UUID v4 の依頼 ID を使い、Agent が問題、進捗、理由、依頼内容を 2〜4 文でまとめます。Cindy の共有レシートを sharing に入れます。ユーザーはページで DingTalk の同僚かグループを選び、プレビューして本人として送信します。"
+    },
+    "help_attach_invitation": {
+      "description": "Cindy の create_shared_task_invitation が実際に返した招待を、このセッションの下書きに添付します。sessionId を sourceSessionId に対応させ、sharedTaskId と invitationLink はそのまま渡します。"
+    },
+    "help_get": {
+      "description": "元の依頼 ID で、このセッションの協力依頼の下書きまたは送信結果を開き直します。"
+    },
+    "help_record_answer": {
+      "description": "ユーザーが持ち帰った同僚の回答を、送信済みの協力依頼に記録します。"
+    },
+    "help_read_form": {
+      "description": "協力依頼ページが呼び出し、このセッションのフォームとプレビューを読み取ります。"
+    },
+    "help_search_people": {
+      "description": "協力依頼ページが呼び出し、DingTalk の同僚を名前で、グループを名称で検索します。"
+    },
+    "help_review": {
+      "description": "協力依頼ページが呼び出し、選んだ相手と補足を保存して、本人として送るプレビューを作ります。"
+    },
+    "help_send": {
+      "description": "ユーザーがプレビューと共有範囲を確認した後に協力依頼ページが呼び出し、本人として DingTalk の招待を送信します。"
+    },
+    "follow_card": {
+      "description": "チャットに DingTalk フォローアップカードを作成・更新します（先に follow-up マニュアルを読むこと）。本人として依頼を送った後に返信を待つ必要があるときに使います。グループは chat_id（openConversationId）、個人チャットは user_open_id（相手の openDingTalkId）を渡します。プラグインは本人のメッセージイベントを購読し、必要な間だけ接続を保ちます。目的を達成したら finish=true を渡します。"
+    },
+    "follow_settings": {
+      "description": "このコンピューターの DingTalk フォローアップ既定値、現在のタスクのカード、イベント接続の状態を読み取ります。"
+    },
+    "set_follow_settings": {
+      "description": "このコンピューターの DingTalk フォローアップ既定値（auto_start / max_turns / duration_hours / auto_reply / pause_on_self_reply）を変更します。"
+    },
+    "follow_read_replies": {
+      "description": "フォローアップ中に受信した DingTalk メッセージを card_id、または chat_id（グループの openConversationId か相手の openDingTalkId）で読み取ります。フォローアップのイベントで起こされたら最初に呼びます。"
+    }
+  },
+  "network": {
+    "secrets": {
+      "dingtalk_account": {
+        "label": "DingTalk アカウント",
+        "hint": "このプラグインの詳細で DingTalk アカウントを接続してください。組織が有効にしていれば「アカウントを接続」を押すだけです。それ以外は Cindy 公式アプリか、自分のアプリの AppKey / AppSecret を使います。トークンは Cindy が保管・更新します。"
+      }
+    }
+  },
+  "node": {
+    "secretBindings": {
+      "dingtalk_token": {
+        "label": "DingTalk アクセストークン",
+        "hint": "リクエストごとに Cindy が注入し、DingTalk 公式 MCP を呼ぶローカルプロセスだけが使います。"
+      }
+    }
+  }
+}

@@ -165,6 +165,9 @@
     "wecom": {
       "audience": { "emails": [] }
     },
+    "dingtalk": {
+      "audience": { "emails": [] }
+    },
     "slack": {
       "audience": {
         "emails": []

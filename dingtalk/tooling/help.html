@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; padding: 14px; font: 13px/1.5 system-ui, sans-serif; color: var(--color-text-primary, CanvasText); }
+  h2 { font-size: 15px; margin: 0 0 6px; }
+  h3 { font-size: 13px; margin: 0 0 5px; }
+  p { margin: 0 0 9px; }
+  fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  label { display: block; margin: 9px 0 4px; }
+  button, textarea, input, select {
+    font: inherit; color: inherit; min-height: 32px; border-radius: 7px; padding: 5px 8px;
+    border: 1px solid var(--color-border-primary, color-mix(in srgb, CanvasText 26%, Canvas));
+    background: var(--color-background-primary, Canvas);
+  }
+  textarea { width: 100%; resize: vertical; }
+  input[type="search"] { flex: 1 1 160px; min-width: 0; }
+  input[type="checkbox"] { min-height: 0; }
+  button { cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+  .actions { margin-top: 8px; }
+  .muted { color: var(--color-text-secondary, CanvasText); }
+  #topic, #context, #preview-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  #results { list-style: none; margin: 6px 0 0; padding: 0; }
+  #results li { margin: 4px 0; }
+  #results button { width: 100%; text-align: left; }
+  #results button[aria-pressed="true"] { border-color: var(--color-border-info, Highlight); }
+  #preview-box { margin-top: 10px; padding: 9px; border: 1px solid var(--color-border-primary, color-mix(in srgb, CanvasText 20%, Canvas)); border-radius: 8px; }
+  .ack { display: flex; gap: 7px; align-items: flex-start; margin-top: 8px; }
+  .ack input { margin-top: 3px; }
+  #status { margin: 8px 0 0; }
+  #status:empty { display: none; }
+</style>
+</head>
+<body>
+  <h2 data-i18n="helpTitle"></h2>
+  <p id="stage" class="muted" role="status"></p>
+  <div id="form" hidden>
+    <p id="topic"></p>
+    <p id="context" class="muted"></p>
+    <fieldset id="editor">
+      <label for="query" data-i18n="recipientLabel"></label>
+      <div class="row">
+        <select id="kind" aria-label="kind">
+          <option value="person" data-i18n="kindPerson"></option>
+          <option value="group" data-i18n="kindGroup"></option>
+        </select>
+        <input id="query" type="search" maxlength="100" autocomplete="off">
+        <button id="search" type="button" data-i18n="search"></button>
+      </div>
+      <ul id="results"></ul>
+      <p id="selected" class="muted"></p>
+      <label for="note" data-i18n="note"></label>
+      <textarea id="note" maxlength="600" rows="2"></textarea>
+      <div class="row actions"><button id="preview" type="button" data-i18n="preview"></button></div>
+    </fieldset>
+    <section id="preview-box" aria-labelledby="preview-title" hidden>
+      <h3 id="preview-title" data-i18n="previewTitle"></h3>
+      <p id="preview-text"></p>
+      <p id="share-notice" class="muted"></p>
+      <label class="ack" id="ack-row"><input id="ack" type="checkbox"><span data-i18n="shareAck"></span></label>
+      <div class="row actions">
+        <button id="send" type="button" data-i18n="send"></button>
+        <button id="retry" type="button" data-i18n="retrySend" hidden></button>
+      </div>
+    </section>
+    <p id="status" role="status"></p>
+    <div class="row actions"><button id="refresh" type="button" data-i18n="reload"></button></div>
+  </div>
+  <button id="reconnect" type="button" data-i18n="reload" hidden></button>
+  <script type="module">
+// <DINGTALK_UI>
+  </script>
+</body>
+</html>
