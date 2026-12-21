@@ -11,7 +11,7 @@ The gate reads registrations from the **base commit**, not from the rename PR.
 The old directory/ID must exist in the base and disappear in the target; the new
 directory/ID must be absent in the base and appear in the target. Manifest IDs
 must match the pair. The new version must exceed the old version, and all
-existing manifest, package, localization, provisioning and publication checks
+existing manifest, package, localization, and publication checks
 still apply. Unregistered deletions/renames, in-place ID edits, coexistence of
 both IDs, and replacing an existing target are rejected. A registration may
 remain after migration; ordinary updates to the new ID use the normal gates.

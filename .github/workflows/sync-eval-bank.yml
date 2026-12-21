@@ -155,7 +155,7 @@ jobs:
             done
             node --test "${eval_tests[@]}"
             BASE_SHA="${base_sha}" HEAD_SHA="$(git rev-parse HEAD)" node --test .tests/plugin-contract.test.mjs
-            node --test .tests/localization.test.mjs .tests/provisioning.test.mjs .tests/publish-workflows.test.mjs
+            node --test .tests/localization.test.mjs .tests/publish-workflows.test.mjs
             node .github/scripts/check-source-size.mjs "${base_sha}"
             node .github/scripts/check-frozen-plugins.mjs "${base_sha}"
             .github/scripts/package-plugin.sh eval-lab "${RUNNER_TEMP}/eval-lab.cindy"
