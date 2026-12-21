@@ -22,7 +22,7 @@
       </div>
       <div class="connection-actions">
         <button class="btn secondary" id="clear" type="button" hidden>Clear</button>
-        <button class="btn primary" id="rebind" type="button">Connect</button>
+        <button class="btn primary" id="rebind" type="button">I have a token</button>
       </div>
     </section>
 
@@ -41,14 +41,23 @@
           <button class="step-head" type="button" aria-expanded="true">
             <span class="step-index">01</span>
             <span class="step-body">
-              <strong id="step1-title">Generate a Personal Access Token</strong>
-              <small id="step1-desc">In Figma Settings → Security → Personal access tokens</small>
+              <strong id="step1-title">Create a personal access token</strong>
+              <small id="step1-desc">Figma Settings → Security → Personal access tokens</small>
             </span>
             <span class="step-result" id="step1-result">Current</span>
             <span class="chevron" aria-hidden="true">⌃</span>
           </button>
           <div class="step-panel">
-            <p id="step1-body">Use <code>current_user:read</code> to verify your account and <code>file_content:read</code> to inspect or export designs. For team search add <code>folders:read</code>, and for component key lookup add <code>library_assets:read</code>. Add <code>file_comments:write</code> only to post or delete comments.</p>
+            <p id="step1-body">Select Generate new token and name it Cindy. For design links and exports, select these two read permissions.</p>
+            <dl class="scopes">
+              <div><dt id="scope-account">Verify account</dt><dd><code>current_user:read</code></dd></div>
+              <div><dt id="scope-design">Read and export</dt><dd><code>file_content:read</code></dd></div>
+            </dl>
+            <details class="optional-scopes">
+              <summary id="scope-more">Search, comments and other optional permissions</summary>
+              <dl class="scopes" id="scope-list"></dl>
+            </details>
+            <p id="step1-copy">Copy the token before leaving Figma. It is shown only once. Paste it in step 2, never in chat.</p>
             <a id="open-figma-settings" href="https://www.figma.com/settings">Open Figma Settings ↗</a>
           </div>
         </article>

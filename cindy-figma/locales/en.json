@@ -6,7 +6,7 @@
     "secrets": {
       "figma_token": {
         "label": "Figma Personal Access Token",
-        "hint": "Create a Personal Access Token in Figma Settings → Security → Personal access tokens (starts with figd_)"
+        "hint": "Figma Settings → Security → Personal access tokens → Generate new token. For design links and exports select current_user:read and file_content:read. Never send the token in chat."
       }
     }
   },

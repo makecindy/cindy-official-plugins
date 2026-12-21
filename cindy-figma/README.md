@@ -6,6 +6,10 @@ Send any Figma, FigJam, or Figma Slides link directly in chat, including specifi
 - **Trace a component** to its source file and node using a published key. Inspect components, styles, versions, Dev Mode links and, on Enterprise plans, variables.
 - **Review comments** on a file or layer with replies included. Cindy asks for confirmation each time you post, reply or delete.
 
-Configure a Figma Personal Access Token (`figd_…`) in the settings section below. Cindy encrypts the token locally and sends it only to `api.figma.com`.
+### First connection
 
-Use `current_user:read` to check your connection and `file_content:read` to read and export designs. Add `folders:read` for team search or `library_assets:read` for key lookup. Only comment changes require `file_comments:write`.
+1. In Figma Settings, open **Security → Personal access tokens**, select **Generate new token** and name it Cindy.
+2. For design links and exports, select `current_user:read` to verify your account and `file_content:read` to inspect and export designs. Add `folders:read` to search team files by name. Expand the optional permissions in the settings below for other tasks.
+3. Copy the token while it is visible. Figma shows it only once. Paste it in step 2 below and select **Save & Verify**. Cindy encrypts the token locally and sends it only to `api.figma.com`. Never share it in chat.
+
+After verifying your account, try a design link. If access fails, check that the same account can open the file in Figma and that the token includes `file_content:read`. Generate a replacement if the token has expired or lacks a required scope.

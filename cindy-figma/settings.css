@@ -197,11 +197,9 @@ h2, p { margin: 0; }
   font-weight: 650;
 }
 .step-body small {
-  overflow: hidden;
   color: var(--text-secondary, #666);
   font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 code {
   padding: 1px 4px;
@@ -236,6 +234,26 @@ code {
   line-height: 1.55;
 }
 .step.is-open .step-panel { display: block; }
+.scopes {
+  margin: 8px 0;
+  color: var(--text-primary, #191919);
+}
+.scopes div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+  padding: 3px 0;
+}
+.scopes dd { margin: 0; overflow-wrap: anywhere; }
+.scopes code { font-size: 11px; }
+.optional-scopes { margin: 8px 0; }
+.optional-scopes summary {
+  cursor: pointer;
+  font-weight: 650;
+  color: var(--text-primary, #191919);
+}
 .step-panel a {
   display: inline-block;
   margin-top: 8px;
@@ -301,6 +319,9 @@ code {
   font-size: 11px;
 }
 @media (max-width: 560px) {
+  .step-panel { margin-left: 0; }
+  .step-head { gap: 6px; }
+  .step-index { width: 18px; }
   .connection-row {
     align-items: flex-start;
     flex-direction: column;
