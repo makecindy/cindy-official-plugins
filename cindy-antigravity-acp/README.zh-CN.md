@@ -12,6 +12,12 @@
 
 Antigravity 生成的图片一保存就会显示在 Cindy 里，本机任务和远程、分享任务都一样。远程和分享任务（agy 1.5.19 及以上，hooks 模式）里，Antigravity 可以生成图片，也可以编辑同一会话里的图片：用户附上的图片、通过 `cindy_exec` `Read` 读到的图片和它之前生成的图片。fail-closed 的 `PreToolUse` 校验会拒绝 agy 所在电脑上的其他任何文件。任务所在电脑上的 Cindy 支持时，模型用 `cindy_exec` `Write` 加 `media_url` 把生成的图片存进项目：插件把图片路径换成它在 Cindy 里的地址，由 Cindy 写入它已为该任务保存的图片；不支持时图片只留在聊天里。
 
+## Gemini 额度
+
+Cindy 优先通过 `agy` 的 `/usage` 查询额度。在 macOS 和 Linux 上，如果打印模式提示当前地区无法使用 Antigravity，Cindy 会尝试从同一账号的 [CLI 状态栏](https://antigravity.google/docs/cli/statusline/) 读取 Gemini 的五小时和每周额度。需要系统提供 `/usr/bin/script` 和 `/usr/bin/mkfifo`，且当前 `agy` 版本能在状态栏中提供额度数据。无需打开 Gemini 窗口。
+
+查询时会短暂启动本地终端会话，不发送模型请求，也不保存 CLI 设置。Cindy 只接收额度信息。未读到的额度保持未知，Google 登录和账号验证流程不变。
+
 ## Windows 11 上其他应用也开始卡顿
 
 长时间频繁运行短命令后，可以在运行 `agy` 的那台 Windows 电脑上拖动其他应用的窗口。如果拖窗或滚动也掉帧，即使 CPU 和 GPU 总占用看起来很低，卡顿也已波及整个桌面。一份 Windows 11 build 26300.9974、`agy` 1.5.20 的现场报告记录到，每次 `run_command` 都会创建一个临时隔离桌面，桌面关闭后，Windows 桌面窗口管理器（`dwm.exe`）仍保留相应的合成对象。[AGY #1188 及 Windows 11 现场记录](https://github.com/google-antigravity/antigravity-cli/issues/1188#issuecomment-7307597806)

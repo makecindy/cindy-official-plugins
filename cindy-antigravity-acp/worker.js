@@ -265,6 +265,8 @@ const handlers = {
         }
         const report = await readUsageReport({
           ...(accountDir ? { accountDir } : {}),
+          // Only an actual /usage success may clear a pending verification.
+          allowStatusLine: !verificationUrls.has(key),
           ...(preview ? { onUsage(usage) {
             if (usageReads.get(key) === read) reply({ jsonrpc: '2.0', method: 'cindy/harness-usage-preview', params: { requestId, usage } });
           } } : {}),

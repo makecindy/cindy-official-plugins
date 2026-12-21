@@ -12,6 +12,12 @@ On Cindy versions that support `google-generative-ai` host model routing, Antigr
 
 Images Antigravity generates are shown in Cindy as soon as they are saved, in tasks on this computer and in remote and shared tasks alike. In remote and shared tasks (agy 1.5.19 or later, under hooks) Antigravity can generate images and edit images of the same conversation: images the user attached, images read with `cindy_exec` `Read` and images it generated earlier. A fail-closed `PreToolUse` check refuses any other file of the computer agy runs on. When the Cindy on the task's computer supports it, the model saves a generated image into the project with `cindy_exec` `Write` and `media_url`; the plugin turns the image's path into its Cindy address, and Cindy writes the bytes it already holds for the task. Otherwise the image stays in the chat.
 
+## Gemini quota readings
+
+Cindy first asks `agy` for `/usage`. On macOS and Linux, if print mode reports that Antigravity is unavailable in the current location, Cindy can read the same account’s five-hour and weekly Gemini limits from the [CLI status line](https://antigravity.google/docs/cli/statusline/). This requires `/usr/bin/script`, `/usr/bin/mkfifo` and an `agy` version that reports quota in its status line. It does not require an open Gemini window.
+
+This check starts a short-lived local terminal session without sending a prompt or saving CLI settings. Only the quota windows are returned to Cindy. If a reading is missing, it stays unknown. Google sign-in and account verification still use their normal flows.
+
 ## Windows 11: other apps also start to stutter
 
 During long sessions that run many short shell commands, try dragging a window in another app on the Windows machine running `agy`. If dragging or scrolling there also stutters, even when overall CPU and GPU usage look low, the slowdown affects the whole desktop. In a report on Windows 11 build 26300.9974 with `agy` 1.5.20, each `run_command` created a temporary isolated desktop, and Windows Desktop Window Manager (`dwm.exe`) retained composition objects after those desktops closed. [AGY issue #1188 and the Windows 11 report](https://github.com/google-antigravity/antigravity-cli/issues/1188#issuecomment-7307597806)
