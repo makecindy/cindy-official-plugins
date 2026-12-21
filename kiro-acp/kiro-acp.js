@@ -26,6 +26,15 @@ const {
   writeModelCatalogCache,
 } = require('./resolve-kiro.js');
 const { REMOTE_AGENT_NAME, createBridgeState } = require('./bridge.js');
+const {
+  ACCOUNT_DIR_EXIT_CODE,
+  accountDirProblem,
+  buildAccountEnv,
+  cindyStoreDirOf,
+  ensureAccountSubdirs,
+  isIsolationUnverified,
+  parseAccountDirArg,
+} = require('./kiro-account-dir.js');
 
 const STDIN_END_GRACE_MS = 5_000;
 const SIGNAL_GRACE_MS = 1_500;
@@ -141,7 +150,9 @@ function createRemoteWorkspaceSandbox() {
   return { dir, writeAgentConfig, cleanup };
 }
 
-function run(kiroPath) {
+function run(kiroPath, account) {
+  const childEnv = account ? account.env : process.env;
+  const cacheOpts = account ? { cacheRoot: account.cacheRoot } : undefined;
   let remoteSandbox = null;
   if (isRemoteWorkspace) {
     try {
@@ -157,10 +168,11 @@ function run(kiroPath) {
 
   const spawnArgs = isRemoteWorkspace ? REMOTE_ACP_ARGS : ACP_ARGS;
   let child;
-  log(`starting ${kiroPath} ${spawnArgs.join(' ')}`);
+  log(`starting ${kiroPath} ${spawnArgs.join(' ')}${account ? ' (isolated account)' : ''}`);
   try {
     child = spawnKiro(kiroPath, spawnArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
+      env: childEnv,
       ...(remoteSandbox ? { cwd: remoteSandbox.dir } : {}),
     });
   } catch (error) {
@@ -197,7 +209,7 @@ function run(kiroPath) {
     }
   }
 
-  const cachedCatalog = readModelCatalogCache();
+  const cachedCatalog = readModelCatalogCache(cacheOpts);
   const initialContextWindows = cachedCatalog && cachedCatalog.contextWindows && typeof cachedCatalog.contextWindows === 'object'
     ? cachedCatalog.contextWindows
     : null;
@@ -271,7 +283,7 @@ function run(kiroPath) {
     },
   });
 
-  touchActiveTimestamp();
+  touchActiveTimestamp(Date.now(), cacheOpts);
 
   const maybeRefreshCatalogAsync = () => {
     if (catalogRefreshStarted) return;
@@ -282,6 +294,7 @@ function run(kiroPath) {
     if (catalogAgeMs <= 30 * 60 * 1000) return;
     runKiroCommand(kiroPath, ['chat', '--list-models', '-f', 'json'], 8000, {
       cwd: os.tmpdir(),
+      env: childEnv,
     }).then((res) => {
       if (!res.ok) return;
       const parsed = parseListModelsJson(res.stdout);
@@ -291,7 +304,7 @@ function run(kiroPath) {
           updatedAt: Date.now(),
           defaultModel: parsed.defaultModel,
           contextWindows: parsed.contextWindows,
-        });
+        }, cacheOpts);
       }
     }).catch(() => {});
   };
@@ -444,9 +457,49 @@ if (isGuestWorkspace || isHostToolsOnly) {
     REMOTE_WORKSPACE_EXIT_CODE,
   );
 } else {
+  let account = null;
+  const parsedAccount = parseAccountDirArg(argv);
+  if (parsedAccount.present) {
+    if (parsedAccount.error) {
+      exitAfterStderr(
+        `[kiro-acp] Invalid account directory argument: ${parsedAccount.error}. Refusing to fall back to the default Kiro login.`,
+        ACCOUNT_DIR_EXIT_CODE,
+      );
+      return;
+    }
+    const problem = accountDirProblem(parsedAccount.accountDir);
+    if (problem) {
+      exitAfterStderr(
+        `[kiro-acp] Isolated account directory is unavailable: ${problem}. Refusing to fall back to the default Kiro login.`,
+        ACCOUNT_DIR_EXIT_CODE,
+      );
+      return;
+    }
+    if (isIsolationUnverified(parsedAccount.accountDir)) {
+      exitAfterStderr(
+        '[kiro-acp] Isolated account sign-in has not been verified inside its directory. Sign in again in Cindy Model Providers; refusing to fall back to the default Kiro login.',
+        ACCOUNT_DIR_EXIT_CODE,
+      );
+      return;
+    }
+    try {
+      ensureAccountSubdirs(parsedAccount.accountDir);
+    } catch (error) {
+      exitAfterStderr(
+        `[kiro-acp] Could not prepare isolated account directory (${describe(error)}). Refusing to fall back to the default Kiro login.`,
+        ACCOUNT_DIR_EXIT_CODE,
+      );
+      return;
+    }
+    account = {
+      dir: parsedAccount.accountDir,
+      env: buildAccountEnv(parsedAccount.accountDir, process.env),
+      cacheRoot: cindyStoreDirOf(parsedAccount.accountDir),
+    };
+  }
   const choice = resolveKiroLaunchChoice();
   if (choice.path) {
-    run(choice.path);
+    run(choice.path, account);
   } else if (choice.source === 'chosen') {
     exitAfterStderr(
       `[kiro-acp] The kiro-cli chosen in plugin settings is no longer available at ${choice.chosen}. Update it in Kiro Harness settings or switch back to automatic search, then start the task again.`,
