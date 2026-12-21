@@ -68,8 +68,9 @@
  *    at the first prompt of a new session (not on resume, where the text is already in the
  *    conversation) and leaves a marker: model output in a new session without that marker means
  *    agy did not load the hooks, and the task is stopped before any tool can run.
- *  - A resumed session loads the hooks of the directory its process starts in. New instructions
- *    on resume are prepended to its first prompt, since SessionStart does not fire on resume.
+ *  - A resumed session loads the hooks of the directory its process starts in. Current tool
+ *    guidance and new client instructions are prepended to its first prompt, since SessionStart
+ *    does not fire on resume.
  *  - The default agent uses a private Gemini directory whose `config/` contains only an empty
  *    `.migrated` marker, so the host account's configured global MCP servers, plugins, rules and
  *    custom agents are not loaded (and agy's legacy migrator does not copy legacy config files out
@@ -470,6 +471,15 @@ function agentDefinition(serverNames, { fullTools = false, instructions = '' } =
   ].join('\n');
 }
 
+const REMOTE_TOOL_GUIDANCE = [
+  'Use tool names and parameters declared by the current MCP server or already confirmed for it.',
+  "List that server's tools only if a required name or parameter is still unknown.",
+  'Focus the lookup on missing details, and stop once you have enough to proceed.',
+  'If a lookup or call rejects a name or parameter, correct it using any valid options it returns.',
+  'A truncated result alone does not mean the call failed.',
+].join(' ');
+const OFFLOADED_READ_GUIDANCE = `- If an MCP tool offloads an image, video, or long output to a local file under \`.system_generated/steps/\` (for example \`[Resource offloaded to file:///.../.system_generated/steps/.../media_0.png]\`), call \`${READ_FILE_TOOL}\` on that exact offloaded path only if you need information missing from the visible result. Never use \`${READ_FILE_TOOL}\` for project files or any other path; all project files go through \`${EXEC_SERVER}\`.`;
+
 /**
  * What the model is told in this mode: the body of the restricted agent, or the text the
  * `SessionStart` hook adds. `subagentType` is the subagent type that keeps the MCP servers (none
@@ -485,17 +495,16 @@ function remoteInstructions(serverNames, {
     '',
     `You have no file or shell tools of your own in this task. Everything that reads or changes files, or runs commands, goes through the MCP server \`${EXEC_SERVER}\` (Bash, BashOutput, KillShell, Read, Write, Edit, NotebookEdit). Those tools run on the computer the project is on.`,
     ...(others.length
-      ? [`The other MCP servers of this task (${others.map((name) => `\`${name}\``).join(', ')}) are Cindy's own tools on that computer. List a server's tools before you use them.`]
+      ? [`The other MCP servers of this task (${others.map((name) => `\`${name}\``).join(', ')}) are Cindy's own tools on that computer.`]
       : []),
+    REMOTE_TOOL_GUIDANCE,
     ...(subagentType
       ? [`To delegate, start a subagent with ${SUBAGENT_TOOL} and the type \`${subagentType}\`; it works the same way, through the same MCP servers.`]
       : []),
     '',
     '- Use the workspace path given in the conversation for file paths and as the directory of commands. Paths on this computer mean nothing for the project.',
     '- Search files with Bash (rg, find, ls). Read a file before you edit it, and make the smallest change that does the job.',
-    ...(offloadedRead
-      ? [`- If an MCP tool offloads an image, video, or long output to a local file under \`.system_generated/steps/\` (for example \`[Resource offloaded to file:///.../.system_generated/steps/.../media_0.png]\`), call \`${READ_FILE_TOOL}\` on that exact offloaded path to inspect it. Never use \`${READ_FILE_TOOL}\` for project files or any other path; all project files go through \`${EXEC_SERVER}\`.`]
-      : []),
+    ...(offloadedRead ? [OFFLOADED_READ_GUIDANCE] : []),
     ...(imageGeneration
       ? [
         `- To create or edit images, start a subagent with ${SUBAGENT_TOOL} and the type \`image-generator\`. It can edit images of this conversation only: images the user attached, images you read with \`${EXEC_SERVER}\` Read, and images generated earlier. Cindy shows every generated image to the user as soon as it is saved, so do not give the user paths on this computer: the user cannot open them.`,
@@ -931,7 +940,7 @@ function startRemoteWorkspace(agyPath, host) {
   const seenSafeTools = new Set();
   /** The session runs under the default agent and the hooks (instead of the restricted agent). */
   let hooked = false;
-  let resumeInstructions = '';
+  let resumeInstructions = [];
   /** The user's instructions of the session being opened; `sessionRequest` no longer carries them. */
   let startInstructions = '';
   /** Under hooks: the marker the `SessionStart` hook leaves; checked once in a new session. */
@@ -1000,14 +1009,11 @@ function startRemoteWorkspace(agyPath, host) {
       let outgoing = message;
       if (message.method === 'session/prompt') {
         promptSent = true;
-        if (resumeInstructions) {
+        if (resumeInstructions.length) {
           const params = isObject(message.params) ? message.params : {};
           const prompt = Array.isArray(params.prompt) ? params.prompt : [];
-          const instructions = resumeInstructions.replace(/@\[/g, '@\\[');
-          resumeInstructions = '';
-          outgoing = { ...message, params: { ...params, prompt: [
-            { type: 'text', text: `Additional instructions for this resumed task:\n${instructions}\n` }, ...prompt,
-          ] } };
+          outgoing = { ...message, params: { ...params, prompt: [...resumeInstructions, ...prompt] } };
+          resumeInstructions = [];
         }
       }
       errorRelay.request(outgoing);
@@ -1211,9 +1217,18 @@ function startRemoteWorkspace(agyPath, host) {
             instructions: instructions.text,
             readFileGate: readGateConfig,
           });
-          // Only a new session runs `SessionStart`; a resumed one already has the instructions.
+          // A resumed session already has the base instructions, but its tool guidance may be stale.
           hookMarker = request.method === 'session/new' ? marker : null;
-          if (request.method !== 'session/new') resumeInstructions = instructions.text;
+          if (request.method !== 'session/new') {
+            const guidance = [
+              `Current instructions for remote tools:\n${REMOTE_TOOL_GUIDANCE}`,
+              ...(readGateConfig ? [OFFLOADED_READ_GUIDANCE] : []),
+            ].join('\n');
+            resumeInstructions = [{ type: 'text', text: guidance }];
+            if (instructions.text) {
+              resumeInstructions.unshift({ type: 'text', text: `Additional instructions for this resumed task:\n${inertClientText(instructions.text)}\n` });
+            }
+          }
         } else {
           if (versionAtLeast(host.agyVersion, CUSTOM_AGENT_HIGHER_RATE_MIN_VERSION)) {
             process.stderr.write(

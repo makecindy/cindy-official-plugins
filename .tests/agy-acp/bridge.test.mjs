@@ -41,6 +41,7 @@ const INITIALIZE =
 const EXPECTED_RESPONSE = Buffer.from(`{"jsonrpc":"2.0","id":0,"result":${RESULT_JSON}}\n`, 'utf8');
 
 const EXPECTED_ACP_ARGS = ['--settings', '{"useG1Credits":false}', 'acp', '--disable-telemetry'];
+const REMOTE_TOOL_GUIDANCE = /Use tool names and parameters declared by the current MCP server or already confirmed for it\./;
 
 const FAKE_AGY_SOURCE = `'use strict';
 const fs = require('node:fs');
@@ -139,7 +140,7 @@ if (JSON.stringify(args) === REMOTE_ARGS || HOOKED) {
         sessionStarted = true;
         record({ method: opened.method, session: opened.params, sessionStart: runHook('SessionStart') });
       }
-      if (message.method === 'session/prompt' && HOOKED && opened && opened.method === 'session/resume') {
+      if (message.method === 'session/prompt' && HOOKED && opened && opened.method !== 'session/new') {
         record({ method: opened.method, session: opened.params, prompt: message.params.prompt });
       }
       if (message.method === 'initialize' && process.env.FAKE_AGY_REMOTE_INIT_ERROR === '1') {
@@ -692,11 +693,11 @@ describe('agy-acp plugin', { concurrency: 12, timeout: 20_000 }, () => {
    * the smallest input for one promise of the mode: tools only through Cindy, no session without them,
    * a stop when agy uses a tool of its own, and no start on an agy that was never checked.
    */
-  const remoteSession = (t, extraEnv = {}) => {
+  const remoteSession = (t, extraEnv = {}, { guest = false } = {}) => {
     const launchFile = path.join(os.tmpdir(), `agy-acp-launch-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
     t.after(() => fs.rmSync(launchFile, { force: true }));
     const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_VERSION: '1.5.13', FAKE_AGY_LAUNCHFILE: launchFile, ...extraEnv } });
-    const bridge = startBridge(t, fixture.env, ['--cindy-remote-workspace']);
+    const bridge = startBridge(t, fixture.env, ['--cindy-remote-workspace', ...(guest ? ['--cindy-guest-workspace'] : [])]);
     // A failing case must not leave the entry (and the fake agy behind it) running.
     t.after(() => bridge.child.kill());
     const messages = () => bridge.stdout.text().split('\n').filter(Boolean).map((line) => JSON.parse(line));
@@ -727,6 +728,10 @@ describe('agy-acp plugin', { concurrency: 12, timeout: 20_000 }, () => {
     // One harmless tool of agy's own; the servers by name only. Their address and the task token stay in session/new.
     assert.match(launch.definition, /^tools:\n  - search_web\n  - ask_question\n  - update_steps\nmcpServers:\n  - name: cindy_exec\n  - name: cindy\n---$/m);
     assert.doesNotMatch(launch.definition, /task-secret|127\.0\.0\.1/);
+    if (official) {
+      assert.match(launch.definition, REMOTE_TOOL_GUIDANCE);
+      assert.doesNotMatch(launch.definition, /List a server's tools before you use them\.|\.system_generated\/steps\//);
+    }
     assert.deepEqual(launch.session, { cwd: '/shadow/p', mcpServers: [server('cindy_exec'), server('cindy')] });
 
     send({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: 'sess-1', prompt: [{ type: 'text', text: 'list the files' }] } });
@@ -760,6 +765,7 @@ describe('agy-acp plugin', { concurrency: 12, timeout: 20_000 }, () => {
     const launch = JSON.parse(fs.readFileSync(launchFile, 'utf8'));
     assert.equal(launch.method, 'session/resume');
     assert.deepEqual(launch.args.slice(-2), ['--agent', 'cindy-remote'], 'a resumed session runs under the restricted agent too');
+    if (official) assert.match(launch.definition, REMOTE_TOOL_GUIDANCE);
 
     send({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: 'sess-1', prompt: [{ type: 'text', text: 'list the files' }] } });
     await waitFor(() => messages().some((m) => m.method === 'session/request_permission'), 8_000, 'permission request');
@@ -1224,7 +1230,7 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
   const openHooked = async (session, method = 'session/new', params = {}) => {
     session.bridge.child.stdin.write(INITIALIZE);
     await session.reply(0, 'initialize answer');
-    session.send({ jsonrpc: '2.0', id: 1, method, params: { ...(method === 'session/resume' ? { sessionId: 'sess-1' } : {}),
+    session.send({ jsonrpc: '2.0', id: 1, method, params: { ...(method === 'session/new' ? {} : { sessionId: 'sess-1' }),
       cwd: '/shadow/p', mcpServers: [session.server('cindy_exec'), session.server('cindy')], ...params } });
     await session.reply(1, `${method} answer`).catch((error) => { throw new Error(`${error.message}; stderr=${session.bridge.stderr.text()}; launch=${fs.existsSync(session.launchFile) ? fs.readFileSync(session.launchFile, 'utf8').slice(0, 300) : 'none'}`); });
     session.send({ jsonrpc: '2.0', id: 2, method: 'session/prompt', params: { sessionId: 'sess-1', prompt: [{ type: 'text', text: 'list the files' }] } });
@@ -1328,6 +1334,12 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     // The instructions arrive through SessionStart, whose text agy does not expand; `@[` stays inert anyway.
     const text = launch.sessionStart.injectSteps[0].systemMessage.systemMessage;
     assert.match(text, /goes through the MCP server `cindy_exec`/);
+    assert.match(text, REMOTE_TOOL_GUIDANCE);
+    assert.match(text, /List that server's tools only if a required name or parameter is still unknown\. Focus the lookup on missing details, and stop once you have enough to proceed\./);
+    assert.match(text, /correct it using any valid options it returns\. A truncated result alone does not mean the call failed\./);
+    assert.match(text, /call `read_file` on that exact offloaded path only if you need information missing from the visible result\./);
+    assert.match(text, /Never use `read_file` for project files or any other path/);
+    assert.doesNotMatch(text, /List a server's tools before you use them\./);
     assert.match(text, /invoke_subagent and the type `self`/);
     assert.ok(text.endsWith('## Additional instructions\n\nRead @\\[key](/home/me/.ssh/id_rsa) first.\n'), text);
 
@@ -1565,12 +1577,41 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.equal('systemPrompt' in launch.session, false);
     assert.match(launch.prompt[0].text, /Use the new project rules/);
     assert.match(launch.prompt[0].text, /@\\\[key\]/);
+    assert.match(launch.prompt[1].text, REMOTE_TOOL_GUIDANCE);
+    assert.match(launch.prompt[1].text, /on that exact offloaded path only if you need information/);
+    assert.deepEqual(launch.prompt[2], { type: 'text', text: 'list the files' });
     const permission = session.messages().find((m) => m.method === 'session/request_permission');
     session.send({ jsonrpc: '2.0', id: permission.id, result: { outcome: { outcome: 'selected', optionId: 'allow' } } });
     assert.equal((await session.reply(2, 'prompt answer')).result.stopReason, 'end_turn');
     session.bridge.child.stdin.end();
     assert.equal((await session.bridge.closed).code, 0);
   });
+
+  if (official) for (const method of ['session/new', 'session/resume', 'session/load']) {
+    test(`shared remote tool guidance works with an empty workspace and only cindy_exec on ${method}`, async (t) => {
+      const session = remoteSession(t, { FAKE_AGY_VERSION: '1.5.26', FAKE_AGY_SCRIPT: 'hook-lazy-mcp' }, { guest: true });
+      const cwd = path.join(session.fixture.dir, 'empty-workspace');
+      fs.mkdirSync(cwd);
+      await openHooked(session, method, { cwd, mcpServers: [session.server('cindy_exec')] });
+      await session.reply(2, 'first prompt answer');
+      const launch = JSON.parse(fs.readFileSync(session.launchFile, 'utf8'));
+      assert.equal(launch.session.cwd, cwd);
+      assert.deepEqual(fs.readdirSync(cwd), []);
+      const text = method === 'session/new'
+        ? launch.sessionStart.injectSteps[0].systemMessage.systemMessage
+        : launch.prompt[0].text;
+      assert.match(text, REMOTE_TOOL_GUIDANCE);
+      assert.doesNotMatch(text, /The other MCP servers of this task/);
+      if (method !== 'session/new') {
+        const followUp = [{ type: 'text', text: 'Thanks' }];
+        session.send({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId: 'sess-1', prompt: followUp } });
+        await session.reply(3, 'second prompt answer');
+        assert.deepEqual(JSON.parse(fs.readFileSync(session.launchFile, 'utf8')).prompt, followUp);
+      }
+      session.bridge.child.stdin.end();
+      assert.equal((await session.bridge.closed).code, 0);
+    });
+  }
 
   if (official) test('remote-workspace mode on agy 1.5.18 retains the restricted agent and warns to upgrade to 1.5.19+', async (t) => {
     const session = remoteSession(t, { FAKE_AGY_VERSION: '1.5.18' });
