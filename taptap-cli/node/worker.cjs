@@ -1100,6 +1100,20 @@ async function riskPathTokens(runOpts, tokens, args) {
 // working directory, resolving `..` and symlinks — which is why the session
 // workdir is passed as the CLI's cwd. Without a workdir there is no root to
 // confine to, so calls that carry local file arguments are refused.
+// Flag keys may be written in snake_case or kebab-case; buildArgv normalizes
+// both to the same --flag. Normalize here too so neither spelling can bypass
+// the workdir confinement check.
+const LOCAL_FILE_FLAGS = new Set([
+  'output', 'output-dir', 'out', 'file', 'icon-file', 'qr-out', 'manifest',
+]);
+
+function hasLocalFileFlags(args) {
+  if (typeof args.data === 'string' && args.data.startsWith('@')) return true;
+  return Object.entries(args).some(([key, value]) =>
+    LOCAL_FILE_FLAGS.has(key.replace(/_/g, '-'))
+      && typeof value === 'string' && Boolean(value));
+}
+
 function needsLocalFiles(args) {
   if (Array.isArray(args._positional)) {
     // `-` is a flag and `+` is a subcommand marker; everything else is an
@@ -1109,19 +1123,7 @@ function needsLocalFiles(args) {
       return value && !value.startsWith('-') && !value.startsWith('+');
     })) return true;
   }
-  if (typeof args.data === 'string' && args.data.startsWith('@')) return true;
-  for (const key of ['output', 'output_dir', 'output-dir', 'out', 'file', 'icon_file', 'qr_out', 'manifest']) {
-    if (typeof args[key] === 'string' && args[key]) return true;
-  }
-  return false;
-}
-
-function hasLocalFileFlags(args) {
-  if (typeof args.data === 'string' && args.data.startsWith('@')) return true;
-  for (const key of ['output', 'output_dir', 'output-dir', 'out', 'file', 'icon_file', 'qr_out', 'manifest']) {
-    if (typeof args[key] === 'string' && args[key]) return true;
-  }
-  return false;
+  return hasLocalFileFlags(args);
 }
 
 function buildArgv(tokens, args) {

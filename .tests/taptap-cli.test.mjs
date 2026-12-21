@@ -515,6 +515,25 @@ test('local file arguments are confined by the CLI, rooted at the session workdi
   assert.equal(reply.result.errorCode, 'WORKDIR_REQUIRED');
 });
 
+test('local file flags in snake_case or kebab-case both require a session workdir', async () => {
+  // buildArgv normalizes both spellings to the same --flag; the workdir check
+  // must apply to both spellings too, or a kebab-case key can read files from
+  // the worker's own directory without a session workdir.
+  for (const args of [
+    { icon_file: './icons/first_win.png' },
+    { 'icon-file': './icons/first_win.png' },
+    { qr_out: '.taptap/preview/qr.png' },
+    { 'qr-out': '.taptap/preview/qr.png' },
+    { file: './achievements.json' },
+  ]) {
+    const [reply] = await callWorker([
+      callTool('asset-library ai-image +plan', { cli_path: fakeCli, args }),
+    ]);
+    assert.equal(reply.result.ok, false, JSON.stringify(args));
+    assert.equal(reply.result.errorCode, 'WORKDIR_REQUIRED', JSON.stringify(args));
+  }
+});
+
 test('a CLI failure envelope is read from stderr and reported as a business error', async () => {
   // The CLI writes its envelope to stdout on success and to stderr on failure,
   // so a reader that only looks at stdout turns every structured error into a
@@ -2914,7 +2933,8 @@ test('the 2026.12.19 sync adds publish-game, local preview, complaints and aggre
 
   // Worker, overlay and locales advertise the new capabilities.
   assert.match(workerSource, /'play-on', 'level'/);
-  assert.match(workerSource, /'icon_file'/);
+  assert.match(workerSource, /'icon-file'/);
+  assert.match(workerSource, /LOCAL_FILE_FLAGS/);
   assert.match(workerSource, /本地预览/);
   for (const locale of ['zh-CN', 'en', 'ja', 'ko']) {
     const resource = JSON.parse(
