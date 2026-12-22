@@ -37,6 +37,7 @@ node taptap-play/scripts/sync-cli.mjs --repo <CLI源码目录> --check
 
 加 `--check` 只对比这六个文件，不写入或下载。创作和发布规则只在 CLI 源码里改。
 
+- macOS 上，自检使用插件保持打开的 Chrome。CLI 要的参数只在 Chrome 启动时生效，所以 `node/quality-browser.cjs` 里的 `chromeArgs` 必须和 CLI 要求的完全一致。同步后如果两边不一致，测试会失败。这时更新参数列表，不要放宽比较。
 - 自检和换封面要用的 `playwright-core` 不提交进仓库：`binary-dependencies.json` 锁定了 npm 上的确切版本包，CI 打包时把列出的文件收进 `vendor/playwright-core/`。本地开发运行 `node taptap-play/scripts/sync-cli.mjs --vendor-only` 准备同样的文件。
 - 预览用到的平台常量（安全响应头、首屏压缩口径、运行限制、安全区、评审尺寸、存档上限）由 CLI 的 `preview-policy.mjs` 统一导出。测试指向 CLI 源码时会逐项对比平台源码（浏览器检查还需要本机有 Chrome）：
 
