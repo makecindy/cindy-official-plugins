@@ -3324,6 +3324,39 @@ test('self-check reports progress, reuses only a matching completed run and resu
   assert.deepEqual((await run(partial.retry)).resumed, ['phone']);
 });
 
+test('a self-check that missed the heartbeat watch or the review rehearsal says why and is not reused', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'play-quality-missed-'));
+  const game = path.join(tmp, 'game');
+  fs.mkdirSync(game);
+  fs.writeFileSync(path.join(game, 'game.json'), '{}');
+  fs.writeFileSync(path.join(game, 'index.html'), 'one');
+  const missed = path.join(tmp, 'missed.json');
+  const cli = path.join(tmp, 'mock.cjs');
+  fs.writeFileSync(cli, `
+    const fs = require('fs');
+    const report = process.cwd()+'/.xd-quality/report.html';
+    fs.mkdirSync('.xd-quality', {recursive:true});
+    fs.writeFileSync(report, 'ok');
+    const unverified = JSON.parse(fs.readFileSync(${JSON.stringify(missed)}, 'utf8')).map(id => ({id,what:'what',why:'time ran out',how:'run again'}));
+    console.log(JSON.stringify({ok:true,browser:{used:true},files:{report},partial:false,remaining:[],sizes:[{name:'phone'}],unverified}));
+  `);
+  const worker = startWorker(tmp, cli);
+  t.after(async () => { await worker.close(); fs.rmSync(tmp, {recursive:true,force:true}); });
+  // The second identical request: was the first result reused?
+  const reused = async (ids, quick) => {
+    fs.writeFileSync(missed, JSON.stringify(ids));
+    const first = await worker.request('game/verify', {workdir:tmp,dir:'game',quick,fresh:true});
+    assert.deepEqual(first.unverified, ids.map(id => ({id,what:'what',why:'time ran out',how:'run again'})));
+    return !!(await worker.request('game/verify', {workdir:tmp,dir:'game',quick})).cached;
+  };
+  assert.equal(await reused(['feel', 'performance'], false), true);
+  assert.equal(await reused(['heartbeat'], false), false);
+  assert.equal(await reused(['review'], false), false);
+  // Quick mode always leaves the rehearsal out, but it does watch the heartbeat.
+  assert.equal(await reused(['review'], true), true);
+  assert.equal(await reused(['heartbeat', 'review'], true), false);
+});
+
 test('check progress is forwarded to Cindy only for the active verification', async () => {
   const sent = [];
   let dispatch;
