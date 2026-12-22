@@ -368,10 +368,14 @@
     return {title:zh?'操作说明':'Controls help',close:zh?'关闭':'Close',common,specific};
   }
 
-  /** "iOS 27.1" from a CoreSimulator runtime identifier or name. */
+  /** Shared label for the runtime picker and device views. */
   function runtimeLabel(runtime) {
     if (!runtime) return '';
-    const android=/^android:android-(\d+)/.exec(runtime);if(android)return `Android API ${android[1]}`;
+    const android=/^android:android-(\d+(?:\.\d+)?)(?::([^:]+))?/.exec(runtime);
+    if(android){
+      const tag={google_apis:'Google APIs',google_apis_playstore:'Google Play',default:'AOSP'}[android[2]];
+      return [`Android API ${android[1]}`,tag].filter(Boolean).join(' · ');
+    }
     const m = /(iOS|tvOS|xrOS|visionOS)[-\s]?([0-9]+)(?:[-.]([0-9]+))?/.exec(runtime);
     return m ? `${m[1] === 'xrOS' ? 'visionOS' : m[1]} ${m[2]}${m[3] !== undefined ? '.' + m[3] : ''}` : runtime;
   }

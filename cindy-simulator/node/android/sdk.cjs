@@ -4,6 +4,8 @@ const {createWriteStream}=require('node:fs');
 const {pipeline}=require('node:stream/promises');
 const {createHash,randomUUID}=require('node:crypto');
 const {XMLParser,zip}=require('../../vendor/android/deps.cjs');
+const {runtimeLabel}=require('../control-model.js');
+const ANDROID_API=/^android-\d+(?:\.\d+)?$/;
 const BASE='https://dl.google.com/android/repository/';
 const XML=new XMLParser({ignoreAttributes:false,removeNSPrefix:true,parseTagValue:false,processEntities:false});
 const array=v=>v===undefined?[]:Array.isArray(v)?v:[v];
@@ -92,11 +94,11 @@ function createSdk(root,{platform=process.platform,arch=process.arch,env=process
       if(!adb&&await exists(path.join(sdk,'platform-tools','adb'+ext)))adb=path.join(sdk,'platform-tools','adb'+ext);
       const base=path.join(sdk,'system-images');
       for(const api of await fs.readdir(base).catch(()=>[])){
-        if(!/^android-\d+$/.test(api))continue;
+        if(!ANDROID_API.test(api))continue;
         for(const tag of ['google_apis','google_apis_playstore','default']){
-          const dir=path.join(base,api,tag,target.abi);
-          if(await exists(path.join(dir,'system.img'))&&!images.some(i=>i.identifier===`android:${api}:${tag}:${target.abi}`))
-            images.push({identifier:`android:${api}:${tag}:${target.abi}`,name:`Android API ${api.slice(8)} · ${tag==='google_apis_playstore'?'Google Play':tag==='google_apis'?'Google APIs':'AOSP'}`,version:api.slice(8),platform:'android',directory:dir,abi:target.abi});
+          const dir=path.join(base,api,tag,target.abi),identifier=`android:${api}:${tag}:${target.abi}`;
+          if(await exists(path.join(dir,'system.img'))&&!images.some(i=>i.identifier===identifier))
+            images.push({identifier,name:runtimeLabel(identifier),version:api.slice(8),platform:'android',directory:dir,abi:target.abi});
         }
       }
     }
@@ -107,8 +109,11 @@ function createSdk(root,{platform=process.platform,arch=process.arch,env=process
     if(!local.emulator||!local.adb){const repo=await catalog(BASE+'repository2-3.xml');for(const id of ['emulator','platform-tools'])if(!local[id==='emulator'?'emulator':'adb'])packages.push(packageArchive(repo,id,BASE,target));}
     if(!local.images.length){
       const base=BASE+'sys-img/google_apis/',repo=await catalog(base+'sys-img2-3.xml');
-      const ids=array(repo.remotePackage).map(p=>p['@_path']).filter(id=>new RegExp(`^system-images;android-\\d+;google_apis;${target.abi}$`).test(id));
-      const id=ids.sort((a,b)=>Number(b.split(';')[1].slice(8))-Number(a.split(';')[1].slice(8))).find(id=>array(repo.remotePackage).some(p=>p['@_path']===id&&p.channelRef?.['@_ref']==='channel-0'));
+      const ids=array(repo.remotePackage).filter(p=>p.channelRef?.['@_ref']==='channel-0').map(p=>p['@_path']).filter(id=>{
+        const parts=id?.split(';');
+        return parts?.length===4&&parts[0]==='system-images'&&ANDROID_API.test(parts[1])&&parts[2]==='google_apis'&&parts[3]===target.abi;
+      });
+      const [id]=ids.sort((a,b)=>b.split(';')[1].localeCompare(a.split(';')[1],'en',{numeric:true}));
       packages.push(packageArchive(repo,id,base,target));
     }
     offered={id:randomUUID(),packages,bytes:packages.reduce((s,p)=>s+p.size,0),licenses:[...new Map(packages.map(p=>[p.license.id,p.license])).values()],destination:managed};
