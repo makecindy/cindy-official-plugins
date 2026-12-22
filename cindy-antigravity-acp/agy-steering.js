@@ -270,7 +270,10 @@ function makeError(id, message) {
  * handoff), aggregate segmented token usage, block steering while waiting for
  * interactive/permission replies, and guard against cancellation and error races.
  */
-function createSteeringRelay(onSteeringDispatch) {
+function createSteeringRelay(onSteeringDispatch, options = {}) {
+  const checkClientRequest = typeof options?.checkClientRequest === 'function'
+    ? options.checkClientRequest
+    : null;
   const turns = new Map();
   const backendIds = new Map();
   const agentRequestSessions = new Map();
@@ -279,6 +282,16 @@ function createSteeringRelay(onSteeringDispatch) {
   let nativeSteering = false;
 
   const idKeyOf = (id) => typeof id + ':' + String(id);
+
+  function guardRequest(request) {
+    if (!checkClientRequest) return null;
+    const decision = checkClientRequest(request);
+    if (!decision) return null;
+    if (isObject(decision.toClient)) return decision.toClient;
+    if (isObject(decision.error)) return decision;
+    if (!decision.toAgent) return makeError(request.id, 'Prompt dispatch rejected');
+    return null;
+  }
 
   function trackAgentRequest(message) {
     if (!INTERACTIVE_AGENT_REQUEST_METHODS.has(message.method)) return;
@@ -339,23 +352,47 @@ function createSteeringRelay(onSteeringDispatch) {
     if (turn.closed || turn.injection || turn.cancelled || !turn.queue.length) return false;
     const item = turn.queue.shift();
     const backendId = 'cindy-steer-' + randomUUID();
-    turn.currentId = backendId;
-    backendIds.set(idKeyOf(backendId), { turn, role: 'active' });
-    actions.toAgent.push({
+    const promptRequest = {
       jsonrpc: '2.0',
       id: backendId,
       method: 'session/prompt',
       params: { sessionId: turn.sessionId, prompt: item.prompt },
-    });
+    };
+    const blocked = guardRequest(promptRequest);
+    if (blocked) {
+      closeTurn(turn, blocked, actions);
+      return false;
+    }
+    turn.currentId = backendId;
+    backendIds.set(idKeyOf(backendId), { turn, role: 'active' });
+    actions.toAgent.push(promptRequest);
     onSteeringDispatch?.(turn.sessionId);
     return true;
   }
 
-  function drainQueue(turn, actions) {
-    if (turn.closed || turn.injection || turn.cancelled || !turn.queue.length) return;
-    if (hasPendingAgentRequest(turn.sessionId)) return;
+  function drainQueue(turn, actions, { rejectSteeringId } = {}) {
+    if (turn.closed || turn.injection || turn.cancelled || !turn.queue.length) return false;
+    if (hasPendingAgentRequest(turn.sessionId)) return false;
     const item = turn.queue.shift();
     const backendId = 'cindy-steer-' + randomUUID();
+    const promptRequest = {
+      jsonrpc: '2.0',
+      id: backendId,
+      method: 'session/prompt',
+      params: { sessionId: turn.sessionId, prompt: item.prompt },
+    };
+    const blocked = guardRequest(promptRequest);
+    if (blocked) {
+      if (rejectSteeringId !== undefined) {
+        actions.toClient.push({ ...blocked, id: rejectSteeringId });
+        return false;
+      }
+      turn.queue = [];
+      turn.cancelled = true;
+      turn.blockedError = blocked;
+      actions.toAgent.push({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: turn.sessionId } });
+      return false;
+    }
     turn.injection = {
       backendId,
       previousId: turn.currentId,
@@ -365,13 +402,9 @@ function createSteeringRelay(onSteeringDispatch) {
       followUpCancelSent: false,
     };
     backendIds.set(idKeyOf(backendId), { turn, role: 'replacement' });
-    actions.toAgent.push({
-      jsonrpc: '2.0',
-      id: backendId,
-      method: 'session/prompt',
-      params: { sessionId: turn.sessionId, prompt: item.prompt },
-    });
+    actions.toAgent.push(promptRequest);
     onSteeringDispatch?.(turn.sessionId);
+    return true;
   }
 
   function settleAbortingInjection(turn, actions) {
@@ -498,6 +531,7 @@ function createSteeringRelay(onSteeringDispatch) {
           injection: null,
           cancelled: false,
           closed: false,
+          blockedError: null,
           usage: null,
         };
         turns.set(sid, turn);
@@ -506,6 +540,11 @@ function createSteeringRelay(onSteeringDispatch) {
       }
 
       if (message.method !== STEERING_METHOD) return null;
+
+      const blocked = guardRequest(message);
+      if (blocked) {
+        return { toClient: [blocked] };
+      }
 
       const sid = params?.sessionId;
       const turn = typeof sid === 'string' ? turns.get(sid) : undefined;
@@ -531,10 +570,15 @@ function createSteeringRelay(onSteeringDispatch) {
       const actions = { toClient: [], toAgent: [] };
       // Acknowledge before agy can emit output or hold the previous prompt past Cindy's RPC timeout.
       // Any native prompt rejection later surfaces on the original prompt response.
-      const outcome = turn.injection ? 'queued' : 'injected';
-      actions.toClient.push({ jsonrpc: '2.0', id: message.id, result: { outcome } });
+      if (turn.injection) {
+        actions.toClient.push({ jsonrpc: '2.0', id: message.id, result: { outcome: 'queued' } });
+        turn.queue.push({ prompt: params.prompt });
+        return actions;
+      }
       turn.queue.push({ prompt: params.prompt });
-      drainQueue(turn, actions);
+      if (drainQueue(turn, actions, { rejectSteeringId: message.id })) {
+        actions.toClient.push({ jsonrpc: '2.0', id: message.id, result: { outcome: 'injected' } });
+      }
       return actions;
     },
 
@@ -553,6 +597,10 @@ function createSteeringRelay(onSteeringDispatch) {
       if (!inj) {
         backendIds.delete(idKey);
         if (idKey === idKeyOf(turn.currentId)) {
+          if (turn.blockedError) {
+            closeTurn(turn, turn.blockedError, actions);
+            return actions;
+          }
           if (!turn.cancelled && !message.error && message.result?.stopReason !== 'cancelled' && turn.queue.length > 0) {
             if (message.result?.usage) {
               turn.usage = mergeUsage(turn.usage, message.result.usage);
@@ -641,7 +689,10 @@ function createSteeringRelay(onSteeringDispatch) {
  * (agy-generated-images.js); `push` sends a message to Cindy in order with the relayed ones.
  */
 function attachSteering(input, output, child, stop, errorRelay, verification, requestUsageRelay, createImageRelay, hostRoutingRelay) {
-  const steering = createSteeringRelay(errorRelay?.steeringDispatched);
+  const steering = createSteeringRelay(
+    errorRelay?.steeringDispatched,
+    hostRoutingRelay ? { checkClientRequest: (request) => hostRoutingRelay.handleClientRequest(request) } : undefined,
+  );
   const openingSessions = new Map();
   const mcpSessions = new Map();
   let initializeId;
@@ -799,6 +850,9 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
     if (!isObject(message)) return line;
     if (message.method === undefined) {
       const handled = steering.handleClientMessage(message);
+      if (handled?.toClient?.length) {
+        for (const item of handled.toClient) pushToClient(item);
+      }
       if (handled?.toAgentAfter?.length) {
         if (!toAgent.destroyed && !toAgent.readableEnded && !child.stdin.destroyed && !child.stdin.writableEnded) {
           toAgent.push(line);
@@ -818,13 +872,15 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
         });
         return null;
       }
-      if (isAntigravity && hostRoutingRelay) {
-        const hostAction = hostRoutingRelay.handleClientRequest(message);
-        if (hostAction) {
-          if (hostAction.toClient) safePush(toClient, encode(hostAction.toClient));
-          return hostAction.toAgent ? encode(hostAction.toAgent) : null;
-        }
+    }
+    if (hostRoutingRelay) {
+      const hostAction = hostRoutingRelay.handleClientRequest(message);
+      if (hostAction) {
+        if (message.id !== undefined && hostAction.toClient) safePush(toClient, encode(hostAction.toClient));
+        return hostAction.toAgent ? encode(hostAction.toAgent) : null;
       }
+    }
+    if (message.id !== undefined) {
       if (message.method === 'initialize') {
         initializeId = message.id;
         defaultsToLazyMcp = false;
