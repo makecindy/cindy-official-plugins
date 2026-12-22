@@ -201,7 +201,7 @@ export function waitAbsorbsBase(previous) {
   return true;
 }
 
-/** What recording this wait owes the user: a message on entry and on every model renewal. */
+/** What recording this wait owes the user: a message on entry and by default on every model renewal. */
 export function waitNotice(wait, now) {
   if (!wait || wait.toldAt !== now) return null;
   return wait.told === 1 ? 'entered' : 'reminder';
@@ -210,14 +210,17 @@ const HUMAN_BLOCKERS = new Set(['required_checks_unavailable', 'ci_failing', 'un
 
 /** Validate before ack or any state write. Missing/ambiguous targets fail rather than widening scope. */
 export function makeWait(input, facts, now, prior = null) {
-  const schemaHint = 'allowed keys: kind ("human"|"baseline"|"checks"|"retry"), headSha, reason, afterMinutes (5..1440 or null), checks ([{name, workflowName?}]), threads ([threadId]), worktree (true for a timed human wait), failureKey and fixPr (baseline only)';
+  const schemaHint = 'allowed keys: kind ("human"|"baseline"|"checks"|"retry"), headSha, reason, afterMinutes (5..1440 or null), checks ([{name, workflowName?}]), threads ([threadId]), quietRenewal (boolean, human only), worktree (true for a timed human wait), failureKey and fixPr (baseline only)';
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error(`--wait expects a JSON object (${schemaHint})`);
-  const fields = new Set(['kind', 'headSha', 'reason', 'afterMinutes', 'checks', 'threads', 'worktree', 'failureKey', 'fixPr']);
+  const fields = new Set(['kind', 'headSha', 'reason', 'afterMinutes', 'checks', 'threads', 'worktree', 'failureKey', 'fixPr', 'quietRenewal']);
   for (const key of Object.keys(input)) if (!fields.has(key)) throw new Error(`unknown wait field: ${key} (${schemaHint})`);
   if (!KINDS.has(input.kind)) throw new Error(`wait kind must be human, baseline, checks or retry (${schemaHint})`);
   if (!facts?.complete || !facts.headSha) throw new Error('wait needs a complete gate observation; run the gate and read --last-result first');
   if (input.headSha !== facts.headSha) throw new Error(`wait headSha must match the acknowledged observation (${facts.headSha})`);
   if (typeof input.reason !== 'string' || !input.reason.trim() || input.reason.length > 2000) throw new Error('wait reason must be 1–2000 characters');
+  if ('quietRenewal' in input && (typeof input.quietRenewal !== 'boolean' || input.kind !== 'human')) {
+    throw new Error('quietRenewal requires a boolean on a human wait');
+  }
   const minutes = input.afterMinutes;
   if (!(minutes === null && (input.kind === 'human' || BACKOFF_KINDS.has(input.kind)))
     && !(typeof minutes === 'number' && Number.isFinite(minutes) && minutes >= 5 && minutes <= 1440)) {
@@ -299,6 +302,12 @@ export function makeWait(input, facts, now, prior = null) {
   const continued = prior && prior.headSha === wait.headSha && setsAside(prior);
   wait.since = continued ? prior.since ?? prior.createdAt : now;
   const told = continued ? Number(prior.told) || 0 : 0;
+  if (input.quietRenewal && continued && told > 0 && !prior.worktree && !wait.worktree
+    && ['reason', 'checks', 'threads', 'threadStates', 'reviewDecision', 'blockers']
+      .every((key) => JSON.stringify(wait[key]) === JSON.stringify(prior[key]))) {
+    wait.told = told;
+    return wait;
+  }
   wait.told = told + 1;
   wait.toldAt = now;
   return wait;

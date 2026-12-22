@@ -2663,6 +2663,20 @@ test('replay: a failure set aside for a human is rechecked daily and the user is
   assert.deepEqual(told, [1, 2, 3, 4, 5, 6, 7], 'each actual renewal reminds the user');
 });
 
+test('quietRenewal keeps initial and changed notices and still schedules reviews', async (t) => {
+  const fx = createFixture(t);
+  const s = humanBlocked();
+  const options = { afterMinutes: 5, quietRenewal: true };
+  const first = (await startWait(fx, s, options)).json();
+  assert.equal(first.notice, 'entered');
+  for (const reason of [first.wait.reason, 'new decision needed']) {
+    fx.advance(5);
+    assert.equal((await fx.run(['--json'])).json().reason, 'wait-expired');
+    const renewed = (await fx.run(['--wait', fx.writeWait(waitPlan(s, { ...options, reason })), '--json'])).json();
+    assert.equal(renewed.notice, reason === first.wait.reason ? undefined : 'reminder');
+  }
+});
+
 test('replay: same-day human wait renewals remind each round without waking idle polls', async (t) => {
   const fx = createFixture(t);
   const s = humanBlocked();
