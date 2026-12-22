@@ -425,6 +425,8 @@
         }
         if (!result || result.supported !== true || !Array.isArray(result.models)) return undefined;
         var next = sanitizeModels(result.models);
+        // A listing without a single usable model is a failed one: keep the list Cindy already shows.
+        if (!next.length) return undefined;
         var nextModes = sanitizeModes(result.modes);
         var nextDefault = nextModes.indexOf(result.defaultMode) !== -1 ? result.defaultMode : null;
         var changed = JSON.stringify(next) !== JSON.stringify(models || [])
