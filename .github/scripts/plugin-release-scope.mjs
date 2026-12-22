@@ -42,8 +42,9 @@ export function packageChanged(directory, before, after, cwd) {
   if (!previous || !current) return true;
   const attributes = '/.gitattributes\0';
   if (!previous.includes(attributes) && !current.includes(attributes)) return true;
+  // Git only reads "@<seconds>" as an epoch when a timezone follows. A bare "@0" means now.
   const archive = ref => execFileSync('git', [
-    '-c', 'core.autocrlf=false', 'archive', '--format=tar', '--mtime=@0', `${ref}:${directory}`,
+    '-c', 'core.autocrlf=false', 'archive', '--format=tar', '--mtime=@0 +0000', `${ref}:${directory}`,
   ], { cwd, maxBuffer: 300 * 1024 * 1024 });
   return !archive(before).equals(archive(after));
 }
