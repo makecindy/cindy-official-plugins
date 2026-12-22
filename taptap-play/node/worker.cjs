@@ -1754,6 +1754,19 @@ rl.on('line', async line => {
       const rec = followStore.put(p.gameId, p.patch || {});
       if (p.resetGate) followStore.clearGate(p.gameId);
       result = { ok: true, ...followOf(rec.gameId) };
+    } else if (req.method === 'follow/take-review') {
+      // Share the start lock so a concurrent publish cannot replace the request being consumed.
+      if (!follow.GAME_ID_RE.test(String(p.gameId || ''))) throw new Error('不是游戏 ID');
+      const unlock = follow.holdLock(path.join(FOLLOW_DIR, 'starts', p.gameId));
+      result = { ok: true, taken: false };
+      if (unlock) try {
+        const { follow: rec, gate } = followOf(p.gameId);
+        if (rec?.state === 'active' && rec.reviewOnReady && rec.sessionId === p.sessionId &&
+            rec.updatedAt === p.updatedAt && p.observationId && gate?.observationId === p.observationId && !gate.errors) {
+          followStore.put(p.gameId, { reviewOnReady: null });
+          result.taken = true;
+        }
+      } finally { unlock(); }
     } else if (req.method === 'follow/list') {
       result = { ok: true, follows: followStore.list().map(r => ({ follow: r, gate: followStore.gate(r.gameId) })) };
     } else if (req.method === 'follow/settings') {

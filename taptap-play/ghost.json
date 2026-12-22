@@ -252,7 +252,7 @@
     },
     {
       "name": "publish_game",
-      "description": "Publish the public community version with the CLI. Cindy shows sign-in, wish confirmation and progress cards.",
+      "description": "Publish the public community version with the CLI. Cindy shows sign-in, wish confirmation and progress cards. Publishing alone leaves the review on its original version.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -284,7 +284,7 @@
           "submitForReview": {
             "type": "boolean",
             "title": "Submit for review",
-            "description": "Submit this version for recommendation or update review only on request."
+            "description": "When the author explicitly requests both publication and review or retesting of this build, pass public: true and submitForReview: true in one call. Approval for another build does not carry over."
           },
           "wishReply": {
             "type": "string",
@@ -426,7 +426,7 @@
           "autoFix": {
             "type": "boolean",
             "title": "Auto Fix",
-            "description": "Fix locally and show the author before publishing. Disable to report only."
+            "description": "Fix locally and preview for the author. This setting grants no permission to publish or submit for review. Disable to report only."
           },
           "confirm": {
             "type": "string",
@@ -506,7 +506,7 @@
           "replace": {
             "type": "string",
             "title": "Existing review snapshot",
-            "description": "Only when replacing an active review on request, pass its original full snapshot ID."
+            "description": "If the author approves switching an open review to an already published fix, use recommend_apply once with the new community snapshot ID in snapshot and the original review snapshot ID in replace. Use full IDs. Do not republish."
           },
           "wishId": {
             "type": "string",
