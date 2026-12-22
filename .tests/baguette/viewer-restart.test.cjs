@@ -12,7 +12,7 @@ test('new processes exiting during manual recovery count crashes and eventually 
  assert.equal(launches,6);assert.equal(current.parked,true);assert.equal(current.crashes.length,6);assert.equal(current.restartPromise,null);
 });
 
-test('a new worker reaps only its own orphaned viewer servers',()=>{
+test('a new worker reaps only its own orphaned viewer servers and input sessions',()=>{
  // Real case: the host force-killed a stopping worker after 2 s while it was still
  // shutting devices down; its serve child lived on under launchd for hours.
  const {reapOrphans}=require('../../cindy-simulator/node/viewer.cjs');
@@ -23,10 +23,15 @@ test('a new worker reaps only its own orphaned viewer servers',()=>{
   `103 1 /other/Baguette serve --host 127.0.0.1 --port 1 --device-set ${set} --no-plugins`,
   `104 1 ${bin} serve --host 127.0.0.1 --port 2 --device-set /elsewhere --no-plugins`,
   `105 1 ${bin} screenshot --udid u --device-set ${set} --output o`,
+  // Input sessions kept open between gestures: checked ones, and ones for keys, whose arguments end with the set.
+  `106 1 ${bin} input --udid u --device-set ${set} --expected-screen {"width":402}`,
+  `107 1 ${bin} input --udid u --device-set ${set}`,
+  `108 900 ${bin} input --udid u --device-set ${set}`,
+  `109 1 ${bin} input --udid u --device-set ${set}-other`,
  ].join('\n');
  const killed=[];
- assert.deepEqual(reapOrphans(bin,set,{list:()=>listing,kill:pid=>killed.push(pid)}),[101]);
- assert.deepEqual(killed,[101]);
+ assert.deepEqual(reapOrphans(bin,set,{list:()=>listing,kill:pid=>killed.push(pid)}),[101,106,107]);
+ assert.deepEqual(killed,[101,106,107]);
  assert.deepEqual(reapOrphans(bin,set,{list:()=>{throw Error('ps failed');},kill:()=>assert.fail()}),[]);
 });
 

@@ -99,7 +99,12 @@ async function spatialAction(device,p,screen,deadline){
  const dev=(await run('/usr/bin/xcode-select',['-p'],commandBudget(5000,deadline))).stdout;
  await S.perform(spatial(),device.udid,samples,dev,deadline);
 }
-function agent(){return agentImpl||(agentImpl=require('./agent.cjs').createAgent({binary:BINARY,deviceSet:DEVICE_SET,root:ROOT,run,sim,Failure,spatialAction}));}
+function agent(){return agentImpl||(agentImpl=require('./agent.cjs').createAgent({binary:BINARY,deviceSet:DEVICE_SET,root:ROOT,run,sim,Failure,spatialAction,children,reads:sharedReads()}));}
+// The viewer's server, for reads: one process instead of one per read.
+function sharedReads(){
+ const viewer=require('./viewer.cjs');
+ return require('./shared-reads.cjs').createSharedReads({acquire:()=>viewer.acquireReads(BINARY,DEVICE_SET,children,clipboardAction),retire:()=>viewer.retireReads()});
+}
 function apps(){return appsImpl||(appsImpl=require('./apps.cjs').createApps({sim,run,Failure}));}
 const BUNDLE_ID=/^[A-Za-z0-9][A-Za-z0-9.-]+$/;
 function bundleId(value){const id=string(value,'bundleId');if(!BUNDLE_ID.test(id))throw new Failure('INVALID_ARGUMENT','Invalid bundle identifier');return id;}
@@ -304,6 +309,8 @@ async function appleDispatch(method,p={},deadline=Date.now()+110000) {
   if(method==='audio')return {udid:device.udid,...(p.audioEnabled===undefined?await audio.status(device,deadline):await audio.set(device,p.audioEnabled,deadline))};
   if(method==='resource_usage')return require('./resource-usage.cjs').cachedResourceUsage({refresh:p.refresh===true,device,directory:path.join(DEVICE_SET,device.udid),run:runCommand,deadline});
   if(['shutdown','erase_device','delete_device'].includes(method))await trackpadImpl?.stop(device.udid);
+  // A kept input session belongs to one boot of the device.
+  if(['boot','shutdown','erase_device','delete_device','heal'].includes(method))agentImpl?.dropSessions(device.udid);
   if(['press','type_text','launch_app'].includes(method))await trackpadImpl?.cancel(device.udid);
   if(['shutdown','erase_device','delete_device'].includes(method))await spatialImpl?.stop(device.udid);
   if(['press','type_text','launch_app','tap','gesture'].includes(method))await spatialImpl?.cancel(device.udid);
@@ -486,9 +493,9 @@ async function appleDispatch(method,p={},deadline=Date.now()+110000) {
     if(!allowed.includes(p.button)) throw new Failure('INVALID_ARGUMENT',`button must be one of ${allowed.join(', ')} or release-input`);
     const args=['--button',p.button];
     if(p.duration!==undefined)args.push('--duration',String(number(p.duration,'duration',0,10)));
-    const pressed=await bagCommand('press',device,args,{mutation:true});
+    if(!await agent().press(device,p.button,p.duration,deadline))await bagCommand('press',device,args,{mutation:true});
     agent().forget(device.udid);
-    return {udid:device.udid,execution:pressed.execution};
+    return {udid:device.udid,execution:'executed'};
   }
   if(method==='screenshot'&&['desktop','clipboard'].includes(p.destination)) {
     // Export the same upright screen as the viewer, at the capture's native resolution.
@@ -623,6 +630,8 @@ function startWorker() {
     if(stopping)return;stopping=true;clearInterval(timer);clearInterval(recycle);clearInterval(reclaimTimer);live.stop();void remote.close();
     await trackpadImpl?.stop();
     await spatialImpl?.stop();
+    // Lift a finger that is down before its process goes; the host waits about 2 s in all.
+    await Promise.race([agentImpl?.close(),new Promise(resolve=>setTimeout(resolve,700))]).catch(()=>{});
     // Host may force termination before this completes. User-facing stop
     // controls await and verify shutdown instead of relying on process exit.
     require('./viewer.cjs').abandonViewer();
