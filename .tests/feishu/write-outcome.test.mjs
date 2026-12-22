@@ -16,9 +16,10 @@ const feishuError = (status, code, msg) => ({ ok: true, status, headers: {}, bod
 const plain = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
 
 // `feishu(request, index)` answers each request the plugin hands to the host.
-function createHost(feishu, mode = 'org') {
+function createHost(feishu, mode = 'org', sender) {
   let listener;
   const requests = [];
+  const sends = [];
   const results = new Map();
   let seq = 0;
   const cindy = {
@@ -32,6 +33,10 @@ function createHost(feishu, mode = 'org') {
       requests.push(request);
       return feishu(request, requests.length);
     },
+  };
+  if (sender) cindy.sendFeishuGroupText = async input => {
+    sends.push(plain(input));
+    return sender(input);
   };
   const context = vm.createContext({
     cindy, console, setTimeout, clearTimeout, setInterval, clearInterval, Intl, JSON, Math, Promise,
@@ -49,7 +54,7 @@ function createHost(feishu, mode = 'org') {
   vm.runInContext(runtime, context, { filename: 'feishu/' + manifest.entry });
   assert.ok(listener, 'the runtime must register its host listener');
   return {
-    requests,
+    requests, sends,
     async call(name, args = {}) {
       const callId = 'write-call-' + (++seq);
       await listener({ type: 'tool-call', tool: 'call_tool', callId, args: { name, args } });
@@ -284,15 +289,13 @@ test('a message Feishu or the host refused is an ordinary failure, and a deliver
 const group = { receive_id: 'oc_budget', receive_id_type: 'chat_id', content: '预算 + % & 通知', uuid: 'notice-1' };
 const external = 'no permission to operate external chats';
 const receipt = { message_id: 'om_ok', chat_id: group.receive_id, sender_type: 'app', attributed: true };
-const delivered = () => ({ ok: true, status: 200, body: JSON.stringify({ outcome: 'executed', data: receipt }) });
+const delivered = () => ({ outcome: 'executed', data: receipt });
 
 function checkSubmission(req, mode) {
-  assert.equal(req.method, 'POST');
-  assert.equal(req.authAccount, 'chosen');
-  assert.equal(req.url, 'https://feishu-hook.cindy.app/feishu/plugin/messages');
-  assert.deepEqual(req.headers, { 'Content-Type': 'application/x-www-form-urlencoded' });
-  assert.deepEqual(Object.fromEntries(new URLSearchParams(req.body)),
-    { mode, chat_id: group.receive_id, text: group.content, uuid: group.uuid });
+  assert.deepEqual(req, {
+    callId: 'write-call-1', authAccount: 'chosen', mode, chat_id: group.receive_id,
+    text: group.content, uuid: group.uuid,
+  });
 }
 
 test('only confirmed external group text rejection falls back inside the plugin with the pinned account', async () => {
@@ -300,7 +303,7 @@ test('only confirmed external group text rejection falls back inside the plugin 
     [group, 400, external, true], [group, 403, '拒绝操作外部会话', true], [group, 200, external, true],
     [{ ...group, content: JSON.stringify({ text: group.content }) }, 400, external, true],
     [{ ...group, content: JSON.stringify({ text: group.content, other: true }) }, 400, external, false],
-    [group, 400, 'access denied', false], [group, 401, external, false],
+    [group, 400, 'Lack of necessary permissions.', false], [group, 401, external, false],
     [group, 400, external + ' requires im:message.send_as_user scope', false],
     [{ ...group, send_as: 'user' }, 400, external, false],
     [{ ...group, msg_type: 'post' }, 400, external, false],
@@ -308,61 +311,74 @@ test('only confirmed external group text rejection falls back inside the plugin 
     [{ receive_id: 'ou_other', content: group.content }, 400, external, false],
     [group, 503, external, false],
   ]) {
-    const host = createHost((req, n) => n === 1 ? feishuError(status, 230027, msg) : delivered());
+    const host = createHost(() => feishuError(status, 230027, msg), 'org', delivered);
     const res = await host.call('im_send_message', args);
-    assert.equal(host.requests.length, fallback ? 2 : 1);
+    assert.equal(host.requests.length, 1);
+    assert.equal(host.sends.length, fallback ? 1 : 0);
     if (fallback) {
       assert.deepEqual(res.result.data, receipt);
       assert.equal(host.requests[0].authAccount, 'chosen');
-      checkSubmission(host.requests[1], 'external_fallback');
+      checkSubmission(host.sends[0], 'external_fallback');
     } else if (status === 503) assert.equal(res.result.outcome, 'unknown');
     else assert.equal(res.ok, false);
   }
-  const truncated = createHost(() => ({ ...feishuError(400, 230027, external), truncated: true }));
+  const truncated = createHost(() => ({ ...feishuError(400, 230027, external), truncated: true }), 'org', delivered);
   assert.equal((await truncated.call('im_send_message', group)).ok, false);
   assert.equal(truncated.requests.length, 1);
   const missing = createHost(() => feishuOk({}));
   assert.equal((await missing.call('im_send_message', group)).result.outcome, 'unknown');
   assert.equal(missing.requests.length, 1);
-  const accepted = createHost(() => feishuOk({ message_id: 'om_ok' }));
+  const accepted = createHost(() => feishuOk({ message_id: 'om_ok' }), 'org', delivered);
   assert.deepEqual((await accepted.call('im_send_message', group)).result.data, { message_id: 'om_ok' });
   assert.equal(accepted.requests.length, 1);
+  assert.equal(accepted.sends.length, 0);
 });
 
-test('application API sends directly, preview is local and personal apps never forward text', async () => {
-  const host = createHost(delivered);
-  const preview = await host.call('im_prepare_bot_message', { chat_id: group.receive_id, text: group.content });
-  assert.equal(preview.result.sent, false);
+test('both paths fail closed without a trusted sender and never forward the user credential', async () => {
+  const host = createHost(() => feishuError(400, 230027, external));
+  const args = { ...group, username: 'wrong', sendFeishuGroupText: 'fake' };
+  assert.equal((await host.call('im_send_message', args)).ok, false);
+  assert.equal((await host.call('im_send_app_message', args)).ok, false);
+  assert.equal((await host.call('im_prepare_bot_message', args)).ok, false);
+  assert.equal(host.requests.length, 1);
+  assert.equal(new URL(host.requests[0].url).hostname, 'open.feishu.cn');
+  assert.deepEqual(host.sends, []);
+});
+
+test('application API sends directly and personal apps never forward text', async () => {
+  const host = createHost(undefined, 'org', delivered);
   for (const invalid of [{ receive_id: 'ou_dm' }, { message_id: 'om_reply' }, { msg_type: 'file' }, { content: '' }]) {
     assert.equal((await host.call('im_send_app_message', { ...group, ...invalid })).ok, false);
   }
-  assert.deepEqual(host.requests, []);
-  assert.deepEqual((await host.call('im_send_app_message', { ...group, username: 'wrong' })).result.data, receipt);
-  assert.equal(host.requests.length, 1);
-  checkSubmission(host.requests[0], 'app');
-  const automatic = createHost((req, n) => n === 1 ? feishuError(400, 230027, external) : delivered());
+  assert.deepEqual(host.sends, []);
+  const direct = createHost(undefined, 'org', delivered);
+  assert.deepEqual((await direct.call('im_send_app_message', { ...group, username: 'wrong' })).result.data, receipt);
+  assert.deepEqual(direct.requests, []);
+  checkSubmission(direct.sends[0], 'app');
+  const automatic = createHost(() => feishuError(400, 230027, external), 'org', delivered);
   assert.equal((await automatic.call('im_send_message', { ...group, uuid: undefined })).ok, true);
-  assert.ok(new URLSearchParams(automatic.requests[1].body).get('uuid'));
-  const personal = createHost(() => feishuError(400, 230027, external), 'personal');
+  assert.ok(automatic.sends[0].uuid);
+  const personal = createHost(() => feishuError(400, 230027, external), 'personal', delivered);
   assert.equal((await personal.call('im_send_message', group)).ok, false);
   assert.equal((await personal.call('im_send_app_message', group)).ok, false);
   assert.equal(personal.requests.length, 1);
+  assert.deepEqual(personal.sends, []);
 });
 
 test('missing, mismatched or ambiguous app receipts prohibit retries on either path', async () => {
   for (const name of ['im_send_message', 'im_send_app_message']) {
-    const fallback = name === 'im_send_message';
-    for (const response of [...UNCONFIRMED.map(([, fn]) => fn),
-      () => ({ ...delivered(), body: delivered().body.replace('oc_budget', 'oc_other') }),
-      () => ({ ...delivered(), truncated: true })]) {
-      const host = createHost((req, n) => fallback && n === 1 ? feishuError(400, 230027, external) : response());
+    for (const response of [() => undefined, () => { throw new Error('timeout'); },
+      () => ({ outcome: 'unknown' }), () => ({ ...delivered(), data: { ...receipt, chat_id: 'oc_other' } }),
+      () => ({ ...delivered(), data: { ...receipt, attributed: false } })]) {
+      const host = createHost(() => feishuError(400, 230027, external), 'org', response);
       const res = await host.call(name, group);
       assert.equal(res.result.outcome, 'unknown');
       assert.equal(res.result.retry_prohibited, true);
-      assert.equal(host.requests.length, fallback ? 2 : 1);
+      assert.equal(host.requests.length, name === 'im_send_message' ? 1 : 0);
+      assert.equal(host.sends.length, 1);
     }
   }
-  const denied = createHost(() => ({ ok: true, status: 403, body: JSON.stringify({ outcome: 'not_executed' }) }));
+  const denied = createHost(undefined, 'org', () => ({ outcome: 'not_executed' }));
   assert.equal((await denied.call('im_send_app_message', group)).ok, false);
-  assert.equal(denied.requests.length, 1);
+  assert.equal(denied.sends.length, 1);
 });

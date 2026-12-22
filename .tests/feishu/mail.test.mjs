@@ -141,7 +141,7 @@ test('the mail category lists seven curated operations and the Mail v1 passthrou
   assert.deepEqual({ recommended: categories.mail.recommended, more: categories.mail.more }, { recommended: 67, more: 0 });
   const totals = Object.entries(categories).filter(([name]) => name !== 'help')
     .reduce((sum, [, slot]) => ({ recommended: sum.recommended + slot.recommended, more: sum.more + slot.more }), { recommended: 0, more: 0 });
-  assert.deepEqual(totals, { recommended: 192, more: 123 }, '125 curated + 67 mailbox operations, 123 read-only passthroughs');
+  assert.deepEqual(totals, { recommended: 191, more: 123 }, '124 curated + 67 mailbox operations, 123 read-only passthroughs');
   assert.ok(manifest.description.includes(totals.recommended + ' 个精品操作'), 'the plugin description quotes the curated operation count');
 
   const listed = await host.listTools({ category: 'mail' });
@@ -189,7 +189,7 @@ test('every mail operation runs with empty arguments and only talks to the Feish
     assert.match(url.pathname, /^\/open-apis\/mail\/v1\//, req.url);
   }
   assert.ok(manifest.network.hosts.includes('open.feishu.cn'));
-  assert.deepEqual(manifest.network.secrets[0].inject.hosts, ['open.feishu.cn', 'feishu-hook.cindy.app']);
+  assert.deepEqual(manifest.network.secrets[0].inject.hosts, ['open.feishu.cn']);
 });
 
 test('unread and important listings use the primary mailbox with the official filters', async () => {

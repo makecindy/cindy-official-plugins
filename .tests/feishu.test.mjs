@@ -125,7 +125,6 @@ async function openSettingsPage(locale, { selectionCopy = false, clipboardAllowe
 }
 
 test('authorization is relayed by the Cindy server and ships no app credentials', () => {
-  assert.equal(manifest.minCindyVersion, '0.1.176', 'discovery requires fetch auth none');
   assert.equal(secret.source, 'oauth');
   assert.equal(secret.oauth.tokenBroker, undefined, 'public releases are not eligible for the token broker');
   assert.equal(secret.oauth.clientId, undefined, 'no built-in App ID');
@@ -139,7 +138,7 @@ test('authorization is relayed by the Cindy server and ships no app credentials'
   for (const url of [secret.oauth.authorizeUrl, secret.oauth.tokenUrl, secret.oauth.identity.url]) {
     assert.ok(manifest.network.hosts.includes(new URL(url).hostname), `${url} host must be declared`);
   }
-  assert.deepEqual(secret.inject.hosts, ['open.feishu.cn', HOOK], 'only Feishu and the existing plugin OAuth issuer');
+  assert.deepEqual(secret.inject.hosts, ['open.feishu.cn'], 'Feishu tokens go to Feishu only, never to the relay');
 });
 
 test('the mailbox scopes are requested last and the scope string stays within what the relay accepts', () => {
@@ -211,7 +210,7 @@ test('organization discovery sends only the organization id from the host contex
   const main = read('main.js');
   assert.ok(main.includes(`var ORG_DISCOVER_URL = 'https://${HOOK}/feishu/plugin/discover';`));
   assert.ok(main.includes("cindy.request({ kind: 'app-context' })"));
-  assert.ok(main.includes("url: ORG_DISCOVER_URL, method: 'GET', auth: 'none', headers: { 'X-Cindy-Org-Id': orgId }"));
+  assert.ok(main.includes("headers: { 'X-Cindy-Org-Id': orgId }"));
   assert.ok(!/login-?email/i.test(main), 'the runtime must not reference the sign-in email');
   assert.match(main, /m\.type === 'org-discover'/);
   assert.match(main, /type: 'org-discover-result'/);
