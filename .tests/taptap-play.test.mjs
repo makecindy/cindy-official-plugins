@@ -2945,6 +2945,29 @@ test('replacement handoff identifies the older review and requires an exact requ
   }
 });
 
+test('a review waiting for the author\'s replies asks for answers, not for a fix', async () => {
+  const h = followHarness();
+  try {
+    await h.publish('pub', { live: true, check: 'passed', game: { application: { id: 9, status: 'reviewing', snapshot: 's2' } } });
+    h.setStatus(st('passed', { live: true, app: 'reviewing' }),
+      discuss('needs_reply', 'ask_author', 1, { state: 'reviewing', actionReason: 'needs_reply', blocking: [] }));
+    const { result } = await h.call('manage_game', 'ready', { action: 'follow_status' });
+    assert.equal(result.phase, 'ask_author');
+    assert.equal(result.todo, 'report');
+    assert.match(result.instructions, /recommend_reply/);
+    const { html } = h.card('pub');
+    assert.match(html, /逐条答复建议/);
+    assert.doesNotMatch(html, /连续几轮没解决|gc:fix/);
+  } finally { await h.close(); }
+  // Publishing another community build does not end the follow-up of that review.
+  const other = st('passed', { game: { community: { snapshot: 's3', check: 'passed' } } });
+  other.latest.id = 's3';
+  other.application = { id: 9, status: 'reviewing', snapshot: 's2' };
+  const seen = F.observe(other, discuss('needs_reply', 'ask_author', 1, { state: 'reviewing', actionReason: 'needs_reply', blocking: [] }), 's3');
+  assert.equal(seen.phase, 'ask_author');
+  assert.equal(seen.final, false);
+});
+
 test('community handoff supersedes a previously followed live or candidate snapshot', async () => {
   const community = { snapshot: 's2', check: 'passed' };
   const status = st('passed', { recommended: true, game: { community, candidate: { snapshot: 'old' } } });

@@ -184,7 +184,7 @@ function summarize(res) {
 
 const ACTIVE_APP = new Set(['queued', 'reviewing', 'changes_requested']);
 // 评审还在进行、需要继续跟进的阶段（summarize 的 stage 与旧版申请状态）。
-const ACTIVE_STAGE = new Set(['queued', 'reviewing', 'needs_changes', 'awaiting_decision', 'changes_requested']);
+const ACTIVE_STAGE = new Set(['queued', 'reviewing', 'needs_changes', 'needs_reply', 'awaiting_decision', 'changes_requested']);
 // 一旦看到申请，直到拿到结束状态前都要读评审结果，即使 status 已不再显示进行中的申请。
 function needsReview(st, previous, applicationId) {
   const g = st?.game || {};
