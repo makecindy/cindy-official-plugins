@@ -117,7 +117,7 @@
       }
     },
     "publish_game": {
-      "description": "CLI로 커뮤니티 버전을 공개합니다. 로그인, 소원 확인, 게시 진행 상황을 카드로 표시합니다.",
+      "description": "CLI로 커뮤니티 버전을 공개합니다. 로그인, 소원 확인, 게시 진행 상황을 카드로 표시합니다. 공개만 하면 심사 대상 버전은 바뀌지 않습니다.",
       "parameters": {
         "/properties/dir": {
           "title": "게임 폴더",
@@ -141,7 +141,7 @@
         },
         "/properties/submitForReview": {
           "title": "함께 심사 요청",
-          "description": "요청이 있을 때만 추천 또는 업데이트 심사를 신청합니다."
+          "description": "제작자가 이번 버전의 공개와 심사 또는 재심사를 모두 명시적으로 요청한 경우 한 번의 호출에 public: true와 submitForReview: true를 함께 전달하세요. 다른 버전의 승인은 적용되지 않습니다."
         },
         "/properties/wishReply": {
           "title": "소원에 대한 공개 답글",
@@ -207,7 +207,7 @@
         },
         "/properties/autoFix": {
           "title": "자동 수정",
-          "description": "로컬에서 수정하고 공개 전에 작성자에게 보여줍니다. 끄면 보고만 합니다."
+          "description": "로컬에서 수정하고 제작자에게 미리 보여 줍니다. 공개나 심사 제출 권한은 부여되지 않습니다. 끄면 보고만 합니다."
         },
         "/properties/confirm": {
           "title": "확인",
@@ -271,7 +271,7 @@
         },
         "/properties/replace": {
           "title": "기존 심사 스냅샷",
-          "description": "작성자가 심사 버전 교체를 요청한 경우에만 기존 심사 버전의 전체 스냅샷 ID를 입력하세요."
+          "description": "이미 공개한 수정본으로 심사 대상을 바꾸는 데 제작자가 명시적으로 동의한 경우 다시 공개하지 말고 recommend_apply를 한 번만 호출하세요. snapshot에는 새 커뮤니티 버전의 전체 스냅샷 ID를, replace에는 기존 심사 대상의 전체 스냅샷 ID를 지정하세요."
         },
         "/properties/wishId": {
           "title": "위시 ID",
