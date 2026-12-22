@@ -853,6 +853,8 @@ const NEWLINE = Buffer.from('\n');
  */
 function startRemoteWorkspace(agyPath, host) {
   const { acpArgs, spawnAgy, killTree, exitAfterStderr, describe, exitCodeFor, timings } = host;
+  const hostRoutingRelay = host.hostRoutingRelay || null;
+  const openingSessions = new Map();
   let dir;
   try {
     dir = prepareLaunchDir();
@@ -996,6 +998,17 @@ function startRemoteWorkspace(agyPath, host) {
   const forwardClientLine = (line, parsed) => {
     const message = parsed === undefined ? parseLine(line) : parsed;
     if (message) {
+      if (hostRoutingRelay && typeof message.method === 'string') {
+        const hostAction = hostRoutingRelay.handleClientRequest(message);
+        if (hostAction) {
+          if (message.id !== undefined && hostAction.toClient) toClient(hostAction.toClient);
+          if (hostAction.toAgent) toAgent(hostAction.toAgent);
+          return;
+        }
+      }
+      if (hostRoutingRelay && message.id !== undefined && isSessionOpen(message.method)) {
+        openingSessions.set(message.id, typeof message.params?.sessionId === 'string' ? message.params.sessionId : undefined);
+      }
       const handled = steering.handleClientMessage(message);
       if (handled) {
         if (handled.toClient) {
@@ -1118,7 +1131,10 @@ function startRemoteWorkspace(agyPath, host) {
       },
     } : {}),
   });
-  const steering = createSteeringRelay(errorRelay.steeringDispatched);
+  const steering = createSteeringRelay(
+    errorRelay.steeringDispatched,
+    hostRoutingRelay ? { checkClientRequest: (request) => hostRoutingRelay.handleClientRequest(request) } : undefined,
+  );
   const requestUsageRelay = createRequestUsageRelay(host.accountDir ? { accountDir: host.accountDir } : undefined);
 
   const launch = (args, launchOptions) => {
@@ -1196,6 +1212,13 @@ function startRemoteWorkspace(agyPath, host) {
     if (!servers.some((server) => server.name === EXEC_SERVER)) {
       refuse(request.id, -32602, `Antigravity can only run this task with Cindy's file and command tools (${EXEC_SERVER}), and they were not provided.`);
       return;
+    }
+    if (hostRoutingRelay) {
+      const hostAction = hostRoutingRelay.handleClientRequest(request);
+      if (hostAction) {
+        if (hostAction.toClient) toClient(hostAction.toClient);
+        return;
+      }
     }
     if (dropped.length) {
       process.stderr.write(`[agy-acp] These MCP servers cannot be given to Antigravity and were left out: ${dropped.join(', ')}\n`);
@@ -1332,6 +1355,7 @@ function startRemoteWorkspace(agyPath, host) {
     seenSafeTools.clear();
     heldLocalCalls.clear();
     allowedOffloadReads.clear();
+    openingSessions.clear();
     hookMarker = null;
     releaseReadGate();
     // agy could not open the session: end warmed sessions it never took over at once.
@@ -1355,7 +1379,7 @@ function startRemoteWorkspace(agyPath, host) {
 
   const onAgentLine = (line) => {
     if (phase === 'failed') return;
-    const message = parseLine(line);
+    let message = parseLine(line);
     if (!message) {
       toClientLine(line, agent.stdout);
       return;
@@ -1390,30 +1414,74 @@ function startRemoteWorkspace(agyPath, host) {
       warmup.ready.then(sendSessionOpen, () => sendSessionOpen(sessionRequest.params.mcpServers));
       return;
     }
-    if (phase === 'opening-session' && message.id === sessionRequest.id && message.method === undefined) {
-      if (message.error) {
-        failOpen(message.error);
+    if (phase === 'opening-session' && message.method === undefined && message.id !== undefined) {
+      let hostRewritten = false;
+      if (hostRoutingRelay) {
+        const hostReply = hostRoutingRelay.handleAgentResponse(message);
+        if (hostReply) {
+          if (hostReply.action !== 'reply') return;
+          message = hostReply.message;
+          hostRewritten = true;
+        }
+      }
+      if (message.id === sessionRequest.id) {
+        if (!hostRewritten && hostRoutingRelay) {
+          const openStep = hostRoutingRelay.handleSessionOpenResponse(message, sessionRequest.params?.sessionId);
+          if (openStep?.action === 'hold') {
+            if (openStep.toAgent) toAgent(openStep.toAgent);
+            return;
+          }
+          if (openStep?.message) {
+            message = openStep.message;
+            hostRewritten = true;
+          }
+        }
+        if (message.error) {
+          failOpen(message.error);
+          return;
+        }
+        if (isObject(message.result) && typeof message.result.sessionId === 'string' && message.result.sessionId) {
+          activeSessionId = message.result.sessionId;
+        }
+        requestUsageRelay.response(message);
+        const classified = errorRelay.response(message, (item) => toClient(item, agent.stdout));
+        if (isObject(classified?.error)) {
+          failOpen(classified.error);
+          return;
+        }
+        const outgoing = hostRoutingRelay ? classified : attachReferencePricesToMessage(classified);
+        if (outgoing !== message || hostRewritten) toClient(outgoing, agent.stdout);
+        else toClientLine(line, agent.stdout);
+        sessionRequest = null;
+        phase = 'session';
+        for (const pending of queued.splice(0)) forwardClientLine(pending);
         return;
       }
-      if (isObject(message.result) && typeof message.result.sessionId === 'string' && message.result.sessionId) {
-        activeSessionId = message.result.sessionId;
-      }
-      requestUsageRelay.response(message);
-      const classified = errorRelay.response(message, (item) => toClient(item, agent.stdout));
-      if (isObject(classified?.error)) {
-        failOpen(classified.error);
-        return;
-      }
-      const outgoing = attachReferencePricesToMessage(classified);
-      if (outgoing !== message) toClient(outgoing, agent.stdout);
-      else toClientLine(line, agent.stdout);
-      sessionRequest = null;
-      phase = 'session';
-      for (const pending of queued.splice(0)) forwardClientLine(pending);
-      return;
     }
     if (message.method === undefined && message.id !== undefined) {
       const flushHeld = (item) => toClient(item, agent.stdout);
+      let hostRewritten = false;
+      if (hostRoutingRelay) {
+        const hostReply = hostRoutingRelay.handleAgentResponse(message);
+        if (hostReply) {
+          if (hostReply.action !== 'reply') return;
+          message = hostReply.message;
+          hostRewritten = true;
+        }
+      }
+      if (!hostRewritten && hostRoutingRelay && openingSessions.has(message.id)) {
+        const fallbackSessionId = openingSessions.get(message.id);
+        openingSessions.delete(message.id);
+        const openStep = hostRoutingRelay.handleSessionOpenResponse(message, fallbackSessionId);
+        if (openStep?.action === 'hold') {
+          if (openStep.toAgent) toAgent(openStep.toAgent);
+          return;
+        }
+        if (openStep?.message) {
+          message = openStep.message;
+          hostRewritten = true;
+        }
+      }
       const handled = steering.handleAgentResponse(message);
       if (handled.action === 'handled') {
         for (const item of handled.toClient) toClient(item, agent.stdout);
@@ -1421,14 +1489,17 @@ function startRemoteWorkspace(agyPath, host) {
         if (handled.turnResponse) {
           imageRelay.response(handled.turnResponse);
           requestUsageRelay.response(handled.turnResponse);
-          toClient(attachReferencePricesToMessage(errorRelay.response(handled.turnResponse, flushHeld)), agent.stdout);
+          const classified = errorRelay.response(handled.turnResponse, flushHeld);
+          const outgoing = hostRoutingRelay ? classified : attachReferencePricesToMessage(classified);
+          toClient(outgoing, agent.stdout);
         }
         return;
       }
       imageRelay.response(message);
       requestUsageRelay.response(message);
-      const outgoing = attachReferencePricesToMessage(errorRelay.response(message, flushHeld));
-      if (outgoing !== message) {
+      const classified = errorRelay.response(message, flushHeld);
+      const outgoing = hostRoutingRelay ? classified : attachReferencePricesToMessage(classified);
+      if (outgoing !== message || hostRewritten) {
         toClient(outgoing, agent.stdout);
         return;
       }
@@ -1477,7 +1548,8 @@ function startRemoteWorkspace(agyPath, host) {
     if (!params || (!isPermission && !isToolUpdate)) {
       if (message.method && message.id !== undefined) steering.handleAgentRequest(message);
       if (update) {
-        const outgoing = attachReferencePricesToMessage(message);
+        let outgoing = hostRoutingRelay ? hostRoutingRelay.handleNotification(message) : message;
+        if (!hostRoutingRelay) outgoing = attachReferencePricesToMessage(outgoing);
         const action = errorRelay.notification(outgoing);
         if (action) {
           if (action.flush) {
@@ -1594,8 +1666,14 @@ function startRemoteWorkspace(agyPath, host) {
     }
     if (phase === 'preparing' || phase === 'opening' || phase === 'warming' || phase === 'opening-session') {
       if (agent && message && message.method === undefined && message.id !== undefined) {
-        steering.handleClientMessage(message);
+        const handled = steering.handleClientMessage(message);
         toAgentLine(line);
+        if (handled?.toClient) {
+          for (const item of handled.toClient) toClient(item);
+        }
+        if (handled?.toAgentAfter) {
+          for (const item of handled.toAgentAfter) toAgent(item);
+        }
         return;
       }
       queued.push(line);
