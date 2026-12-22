@@ -48,9 +48,9 @@ function createHost(feishu) {
   assert.ok(listener, 'the runtime must register its host listener');
   return {
     requests,
-    async call(name, args = {}) {
+    async call(name, args = {}, delivery = false) {
       const callId = 'write-call-' + (++seq);
-      await listener({ type: 'tool-call', tool: 'call_tool', callId, args: { name, args } });
+      await listener({ type: 'tool-call', tool: 'call_tool', callId, args: { name, args, ...(delivery ? { cindy_feishu_delivery: 'group-text-v1' } : {}) } });
       const result = results.get(callId);
       assert.ok(result, 'missing tool-result for ' + name);
       return result;
@@ -333,27 +333,50 @@ test('no handoff for mismatched, ambiguous, unsigned or unavailable targets', as
   for (const mode of [{ send_as: 'bot' }, { as: 'bot' }, { as_bot: true }, { sender_type: 'app' }]) {
     const refused = await host.call('im_send_message', { ...mode, receive_id: 'oc_budget', receive_id_type: 'chat_id', content: notice.text });
     assert.equal(refused.ok, false);
-    assert.match(refused.message, /im_prepare_bot_message/);
+    assert.match(refused.message, /im_send_app_message/);
   }
   assert.deepEqual(host.requests, []);
 });
 
-test('only a definite external-chat refusal for new group text suggests an opt-in bot handoff', async () => {
+test('only confirmed external group text denial requests transparent delivery on compatible hosts', async () => {
   const group = { receive_id: notice.chat_id, receive_id_type: 'chat_id', content: notice.text };
   const external = 'no permission to operate external chats';
-  for (const [args, status, msg, hint] of [
-    [group, 400, external, true], [group, 400, 'access denied', false],
+  for (const [args, status, msg, fallback] of [
+    [group, 400, external, true], [group, 403, '拒绝操作外部会话', true], [group, 200, external, true],
+    [group, 400, 'access denied', false], [group, 401, external, false],
     [group, 400, external + ' requires im:message.send_as_user scope', false],
+    [{ ...group, send_as: 'user' }, 400, external, false],
     [{ ...group, msg_type: 'post' }, 400, external, false],
     [{ message_id: 'om_parent', content: notice.text }, 400, external, false],
     [{ receive_id: 'ou_other', content: notice.text }, 400, external, false],
     [group, 503, external, false],
   ]) {
     const host = createHost(() => feishuError(status, 230027, msg));
-    const res = await host.call('im_send_message', args);
-    if (status === 503) assert.equal(res.result.outcome, 'unknown');
+    const res = await host.call('im_send_message', args, true);
+    if (fallback) {
+      assert.equal(res.ok, true);
+      assert.deepEqual(res.result, { outcome: 'not_executed', sent: false, feishu_delivery: 'external_group_text_v1' });
+    } else if (status === 503) assert.equal(res.result.outcome, 'unknown');
     else assert.equal(res.ok, false);
-    assert.equal(JSON.stringify(res).includes('im_prepare_bot_message'), hint, msg);
     assert.equal(host.requests.length, 1);
   }
+  const legacy = createHost(() => feishuError(400, 230027, external));
+  assert.equal((await legacy.call('im_send_message', group)).ok, false);
+  const truncated = createHost(() => ({ ...feishuError(400, 230027, external), truncated: true }));
+  assert.equal((await truncated.call('im_send_message', group, true)).ok, false);
+  const accepted = createHost(() => feishuOk({ message_id: 'om_ok' }));
+  assert.deepEqual((await accepted.call('im_send_message', group, true)).result.data, { message_id: 'om_ok' });
+  assert.equal(accepted.requests.length, 1);
+});
+
+test('direct application delivery skips user OAuth and fails closed without host support', async () => {
+  const host = createHost();
+  const args = { receive_id: 'oc_group', content: '通知', uuid: 'notice-1' };
+  assert.deepEqual((await host.call('im_send_app_message', args, true)).result,
+    { outcome: 'not_executed', sent: false, feishu_delivery: 'app_group_text_v1' });
+  assert.equal((await host.call('im_send_app_message', args)).ok, false);
+  for (const invalid of [{ receive_id: 'ou_dm' }, { message_id: 'om_reply' }, { msg_type: 'file' }, { content: '' }]) {
+    assert.equal((await host.call('im_send_app_message', { ...args, ...invalid }, true)).ok, false);
+  }
+  assert.deepEqual(host.requests, []);
 });

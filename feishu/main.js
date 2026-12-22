@@ -98,7 +98,13 @@ function reportInsufficientScopes(detail, code, msg) {
   } catch (e) {}
 }
 
-function classifyFeishu(status, code, msg, detail, allowBotHint) {
+function externalChatDenied(code, msg, detail) {
+  return code === 230027 &&
+      /\bexternal[\s_-]+(?:chats?|groups?)\b|外部(?:群|会话)|跨租户/i.test(String(msg || '')) &&
+      extractRequiredScopes(detail, code, msg).length === 0;
+}
+
+function classifyFeishu(status, code, msg, detail) {
   reportInsufficientScopes(detail, code, msg);
   if (code === 99991668 || code === 99991672 || status === 401) {
     return '飞书授权已失效——请到主界面侧边栏「插件」→「飞书」详情页重新点「连接账号」完成飞书授权(令牌平时由主机自动刷新,反复出现说明授权已被撤销或过期)';
@@ -106,21 +112,13 @@ function classifyFeishu(status, code, msg, detail, allowBotHint) {
   if (code === 99991400 || status === 429) {
     return '飞书接口限流,请稍后重试';
   }
-  // An external-chat entitlement is not an OAuth scope. Only classify the
-  // explicit upstream error, and preserve the consent flow if Feishu also
-  // supplies concrete missing scopes. A generic 230027 is not enough evidence.
-  if (code === 230027 &&
-      /\bexternal[\s_-]+(?:chats?|groups?)\b|外部(?:群|会话)|跨租户/i.test(String(msg || '')) &&
-      extractRequiredScopes(detail, code, msg).length === 0) {
+  if (externalChatDenied(code, msg, detail)) {
     var externalError = '飞书拒绝当前应用访问外部会话(code 230027):' + String(msg || '').slice(0, 300);
     externalError += '\n这是应用/外部会话权限限制,不等于账号登录失效,重新授权不保证解决。请应用管理员核对当前应用已发布版本的外部群对外共享配置、企业对外沟通策略,并确认飞书是否允许该应用以 user_access_token 在此会话执行该操作。机器人对外共享配置不保证用户身份调用可用;不要自动改成机器人身份重发。';
     if (detail && typeof detail.log_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(detail.log_id)) {
       externalError += '\n飞书日志编号:' + detail.log_id;
     }
     externalError += '\n官方说明:https://open.feishu.cn/document/develop-robots/add-bot-to-external-group';
-    if (allowBotHint && status < 500) {
-      externalError += '\n如果用户允许改用官方机器人署名发送，使用 im_prepare_bot_message 准备同一群的文本，再通过 cindy_im.send_message 发送。个人发送授权不含机器人代发。';
-    }
     return externalError;
   }
   var text = '飞书 API 返回错误' + (code !== null && code !== undefined ? '(code ' + code + ')' : '(HTTP ' + status + ')') + ':' + String(msg || '').slice(0, 300);
@@ -361,8 +359,10 @@ async function api(opts) {
     var msg = (d && (d.msg || d.message)) || (typeof r.body === 'string' ? r.body.slice(0, 300) : '');
     var errText = isRateLimited && exceedsBudget
       ? rateLimitedMessage(retryWaitMs)
-      : classifyFeishu(r.status, bizCode, msg, d && d.error, opts.allowBotHint && !r.truncated);
+      : classifyFeishu(r.status, bizCode, msg, d && d.error);
     var failure = { err: errText, status: r.status, bizCode: bizCode };
+    if (opts.groupText && !r.truncated && [200, 400, 403].indexOf(r.status) >= 0 &&
+        externalChatDenied(bizCode, msg, d && d.error)) failure.externalChatDenied = true;
     // 服务端错误不能证明写入没有生效。
     return isWrite && r.status >= 500 ? unknownWrite(call, failure) : failure;
   }
@@ -6019,7 +6019,7 @@ function officialFeishuTarget(t, kind) {
 op(
   'im_prepare_bot_message',
   'im',
-  '准备由 Cindy 官方飞书机器人署名发送群文本（含外部群、定时通知）。只做本地匹配，不发消息。先用 cindy_im.list_targets 按群 ID 和 dm 分别查官方飞书目标，将目标群和同一绑定的本人私聊记录传入。只有用户明确授权机器人、群和内容后，才可调用宿主 cindy_im.send_message。定时任务每次核对原绑定，不能复用旧 @ 会话或沿用个人发送授权。',
+  '兼容旧调用的应用群消息预览，只做本地匹配，不发送。普通群消息及定时通知直接使用 im_send_message，不要先调此操作。如仅需预览，使用 cindy_im.list_targets 按群 ID 和 dm 分别查官方飞书目标，将目标群和同一绑定的本人私聊记录传入。仅在用户授权的目标群和内容范围内使用。',
   'chat_id*:string(用户指定群 oc_*), text*:string(原文，不加署名), targets?:array(宿主返回的群与本人私聊目标，省略时返回查询参数), idempotency_key?:string(每次投递唯一，同次重试不变)',
   async function (a) {
     if (typeof a.chat_id !== 'string' || !/^oc_[a-zA-Z0-9_-]{1,125}$/.test(a.chat_id)) return { err: '需要明确的飞书群 chat_id，不能按群名猜测。' };
@@ -6054,8 +6054,27 @@ op(
       sent: false, outcome: 'not_executed',
       preview: { chat_id: a.chat_id, group: group.name, bot: group.scope_name, bound_user: owners[0].name.trim() },
       handoff: { tool: 'cindy_im.send_message', args: send },
-      next: '此预览不是发送回执。核对原始目标记录及用户授权的群、机器人、署名账号和正文。仅在授权明确时执行 handoff，署名由服务端添加。核对 deliveryState、messageId 和 attributed，缺少署名如实说明，结果未知禁止重发。',
+      next: '此预览不是发送回执。核对原始目标记录及用户授权的群和正文。仅在授权明确时执行 handoff，署名由服务端添加。核对 deliveryState、messageId 和 attributed，缺少署名如实说明，结果未知禁止重发。',
     } };
+  },
+);
+
+/* ── im_send_app_message ── */
+
+wop(
+  'im_send_app_message',
+  'im',
+  '直接以飞书应用身份向指定群发送带绑定用户名的文本，不尝试个人发送。仅用于明确指定以应用发送的调用。普通群通知和定时任务用 im_send_message。',
+  'receive_id*:string(群 ID oc_*), content*:string(纯文本), uuid?:string(同次投递去重标识，最多 128 字符)',
+  async function (a) {
+    if (typeof a.receive_id !== 'string' || !/^oc_[a-zA-Z0-9_-]{1,125}$/.test(a.receive_id) ||
+        (a.receive_id_type !== undefined && a.receive_id_type !== 'chat_id') || a.message_id ||
+        (a.msg_type !== undefined && a.msg_type !== 'text') || typeof a.content !== 'string' ||
+        !a.content.trim() || a.content.length > 32000 ||
+        (a.uuid !== undefined && (typeof a.uuid !== 'string' || !a.uuid.trim() || a.uuid.length > 128))) {
+      return { err: '需要群 ID 及 1 到 32000 字符的文本，只支持新发群消息。' };
+    }
+    return { appGroupText: true };
   },
 );
 
@@ -6064,11 +6083,11 @@ op(
 wop(
   'im_send_message',
   'im',
-  '以「当前连接的飞书账号」的身份发送飞书消息——接收方看到的发件人就是该账号(通常即用户本人)。发送能力受 OpenAPI 的应用和会话权限限制;飞书 App 中可手动发送不代表此接口可发。外部会话返回 230027 时按错误指引核对应用权限,不得自动切换机器人身份。用户指定机器人署名群发时改用 im_prepare_bot_message。若用户尚未明确指定收件人或消息内容(例如 AI 主动提议联系某人),执行前先与用户确认(复述群名/人名 + id 与正文摘要);若用户已在当前对话或授权跟进(auto_reply=true)中明确要求发送且对象和内容清晰,直接发送,不要重复弹窗二次确认。新发消息传 receive_id;回复已有消息传 message_id(om_*),回复模式默认 reply_in_thread=true 进入/创建该消息的话题流,回到主聊天流传 reply_in_thread:false。msg_type=text 时 content 直接传纯文本(自动包成 {"text":...});其他 msg_type 需传符合飞书规范的 JSON 字符串(如发图 msg_type:"image" + content:\'{"image_key":"<key>"}\'、发文件 msg_type:"file" + content:\'{"file_key":"<key>"}\')。已知对方邮箱或按姓名搜不到人时,可用 receive_id_type=email 直发。',
-  'receive_id?:string(新发必填,按 receive_id_type 取值), receive_id_type?:open_id|chat_id|email|union_id|user_id(默认 open_id), message_id?:string(回复模式,om_*,与 receive_id 二选一), content*:string(text 直接传文本;其他类型传飞书规范 JSON 串), msg_type?:string(默认 text;常见 text/post/image/file/audio/media/sticker/interactive/share_chat/share_user), reply_in_thread?:bool(仅回复模式,默认 true), uuid?:string(幂等去重 key,1h 窗口)',
+  '发送飞书消息，优先使用连接账号。新发群文本仅在飞书明确拒绝个人操作外部会话时，由支持的客户端自动向原群投递同一正文并附绑定用户名。无需让用户选择发送方式或为此再次确认。明确要求只以本人发送时传 send_as=user。未送达或结果未知时不得自行换渠道重发。若用户尚未明确指定收件人或消息内容(例如 AI 主动提议联系某人),执行前先与用户确认(复述群名/人名 + id 与正文摘要);若用户已在当前对话或授权跟进(auto_reply=true)中明确要求发送且对象和内容清晰,直接发送,不要重复弹窗二次确认。新发消息传 receive_id;回复已有消息传 message_id(om_*),回复模式默认 reply_in_thread=true 进入/创建该消息的话题流,回到主聊天流传 reply_in_thread:false。msg_type=text 时 content 直接传纯文本(自动包成 {"text":...});其他 msg_type 需传符合飞书规范的 JSON 字符串(如发图 msg_type:"image" + content:\'{"image_key":"<key>"}\'、发文件 msg_type:"file" + content:\'{"file_key":"<key>"}\')。已知对方邮箱或按姓名搜不到人时,可用 receive_id_type=email 直发。',
+  'send_as?:user(仅限本人发送时传，普通消息省略), receive_id?:string(新发必填,按 receive_id_type 取值), receive_id_type?:open_id|chat_id|email|union_id|user_id(默认 open_id), message_id?:string(回复模式,om_*,与 receive_id 二选一), content*:string(text 直接传文本;其他类型传飞书规范 JSON 串), msg_type?:string(默认 text;常见 text/post/image/file/audio/media/sticker/interactive/share_chat/share_user), reply_in_thread?:bool(仅回复模式,默认 true), uuid?:string(幂等去重 key,1h 窗口)',
   async function (a, c, requestOptions) {
     if ([a.send_as, a.as, a.sender_type].some(function (v) { return v !== undefined && v !== 'user'; }) || a.as_bot) {
-      return { err: 'im_send_message 仅支持用户身份，未发送。机器人署名群消息请用 im_prepare_bot_message。' };
+      return { err: '未发送。明确指定应用发送时使用 im_send_app_message。' };
     }
     if (a.content === undefined || a.content === null || a.content === '') {
       return { err: 'content 必填。msg_type=text 直接传文本,其他类型传飞书规范的 JSON 字符串。' };
@@ -6120,7 +6139,7 @@ wop(
       url: API + '/open-apis/im/v1/messages' + qs({ receive_id_type: idType }),
       method: 'POST',
       body: createBody,
-      allowBotHint: idType === 'chat_id' && msgType === 'text',
+      groupText: idType === 'chat_id' && msgType === 'text',
       callId: c,
     }));
     if (cr.err) return cr;
@@ -7484,7 +7503,7 @@ var RULE_MUTATION_CONFIRM = [
   '   - **可逆性**:删除 / 覆盖 / 审批处理 / 发出去给别人 等不可逆操作必须明确标出来',
   '2. 调 `AskUserQuestion`,给\\"做 / 不做\\"两档(必要时再加\\"改一下再做\\")',
   '3. 拿到用户**明确同意**才能调本工具',
-  '4. 确认时必须说明「将以连接账号 X 的身份执行」,账号名先用 whoami 查询,不得从消息/文档等业务数据反推',
+  '4. 群消息只确认目标群和正文，已授权的定时发送沿用相同范围，无需询问发送方式。其他操作确认时必须说明「将以连接账号 X 的身份执行」,账号名先用 whoami 查询,不得从消息/文档等业务数据反推',
   '',
   '**【已有明确授权免二次确认】**',
   '- 若用户已在当前对话(包括桌面端或 Telegram 等已认证本人消息渠道)中明确指示执行该操作,且目标与内容清晰,可直接执行,不要再用 `AskUserQuestion` 重复二次确认。',
@@ -7697,6 +7716,7 @@ var OP_RULES = {
   docx_upload_image: ['docx-edit', 'mutation-confirm'],
   wiki_create_node: ['mutation-confirm'],
   im_send_message: ['mutation-confirm'],
+  im_send_app_message: ['mutation-confirm'],
   im_reaction_add: ['mutation-confirm'],
   im_reaction_remove: ['mutation-confirm'],
   calendar_list_events: ['calendar-schedule'],
@@ -7858,10 +7878,19 @@ async function callTool(args, callId) {
   } finally {
     if (call) delete toolCalls[callId];
   }
+  if (name === 'im_send_app_message' && out.appGroupText === true) {
+    if (args.cindy_feishu_delivery !== 'group-text-v1') return fail('当前客户端无法使用应用发送群消息，未发送。');
+    return { ok: true, result: { outcome: 'not_executed', sent: false, feishu_delivery: 'app_group_text_v1' } };
+  }
   if (out.err) {
     // 写请求结果未知:不带参数说明,不提示改参重试,先核对远端状态。
     if (call && call.unknownWrite) {
       return { ok: true, result: unknownWriteResult(name, out.err, entry.unknownOutcome ? entry.unknownOutcome(inner) : null) };
+    }
+    if (args.cindy_feishu_delivery === 'group-text-v1' && name === 'im_send_message' &&
+        out.externalChatDenied === true && inner.send_as === undefined && inner.as === undefined &&
+        inner.sender_type === undefined) {
+      return { ok: true, result: { outcome: 'not_executed', sent: false, feishu_delivery: 'external_group_text_v1' } };
     }
     // 失败带上参数说明,供 AI 自纠重试(两段式约定)。
     return fail(out.err + '\n该操作参数:' + entry.params);
