@@ -240,7 +240,7 @@ function row(d) {
     h('span', { class: 'tile', 'data-on': String(d.state === 'Booted'), title: working || usage(d), 'aria-label': working || usage(d), html: glyphFor(d) }),
     h('span', { class: 'row-text' }, [h('span', { class: 'row-heading' }, [name,
       h('button', { class: 'icon-btn row-more', type: 'button',disabled:!!batch, title: T.more, 'aria-label': T.more, html: GLYPH.more, onclick: (e) => { e.stopPropagation(); selectionMenu(d,e.currentTarget); } }),
-    ]), h('span', { class: 'row-sub', title:[modelName(d),osVersion(d),working || usage(d),d.renderer === 'software' ? T.software : null].filter(Boolean).join(' · ') }, [
+    ]), h('span', { class: d.platform==='android'?'row-sub row-android':'row-sub', title:[modelName(d),osVersion(d),working || usage(d),d.renderer === 'software' ? T.software : null].filter(Boolean).join(' · ') }, [
       h('span', { class:'row-model', text:working || modelName(d) }),
       h('span', { text:osVersion(d) }),
       d.kind==='physical'?h('span',{text:lang==='zh-CN'?'真机':'Physical'}):null,
