@@ -100,7 +100,7 @@ function reportInsufficientScopes(detail, code, msg) {
   } catch (e) {}
 }
 
-function classifyFeishu(status, code, msg, detail) {
+function classifyFeishu(status, code, msg, detail, allowBotHint) {
   reportInsufficientScopes(detail, code, msg);
   if (code === 99991668 || code === 99991672 || status === 401) {
     return '飞书授权已失效——请到主界面侧边栏「插件」→「飞书」详情页重新点「连接账号」完成飞书授权(令牌平时由主机自动刷新,反复出现说明授权已被撤销或过期)';
@@ -120,6 +120,9 @@ function classifyFeishu(status, code, msg, detail) {
       externalError += '\n飞书日志编号:' + detail.log_id;
     }
     externalError += '\n官方说明:https://open.feishu.cn/document/develop-robots/add-bot-to-external-group';
+    if (allowBotHint && status < 500) {
+      externalError += '\n如果用户允许改用官方机器人署名发送，使用 im_prepare_bot_message 准备同一群的文本，再通过 cindy_im.send_message 发送。个人发送授权不含机器人代发。';
+    }
     return externalError;
   }
   var text = '飞书 API 返回错误' + (code !== null && code !== undefined ? '(code ' + code + ')' : '(HTTP ' + status + ')') + ':' + String(msg || '').slice(0, 300);
@@ -360,7 +363,7 @@ async function api(opts) {
     var msg = (d && (d.msg || d.message)) || (typeof r.body === 'string' ? r.body.slice(0, 300) : '');
     var errText = isRateLimited && exceedsBudget
       ? rateLimitedMessage(retryWaitMs)
-      : classifyFeishu(r.status, bizCode, msg, d && d.error);
+      : classifyFeishu(r.status, bizCode, msg, d && d.error, opts.allowBotHint && !r.truncated);
     var failure = { err: errText, status: r.status, bizCode: bizCode };
     // 服务端错误不能证明写入没有生效。
     return isWrite && r.status >= 500 ? unknownWrite(call, failure) : failure;
@@ -6004,14 +6007,71 @@ op(
   },
 );
 
+/* ── im_prepare_bot_message ── */
+
+// The official IM service owns the binding, membership checks and signature.
+// A plugin OAuth identity may belong to a different app or a different person.
+function officialFeishuTarget(t, kind) {
+  if (!t || t.channel !== 'feishu' || t.transport !== 'official' || t.kind !== kind ||
+      !t.scope_id || typeof t.scope_id !== 'string' || typeof t.chat_id !== 'string' ||
+      t.thread_id != null || typeof t.target_id !== 'string' || t.target_id.length > 512) return false;
+  return t.target_id === ['official', 'feishu', encodeURIComponent(t.scope_id), kind, encodeURIComponent(t.chat_id)].join(':');
+}
+
+op(
+  'im_prepare_bot_message',
+  'im',
+  '准备由 Cindy 官方飞书机器人署名发送群文本（含外部群、定时通知）。只做本地匹配，不发消息。先用 cindy_im.list_targets 按群 ID 和 dm 分别查官方飞书目标，将目标群和同一绑定的本人私聊记录传入。只有用户明确授权机器人、群和内容后，才可调用宿主 cindy_im.send_message。定时任务每次核对原绑定，不能复用旧 @ 会话或沿用个人发送授权。',
+  'chat_id*:string(用户指定群 oc_*), text*:string(原文，不加署名), targets?:array(宿主返回的群与本人私聊目标，省略时返回查询参数), idempotency_key?:string(每次投递唯一，同次重试不变)',
+  async function (a) {
+    if (typeof a.chat_id !== 'string' || !/^oc_[a-zA-Z0-9_-]{1,125}$/.test(a.chat_id)) return { err: '需要明确的飞书群 chat_id，不能按群名猜测。' };
+    if (typeof a.text !== 'string' || !a.text.trim() || a.text.length > 32000) return { err: 'text 需要 1 到 32000 字符的群消息正文。' };
+    if (a.idempotency_key !== undefined && (typeof a.idempotency_key !== 'string' || !a.idempotency_key.trim() || a.idempotency_key.length > 128)) {
+      return { err: 'idempotency_key 需要 1 到 128 字符。' };
+    }
+    if (a.targets === undefined) {
+      return { result: {
+        sent: false, outcome: 'not_executed',
+        lookup: [a.chat_id, 'dm'].map(function (query) {
+          return { tool: 'cindy_im.list_targets', args: { channel: 'feishu', transport: 'official', query: query, refresh: true } };
+        }),
+        next: '仅回传目标群和同一 scope_id 的本人私聊记录到本操作。缺少宿主工具或找不到目标时停止，不拼接 target_id。',
+      } };
+    }
+    if (!Array.isArray(a.targets)) return { err: 'targets 需要 cindy_im.list_targets 返回的记录数组。' };
+    var groups = a.targets.filter(function (t) {
+      return officialFeishuTarget(t, 'group') && t.chat_id === a.chat_id && t.can_send_text === true;
+    });
+    if (groups.length !== 1) return { err: '未找到唯一可发文字的官方机器人群目标。核对机器人绑定、群成员权限和群 ID，多条匹配时请用户选定机器人。' };
+    var group = groups[0];
+    var owners = a.targets.filter(function (t) {
+      return officialFeishuTarget(t, 'dm') && t.scope_id === group.scope_id && /^ou_[a-zA-Z0-9_-]+$/.test(t.chat_id);
+    });
+    if (owners.length !== 1 || typeof owners[0].name !== 'string' || !owners[0].name.trim() || owners[0].name.trim() === owners[0].chat_id) {
+      return { err: '无法确认同一机器人绑定的用户名。请检查绑定，不要用插件账号名、群昵称或自填姓名代替。' };
+    }
+    var send = { target_id: group.target_id, text: a.text, format: 'plain' };
+    if (a.idempotency_key) send.idempotency_key = a.idempotency_key;
+    return { result: {
+      sent: false, outcome: 'not_executed',
+      preview: { chat_id: a.chat_id, group: group.name, bot: group.scope_name, bound_user: owners[0].name.trim() },
+      handoff: { tool: 'cindy_im.send_message', args: send },
+      next: '此预览不是发送回执。核对原始目标记录及用户授权的群、机器人、署名账号和正文。仅在授权明确时执行 handoff，署名由服务端添加。核对 deliveryState、messageId 和 attributed，缺少署名如实说明，结果未知禁止重发。',
+    } };
+  },
+);
+
 /* ── im_send_message ── */
 
 wop(
   'im_send_message',
   'im',
-  '以「当前连接的飞书账号」的身份发送飞书消息——接收方看到的发件人就是该账号(通常即用户本人)。发送能力受 OpenAPI 的应用和会话权限限制;飞书 App 中可手动发送不代表此接口可发。外部会话返回 230027 时按错误指引核对应用权限,不得自动切换机器人身份。若用户尚未明确指定收件人或消息内容(例如 AI 主动提议联系某人),执行前先与用户确认(复述群名/人名 + id 与正文摘要);若用户已在当前对话或授权跟进(auto_reply=true)中明确要求发送且对象和内容清晰,直接发送,不要重复弹窗二次确认。新发消息传 receive_id;回复已有消息传 message_id(om_*),回复模式默认 reply_in_thread=true 进入/创建该消息的话题流,回到主聊天流传 reply_in_thread:false。msg_type=text 时 content 直接传纯文本(自动包成 {"text":...});其他 msg_type 需传符合飞书规范的 JSON 字符串(如发图 msg_type:"image" + content:\'{"image_key":"<key>"}\'、发文件 msg_type:"file" + content:\'{"file_key":"<key>"}\')。已知对方邮箱或按姓名搜不到人时,可用 receive_id_type=email 直发。',
+  '以「当前连接的飞书账号」的身份发送飞书消息——接收方看到的发件人就是该账号(通常即用户本人)。发送能力受 OpenAPI 的应用和会话权限限制;飞书 App 中可手动发送不代表此接口可发。外部会话返回 230027 时按错误指引核对应用权限,不得自动切换机器人身份。用户指定机器人署名群发时改用 im_prepare_bot_message。若用户尚未明确指定收件人或消息内容(例如 AI 主动提议联系某人),执行前先与用户确认(复述群名/人名 + id 与正文摘要);若用户已在当前对话或授权跟进(auto_reply=true)中明确要求发送且对象和内容清晰,直接发送,不要重复弹窗二次确认。新发消息传 receive_id;回复已有消息传 message_id(om_*),回复模式默认 reply_in_thread=true 进入/创建该消息的话题流,回到主聊天流传 reply_in_thread:false。msg_type=text 时 content 直接传纯文本(自动包成 {"text":...});其他 msg_type 需传符合飞书规范的 JSON 字符串(如发图 msg_type:"image" + content:\'{"image_key":"<key>"}\'、发文件 msg_type:"file" + content:\'{"file_key":"<key>"}\')。已知对方邮箱或按姓名搜不到人时,可用 receive_id_type=email 直发。',
   'receive_id?:string(新发必填,按 receive_id_type 取值), receive_id_type?:open_id|chat_id|email|union_id|user_id(默认 open_id), message_id?:string(回复模式,om_*,与 receive_id 二选一), content*:string(text 直接传文本;其他类型传飞书规范 JSON 串), msg_type?:string(默认 text;常见 text/post/image/file/audio/media/sticker/interactive/share_chat/share_user), reply_in_thread?:bool(仅回复模式,默认 true), uuid?:string(幂等去重 key,1h 窗口)',
   async function (a, c, requestOptions) {
+    if ([a.send_as, a.as, a.sender_type].some(function (v) { return v !== undefined && v !== 'user'; }) || a.as_bot) {
+      return { err: 'im_send_message 仅支持用户身份，未发送。机器人署名群消息请用 im_prepare_bot_message。' };
+    }
     if (a.content === undefined || a.content === null || a.content === '') {
       return { err: 'content 必填。msg_type=text 直接传文本,其他类型传飞书规范的 JSON 字符串。' };
     }
@@ -6062,6 +6122,7 @@ wop(
       url: API + '/open-apis/im/v1/messages' + qs({ receive_id_type: idType }),
       method: 'POST',
       body: createBody,
+      allowBotHint: idType === 'chat_id' && msgType === 'text',
       callId: c,
     }));
     if (cr.err) return cr;
