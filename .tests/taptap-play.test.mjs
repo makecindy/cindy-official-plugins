@@ -3352,6 +3352,9 @@ test('a self-check that missed the heartbeat watch or the review rehearsal says 
   assert.equal(await reused(['feel', 'performance'], false), true);
   assert.equal(await reused(['heartbeat'], false), false);
   assert.equal(await reused(['review'], false), false);
+  // The CLI reports a rehearsal that started but did not finish under these ids, while the sizes are all complete.
+  for (const id of ['review.steps', 'review.low-end', 'review.weak-net']) assert.equal(await reused([id, 'review.machine'], false), false, id);
+  assert.equal(await reused(['review.machine'], false), true, 'the fixed note alone does not stop reuse');
   // Quick mode always leaves the rehearsal out, but it does watch the heartbeat.
   assert.equal(await reused(['review'], true), true);
   assert.equal(await reused(['heartbeat', 'review'], true), false);

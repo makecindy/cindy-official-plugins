@@ -1334,8 +1334,9 @@ function reusableReport(entry, quick) {
   const r = entry?.result;
   if (!r?.ok || r.partial || !r.browser?.used || !r.sizes.length || r.sizes.some(s => s.skipped)
       || r.quick !== quick || !r.files?.report || !entry.completedAt || Date.now() - entry.completedAt > 600000) return false;
-  // 单独看心跳或评审预演没做成（多半是时间用完）：再测一次才有结论，不拿这份结果顶替。快检本来就不做预演。
-  if (r.unverified?.some(u => u.id === 'heartbeat' || (u.id === 'review' && !quick))) return false;
+  // 单独看心跳或评审预演没做成（多半是时间用完或某一步失败）：再测一次才有结论，不拿这份结果顶替。快检本来就不做预演。
+  // 预演没做完时会写成 review.steps、review.low-end、review.weak-net；review.machine 是每次都有的固定说明，不算。
+  if (r.unverified?.some(u => u.id === 'heartbeat' || (!quick && u.id.startsWith('review') && u.id !== 'review.machine'))) return false;
   return entry.stamp && reportStamp(r.files.report) === entry.stamp && r.sizes.every(s => s.shots.every(shot => r.files.shots && fs.existsSync(path.join(r.files.shots, shot.file))));
 }
 
