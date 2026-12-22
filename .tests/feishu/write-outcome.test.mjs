@@ -16,7 +16,7 @@ const feishuError = (status, code, msg) => ({ ok: true, status, headers: {}, bod
 const plain = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
 
 // `feishu(request, index)` answers each request the plugin hands to the host.
-function createHost(feishu) {
+function createHost(feishu, mode = 'org') {
   let listener;
   const requests = [];
   const results = new Map();
@@ -42,15 +42,17 @@ function createHost(feishu) {
       addEventListener() {}
       removeEventListener() {}
     },
-    fetch: async () => ({ ok: true, status: 204, json: async () => ({}) }),
+    fetch: async url => ({ ok: true, status: 200, json: async () =>
+      url === '/kv' ? { authMode: mode, orgHandle: 'org' } :
+      url === '/oauth' ? [{ key: 'feishu_account', accounts: [{ id: 'chosen', isDefault: true }] }] : {} }),
   });
   vm.runInContext(runtime, context, { filename: 'feishu/' + manifest.entry });
   assert.ok(listener, 'the runtime must register its host listener');
   return {
     requests,
-    async call(name, args = {}, delivery = false) {
+    async call(name, args = {}) {
       const callId = 'write-call-' + (++seq);
-      await listener({ type: 'tool-call', tool: 'call_tool', callId, args: { name, args, ...(delivery ? { cindy_feishu_delivery: 'group-text-v1' } : {}) } });
+      await listener({ type: 'tool-call', tool: 'call_tool', callId, args: { name, args } });
       const result = results.get(callId);
       assert.ok(result, 'missing tool-result for ' + name);
       return result;
@@ -279,104 +281,88 @@ test('a message Feishu or the host refused is an ordinary failure, and a deliver
   assert.equal(host.requests.length, 0);
 });
 
-const botGroup = {
-  target_id: 'official:feishu:binding%3A1:group:oc_budget', channel: 'feishu', transport: 'official',
-  kind: 'group', chat_id: 'oc_budget', scope_id: 'binding:1', scope_name: 'Team bot',
-  name: '预算', thread_id: null, can_send_text: true,
-};
-const ownerDm = {
-  ...botGroup, target_id: 'official:feishu:binding%3A1:dm:ou_owner', kind: 'dm', chat_id: 'ou_owner', name: '小明',
-};
-const notice = { chat_id: 'oc_budget', text: '请按时提交预算', idempotency_key: 'notice-1' };
+const group = { receive_id: 'oc_budget', receive_id_type: 'chat_id', content: '预算 + % & 通知', uuid: 'notice-1' };
+const external = 'no permission to operate external chats';
+const receipt = { message_id: 'om_ok', chat_id: group.receive_id, sender_type: 'app', attributed: true };
+const delivered = () => ({ ok: true, status: 200, body: JSON.stringify({ outcome: 'executed', data: receipt }) });
 
-test('bot notices prepare a host send, leave attribution to the binding and never issue a user write', async () => {
-  const host = createHost();
-  const lookup = await host.call('im_prepare_bot_message', notice);
-  assert.equal(lookup.result.sent, false);
-  assert.deepEqual(lookup.result.lookup, ['oc_budget', 'dm'].map(query => ({
-    tool: 'cindy_im.list_targets', args: { channel: 'feishu', transport: 'official', query, refresh: true },
-  })));
-  const prepared = await host.call('im_prepare_bot_message', {
-    ...notice, targets: [ownerDm, botGroup], username: '冒名', target_id: ownerDm.target_id,
-  });
-  assert.equal(prepared.ok, true);
-  assert.equal(prepared.result.outcome, 'not_executed');
-  assert.equal(prepared.result.sent, false);
-  assert.deepEqual(prepared.result.preview, { chat_id: 'oc_budget', group: '预算', bot: 'Team bot', bound_user: '小明' });
-  assert.deepEqual(prepared.result.handoff, {
-    tool: 'cindy_im.send_message',
-    args: { target_id: botGroup.target_id, text: notice.text, format: 'plain', idempotency_key: notice.idempotency_key },
-  });
-  assert.match(prepared.result.next, /attributed/);
-  assert.deepEqual(host.requests, []);
-});
+function checkSubmission(req, mode) {
+  assert.equal(req.method, 'POST');
+  assert.equal(req.authAccount, 'chosen');
+  assert.equal(req.url, 'https://feishu-hook.cindy.app/feishu/plugin/messages');
+  assert.deepEqual(req.headers, { 'Content-Type': 'application/x-www-form-urlencoded' });
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(req.body)),
+    { mode, chat_id: group.receive_id, text: group.content, uuid: group.uuid });
+}
 
-test('no handoff for mismatched, ambiguous, unsigned or unavailable targets', async () => {
-  const host = createHost();
-  for (const targets of [
-    [], [botGroup], [ownerDm], [botGroup, botGroup, ownerDm], [botGroup, ownerDm, ownerDm],
-    [botGroup, { ...ownerDm, scope_id: 'other', target_id: 'official:feishu:other:dm:ou_owner' }],
-    [botGroup, { ...ownerDm, name: ' ' }], [botGroup, { ...ownerDm, name: 'ou_owner' }],
-    ...[
-      { can_send_text: false }, { kind: 'dm' }, { transport: 'personal' }, { channel: 'telegram' },
-      { thread_id: 'omt_other' }, { target_id: ownerDm.target_id },
-      { chat_id: 'oc_other', target_id: 'official:feishu:binding%3A1:group:oc_other' },
-    ].map(overrides => [ownerDm, { ...botGroup, ...overrides }]),
-  ]) {
-    const result = await host.call('im_prepare_bot_message', { ...notice, targets });
-    assert.equal(result.ok, false);
-    assert.equal(result.result, undefined);
-  }
-  for (const invalid of [{ text: ' ' }, { text: 'a'.repeat(32001) }, { chat_id: 'ou_owner' }, { idempotency_key: '' }]) {
-    assert.equal((await host.call('im_prepare_bot_message', { ...notice, targets: [botGroup, ownerDm], ...invalid })).ok, false);
-  }
-  for (const mode of [{ send_as: 'bot' }, { as: 'bot' }, { as_bot: true }, { sender_type: 'app' }]) {
-    const refused = await host.call('im_send_message', { ...mode, receive_id: 'oc_budget', receive_id_type: 'chat_id', content: notice.text });
-    assert.equal(refused.ok, false);
-    assert.match(refused.message, /im_send_app_message/);
-  }
-  assert.deepEqual(host.requests, []);
-});
-
-test('only confirmed external group text denial requests transparent delivery on compatible hosts', async () => {
-  const group = { receive_id: notice.chat_id, receive_id_type: 'chat_id', content: notice.text };
-  const external = 'no permission to operate external chats';
+test('only confirmed external group text rejection falls back inside the plugin with the pinned account', async () => {
   for (const [args, status, msg, fallback] of [
     [group, 400, external, true], [group, 403, '拒绝操作外部会话', true], [group, 200, external, true],
+    [{ ...group, content: JSON.stringify({ text: group.content }) }, 400, external, true],
+    [{ ...group, content: JSON.stringify({ text: group.content, other: true }) }, 400, external, false],
     [group, 400, 'access denied', false], [group, 401, external, false],
     [group, 400, external + ' requires im:message.send_as_user scope', false],
     [{ ...group, send_as: 'user' }, 400, external, false],
     [{ ...group, msg_type: 'post' }, 400, external, false],
-    [{ message_id: 'om_parent', content: notice.text }, 400, external, false],
-    [{ receive_id: 'ou_other', content: notice.text }, 400, external, false],
+    [{ message_id: 'om_parent', content: group.content }, 400, external, false],
+    [{ receive_id: 'ou_other', content: group.content }, 400, external, false],
     [group, 503, external, false],
   ]) {
-    const host = createHost(() => feishuError(status, 230027, msg));
-    const res = await host.call('im_send_message', args, true);
+    const host = createHost((req, n) => n === 1 ? feishuError(status, 230027, msg) : delivered());
+    const res = await host.call('im_send_message', args);
+    assert.equal(host.requests.length, fallback ? 2 : 1);
     if (fallback) {
-      assert.equal(res.ok, true);
-      assert.deepEqual(res.result, { outcome: 'not_executed', sent: false, feishu_delivery: 'external_group_text_v1' });
+      assert.deepEqual(res.result.data, receipt);
+      assert.equal(host.requests[0].authAccount, 'chosen');
+      checkSubmission(host.requests[1], 'external_fallback');
     } else if (status === 503) assert.equal(res.result.outcome, 'unknown');
     else assert.equal(res.ok, false);
-    assert.equal(host.requests.length, 1);
   }
-  const legacy = createHost(() => feishuError(400, 230027, external));
-  assert.equal((await legacy.call('im_send_message', group)).ok, false);
   const truncated = createHost(() => ({ ...feishuError(400, 230027, external), truncated: true }));
-  assert.equal((await truncated.call('im_send_message', group, true)).ok, false);
+  assert.equal((await truncated.call('im_send_message', group)).ok, false);
+  assert.equal(truncated.requests.length, 1);
+  const missing = createHost(() => feishuOk({}));
+  assert.equal((await missing.call('im_send_message', group)).result.outcome, 'unknown');
+  assert.equal(missing.requests.length, 1);
   const accepted = createHost(() => feishuOk({ message_id: 'om_ok' }));
-  assert.deepEqual((await accepted.call('im_send_message', group, true)).result.data, { message_id: 'om_ok' });
+  assert.deepEqual((await accepted.call('im_send_message', group)).result.data, { message_id: 'om_ok' });
   assert.equal(accepted.requests.length, 1);
 });
 
-test('direct application delivery skips user OAuth and fails closed without host support', async () => {
-  const host = createHost();
-  const args = { receive_id: 'oc_group', content: '通知', uuid: 'notice-1' };
-  assert.deepEqual((await host.call('im_send_app_message', args, true)).result,
-    { outcome: 'not_executed', sent: false, feishu_delivery: 'app_group_text_v1' });
-  assert.equal((await host.call('im_send_app_message', args)).ok, false);
+test('application API sends directly, preview is local and personal apps never forward text', async () => {
+  const host = createHost(delivered);
+  const preview = await host.call('im_prepare_bot_message', { chat_id: group.receive_id, text: group.content });
+  assert.equal(preview.result.sent, false);
   for (const invalid of [{ receive_id: 'ou_dm' }, { message_id: 'om_reply' }, { msg_type: 'file' }, { content: '' }]) {
-    assert.equal((await host.call('im_send_app_message', { ...args, ...invalid }, true)).ok, false);
+    assert.equal((await host.call('im_send_app_message', { ...group, ...invalid })).ok, false);
   }
   assert.deepEqual(host.requests, []);
+  assert.deepEqual((await host.call('im_send_app_message', { ...group, username: 'wrong' })).result.data, receipt);
+  assert.equal(host.requests.length, 1);
+  checkSubmission(host.requests[0], 'app');
+  const automatic = createHost((req, n) => n === 1 ? feishuError(400, 230027, external) : delivered());
+  assert.equal((await automatic.call('im_send_message', { ...group, uuid: undefined })).ok, true);
+  assert.ok(new URLSearchParams(automatic.requests[1].body).get('uuid'));
+  const personal = createHost(() => feishuError(400, 230027, external), 'personal');
+  assert.equal((await personal.call('im_send_message', group)).ok, false);
+  assert.equal((await personal.call('im_send_app_message', group)).ok, false);
+  assert.equal(personal.requests.length, 1);
+});
+
+test('missing, mismatched or ambiguous app receipts prohibit retries on either path', async () => {
+  for (const name of ['im_send_message', 'im_send_app_message']) {
+    const fallback = name === 'im_send_message';
+    for (const response of [...UNCONFIRMED.map(([, fn]) => fn),
+      () => ({ ...delivered(), body: delivered().body.replace('oc_budget', 'oc_other') }),
+      () => ({ ...delivered(), truncated: true })]) {
+      const host = createHost((req, n) => fallback && n === 1 ? feishuError(400, 230027, external) : response());
+      const res = await host.call(name, group);
+      assert.equal(res.result.outcome, 'unknown');
+      assert.equal(res.result.retry_prohibited, true);
+      assert.equal(host.requests.length, fallback ? 2 : 1);
+    }
+  }
+  const denied = createHost(() => ({ ok: true, status: 403, body: JSON.stringify({ outcome: 'not_executed' }) }));
+  assert.equal((await denied.call('im_send_app_message', group)).ok, false);
+  assert.equal(denied.requests.length, 1);
 });

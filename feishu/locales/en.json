@@ -1,6 +1,6 @@
 {
   "name": "Feishu",
-  "description": "Connect Feishu via your organization’s app or your own. Manage Docs, Wiki, Base, Sheets, messages, mail, contacts, calendars, rooms, approvals and Minutes. Cindy manages tokens, invitations and follow-up cards. Supports automatic delivery of text notices to external groups.",
+  "description": "Connect Feishu via your organization’s app or your own. Manage Docs, Wiki, Base, Sheets, messages, mail, contacts, calendars, rooms, approvals and Minutes. Cindy manages tokens, invitations and follow-up cards. Organization apps support automatic delivery of text notices to external groups.",
   "whenToUse": "Use for Feishu Docs, Wiki, Base, Sheets, Drive files, messages, mail (read, send, schedule), contacts, calendars, rooms, approvals and Minutes, or to read a Feishu link. Also to invite a colleague into this session or await a reply before continuing. Connect an account under Plugins → Feishu first.",
   "tools": {
     "list_tools": {

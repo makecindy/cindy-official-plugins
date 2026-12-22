@@ -189,7 +189,7 @@ test('every mail operation runs with empty arguments and only talks to the Feish
     assert.match(url.pathname, /^\/open-apis\/mail\/v1\//, req.url);
   }
   assert.ok(manifest.network.hosts.includes('open.feishu.cn'));
-  assert.deepEqual(manifest.network.secrets[0].inject.hosts, ['open.feishu.cn']);
+  assert.deepEqual(manifest.network.secrets[0].inject.hosts, ['open.feishu.cn', 'feishu-hook.cindy.app']);
 });
 
 test('unread and important listings use the primary mailbox with the official filters', async () => {
