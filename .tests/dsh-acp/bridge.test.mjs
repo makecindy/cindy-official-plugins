@@ -36,8 +36,9 @@ if (args.length === 1 && args[0] === '--version') {
   process.stdout.write('dsh 0.2.2\\n');
   process.exit(0);
 }
-const PATCH_FILES = new Set(['remote-workspace.patch.yml', 'guest-workspace.patch.yml']);
+const PATCH_FILES = new Set(['remote-workspace.patch.yml', 'guest-workspace.patch.yml', 'host-model.patch.yml']);
 const isRemote = args.length >= 4 && args[0] === '--profile' && args[1] === 'acp' && args[2] === '--patch' && PATCH_FILES.has(args[3]);
+const isHost = args.length === 4 && args[0] === '--profile' && args[1] === 'acp' && args[2] === '--patch' && args[3] === 'host-model.patch.yml';
 if (isRemote && process.env.FAKE_DSH_NO_PATCH === '1') {
   process.stderr.write("error: unknown option '--patch'\\n");
   process.exit(1);
@@ -56,7 +57,7 @@ if (isRemote && args.length === 5 && args[4] === '--dump-config') {
   process.stdout.write('- id: llm\\n  name: llm\\n' + tools.map((id) => '- id: ' + id + '\\n  name: x\\n' + (off(id) ? '  disabled: true\\n' : '')).join(''));
   process.exit(0);
 }
-if (!(isRemote && args.length === 4) && (args.length !== 2 || args[0] !== '--profile' || args[1] !== 'acp')) {
+if (!isHost && !(isRemote && args.length === 4) && (args.length !== 2 || args[0] !== '--profile' || args[1] !== 'acp')) {
   process.stderr.write('fake-dsh: unexpected arguments ' + JSON.stringify(args) + '\\n');
   process.exit(2);
 }
@@ -75,6 +76,19 @@ process.stdin.on('data', (chunk) => {
     buffered = buffered.slice(index + 1);
     if (!line.trim()) continue;
     const message = JSON.parse(line);
+    if (message.method === 'session/new' && isHost) {
+      const configOptions = [{ id: 'model', category: 'model', type: 'select', currentValue: '["cindy-host","cindy-host-model"]',
+        options: [{ value: '["cindy-host","cindy-host-model"]', name: 'Cindy host model' }] }];
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { configOptions } }) + '\\n');
+      continue;
+    }
+    if (message.method === 'session/set_config_option' && isHost) {
+      if (process.env.FAKE_DSH_MODELFILE) fs.writeFileSync(process.env.FAKE_DSH_MODELFILE, message.params.value);
+      const configOptions = [{ id: 'model', category: 'model', type: 'select', currentValue: message.params.value,
+        options: [{ value: message.params.value, name: 'Cindy host model' }] }];
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { configOptions } }) + '\\n');
+      continue;
+    }
     if (message.method !== 'initialize') continue;
     const bytes = Buffer.from('{"jsonrpc":"2.0","id":' + JSON.stringify(message.id) + ',"result":' + RESULT_JSON + '}\\n', 'utf8');
     // Split inside a multi-byte character: the bridge must relay bytes, not text.
@@ -324,6 +338,47 @@ describe('dsh-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
     await waitFor(() => !isAlive(pid), 3_000, 'fake dsh to exit');
   });
 
+  test('host-model routing projects Cindy wire model IDs to dsh ACP model values', async (t) => {
+    const launchFile = path.join(os.tmpdir(), `dsh-acp-host-launch-${process.pid}-${Date.now()}.json`);
+    const modelFile = path.join(os.tmpdir(), `dsh-acp-host-model-${process.pid}-${Date.now()}.txt`);
+    t.after(() => fs.rmSync(launchFile, { force: true }));
+    t.after(() => fs.rmSync(modelFile, { force: true }));
+    const fixture = makeFixture(t, {
+      extraEnv: {
+        FAKE_DSH_LAUNCHFILE: launchFile,
+        FAKE_DSH_MODELFILE: modelFile,
+        CINDY_HOST_MODEL_PROXY_URL: 'http://127.0.0.1:43123/v1',
+        CINDY_HOST_MODEL_PROXY_TOKEN: 'token',
+        CINDY_HOST_MODEL_PROTOCOL: 'openai-chat',
+        CINDY_HOST_MODEL_ID: 'deepseek-v4',
+      },
+    });
+    const bridge = startBridge(fixture.env);
+    bridge.child.stdin.write(INITIALIZE);
+    await waitFor(() => bridge.stdout.bytes().length >= EXPECTED_RESPONSE.length, 8_000, 'host initialize response');
+    const sessionNew = { jsonrpc: '2.0', id: 11, method: 'session/new', params: {} };
+    bridge.child.stdin.write(JSON.stringify(sessionNew) + '\n');
+    await waitFor(() => bridge.stdout.text().includes('"id":11'), 3_000, 'projected session/new response');
+    const newResponse = bridge.stdout.text().trim().split('\n').map((line) => JSON.parse(line)).find((message) => message.id === 11);
+    assert.equal(newResponse.result.configOptions[0].currentValue, 'deepseek-v4');
+    assert.equal(newResponse.result.configOptions[0].options[0].value, 'deepseek-v4');
+
+    bridge.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'session/set_config_option',
+      params: { sessionId: 'session-1', configId: 'model', value: 'deepseek-next' } }) + '\n');
+    await waitFor(() => bridge.stdout.text().includes('"id":12'), 3_000, 'projected set_config_option response');
+    const setResponse = bridge.stdout.text().trim().split('\n').map((line) => JSON.parse(line)).find((message) => message.id === 12);
+    assert.equal(setResponse.result.configOptions[0].currentValue, 'deepseek-v4');
+    assert.equal(fs.readFileSync(modelFile, 'utf8'), '["cindy-host","deepseek-next"]');
+
+    const launch = JSON.parse(fs.readFileSync(launchFile, 'utf8'));
+    assert.deepEqual(launch.args, ['--profile', 'acp', '--patch', 'host-model.patch.yml']);
+    assert.deepEqual(launch.files, ['host-model.patch.yml']);
+    bridge.child.stdin.end();
+    const { code } = await bridge.closed;
+    assert.equal(code, 0);
+    assert.equal(fs.existsSync(launch.cwd), false, 'host-model overlay is removed after the task ends');
+  });
+
   // Why: with the project on another computer, dsh's own file and command tools would act on the
   // wrong computer. Gap: the existing relay tests only cover the plain `--profile acp` launch.
   // Smallest failing input: the same initialize request, with Cindy's remote-workspace argument.
@@ -484,7 +539,7 @@ describe('dsh-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
     assert.deepEqual(puts[0], {
       url: '/harnesses',
       method: 'PUT',
-      body: { harnesses: [{ id: 'dsh', available: false, reason: 'not-installed', message: ZH }] },
+      body: { harnesses: [{ id: 'dsh', available: false, standaloneProvider: true, reason: 'not-installed', message: ZH }] },
     });
 
     const page = new TrackedChannel('dsh-acp');
@@ -633,7 +688,8 @@ describe('dsh-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
     // Start-up without a saved list: detect, read DSH's models once, publish them with the status.
     await waitFor(() => puts.some((body) => body.harnesses[0].models), 3_000, 'models published');
     assert.deepEqual(calls('listModels'), [{ method: 'listModels', params: {}, timeoutMs: 90_000 }]);
-    assert.deepEqual(puts.at(-1), { harnesses: [{ id: 'dsh', available: true, reportsUsage: true, remoteWorkspace: true, guestWorkspace: true, version: '0.2.2',
+    assert.deepEqual(puts.at(-1), { harnesses: [{ id: 'dsh', available: true, reportsUsage: true, remoteWorkspace: true, guestWorkspace: true,
+      hostModelRouting: { protocols: ['openai-responses', 'openai-chat'] }, standaloneProvider: true, version: '0.2.2',
       models: [{ id: '["deepseek-official","v4-pro"]', name: 'DeepSeek-V4-Pro', group: 'DeepSeek' }] }] });
     assert.equal(savedState.modelSessionId, 'probe-1');
 
