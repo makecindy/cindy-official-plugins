@@ -104,7 +104,7 @@ async function runGate({ gameId, store = F.createStore(), runCli = spawnCli, now
     gameId, gameDir: rec.gameDir, title, phase: obs.phase, wake, autoFix: current.autoFix !== false,
     snapshot: obs.snapshot, check: obs.check, live: obs.live,
     ...(obs.rules.length ? { checkRules: obs.rules } : {}),
-    ...(r ? { review: { kind: r.kind, stage: r.stage, action: r.action, round: r.round, blocking: r.blockingTotal || r.rulesTotal, advice: r.adviceTotal, reason: r.reason } } : {}),
+    ...(r ? { review: { applicationId: r.applicationId, snapshot: r.snapshot, kind: r.kind, stage: r.stage, action: r.action, round: r.round, blocking: r.blockingTotal || r.rulesTotal, advice: r.adviceTotal, reason: r.reason } } : {}),
     autoFixRounds: gate.wakeCount,
   };
   return {

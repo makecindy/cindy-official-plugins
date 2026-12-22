@@ -34,7 +34,7 @@ const {
 } = require('./agy-account-dir.js');
 const { isSignInRequired, openAgy, tierFromMeta } = require('./agy-client.js');
 const recovery = require('./login-recovery.js');
-const { probeFolder } = require('./agy-models.js');
+const { modelsFromConfigOptions, probeFolder } = require('./agy-models.js');
 const { gatewayDiagnostics, openStatusLog } = require('./agy-probe-log.js');
 
 /** agy's "Log in with Google" method. */
@@ -128,10 +128,23 @@ function canSignIn(init) {
     && init.authMethods.some((method) => method && method.id === GOOGLE_METHOD);
 }
 
+/** Cindy's engine-account limits for the model ids an account status names. */
+const MAX_ACCOUNT_MODELS = 200;
+const MAX_ACCOUNT_MODEL_ID = 256;
+
+/** The model ids an ACP session offers this account (a trial plan offers fewer than a paid one). */
+function accountModelIds(configOptions) {
+  return modelsFromConfigOptions(configOptions)
+    .map((model) => model.id)
+    .filter((id) => id.length <= MAX_ACCOUNT_MODEL_ID && !/[\u0000-\u001f\u007f-\u009f]/.test(id))
+    .slice(0, MAX_ACCOUNT_MODELS);
+}
+
 /**
  * Whether agy is signed in, and its tier. Resumes the plugin's model-list session when there is one
- * (that also returns the tier); otherwise lists sessions, which opens nothing.
- * @returns {Promise<{ supported: true, signedIn: boolean, tier?: { name: string }, email?: string }
+ * (that also returns the tier and the models this account offers); otherwise lists sessions, which
+ * opens nothing.
+ * @returns {Promise<{ supported: true, signedIn: boolean, tier?: { name: string }, models?: string[], email?: string }
  *   | { supported: false, reason: 'not-installed' }>}
  */
 async function status(params, options) {
@@ -158,7 +171,7 @@ async function status(params, options) {
   const sessionCaps = (init.agentCapabilities && init.agentCapabilities.sessionCapabilities) || {};
   const sessionId = params && typeof params.sessionId === 'string' && params.sessionId ? params.sessionId : null;
   const accountDir = options && typeof options.accountDir === 'string' && options.accountDir ? options.accountDir : undefined;
-  const signedIn = async (tier) => {
+  const signedIn = async (tier, models) => {
     if (accountDir && !hasVerifiedIsolatedSignIn(accountDir, options)) {
       try {
         process.stderr.write('[agy-acp] Ignoring signed-in status for an isolated account directory without a verified isolated sign-in.\n');
@@ -166,14 +179,14 @@ async function status(params, options) {
       return { ...base, signedIn: false };
     }
     const identity = log ? await readStatusIdentity(log) : undefined;
-    return { ...base, signedIn: true, ...(tier ? { tier } : {}), ...identity };
+    return { ...base, signedIn: true, ...(tier ? { tier } : {}), ...(models && models.length ? { models } : {}), ...identity };
   };
   try {
     if (sessionId && sessionCaps.resume) {
       try {
         const result = await call('session/resume', { sessionId, cwd: probeFolder(), mcpServers: [] });
         const tier = tierFromMeta(result._meta);
-        const answer = await signedIn(tier);
+        const answer = await signedIn(tier, accountModelIds(result.configOptions));
         if (sessionCaps.close) await call('session/close', { sessionId }).catch(() => {});
         return answer;
       } catch (error) {
@@ -200,9 +213,11 @@ const MAX_PLAN = 64;
 /**
  * The account status as Cindy's engine accounts read it (`accountStatus`): signed in or out, the
  * account's email as identity (from agy's log of this check, for the original login and for added
- * accounts alike), its digest as fingerprint for duplicate-login deduplication, and the subscription
- * tier name as `plan`. Null when agy is not installed or an explicit `accountDir` is unusable.
- * @returns {Promise<{ state: 'signed-in', identity?: { email: string }, plan?: string, fingerprint?: string } | { state: 'signed-out' } | null>}
+ * accounts alike), its digest as fingerprint for duplicate-login deduplication, the subscription
+ * tier name as `plan`, and the model ids this account offers as `models` when its model-list session
+ * could be resumed (Cindy then routes a model only to accounts that offer it). Null when agy is not
+ * installed or an explicit `accountDir` is unusable.
+ * @returns {Promise<{ state: 'signed-in', identity?: { email: string }, plan?: string, fingerprint?: string, models?: string[] } | { state: 'signed-out' } | null>}
  */
 async function accountStatus(params, options) {
   const accountDir = options && typeof options.accountDir === 'string' && options.accountDir ? options.accountDir : undefined;
@@ -226,6 +241,7 @@ async function accountStatus(params, options) {
     ...(current.email ? { identity: { email: current.email } } : {}),
     ...(plan ? { plan } : {}),
     ...(current.email ? { fingerprint: fingerprintOf(current.email) } : {}),
+    ...(current.models ? { models: current.models } : {}),
   };
 }
 

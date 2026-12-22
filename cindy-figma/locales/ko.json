@@ -6,7 +6,7 @@
     "secrets": {
       "figma_token": {
         "label": "Figma Personal Access Token",
-        "hint": "Figma Settings → Security → Personal access tokens에서 생성한 토큰(figd_로 시작)을 입력하세요"
+        "hint": "Figma Settings → Security → Personal access tokens에서 Generate new token을 누르세요. 디자인 확인과 내보내기는 current_user:read 및 file_content:read를 선택하세요. 토큰은 채팅으로 보내지 마세요."
       }
     }
   },

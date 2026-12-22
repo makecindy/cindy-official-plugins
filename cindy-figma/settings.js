@@ -31,15 +31,29 @@
       summaryWaitVerify: 'Ready to verify',
       summaryDone: 'Connected',
       clear: 'Clear',
-      connect: 'Connect',
+      connect: 'I have a token',
       verify: 'Verify',
       replace: 'Replace token',
       setupSteps: 'Setup steps',
       hideSteps: 'Hide steps',
       showSteps: 'Show steps',
-      step1Title: 'Generate a Personal Access Token',
-      step1Desc: 'In Figma Settings → Security → Personal access tokens',
-      step1Body: 'Use current_user:read to verify your account and file_content:read to inspect or export designs. For team search add folders:read, and for component key lookup add library_assets:read. Other optional scopes include file_metadata:read, file_comments:read, file_versions:read, library_content:read, team_library_content:read, file_dev_resources:read, projects:read and file_variables:read (Enterprise). Add file_comments:write only to post or delete comments.',
+      step1Title: 'Create a personal access token',
+      step1Desc: 'Figma Settings → Security → Personal access tokens',
+      step1Body: 'Select Generate new token and name it Cindy. For design links and exports, select these two read permissions.',
+      scopeAccount: 'Verify account',
+      scopeDesign: 'Read and export',
+      scopeMore: 'Search, comments and other optional permissions',
+      step1Copy: 'Copy the token before leaving Figma. It is shown only once. Paste it in step 2, never in chat.',
+      search: 'Search team folders by name',
+      lookup: 'Find a component by key',
+      viewComments: 'Read comments',
+      editComments: 'Post, reply or delete comments',
+      versions: 'Version history',
+      fileLibrary: 'File components and styles',
+      teamLibrary: 'Team libraries',
+      devLinks: 'Dev Mode links',
+      variables: 'Variables (Enterprise)',
+      projects: 'List legacy projects',
       openFigmaSettings: 'Open Figma Settings ↗',
       step2Title: 'Save & verify token',
       step2Desc: 'Paste the token starting with figd_',
@@ -56,7 +70,7 @@
       saving: 'Saving token securely…',
       saveFailed: 'Could not save token. Please try again.',
       verifying: 'Verifying token against Figma (/v1/me)…',
-      verifyOk: 'Connected to Figma successfully.',
+      verifyOk: 'Account verified. Try a Figma design link in chat to check file access.',
       verifyTimeout: 'Verification timed out. Try clicking Verify again.',
       clearing: 'Removing saved token…',
       cleared: 'Figma token cleared.',
@@ -79,17 +93,31 @@
       summaryWaitVerify: '待验证',
       summaryDone: '已完成配置',
       clear: '清除',
-      connect: '开始连接',
+      connect: '已有令牌，去填写',
       verify: '验证连接',
       replace: '更换令牌',
       setupSteps: '配置步骤',
       hideSteps: '收起步骤',
       showSteps: '展开步骤',
-      step1Title: '生成 Personal Access Token',
-      step1Desc: '在 Figma Settings → Security → Personal access tokens 中创建',
-      step1Body: '验证账号用 current_user:read，读稿、导出用 file_content:read。搜团队文件加选 folders:read，按组件 key 查来源加选 library_assets:read。其他权限按需选择，包括 file_metadata:read、file_comments:read、file_versions:read、library_content:read、team_library_content:read、file_dev_resources:read、projects:read 和 file_variables:read（Enterprise）。只有发表或删除评论才需要 file_comments:write。',
+      step1Title: '创建个人访问令牌',
+      step1Desc: 'Figma Settings → Security → Personal access tokens',
+      step1Body: '点击「Generate new token」，名称可填 Cindy。用链接看稿、导出素材，只需勾选下面两项。',
+      scopeAccount: '验证账号',
+      scopeDesign: '读稿和导出',
+      scopeMore: '按需加选搜文件、评论等权限',
+      step1Copy: '生成后立即复制，令牌只显示一次。回到第 2 步粘贴，请勿发到聊天里。',
+      search: '按名称搜团队文件',
+      lookup: '按 Key 查组件来源',
+      viewComments: '查看评论',
+      editComments: '发表、回复或删除评论',
+      versions: '历史版本',
+      fileLibrary: '文件组件和样式',
+      teamLibrary: '团队组件库',
+      devLinks: 'Dev Mode 链接',
+      variables: '变量（企业套餐）',
+      projects: '列出旧版项目',
       openFigmaSettings: '打开 Figma 账号设置 ↗',
-      step2Title: '保存并验证令牌',
+      step2Title: '粘贴令牌并验证账号',
       step2Desc: '粘贴以 figd_ 开头的访问令牌',
       tokenPlaceholderNew: '粘贴 figd_…',
       tokenPlaceholderReplace: '粘贴新的 figd_… 令牌以替换',
@@ -104,7 +132,7 @@
       saving: '正在安全保存令牌…',
       saveFailed: '保存失败，请重试。',
       verifying: '正在向 Figma (/v1/me) 验证令牌…',
-      verifyOk: 'Figma 连接验证成功。',
+      verifyOk: '账号验证成功。发一条设计稿链接给 Cindy 试试能否读稿。',
       verifyTimeout: '验证超时，请再次点击验证连接。',
       clearing: '正在清除已保存的令牌…',
       cleared: '已清除 Figma 令牌。',
@@ -154,6 +182,34 @@
     $('step1-title').textContent = t('step1Title');
     $('step1-desc').textContent = t('step1Desc');
     $('step1-body').textContent = t('step1Body');
+    $('scope-account').textContent = t('scopeAccount');
+    $('scope-design').textContent = t('scopeDesign');
+    $('scope-more').textContent = t('scopeMore');
+    $('step1-copy').textContent = t('step1Copy');
+    var list = $('scope-list');
+    list.textContent = '';
+    [
+      ['search', 'folders:read'],
+      ['lookup', 'library_assets:read'],
+      ['viewComments', 'file_comments:read'],
+      ['editComments', 'file_comments:write'],
+      ['versions', 'file_versions:read'],
+      ['fileLibrary', 'library_content:read'],
+      ['teamLibrary', 'team_library_content:read'],
+      ['devLinks', 'file_dev_resources:read'],
+      ['variables', 'file_variables:read'],
+      ['projects', 'projects:read'],
+    ].forEach(function (pair) {
+      var row = document.createElement('div');
+      var label = document.createElement('dt');
+      var value = document.createElement('dd');
+      var code = document.createElement('code');
+      label.textContent = t(pair[0]);
+      code.textContent = pair[1];
+      value.appendChild(code);
+      row.append(label, value);
+      list.appendChild(row);
+    });
     $('open-figma-settings').textContent = t('openFigmaSettings');
     $('step2-title').textContent = t('step2Title');
     $('step2-desc').textContent = t('step2Desc');

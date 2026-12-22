@@ -164,6 +164,7 @@ function saveSignIn() {
     id_token_email: spec.email,
     tier_display_name: spec.tier,
     fake_remaining: spec.remaining,
+    ...(Array.isArray(spec.models) ? { models: spec.models } : {}),
   }), { mode: 0o600 });
   if (process.env.FAKE_WRITE_DECOY_ON_AUTH === '1' && geminiDir) {
     const decoyDir = path.join(geminiDir, appDataName);
@@ -171,6 +172,18 @@ function saveSignIn() {
     fs.writeFileSync(path.join(decoyDir, 'decoy-state'), 'non-empty', { mode: 0o600 });
   }
   return spec;
+}
+
+/** The ACP options of a session: the account's own plan models when its sign-in names them. */
+function configOptionsFor(tok) {
+  const models = Array.isArray(tok.models)
+    ? tok.models.map((id) => ({ value: id, name: id }))
+    : [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }];
+  return [
+    { id: 'model', category: 'model', type: 'select', currentValue: models.length ? models[0].value : '', options: models },
+    { id: 'mode', category: 'mode', type: 'select', currentValue: 'default',
+      options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }] },
+  ];
 }
 
 if (args.length === 1 && args[0] === 'login') {
@@ -239,7 +252,8 @@ process.stdin.on('data', (chunk) => {
         } else {
           logSignedIn(tok);
           send({ id, result: method === 'session/list' ? { sessions: [] }
-            : { _meta: { antigravity: { tier: { name: tok.tier_display_name || 'Google AI Pro' } } } } });
+            : { _meta: { antigravity: { tier: { name: tok.tier_display_name || 'Google AI Pro' } } },
+              ...(Array.isArray(tok.models) ? { configOptions: configOptionsFor(tok) } : {}) } });
         }
       });
     } else if (method === 'session/new') {
@@ -252,14 +266,12 @@ process.stdin.on('data', (chunk) => {
         send({
           id,
           result: {
-            sessionId: 'sess-' + (tok.id_token_email || 'default'),
+            // An account that names its plan models gets a session id agy can resume, as real agy does.
+            sessionId: 'sess-' + (Array.isArray(tok.models)
+              ? (tok.id_token_email || 'default').replace(/[^A-Za-z0-9._:-]/g, '-')
+              : (tok.id_token_email || 'default')),
             _meta: { antigravity: { tier: { name: tok.tier_display_name || 'Google AI Pro' } } },
-            configOptions: [
-              { id: 'model', category: 'model', type: 'select', currentValue: 'gemini-4-neon',
-                options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }] },
-              { id: 'mode', category: 'mode', type: 'select', currentValue: 'default',
-                options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }] },
-            ],
+            configOptions: configOptionsFor(tok),
           },
         });
       }
@@ -829,6 +841,80 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     await waitFor(() => statusLogs.every((file) => !fs.existsSync(path.dirname(file))), 8_000, 'status logs removed');
   });
 
+  // Why: a trial plan offers fewer models than a paid one. Without each account's own models in its
+  // status, Cindy sent paid-only models to the trial account, where agy quietly ran its default model;
+  // and the catalog listed while the original login was signed out came from whichever account's
+  // status check had finished first.
+  test('each added account reports its own models, and the signed-out fallback lists with the account offering the most', async (t) => {
+    const fx = makeMultiFixture(t);
+    const trial = path.join(fx.dir, 'a-trial');
+    const pro = path.join(fx.dir, 'b-pro');
+    fs.mkdirSync(trial, { recursive: true });
+    fs.mkdirSync(pro, { recursive: true });
+    const worker = startWorker(fx.env);
+    t.after(() => worker.close());
+
+    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({
+      email: 'trial@example.test', tier: 'Google AI Pro Trial', remaining: 0.5, models: ['gemini-helium', 'gemini-hydrogen'],
+    }));
+    assert.equal((await worker.call('accountLogin', { harnessId: 'agy', accountDir: trial, methodId: 'oauth-personal' })).result.ok, true);
+    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({
+      email: 'pro@example.test', tier: 'Google AI Pro', remaining: 0.5, models: ['gemini-4-neon', 'gemini-helium', 'gemini-hydrogen'],
+    }));
+    assert.equal((await worker.call('accountLogin', { harnessId: 'agy', accountDir: pro, methodId: 'oauth-personal' })).result.ok, true);
+
+    // No model-list session yet: the status names no models, and Cindy keeps treating the account as before.
+    assert.equal((await worker.call('accountStatus', { harnessId: 'agy', accountDir: trial })).result.models, undefined);
+
+    // Reading each account's quota opens its own model-list session.
+    assert.notEqual((await worker.call('usage', { harnessId: 'agy', accountDir: trial })).result, null);
+    assert.notEqual((await worker.call('usage', { harnessId: 'agy', accountDir: pro })).result, null);
+
+    const trialStatus = (await worker.call('accountStatus', { harnessId: 'agy', accountDir: trial })).result;
+    const proStatus = (await worker.call('accountStatus', { harnessId: 'agy', accountDir: pro })).result;
+    assert.deepEqual(trialStatus.models, ['gemini-helium', 'gemini-hydrogen']);
+    assert.deepEqual(proStatus.models, ['gemini-4-neon', 'gemini-helium', 'gemini-hydrogen']);
+
+    // The trial account signed in first and sorts first by directory, yet the catalog is the paid one.
+    const catalog = (await worker.call('listModels', {})).result;
+    assert.equal(catalog.defaultSignedOut, true);
+    assert.deepEqual(catalog.models.map((m) => m.id), ['gemini-4-neon', 'gemini-helium', 'gemini-hydrogen']);
+    assert.deepEqual((await worker.call('listModels', {})).result.models.map((m) => m.id), catalog.models.map((m) => m.id));
+  });
+
+  // Why: an empty listing replaced the models Cindy showed, and the signed-out fallback stopped at it.
+  test('a listing that names no model is a failure: the fallback tries the next account and never returns an empty list', async (t) => {
+    const fx = makeMultiFixture(t);
+    const empty = path.join(fx.dir, 'a-empty');
+    const listed = path.join(fx.dir, 'b-listed');
+    fs.mkdirSync(empty, { recursive: true });
+    fs.mkdirSync(listed, { recursive: true });
+    const worker = startWorker(fx.env);
+    t.after(() => worker.close());
+
+    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({ email: 'empty@example.test', models: [] }));
+    assert.equal((await worker.call('accountLogin', { harnessId: 'agy', accountDir: empty, methodId: 'oauth-personal' })).result.ok, true);
+    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({ email: 'listed@example.test', models: ['gemini-helium'] }));
+    assert.equal((await worker.call('accountLogin', { harnessId: 'agy', accountDir: listed, methodId: 'oauth-personal' })).result.ok, true);
+
+    const catalog = (await worker.call('listModels', {})).result;
+    assert.equal(catalog.defaultSignedOut, true);
+    assert.deepEqual(catalog.models.map((m) => m.id), ['gemini-helium']);
+
+    // With only the empty account left, the listing fails instead of answering with no models.
+    fs.rmSync(tokenFileOf(listed), { force: true });
+    const failed = (await worker.call('listModels', {})).result;
+    assert.equal(failed.supported, true);
+    assert.equal(failed.error, 'list-failed');
+    assert.equal(failed.models, undefined);
+
+    // The original login listing no model fails the same way.
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'default@example.test', models: [] }));
+    const primary = (await worker.call('listModels', {})).result;
+    assert.equal(primary.error, 'list-failed');
+    assert.equal(primary.models, undefined);
+  });
+
   test('agy 1.5.32 offers one private recovery for a pending login and invalidates it on cancel', {
     skip: !fs.existsSync(process.platform === 'darwin' ? '/usr/sbin/lsof' : '/usr/bin/lsof'),
   }, async t => {
@@ -1138,6 +1224,52 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     assert.equal(snapshot.account, undefined);
     assert.deepEqual(received.filter((message) => /^account-|^harness-usage/.test(message.type)), []);
     assert.ok(!nodeCalls.some((method) => ['login', 'logout', 'cancelLogin', 'account', 'usage'].includes(method)));
+  });
+
+  // Why: an empty listing used to replace the published models, so the picker lost the selected model.
+  test('main.js keeps the published models when a later listing names none', async () => {
+    class Channel { constructor() { this.onmessage = null; } postMessage() {} }
+    const puts = [];
+    const saved = [];
+    const hostListeners = [];
+    let listed = [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }];
+    let listings = 0;
+    const context = vm.createContext({
+      BroadcastChannel: Channel,
+      setTimeout,
+      clearTimeout,
+      cindy: {
+        request: async () => ({ ok: true, context: { locale: 'en', uiLocale: 'en' } }),
+        node: {
+          request: async (request) => {
+            if (request.method === 'detect') return { ok: true, result: { available: true, version: '1.5.18' } };
+            if (request.method === 'listModels') {
+              listings += 1;
+              return { ok: true, result: { supported: true, models: listed, modes: ['default'] } };
+            }
+            return { ok: false };
+          },
+        },
+        onHostMessage: (listener) => { hostListeners.push(listener); return () => {}; },
+      },
+      fetch: async (url, init) => {
+        if (url === '/kv' && !init) return { ok: true, json: async () => ({}) };
+        if (url === '/kv') saved.push(JSON.parse(init.body));
+        if (url === '/harnesses') puts.push(JSON.parse(init.body).harnesses[0]);
+        return { ok: true, status: 200 };
+      },
+    });
+    vm.runInContext(fs.readFileSync(path.join(root, 'main.js'), 'utf8'), context, { filename: 'main.js' });
+    await waitFor(() => puts.some((entry) => entry.models && entry.models.length === 1), 3_000, 'models published');
+
+    listed = [];
+    const publishedBefore = puts.length;
+    hostListeners[0]({ type: 'event', name: 'node-notification', method: 'account-ready', params: {} });
+    await waitFor(() => listings === 2, 3_000, 'second listing');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(puts.slice(publishedBefore).every((entry) => entry.models && entry.models.length === 1), 'no entry without models');
+    assert.deepEqual(puts.at(-1).models, [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }]);
+    assert.ok(saved.every((state) => !Array.isArray(state.models) || state.models.length === 1), 'the saved list is kept');
   });
 
   test('isolation guard aborts login before overwriting default keyring when agy ignores file storage', async (t) => {

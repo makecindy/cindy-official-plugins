@@ -704,7 +704,7 @@ test('slow capture after a real input acknowledgement consumes only observation 
   const result=await f.agent.tap(f.device,{x:50,y:50,observe:'screenshot',settle:0,_deadline:110000});
   assert.equal(result.execution,'executed');assert.ok(result.screenshot.error);assert.equal(result.observation,'unconfirmed');
   assert.ok(result.timing.observationMs<=12000);assert.ok(f.state.time()<=12000);
-  assert.equal(f.state.inputs.filter(i=>i.type==='tap').length,1);
+  assert.deepEqual(f.state.inputs.map(i=>i.type),['touch1-down','touch1-up']);
   const count=f.state.inputs.length;
   await assert.rejects(f.agent.screenshot(f.device,{_deadline:f.state.time()+1000}));
   assert.equal(f.state.inputs.length,count,'independent observation cannot send input');
@@ -735,6 +735,8 @@ test('scroll execution distinguishes first rejection, prior swipes, uncertain AC
   for(const prior of [false,true])for(const execution of ['not_executed','unknown']){
     let swipes=0;
     const f=agentFixture({onInput:s=>{
+      // The refused contact is each swipe's first; everything else (moves, lifts) is accepted.
+      if(s.inputs.at(-1).type!=='touch1-down')return {ok:true};
       swipes++;
       if(prior&&swipes===1)return {ok:true};
       return {ok:false,error:'input refused',execution};
@@ -744,10 +746,10 @@ test('scroll execution distinguishes first rejection, prior swipes, uncertain AC
     assert.equal(swipes,prior?2:1);
   }
   for(const phase of ['before','after']){
-    const f=agentFixture({clockStep:0,onCommand:(_file,args,_opts,s)=>{if(phase==='before'&&args[0]==='describe-ui')s.advance(1000);},onInput:s=>{if(phase==='after')s.advance(900);}});
+    const f=agentFixture({clockStep:0,onCommand:(_file,args,_opts,s)=>{if(phase==='before'&&args[0]==='describe-ui')s.advance(1000);},onInput:s=>{if(phase==='after'&&s.inputs.at(-1).type==='touch1-up')s.advance(900);}});
     f.state.treeChildren=[{role:'AXButton',label:'Other',frame:{x:0,y:50,width:50,height:50}}];
     await assert.rejects(f.agent.gesture(f.device,{kind:'scroll_to',text:'Target',_deadline:1000}),e=>e.execution===(phase==='before'?'not_executed':'executed'));
-    assert.equal(f.state.inputs.length,phase==='before'?0:1);
+    assert.equal(f.state.inputs.filter(i=>i.type==='touch1-down').length,phase==='before'?0:1);
   }
 });
 

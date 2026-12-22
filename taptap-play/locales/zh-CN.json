@@ -117,7 +117,7 @@
       }
     },
     "publish_game": {
-      "description": "用 CLI 公开发布社区版。Cindy 用卡片展示登录、愿望确认和发布进度。",
+      "description": "用 CLI 公开发布社区版。Cindy 用卡片展示登录、愿望确认和发布进度。仅发布时，原申请仍评审旧版。",
       "parameters": {
         "/properties/dir": {
           "title": "游戏目录",
@@ -141,7 +141,7 @@
         },
         "/properties/submitForReview": {
           "title": "同时送审",
-          "description": "仅在作者要求时申请推荐或提交更新评审。"
+          "description": "作者明确要求发布本版并送审或继续复测时，在同一次调用中传 public: true 和 submitForReview: true。其他版本的授权不沿用。"
         },
         "/properties/wishReply": {
           "title": "公开回复愿望",
@@ -207,7 +207,7 @@
         },
         "/properties/autoFix": {
           "title": "自动修改",
-          "description": "在本地修改，公开前先给作者看。关闭后只报告意见。"
+          "description": "仅在本地修改并给作者试玩，不授权发布或送审。关闭后只报告意见。"
         },
         "/properties/confirm": {
           "title": "确认",
@@ -271,7 +271,7 @@
         },
         "/properties/replace": {
           "title": "原送审快照",
-          "description": "仅在作者要求替换进行中的评审时，传入原送审版的完整快照 ID。"
+          "description": "修订版已公开且作者明确同意替换原申请时，只调用一次 recommend_apply。snapshot 填新社区版的完整快照 ID，replace 填原送审版的完整快照 ID。无需重新发布。"
         },
         "/properties/wishId": {
           "title": "愿望编号",

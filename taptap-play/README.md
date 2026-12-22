@@ -10,6 +10,8 @@ Studio is the graphical interface to the official `taptap-play` CLI in Cindy. Ty
 - **Share a game.** Sign in, confirm a wish reply, follow publication and copy the community link from cards. If you enabled creator terms confirmation when signing in, read updated terms on the card and select **Agree & publish**. Otherwise confirm at the top of [My community games](https://play.taptap.com/works) with the publishing account and select **Continue publishing**. The Versions tab compares builds, opens playtests and previews rollbacks.
 - **Stay up to date.** Review feedback on the game card and control automatic follow-up and local fixes. Look up comments and play data available to your account by title or game ID.
 
+Publishing alone keeps the original version under review. To update an open request, ask Cindy to “publish this fix and resubmit it for review.” If the fix is already public, ask to switch the review to that version without uploading it again. Automatic fixes stay local until you approve publication.
+
 The CLI maintains the [creator and publishing guide](https://play.taptap.com/create/). Search the bundled guide offline in the Guide tab. Cindy reads it using `manage_game` with `guide`. It shares its source with the project's `AGENTS.md`. Studio displays the CLI's findings and next steps.
 
 ## From a wish to a player reply

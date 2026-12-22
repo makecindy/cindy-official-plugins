@@ -221,13 +221,14 @@ function gatewayRelay(modelId, confirmAuth) {
     handleClientRequest(message) {
       const params = message.params;
       if (isSessionOpen(message.method) && params?.sessionId) {
-        if (opening.has(params.sessionId)) return { toClient: failure(message.id) };
+        if (message.id === undefined || opening.has(params.sessionId)) return { toClient: failure(message.id) };
         active.delete(params.sessionId);
         opening.set(params.sessionId, { id: message.id });
       }
       const modelOption = params?.configId === 'model' || (params?.configId && params.configId === active.get(params.sessionId));
-      if (message.method === 'session/prompt' && !confirmAuth()) active.delete(params?.sessionId);
-      if ((message.method === 'session/prompt' && !active.has(params?.sessionId)) ||
+      const isPromptDispatch = message.method === 'session/prompt' || message.method === '_session/steering';
+      if (isPromptDispatch && !confirmAuth()) active.delete(params?.sessionId);
+      if ((isPromptDispatch && !active.has(params?.sessionId)) ||
           (message.method === 'session/set_model' && params?.modelId !== modelId) ||
           (message.method === 'session/set_config_option' && modelOption && params?.value !== modelId)) {
         return { toClient: failure(message.id) };
