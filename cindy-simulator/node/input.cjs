@@ -1,18 +1,30 @@
 'use strict';
-// Real HID touches through one `baguette input` session per tool call. Every
-// gesture goes through the simulator's system touch path, the same one a
-// finger uses: no window, no host mouse, and it works while the Mac is locked.
+// Real HID touches through a `baguette input` session, which input-sessions.cjs
+// keeps open between tool calls. Every gesture goes through the simulator's
+// system touch path, the same one a finger uses: no window, no host mouse, and it
+// works while the Mac is locked.
 // Coordinates arrive in view points (geometry.cjs) and leave in native points.
 const {spawn} = require('node:child_process');
 const {toNative} = require('./geometry.cjs');
 const {commandBudget} = require('./budget.cjs');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const ACK_MS = 10000;
+// Lifting a finger takes about 1 ms. It gets its own second, because a gesture
+// that ran out of time must still let go.
+const LIFT_MS = 1000;
+const CONTACT = /^touch[12]-(down|move)$/;
+const liftOf = envelope => ({...envelope, type: envelope.type.replace(/down|move/, 'up')});
 
+/**
+ * One `baguette input` process. `send` resolves to its acknowledgement, with
+ * `execution` saying what a failure proves. `held()` is the contact that may
+ * still be down: a down or move that was written and not confirmed lifted.
+ */
 function openSession(binary, args, {spawnImpl = spawn, deadline, now = Date.now} = {}) {
   const child = spawnImpl(binary, ['input', ...args], {stdio: ['pipe', 'pipe', 'pipe']});
   const waiting = [];
-  let buffer = '', stderr = '', closed = false;
+  let buffer = '', stderr = '', closed = false, closing = false, failed = false, held = null;
   const end = (error, execution = 'unknown') => {
     closed = true;
     while (waiting.length) waiting.shift()({ok: false, error, execution});
@@ -32,20 +44,37 @@ function openSession(binary, args, {spawnImpl = spawn, deadline, now = Date.now}
   child.on('exit', () => end(stderr.trim().split('\n').pop() || 'input session ended', /display bind failed/i.test(stderr) ? 'not_executed' : 'unknown'));
   child.on('error', error => end(error.message));
   child.stdin.on('error', error => end(error.message));
+  const settle = (envelope, ack) => {
+    if (ack.ok) { if (/^touch[12]-up$/.test(envelope.type)) held = null; return ack; }
+    failed = true;
+    const down = /^touch[12]-down$/.test(envelope.type);
+    // Baguette names a reason when it refuses a contact before sending it; the
+    // phased down is a single contact, so a named refusal means nothing was sent.
+    // Without a reason the send itself failed, and that proves nothing.
+    const execution = ack.execution || (down && typeof ack.error === 'string' && ack.error ? 'not_executed' : 'unknown');
+    if (down && execution === 'not_executed') held = null;
+    return {...ack, execution};
+  };
   return {
-    send(envelope) {
-      if (closed) return Promise.resolve({ok: false, error: 'input session ended', execution: 'not_executed'});
-      let timeout;
-      try { ({timeout} = commandBudget(10000, deadline, now)); }
+    child,
+    held: () => held,
+    // Fit for another action: running, and every envelope so far was accepted.
+    usable: () => !closed && !closing && !failed,
+    send(envelope, {deadline: limit = deadline, lift = false} = {}) {
+      if (closed || closing) return Promise.resolve({ok: false, error: 'input session ended', execution: 'not_executed'});
+      let timeout = LIFT_MS;
+      // A native hold is acknowledged when it ends.
+      if (!lift) try { ({timeout} = commandBudget(ACK_MS + (envelope.duration > 0 ? envelope.duration * 1000 : 0), limit, now)); }
       catch (error) { return Promise.resolve({ok: false, error: error.message, execution: 'not_executed'}); }
       return new Promise(resolve => {
         const timer = setTimeout(() => { end('no acknowledgement within the input time budget'); child.kill('SIGKILL'); }, timeout);
-        waiting.push(ack => { clearTimeout(timer); resolve(ack); });
+        waiting.push(ack => { clearTimeout(timer); resolve(settle(envelope, ack)); });
+        if (CONTACT.test(envelope.type)) held = envelope;
         try { child.stdin.write(JSON.stringify(envelope) + '\n'); }
         catch (error) { end(error.message); }
       });
     },
-    close() { if (!closed) { child.stdin.end(); setTimeout(() => { if (!closed) child.kill('SIGKILL'); }, 3000).unref?.(); } },
+    close() { if (!closed && !closing) { closing = true; child.stdin.end(); setTimeout(() => { if (!closed) child.kill('SIGKILL'); }, 3000).unref?.(); } },
   };
 }
 
@@ -68,14 +97,19 @@ function plan(screen, g) {
   switch (g.kind) {
     case 'tap': {
       const p = at(g.x, g.y), count = g.count || 1, hold = g.duration ?? 0.05;
-      if (count === 1) { push({type: 'tap', ...p, duration: hold}); break; }
+      // Phased, not Baguette's own `tap`: a refused down then proves that nothing was sent.
+      if (count === 1) { push({type: 'touch1-down', ...p}, hold * 1000); push({type: 'touch1-up', ...p}); break; }
       // Two touches on one session: what UITapGestureRecognizer(numberOfTaps: 2) needs.
       for (let i = 0; i < count; i++) { push({type: 'touch1-down', ...p}, 40); push({type: 'touch1-up', ...p}, i < count - 1 ? 90 : 0); }
       break;
     }
     case 'swipe': {
       const a = at(g.from[0], g.from[1]), b = at(g.to[0], g.to[1]);
-      push({type: 'swipe', startX: a.x, startY: a.y, endX: b.x, endY: b.y, duration: g.duration ?? 0.3});
+      // The same ten moves and pauses as Baguette's own `swipe`, phased like the tap.
+      const pause = Math.max(8, Math.floor((g.duration ?? 0.3) * 1000 / 12));
+      push({type: 'touch1-down', ...a}, pause);
+      for (let i = 1; i <= 10; i++) push({type: 'touch1-move', x: a.x + (b.x - a.x) * i / 10, y: a.y + (b.y - a.y) * i / 10}, pause);
+      push({type: 'touch1-up', ...b});
       break;
     }
     case 'drag': {
@@ -136,11 +170,12 @@ function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
 
 async function perform(session, steps, {deadline, now = Date.now} = {}) {
   let sent = 0;
+  const lift = envelope => session.send(liftOf(envelope), {lift: true}).catch(() => {});
   for (const {envelope, waitMs} of steps) {
-    const ack = await session.send(envelope).catch(error => ({ok: false, error: error.message, execution: 'unknown'}));
+    const ack = await session.send(envelope, {deadline}).catch(error => ({ok: false, error: error.message, execution: 'unknown'}));
     if (!ack.ok) {
-      // Never leave a finger down.
-      if (/touch[12]-(down|move)/.test(envelope.type)) await session.send({...envelope, type: envelope.type.replace(/down|move/, 'up')}).catch(() => {});
+      // Never leave a finger down. A down that was never sent has nothing to lift.
+      if (/-move$/.test(envelope.type) || (CONTACT.test(envelope.type) && ack.execution !== 'not_executed')) await lift(envelope);
       throw Object.assign(new Error(`Touch not confirmed: ${ack.error || 'rejected'}`), {code: 'INPUT_FAILED', execution: sent || ack.execution !== 'not_executed' ? 'unknown' : 'not_executed'});
     }
     sent++;
@@ -150,7 +185,7 @@ async function perform(session, steps, {deadline, now = Date.now} = {}) {
         if (timeout < waitMs) throw new Error('Input time budget exhausted during gesture');
         await sleep(waitMs);
       } catch (error) {
-        await session.send({...envelope, type: envelope.type.replace(/down|move/, 'up')}).catch(() => {});
+        if (CONTACT.test(envelope.type)) await lift(envelope);
         throw Object.assign(error, {code: 'INPUT_FAILED', execution: 'unknown'});
       }
     }
@@ -158,4 +193,4 @@ async function perform(session, steps, {deadline, now = Date.now} = {}) {
   return sent;
 }
 
-module.exports = {openSession, plan, perform, nativeEdgeOf};
+module.exports = {openSession, plan, perform, liftOf, nativeEdgeOf};
