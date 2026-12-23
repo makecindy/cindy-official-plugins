@@ -4,7 +4,7 @@
  * Node worker (json-rpc-stdio) for Kiro Harness.
  *
  * Methods:
- *   detect({ locale? })      -> { available, installed, path?, version?, source, auth?, reason?, message?, messages?, detail? }
+ *   detect({ locale? })      -> { available, installed, path?, version?, source, auth?, engineMode, reason?, message?, messages?, detail? }
  *   listModels({ sessionId? }) -> { supported: true, models, modes?, defaultMode?, sessionId? } | { supported: false, reason }
  *   usage(params, request)   -> { updatedAt, windows } | null
  *   usageDetail(params)      -> { ok, cached?, usage, detail, error?, message?, stale? }
@@ -14,6 +14,7 @@
  *   accountLoginCancel(params) -> { ok: true }
  *   setKiroPath({ path })    -> { ok: true, path, version? } | { ok: false, error, path?, detail? }
  *   clearKiroPath()          -> { ok: true } | { ok: false, error, detail? }
+ *   setEngineMode({ mode })  -> { ok: true, mode } | { ok: false, error, detail? }
  *   diagnostics(params)      -> { ok: true, generatedAt, checks, summaryText }
  */
 
@@ -27,10 +28,12 @@ const {
   makeFingerprint,
   parseUsageOutput,
   probeAuthStatus,
+  readEngineMode,
   readUsageCache,
   resolveKiroLaunchChoice,
   runKiroCommand,
   spawnKiro,
+  writeEngineMode,
   writeUsageCache,
 } = require('./resolve-kiro.js');
 const { listModels } = require('./kiro-models.js');
@@ -390,7 +393,7 @@ const handlers = {
     const locale = params && typeof params.locale === 'string' ? params.locale : undefined;
     const status = await detectKiro({ locale, onSpawn: trackChild });
     observeUsageScope('default', status && status.available ? status.path : null, status && status.auth);
-    return status;
+    return { ...status, engineMode: readEngineMode() };
   },
   async listModels(params) {
     if (inflightModels) return inflightModels;
@@ -601,6 +604,9 @@ const handlers = {
     const result = clearChosenKiro();
     if (result.ok) resetAllUsageScopes();
     return result;
+  },
+  async setEngineMode(params) {
+    return writeEngineMode(params && typeof params.mode === 'string' ? params.mode : '');
   },
   async diagnostics(params) {
     return handleDiagnostics(params);

@@ -372,3 +372,92 @@ test('kiro-acp.js exits with 127 when chosen kiro-cli is missing', async (t) => 
   assert.equal(code, 127);
   assert.match(stderr, /no longer available/i);
 });
+
+
+test('kiro-acp.js applies explicit engine modes to new local sessions and falls back to auto for invalid files', async (t) => {
+  const resolveKiro = (await import('node:module')).createRequire(import.meta.url)('../../kiro-acp/resolve-kiro.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-engine-mode-entry-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+  const mockScript = path.join(dir, 'mock-kiro.cjs');
+  fs.writeFileSync(mockScript, `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    rl.on('line', (line) => {
+      const req = JSON.parse(line);
+      if (req.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1, argv: process.argv.slice(2) } }) + '\\n');
+        process.exit(0);
+      }
+    });
+  `);
+  fs.writeFileSync(path.join(binDir, 'kiro-cli'), `#!/bin/sh\nexec "${process.execPath}" "${mockScript}" "$@"\n`, { mode: 0o755 });
+  const baseEnv = {
+    HOME: home,
+    USERPROFILE: home,
+    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+    PATH: `${binDir}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+  };
+
+  for (const [mode, expected] of [
+    ['v3', ['acp', '--agent-engine', 'v3']],
+    ['v2', ['acp', '--agent-engine', 'v2']],
+    ['auto', ['acp']],
+  ]) {
+    assert.deepEqual(resolveKiro.writeEngineMode(mode, { env: baseEnv }), { ok: true, mode });
+    const relay = spawnRelay([], baseEnv);
+    let stdout = '';
+    let stderr = '';
+    relay.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+    relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    relay.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } }) + '\n');
+    const code = await new Promise((resolve) => relay.once('close', resolve));
+    assert.equal(code, 0, `mode=${mode} stderr=${stderr}`);
+    assert.deepEqual(JSON.parse(stdout.trim()).result.argv, expected);
+  }
+
+  const modeFile = resolveKiro.engineModeFile({ env: baseEnv });
+  fs.writeFileSync(modeFile, '{broken');
+  const relay = spawnRelay([], baseEnv);
+  let stdout = '';
+  relay.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+  relay.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } }) + '\n');
+  const code = await new Promise((resolve) => relay.once('close', resolve));
+  assert.equal(code, 0);
+  assert.deepEqual(JSON.parse(stdout.trim()).result.argv, ['acp']);
+});
+
+test('kiro-acp.js rejects v2 mode for remote and guest workspaces before spawning kiro-cli', async (t) => {
+  const resolveKiro = (await import('node:module')).createRequire(import.meta.url)('../../kiro-acp/resolve-kiro.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-engine-mode-remote-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+  const marker = path.join(dir, 'invoked');
+  fs.writeFileSync(path.join(binDir, 'kiro-cli'), `#!/bin/sh\ntouch "${marker}"\nexit 0\n`, { mode: 0o755 });
+  const env = {
+    HOME: home,
+    USERPROFILE: home,
+    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+    PATH: `${binDir}:/usr/bin:/bin`,
+  };
+  assert.deepEqual(resolveKiro.writeEngineMode('v2', { env }), { ok: true, mode: 'v2' });
+
+  for (const args of [
+    ['--cindy-remote-workspace'],
+    ['--cindy-remote-workspace', '--cindy-guest-workspace'],
+  ]) {
+    const relay = spawnRelay(args, env);
+    let stderr = '';
+    relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    const code = await new Promise((resolve) => relay.once('close', resolve));
+    assert.equal(code, 78);
+    assert.match(stderr, /v2.*remote or guest/i);
+    assert.equal(fs.existsSync(marker), false, 'kiro-cli must not be spawned when v2 is rejected');
+  }
+});

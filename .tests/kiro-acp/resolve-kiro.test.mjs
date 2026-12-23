@@ -212,3 +212,26 @@ test('Windows falls back to the profile only when LOCALAPPDATA is missing', () =
   assert.ok(!dirs({ LOCALAPPDATA: 'relative' }).some(dir => dir.endsWith('Kiro-Cli')));
   assert.ok(!resolveKiro.candidateDirs({ platform: 'darwin', env }).includes(fallback));
 });
+
+
+test('engine mode defaults to auto, persists valid modes, and falls back safely on invalid files', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-engine-mode-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const options = { env: { HOME: dir } };
+
+  assert.equal(resolveKiro.readEngineMode(options), 'auto');
+  assert.deepEqual(resolveKiro.writeEngineMode('v2', options), { ok: true, mode: 'v2' });
+  assert.equal(resolveKiro.readEngineMode(options), 'v2');
+  assert.deepEqual(resolveKiro.writeEngineMode('v3', options), { ok: true, mode: 'v3' });
+  assert.equal(resolveKiro.readEngineMode(options), 'v3');
+  assert.deepEqual(resolveKiro.writeEngineMode('bogus', options), { ok: false, error: 'invalid-mode' });
+  assert.equal(resolveKiro.readEngineMode(options), 'v3');
+
+  const file = resolveKiro.engineModeFile(options);
+  fs.writeFileSync(file, JSON.stringify({ mode: 'unknown' }));
+  assert.equal(resolveKiro.readEngineMode(options), 'auto');
+  fs.writeFileSync(file, '{invalid');
+  assert.equal(resolveKiro.readEngineMode(options), 'auto');
+  fs.writeFileSync(file, 'x'.repeat(5000));
+  assert.equal(resolveKiro.readEngineMode(options), 'auto');
+});

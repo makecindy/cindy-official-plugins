@@ -28,7 +28,7 @@ function tick(ms = 0) {
 }
 
 /** Loads main.js in a vm with stubbed host APIs and returns a driver. */
-async function loadMain({ detect, listModels, usageDetail, diagnostics, kv } = {}) {
+async function loadMain({ detect, listModels, usageDetail, diagnostics, setEngineMode, kv } = {}) {
   const { FakeChannel, instances } = makeChannelClass();
   const publishes = [];
   const fetchCalls = [];
@@ -59,6 +59,7 @@ async function loadMain({ detect, listModels, usageDetail, diagnostics, kv } = {
           if (request.method === 'listModels') return listModels;
           if (request.method === 'usageDetail' && usageDetail) return usageDetail();
           if (request.method === 'diagnostics' && diagnostics) return diagnostics();
+          if (request.method === 'setEngineMode' && setEngineMode) return setEngineMode(request.params && request.params.mode, request);
           return Promise.resolve({ ok: false });
         },
       },
@@ -104,6 +105,16 @@ async function loadMain({ detect, listModels, usageDetail, diagnostics, kv } = {
         await tick(5);
       }
       throw new Error('diagnostics-result not received');
+    },
+    async engineModeRequest(reqId, mode) {
+      channel.deliver({ type: 'engine-mode-request', reqId, mode });
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline) {
+        const result = channel.posted.find((m) => m.type === 'engine-mode-result' && m.reqId === reqId);
+        if (result) return result;
+        await tick(5);
+      }
+      throw new Error('engine-mode-result not received');
     },
     snapshots() {
       return channel.posted.filter((m) => m.type === 'snapshot-updated').map((m) => m.snapshot);
@@ -258,6 +269,7 @@ class FakeElement {
   removeAttribute(name) { delete this.attrs[name]; }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   click() { for (const fn of this.listeners.click || []) fn({ preventDefault() {} }); }
+  trigger(type) { for (const fn of this.listeners[type] || []) fn({ preventDefault() {}, target: this }); }
 }
 
 /** Loads settings.js with a fake DOM and returns the rendered elements. */
@@ -270,6 +282,8 @@ async function loadSettings({ manualUsage = false, diagnostics = null, clipboard
     'usage-section', 'usage-title', 'usage-status', 'usage-refresh', 'usage-bars', 'usage-note',
     'diag-title', 'diag-desc', 'diag-status', 'diag-run', 'diag-output', 'diag-copy-row',
     'diag-copy', 'diag-note',
+    'engine-title', 'engine-status', 'engine-select', 'engine-option-auto', 'engine-option-v3',
+    'engine-option-v2', 'engine-help', 'engine-feedback',
   ];
   const elements = {};
   for (const id of ids) {
@@ -361,6 +375,12 @@ async function loadSettings({ manualUsage = false, diagnostics = null, clipboard
   const channel = instances[0];
   return {
     elements, channel, posted, detectRequests, diagnosticsRequests, resultTimers,
+    engineRequests: () => posted.filter((m) => m.type === 'engine-mode-request'),
+    async respondEngineMode(request, result, snapshot) {
+      channel.deliver({ type: 'engine-mode-ack', reqId: request.reqId });
+      channel.deliver({ type: 'engine-mode-result', reqId: request.reqId, result, snapshot });
+      await tick();
+    },
     usageRequests: () => posted.filter((m) => m.type === 'usage-request'),
     async respondUsage(request, usageDetail, snapshot) {
       channel.deliver({ type: 'usage-result', reqId: request.reqId, usageDetail, snapshot });
@@ -617,4 +637,91 @@ test('settings.js shows diagnostic failures without pretending a report exists',
   assert.equal(elements.diagNote.hidden, false);
   assert.equal(elements.diagNote.attrs['data-tone'], 'error');
   assert.match(elements.diagNote.textContent, /Diagnostics failed: worker-failed/);
+});
+
+
+test('main.js sanitizes the engine mode and persists changes through the worker', async () => {
+  const driver = await loadMain({
+    detect: { ...AVAILABLE, engineMode: 'v3' },
+    listModels: Promise.resolve({ ok: true, result: { supported: true, models: [] } }),
+    setEngineMode: (mode) => Promise.resolve({ ok: true, result: { ok: true, mode } }),
+  });
+  const initial = await driver.detectRequest('req-engine-init', false);
+  assert.equal(initial.engineMode, 'v3');
+  assert.equal(initial.result.engineMode, 'v3');
+
+  const invalid = await driver.engineModeRequest('req-engine-invalid', 'v1');
+  assert.equal(invalid.result.ok, false);
+  assert.equal(invalid.result.error, 'invalid-mode');
+  assert.equal(driver.nodeRequests.filter((entry) => entry.method === 'setEngineMode').length, 0);
+
+  const changed = await driver.engineModeRequest('req-engine-v2', 'v2');
+  assert.equal(changed.result.ok, true);
+  assert.equal(changed.result.mode, 'v2');
+  assert.equal(changed.snapshot.engineMode, 'v2');
+  assert.equal(changed.snapshot.result.engineMode, 'v2');
+  const request = driver.nodeRequests.find((entry) => entry.method === 'setEngineMode');
+  assert.equal(request.params.mode, 'v2');
+  assert.equal(request.timeoutMs, 10000);
+});
+
+test('main.js falls back to auto for invalid engine modes returned by the worker', async () => {
+  const driver = await loadMain({
+    detect: { ...AVAILABLE, engineMode: 'unsupported' },
+    listModels: Promise.resolve({ ok: true, result: { supported: true, models: [] } }),
+  });
+  const snapshot = await driver.detectRequest('req-engine-fallback', false);
+  assert.equal(snapshot.engineMode, 'auto');
+  assert.equal(snapshot.result.engineMode, 'auto');
+});
+
+test('settings.js shows and saves the engine mode for new tasks without affecting running controls', async () => {
+  const driver = await loadSettings();
+  const { elements, channel } = driver;
+  assert.equal(elements.engineTitle.textContent, 'Engine mode');
+  assert.equal(elements.engineStatus.textContent, 'New tasks only');
+  assert.equal(elements.engineOptionAuto.textContent, 'Auto (prefer v3)');
+  assert.match(elements.engineHelp.textContent, /Remote and guest workspaces require v3/);
+
+  const initial = {
+    ok: true,
+    result: { ...AVAILABLE, engineMode: 'v3' },
+    modelsCount: 1,
+    modelsState: 'ready',
+    engineMode: 'v3',
+  };
+  channel.deliver({ type: 'snapshot-updated', snapshot: initial });
+  assert.equal(elements.engineSelect.value, 'v3');
+
+  elements.engineSelect.value = 'v2';
+  elements.engineSelect.trigger('change');
+  await tick(5);
+  assert.equal(driver.engineRequests().length, 1);
+  assert.equal(driver.engineRequests()[0].mode, 'v2');
+  assert.equal(elements.engineSelect.disabled, true);
+  assert.equal(elements.engineStatus.textContent, 'Saving…');
+
+  const saved = {
+    ...initial,
+    result: { ...AVAILABLE, engineMode: 'v2' },
+    engineMode: 'v2',
+  };
+  await driver.respondEngineMode(driver.engineRequests()[0], { ok: true, mode: 'v2' }, saved);
+  assert.equal(elements.engineSelect.disabled, false);
+  assert.equal(elements.engineSelect.value, 'v2');
+  assert.equal(elements.engineStatus.textContent, 'New tasks only');
+  assert.equal(elements.engineFeedback.hidden, false);
+  assert.equal(elements.engineFeedback.textContent, 'Saved. New tasks will use this mode.');
+  assert.equal(elements.engineFeedback.attrs['data-tone'], undefined);
+
+  elements.engineSelect.value = 'v3';
+  elements.engineSelect.trigger('change');
+  await tick(5);
+  assert.equal(driver.engineRequests().length, 2);
+  await driver.respondEngineMode(driver.engineRequests()[1], { ok: false, error: 'store-failed', detail: 'disk full' });
+  assert.equal(elements.engineSelect.disabled, false);
+  assert.equal(elements.engineSelect.value, 'v2', 'failed save restores the last confirmed mode');
+  assert.equal(elements.engineFeedback.hidden, false);
+  assert.equal(elements.engineFeedback.attrs['data-tone'], 'error');
+  assert.match(elements.engineFeedback.textContent, /Could not save engine mode.*disk full/);
 });
