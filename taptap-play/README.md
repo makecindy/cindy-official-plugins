@@ -37,6 +37,7 @@ node taptap-play/scripts/sync-cli.mjs --repo <cli-source> --check
 
 Use `--check` to compare all six files without writes or downloads. Change creator and publication rules in the CLI source.
 
+- On macOS the self-check runs in a Chrome that the plugin keeps open. Chrome only accepts the CLI's switches at launch, so `chromeArgs` in `node/quality-browser.cjs` must list exactly the ones the CLI asks for. The tests fail after a sync if they differ. Update the list, and keep the comparison strict.
 - `playwright-core` (used by the self-check and the cover tool) is not committed. `binary-dependencies.json` pins the exact npm tarball, and CI collects the listed files into `vendor/playwright-core/` when packaging. For local development, `node taptap-play/scripts/sync-cli.mjs --vendor-only` prepares the same files.
 - Platform constants used by the preview (sandbox headers, first-screen compression, runtime limits, safe area, review sizes, save limit) come from the CLI's `preview-policy.mjs`. The tests compare each one with the platform source when you point them at the CLI source checkout (the browser checks also need Chrome):
 

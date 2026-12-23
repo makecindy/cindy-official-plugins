@@ -8,7 +8,7 @@
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
   "version": "0.13.1",
   "author": "zqchris",
-  "releaseNotes": "Read the creator terms and select Agree & publish on the card, including in remote sessions. Tools without separate permission still link to My community games.",
+  "releaseNotes": "Full self-checks on Mac now rehearse the recommendation review and list what it would send back. The game heartbeat is watched on its own, so screenshots no longer cause false stall reports. The bundled CLI matches the current official release, including friend leaderboards, live room invitations, and microphone and camera controls. The game card says when a review is waiting for your replies.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",

@@ -27,19 +27,16 @@ function validGamepadKeys(keys, inputs) {
     (code === null || (typeof code === 'string' && /^(?:Arrow(?:Up|Down|Left|Right)|Space|Enter|ShiftLeft|Key[A-Z]|Digit[0-9])$/.test(code))));
 }
 
-const GAME_FIRST_PARTY_INPUTS = Object.freeze(['mic', 'camera']);
-const GAME_OPEN_INPUTS = Object.freeze([
-  'tap', 'drag', 'drag-x', 'swap', 'swipe', 'tilt', 'gyro', 'shake', 'keyboard', 'mouse', 'gamepad',
-]);
+const GAME_PAUSE_MODES = Object.freeze(['auto', 'tap', 'live']);
 const GAME_INPUTS = Object.freeze([
   'tap', 'drag', 'drag-x', 'swap', 'swipe', 'tilt', 'gyro', 'shake', 'mic', 'camera', 'keyboard', 'mouse', 'gamepad',
-]);
-const GAME_OPEN_MOBILE_INPUTS = Object.freeze([
-  'tap', 'drag', 'drag-x', 'swap', 'swipe', 'tilt', 'gyro', 'shake',
 ]);
 const GAME_MOBILE_INPUTS = Object.freeze([
   'tap', 'drag', 'drag-x', 'swap', 'swipe', 'tilt', 'gyro', 'shake', 'mic', 'camera',
 ]);
+// All hosted games declare the same controls. The host chooses the transport.
+const GAME_OPEN_INPUTS = GAME_INPUTS;
+const GAME_OPEN_MOBILE_INPUTS = GAME_MOBILE_INPUTS;
 const GAME_DESKTOP_INPUTS = Object.freeze([
   'tap', 'drag', 'drag-x', 'swap', 'swipe', 'keyboard', 'mouse',
 ]);
@@ -157,6 +154,7 @@ const GAME_RUNTIME_LIMITS = Object.freeze({
   initialTransferDrainMs: 10000,
   heartbeatMinCount: 2,
   heartbeatMaxGapMs: 2000,
+  demoAudioMinMs: 18000, // 20 秒演示允许开声和首轮消息占用 2 秒，短样本不判
   hapticsPeakPerSecWarn: 12,
   rafMaxGapMsWarn: 250,
   longTaskCountWarn: 5,
@@ -172,6 +170,14 @@ const GAME_PERF_TIERS = Object.freeze(['smooth', 'ok', 'heavy']);
 // 普通开放发布基础红线阶段保持宽松，不启用下列门禁）。
 const GAME_RECOMMEND_LIMITS = Object.freeze({
   startup: Object.freeze({ coldMs: 1000, warmMs: 100, gapMs: 250, takeoverMs: 200, inputMs: 200 }),
+  // 冷启动分级策略：超过 startup.coldMs（1000 ms）只提醒并归入 heavy 档（不排首卡，照常进入推荐与 AI 品质评分）；
+  // 连续两次超过 coldBlockMs（2000 ms）才硬阻断。无 GPU 审核机上 WebGL 软件编译着色器偏慢，阻断判定额外给予上限 500 ms 扣除余量。
+  startupPolicy: Object.freeze({
+    coldBlockMs: 2000,
+    coldSoftwareShaderAllowanceMs: 500,
+    tierSmoothColdMs: 500,
+    tierHeavyColdMs: 1000,
+  }),
   weakNet: Object.freeze({
     // Fast 3G / 弱 4G：下行 1.6 Mbps、上行 750 Kbps、RTT 150ms
     downloadBps: Math.round(1.6 * 1000 * 1000 / 8),
@@ -217,20 +223,23 @@ const GAME_RECOMMEND_LIMITS = Object.freeze({
 
 function classifyGamePerfTier({
   initialBytes,
+  coldStartMs,
   weakNetReadyMs,
   lowEndFps,
   p95FrameMs,
   maxRafGapMs,
   ai = true,
 } = {}){
-  const { weakNet, lowEnd } = GAME_RECOMMEND_LIMITS;
+  const { weakNet, lowEnd, startupPolicy } = GAME_RECOMMEND_LIMITS;
   const isLazy = ai === false;
   const wnWarn = isLazy ? weakNet.lazyReadyWarnMs : weakNet.aiReadyWarnMs;
   const wnSmooth = isLazy ? lowEnd.tierSmoothLazyWeakNetMs : lowEnd.tierSmoothAiWeakNetMs;
-  const hasAny = [initialBytes, weakNetReadyMs, lowEndFps, p95FrameMs, maxRafGapMs].some(v => typeof v === 'number' && Number.isFinite(v));
+  const hasAny = [initialBytes, coldStartMs, weakNetReadyMs, lowEndFps, p95FrameMs, maxRafGapMs]
+    .some(v => typeof v === 'number' && Number.isFinite(v));
   if (!hasAny) return 'ok';
   if (
     (typeof initialBytes === 'number' && Number.isFinite(initialBytes) && initialBytes > lowEnd.tierHeavyMinBytes) ||
+    (!isLazy && typeof coldStartMs === 'number' && Number.isFinite(coldStartMs) && coldStartMs > startupPolicy.tierHeavyColdMs) ||
     (typeof weakNetReadyMs === 'number' && Number.isFinite(weakNetReadyMs) && weakNetReadyMs > wnWarn) ||
     (typeof lowEndFps === 'number' && Number.isFinite(lowEndFps) && lowEndFps < lowEnd.tierHeavyFps) ||
     (typeof p95FrameMs === 'number' && Number.isFinite(p95FrameMs) && p95FrameMs > lowEnd.tierHeavyP95Ms) ||
@@ -239,15 +248,61 @@ function classifyGamePerfTier({
     return 'heavy';
   }
   const smoothBytes = !(typeof initialBytes === 'number' && Number.isFinite(initialBytes)) || initialBytes <= lowEnd.tierSmoothMaxBytes;
+  const smoothCold = isLazy || !(typeof coldStartMs === 'number' && Number.isFinite(coldStartMs)) || coldStartMs <= startupPolicy.tierSmoothColdMs;
   const smoothWeak = !(typeof weakNetReadyMs === 'number' && Number.isFinite(weakNetReadyMs)) || weakNetReadyMs <= wnSmooth;
   const smoothFps = !(typeof lowEndFps === 'number' && Number.isFinite(lowEndFps)) || lowEndFps >= lowEnd.tierSmoothMinFps;
   const smoothP95 = !(typeof p95FrameMs === 'number' && Number.isFinite(p95FrameMs)) || p95FrameMs <= lowEnd.tierSmoothMaxP95Ms;
   const smoothGap = !(typeof maxRafGapMs === 'number' && Number.isFinite(maxRafGapMs)) || maxRafGapMs <= lowEnd.tierSmoothMaxRafGapMs;
-  return (smoothBytes && smoothWeak && smoothFps && smoothP95 && smoothGap) ? 'smooth' : 'ok';
+  return (smoothBytes && smoothCold && smoothWeak && smoothFps && smoothP95 && smoothGap) ? 'smooth' : 'ok';
 }
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const finiteIn = (v, min, max) => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+
+// 启动某一项的硬阻断上限：冷开走分级阻断上限，其余四项保持原上限。
+function startupBlockLimit(key){
+  if (key === 'coldMs') return GAME_RECOMMEND_LIMITS.startupPolicy.coldBlockMs;
+  return GAME_RECOMMEND_LIMITS.startup[key];
+}
+
+// 无显卡审核机上 WebGL 软件着色器编译耗时给予封顶扣除余量，避免惩罚正常 3D 光影，也防止滥用绕过。
+function softwareShaderAllowanceMs(sample){
+  if (!sample || (!sample.softwareWebgl && !sample.drawsSkipped)) return 0;
+  if (!finiteIn(sample.shaderMs, 0, 120_000)) return 0;
+  return Math.min(Math.round(sample.shaderMs), GAME_RECOMMEND_LIMITS.startupPolicy.coldSoftwareShaderAllowanceMs);
+}
+
+// 阻断判定用的冷开有效耗时：无 GPU 软渲染时扣除封顶的着色器编译余量，其余指标取原值。
+function effectiveStartupMs(sample, key){
+  if (!sample) return undefined;
+  const raw = sample[key];
+  if (key !== 'coldMs' || !finiteIn(raw, 0, 120_000)) return raw;
+  return Math.max(0, Math.round(raw) - softwareShaderAllowanceMs(sample));
+}
+
+// 启动采样是否超限：block=false 看推荐目标/提醒线，block=true 看硬阻断线（含无显卡着色器编译余量）。
+function startupSampleExceeded(sample, key, { block = false } = {}){
+  if (!sample) return false;
+  if (key === 'inputMs' && sample[key] === null) return true;
+  const limit = block ? startupBlockLimit(key) : GAME_RECOMMEND_LIMITS.startup[key];
+  if (!Number.isFinite(limit)) return false;
+  const ms = block ? effectiveStartupMs(sample, key) : sample[key];
+  return typeof ms === 'number' && Number.isFinite(ms) && ms > limit;
+}
+
+// 首屏阻塞传输字节：区分真正阻塞 ready 的已完成请求与发出 ready 时仍在后台下载的预拉请求。
+// 仅当 ready 前至少完成了一部分首屏文件（blockingTransferBytes > 0）时，才将未阻塞 ready 的后台预拉剔除出性能分档口径。
+function effectiveInitialTransferBytes(initialLoad){
+  if (!isObj(initialLoad)) return undefined;
+  const total = initialLoad.transferBytes;
+  if (!finiteIn(total, 0, 256 * MiB)) return undefined;
+  const blocking = initialLoad.blockingTransferBytes;
+  const background = initialLoad.backgroundTransferBytes;
+  if (finiteIn(blocking, 1, total) && finiteIn(background, 1, total)) {
+    return Math.round(blocking);
+  }
+  return Math.round(total);
+}
 
 function sanitizeGameFit(raw){
   if (!isObj(raw)) return null;
@@ -364,15 +419,13 @@ function normalizeGameDemo(demo){
 }
 
 // 检查 inputs 与 platforms 声明及其设备兼容性。
-function checkGameInputsAndPlatforms(rawInputs, rawPlatforms, { allowFirstParty = false } = {}){
-  const allowedInputs = allowFirstParty ? GAME_INPUTS : GAME_OPEN_INPUTS;
-  const mobileInputs = allowFirstParty ? GAME_MOBILE_INPUTS : GAME_OPEN_MOBILE_INPUTS;
+function checkGameInputsAndPlatforms(rawInputs, rawPlatforms){
+  const allowedInputs = GAME_INPUTS, mobileInputs = GAME_MOBILE_INPUTS;
   const issues = [];
   const inputs = Array.isArray(rawInputs) && rawInputs.every(x => typeof x === 'string') ? [...new Set(rawInputs)] : null;
-  const hasRestricted = !allowFirstParty && !!inputs?.some(x => GAME_FIRST_PARTY_INPUTS.includes(x));
   const inputsOk = !!inputs?.length && inputs.every(x => allowedInputs.includes(x));
   if (!inputsOk) {
-    issues.push({ code: hasRestricted ? 'restricted_inputs' : 'bad_inputs', field: 'inputs', allowed: allowedInputs });
+    issues.push({ code: 'bad_inputs', field: 'inputs', allowed: allowedInputs });
   }
   const platforms = Array.isArray(rawPlatforms) && rawPlatforms.every(x => typeof x === 'string') ? [...new Set(rawPlatforms)] : null;
   const platformsOk = !!platforms?.length && platforms.every(x => GAME_PLATFORMS.includes(x));
@@ -389,7 +442,7 @@ function checkGameInputsAndPlatforms(rawInputs, rawPlatforms, { allowFirstParty 
   return { ok: !issues.length, issues, inputs: inputsOk ? inputs : null, platforms: platformsOk ? platforms : null };
 }
 
-return { MiB, validGamepadKeys, GAME_FIRST_PARTY_INPUTS, GAME_OPEN_INPUTS, GAME_INPUTS, GAME_OPEN_MOBILE_INPUTS, GAME_MOBILE_INPUTS, GAME_DESKTOP_INPUTS, GAME_PLATFORMS, gameChannel, GAME_ORIENTATIONS, GAME_DEFAULT_ORIENTATION, GAME_POSTER_RE, GAME_MARK_MAX_CHARS, GAME_TEXT_FORBIDDEN_RE, GAME_WIDE_CHAR_RE, validGameSlug, gameTitleSlug, textLocale, GAME_TEXT_WIDTH_SCALE, GAME_TEXT_CHAR_LIMITS, GAME_TEXT_WIDTH_LIMITS, GAME_COVER_MAX_BYTES, GAME_COVER_EXTS, GAME_COVER_TYPES, GAME_COVER_PATH_RE, GAME_CONFIG_MAX_BYTES, GAME_DEMO_MIN_MS, GAME_DEMO_MAX_MS, GAME_DEMO_ENDS, GAME_TAKEOVERS, GAME_DEFAULT_TAKEOVER, validGameTakeover, GAME_SIZE_LIMITS, GAME_RUNTIME_LIMITS, GAME_FIT_CLASSES, GAME_PERF_TIERS, GAME_RECOMMEND_LIMITS, classifyGamePerfTier, sanitizeGameFit, measuredColdStart, sanitizeGamePerf, feedPerf, sanitizeGameProfile, GAME_COMPRESSIBLE_PATH_RE, GAME_COMPRESSIBLE_MIME_RE, gameTextWidth, checkGameTextField, checkGameDisplayText, validGameDemo, normalizeGameDemo, checkGameInputsAndPlatforms };
+return { MiB, validGamepadKeys, GAME_PAUSE_MODES, GAME_INPUTS, GAME_MOBILE_INPUTS, GAME_OPEN_INPUTS, GAME_OPEN_MOBILE_INPUTS, GAME_DESKTOP_INPUTS, GAME_PLATFORMS, gameChannel, GAME_ORIENTATIONS, GAME_DEFAULT_ORIENTATION, GAME_POSTER_RE, GAME_MARK_MAX_CHARS, GAME_TEXT_FORBIDDEN_RE, GAME_WIDE_CHAR_RE, validGameSlug, gameTitleSlug, textLocale, GAME_TEXT_WIDTH_SCALE, GAME_TEXT_CHAR_LIMITS, GAME_TEXT_WIDTH_LIMITS, GAME_COVER_MAX_BYTES, GAME_COVER_EXTS, GAME_COVER_TYPES, GAME_COVER_PATH_RE, GAME_CONFIG_MAX_BYTES, GAME_DEMO_MIN_MS, GAME_DEMO_MAX_MS, GAME_DEMO_ENDS, GAME_TAKEOVERS, GAME_DEFAULT_TAKEOVER, validGameTakeover, GAME_SIZE_LIMITS, GAME_RUNTIME_LIMITS, GAME_FIT_CLASSES, GAME_PERF_TIERS, GAME_RECOMMEND_LIMITS, classifyGamePerfTier, startupBlockLimit, softwareShaderAllowanceMs, effectiveStartupMs, startupSampleExceeded, effectiveInitialTransferBytes, sanitizeGameFit, measuredColdStart, sanitizeGamePerf, feedPerf, sanitizeGameProfile, GAME_COMPRESSIBLE_PATH_RE, GAME_COMPRESSIBLE_MIME_RE, gameTextWidth, checkGameTextField, checkGameDisplayText, validGameDemo, normalizeGameDemo, checkGameInputsAndPlatforms };
 })();
 
 // ---- server/shared/open-play.js
@@ -676,7 +729,7 @@ const { hasOpenPlay } = __mod3_open_play_js;
 
 // 宿主 hello 里的能力位，本地预览按同样规则给出。nearby 只在真正支持的原生设备上为 true，网页预览一律 false。
 function capabilitiesFor(f, { native = false } = {}){
-  return { boards: f.leaderboards.length > 0, achievements: f.achievements.length > 0, rivals: f.leaderboards.length > 0, realtime: !!f.multiplayer, nearby: native && f.nearby === true };
+  return { boards: f.leaderboards.length > 0, achievements: f.achievements.length > 0, rivals: f.leaderboards.length > 0, friendBoard: f.leaderboards.length > 0, rank: f.leaderboards.length > 0, realtime: !!f.multiplayer, players: !!f.multiplayer, friends: f.leaderboards.length > 0 || !!f.multiplayer, invites: !!f.multiplayer, nearby: native && f.nearby === true };
 }
 
 // 「1 leaderboard (sprint), 3 achievements, live rooms for up to 2 players」；没有声明时 null。
@@ -967,7 +1020,7 @@ const __mod1_play_dev_host_mjs = (() => {
 const { capabilitiesFor } = __mod2_play_features_mjs;
 const { watchGamepad, gamepadKeyMap, mappedGamepadKeys } = __mod5_gamepad_js;
 /* taptap-play dev 的本地平台能力模拟：注入预览外壳，按 sdk/xd-play.js 的消息格式回答游戏。
- * 只在本机预览里有，不进游戏包、不连服务端。成绩和成就存在预览外壳来源的 localStorage 里，好友目标是示例数值，
+ * 只在本机预览里有，不进游戏包、不连服务端。成绩和成就存在预览外壳来源的 localStorage 里，好友榜、名次和好友目标是示例，
  * 联机是同一台电脑上几个预览窗口之间的转发（BroadcastChannel，没有裁判），附近联机在网页里一律不可用（和线上网页一致）。
  * 界面上明确标着「本地预览」，避免把它当成平台的真实结果。 */
 
@@ -1074,6 +1127,16 @@ function ok(id,data){to({__h:1,type:'platform',v:1,id:id,ok:true,data:data===und
 function no(id,error){to({__h:1,type:'platform',v:1,id:id,ok:false,error:error})}
 function ev(name,value){to({__h:1,type:'platform',v:1,op:'event',data:{name:name,value:value}})}
 function board(id){return F.leaderboards.find(function(b){return b.id===id})}
+// Sample players around this computer's best score. ?social=signed_out|off|syncing|unavailable|unranked shows the other states.
+var social=/^(signed_out|off|syncing|unavailable|unranked)$/.test(new URLSearchParams(location.search).get('social'))?new URLSearchParams(location.search).get('social'):'';
+function sample(id,name,hue,score,isMe){var c=document.createElement('canvas'),x=c.getContext('2d');c.width=c.height=96;x.fillStyle='hsl('+hue+' 52% 44%)';x.fillRect(0,0,96,96);x.fillStyle='#fff';x.font='600 44px system-ui,sans-serif';x.textAlign='center';x.textBaseline='middle';x.fillText(Array.from(name)[0],48,51);
+ return{id:'p_sample-'+id,name:name,avatar:c.toDataURL('image/jpeg',.86),rank:null,score:score,isMe:!!isMe}}
+function standings(b){var best=st.best[b.id],up=b.order==='desc',base=best===undefined?(up?100:60000):best;
+ var rows=[['mika','Mika',330,1.5],['aqing','阿青',150,1.15],['noor','Noor',35,.8],['long','Alexandria Montgomery',265,.4]].map(function(p){
+  var v=Math.round(up?base*p[3]:base/p[3]);return sample(p[0],p[1],p[2],Math.min(b.max===undefined?v:b.max,Math.max(b.min===undefined?v:b.min,v)))});
+ if(best!==undefined)rows.push(sample('you','You',210,best,true));
+ rows.sort(function(a,z){return up?z.score-a.score:a.score-z.score});
+ rows.forEach(function(p,i){p.rank=i&&rows[i-1].score===p.score?rows[i-1].rank:i+1});return rows}
 function ach(id){return F.achievements.find(function(a){return a.id===id})}
 var box=document.createElement('div');box.style.cssText='position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:2147483646;display:flex;flex-direction:column;gap:6px;align-items:center;pointer-events:none;font:13px system-ui,sans-serif';document.body.appendChild(box);
 function toast(t){var d=document.createElement('div');d.textContent=t;d.style.cssText='background:#1b1f2a;color:#fff;padding:8px 12px;border-radius:10px;box-shadow:0 4px 16px #0006';box.appendChild(d);setTimeout(function(){d.remove()},3200)}
@@ -1092,17 +1155,34 @@ function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;
 var bc=null;try{bc=new BroadcastChannel(KEY+':rt')}catch(e){}
 function roster(c){return 1+c.peers.size}
 function status(c,s){ev('realtime.status',{channel:c.id,status:s})}
+// Seats like the live rooms: the creator takes 0, everyone else the lowest free one. Sample names, no accounts.
+var CAST=[['you','You',210],['mika','Mika',330],['aqing','阿青',150],['noor','Noor',35],['long','Alexandria Montgomery',265]];
+// Sample friends for view.friends and room.invite: the first joins, the second declines, the third never answers (6 s here, 90 s on the platform), the last one takes no invites.
+var REPLY=[null,[['accepted',1500],['joined',2500]],[['declined',2000]],[['timeout',6000]],[['not_accepting',0]]];
+function palOf(to){return REPLY.findIndex(function(x,i){return x&&'p_sample-'+CAST[i][0]===to})}
+function endAsks(c,to){Object.keys(c.asks).forEach(function(k){if(to!==undefined&&k!==to)return;c.asks[k].forEach(clearTimeout);delete c.asks[k]})}
+function answer(c,to,i,st){if(chans.get(c.id)!==c)return;
+ if(st==='joined'){if(roster(c)>=c.max)st='full';else{var used=[c.seat];c.peers.forEach(function(p){used.push(p.seat)});var n=0;while(used.indexOf(n)>=0)n++;c.peers.set('sample-'+CAST[i][0],{watch:false,seat:n,first:false,cast:i})}}
+ if(st!=='accepted')endAsks(c,to);ev('realtime.invite',{channel:c.id,to:to,status:st});if(st==='joined'){announce(c);tellPeople(c)}}
+function takeSeat(c){if(c.watch)return;var used=[];c.peers.forEach(function(p,k){if(p.seat!==null&&(p.first||k<peer||c.seat===null))used.push(p.seat)});if(c.seat===null||(used.indexOf(c.seat)>=0&&!c.first)){var n=0;while(used.indexOf(n)>=0)n++;c.seat=n;bc.postMessage({t:'seat',code:c.code,from:peer,seat:n})}}
+function people(c){if(social==='signed_out'||social==='unavailable'||social==='syncing')return{status:social,players:[]};var list=[];
+ function add(seat,mine,cast){var x=CAST[mine?0:cast||1+seat%(CAST.length-1)],p=sample(x[0]+(mine?'':'-'+seat),x[1],x[2],null,mine);list.push({seat:seat,id:p.id,name:p.name,avatar:p.avatar,isMe:p.isMe})}
+ if(c.seat!==null)add(c.seat,true);if(social!=='off')c.peers.forEach(function(p){if(!p.watch&&p.seat!==null)add(p.seat,false,p.cast)});
+ list.sort(function(a,b){return a.seat-b.seat});return{status:'ok',players:list,sample:true}}
+function tellPeople(c){if(!c.watch)ev('realtime.players',Object.assign({channel:c.id},people(c)))}
 function announce(c){var n=roster(c);status(c,{state:n>=2?'open':'waiting',code:c.code,players:n,local:true})}
 if(bc)bc.onmessage=function(e){var m=e.data;if(!m||m.from===peer)return;chans.forEach(function(c){if(c.code!==m.code)return;
- if(m.t==='join'||m.t==='here'){if(!c.peers.has(m.from)){if(roster(c)>=c.max&&!m.watch){if(m.t==='join')bc.postMessage({t:'full',code:c.code,from:peer,to:m.from});return}c.peers.set(m.from,m.watch);announce(c)}if(m.t==='join')bc.postMessage({t:'here',code:c.code,from:peer,watch:c.watch})}
+ if(m.t==='join'||m.t==='here'){if(!c.peers.has(m.from)){if(roster(c)>=c.max&&!m.watch){if(m.t==='join')bc.postMessage({t:'full',code:c.code,from:peer,to:m.from});return}c.peers.set(m.from,{watch:m.watch,seat:Number.isInteger(m.seat)?m.seat:null,first:!!m.first});if(m.t==='here')takeSeat(c);announce(c);tellPeople(c)}if(m.t==='join')bc.postMessage({t:'here',code:c.code,from:peer,watch:c.watch,seat:c.seat,first:c.first})}
+ else if(m.t==='seat'&&c.peers.has(m.from)){c.peers.get(m.from).seat=m.seat;takeSeat(c);tellPeople(c)}
  else if(m.t==='full'&&m.to===peer){status(c,{state:'error',code:'room_full',message:'The local room is full.'});chans.delete(c.id)}
- else if(m.t==='leave'){if(c.peers.delete(m.from))announce(c)}
- else if(m.t==='frame'&&c.peers.has(m.from))ev('realtime.frame',{channel:c.id,frame:m.value,meta:{from:m.seat,local:true}})})};
+ else if(m.t==='leave'){if(c.peers.delete(m.from)){announce(c);tellPeople(c)}}
+ else if(m.t==='frame'&&c.peers.has(m.from))ev('realtime.frame',{channel:c.id,frame:m.value,meta:{from:m.from,seat:c.seat,local:true}})})};
 function code4(){var a='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',s='';for(var i=0;i<4;i++)s+=a[Math.floor(Math.random()*a.length)];return s}
 addEventListener('message',function(e){if(e.source!==fr.contentWindow)return;var m=e.data;if(!m||m.__g!==1||m.type!=='platform'||m.v!==1)return;
  var id=m.id,op=m.op,d=m.data||{};if(!Number.isSafeInteger(id)||id<=0)return;
  try{switch(op){
- case'hello':return ok(id,{capabilities:CAPS,leaderboards:F.leaderboards,achievements:F.achievements.map(function(a){return{id:a.id,name:a.name,goal:a.goal,kind:a.kind,target:a.target,unit:a.unit,hint:a.hint,icon:a.icon}}),local:true});
+ case'shell.setPauseMode':return ok(id,mode==='human'&&running&&['auto','tap','live'].includes(d.mode));
+ case'hello':return ok(id,{capabilities:d.local?Object.assign({},CAPS,{pause:true,display:true}):CAPS,display:d.local?{quality:'full',targetFps:60,powerSave:null,thermal:'unknown'}:undefined,leaderboards:F.leaderboards,achievements:F.achievements.map(function(a){return{id:a.id,name:a.name,goal:a.goal,kind:a.kind,target:a.target,unit:a.unit,hint:a.hint,icon:a.icon}}),local:true});
  case'session.begin':{if(!(CAPS.boards||CAPS.achievements))return no(id,'not_supported');var o=d.options||{},bs=[];
   if(Array.isArray(o.boards))bs=o.boards.filter(board);else if(typeof o.board==='string'){if(board(o.board))bs=[o.board]}else if(o.board!==false&&F.leaderboards[0])bs=[F.leaderboards[0].id];
   if(!Number.isSafeInteger(d.run))return no(id,'bad_run');runs.set(d.run,{boards:bs,ended:false});return ok(id,{run:d.run,boards:bs})}
@@ -1118,13 +1198,35 @@ addEventListener('message',function(e){if(e.source!==fr.contentWindow)return;var
   save();if(Object.keys(out).some(function(k){return out[k].personalBest}))toast('Local preview · new personal best');return ok(id,{boards:out,local:true})}
  case'view.rivals':{var b=board(d.board);if(!CAPS.rivals||!b)return ok(id,{targets:[]});var best=st.best[b.id],base=best===undefined?(b.order==='desc'?100:60000):best;
   var t=b.order==='desc'?[Math.ceil(base*1.1)+1,Math.ceil(base*1.5)+2]:[Math.max(b.min,Math.floor(base*0.9)-1),Math.max(b.min,Math.floor(base*0.7)-2)];return ok(id,{targets:t.map(function(v){return{value:v}}),sample:true})}
+ case'view.friendBoard':{var fb=board(d.board),fp=d.period===undefined&&fb?fb.defaultPeriod:d.period,fo={board:d.board||null,period:fp||null,me:null,players:[],total:0,next:null};
+  if(!fb)return ok(id,Object.assign(fo,{status:'unavailable',reason:'no_board'}));if(fb.periods&&fb.periods.indexOf(fp)<0)return ok(id,Object.assign(fo,{status:'unavailable',reason:'bad_period'}));
+  if(mode!=='human')return ok(id,Object.assign(fo,{status:'unavailable',reason:'practice'}));
+  if(social&&social!=='unranked')return ok(id,Object.assign(fo,{status:social},social==='unavailable'?{reason:'failed'}:{}));
+  var all=standings(fb),at=Number.isSafeInteger(d.cursor)&&d.cursor>0?d.cursor:0,n=Number.isInteger(d.limit)?Math.min(50,Math.max(1,d.limit)):50;
+  return ok(id,Object.assign(fo,{status:'ok',me:all.filter(function(p){return p.isMe})[0]||sample('you','You',210,null,true),players:all.slice(at,at+n),total:all.length,next:all.length>at+n?at+n:null,sample:true}))}
+ case'view.rank':{var rb=board(d.board),rp=d.period===undefined&&rb?rb.defaultPeriod:d.period,rs=d.scope==='friends'?'friends':'global',ro={board:d.board||null,period:rp||null,scope:rs,rank:null,score:null,best:null,total:null};
+  if(!rb)return ok(id,Object.assign(ro,{status:'unavailable',reason:'no_board'}));if(rb.periods&&rb.periods.indexOf(rp)<0)return ok(id,Object.assign(ro,{status:'unavailable',reason:'bad_period'}));
+  if(mode!=='human')return ok(id,Object.assign(ro,{status:'unavailable',reason:'practice'}));
+  if(social==='signed_out'||social==='unavailable'||(social==='off'&&rs==='friends'))return ok(id,Object.assign(ro,{status:'unavailable',reason:social==='unavailable'?'failed':social}));
+  if(social==='syncing')return ok(id,Object.assign(ro,{status:'syncing',reason:'score'}));
+  var rows=standings(rb),me=social==='unranked'?null:rows.filter(function(p){return p.isMe})[0],more=rs==='global'?1200:0;
+  if(!me)return ok(id,Object.assign(ro,{status:'unranked',reason:'no_score',total:rows.length+more,sample:true}));
+  return ok(id,Object.assign(ro,{status:'ranked',rank:me.rank+(more?36:0),score:me.score,best:me.score,total:rows.length+more,sample:true}))}
+ case'view.friends':{if(mode!=='human')return ok(id,{status:'unavailable',reason:'practice',friends:[]});if(!CAPS.friends)return ok(id,{status:'unavailable',reason:'not_supported',friends:[]});
+  if(social&&social!=='unranked')return ok(id,Object.assign({status:social,friends:[]},social==='unavailable'?{reason:'failed'}:{}));
+  return ok(id,{status:'ok',friends:CAST.slice(1).map(function(x,i){var p=sample(x[0],x[1],x[2],null);return{id:p.id,name:p.name,avatar:p.avatar,state:i?'online':'playing',canInvite:CAPS.invites&&i<3}}),sample:true})}
  case'shell.open':{if(d.tab!=='boards'&&d.tab!=='achievements')return no(id,'bad_tab');if(!(d.tab==='boards'?CAPS.boards:CAPS.achievements))return no(id,'not_supported');panel(d.tab,typeof d.board==='string'?d.board:null);return ok(id,{})}
  case'realtime.open':{if(!CAPS.realtime||!bc)return no(id,'not_supported');var opt=d.options||{},act=opt.action,cd=typeof opt.code==='string'?opt.code.toUpperCase():null;
   if(!Number.isSafeInteger(d.channel)||chans.has(d.channel))return no(id,'bad_channel');if(act==='join'&&!cd)return no(id,'code_required');if(act==='match'&&!F.multiplayer.matchmaking)return no(id,'matchmaking_off');
-  var c={id:d.channel,code:act==='create'?code4():act==='match'?'MATCH':cd,peers:new Map(),max:F.multiplayer.maxPlayers,watch:act==='watch',seat:peer};if(!c.code)return no(id,'code_required');
-  chans.set(c.id,c);ok(id,{status:{state:'waiting',code:c.code,players:1,local:true}});bc.postMessage({t:'join',code:c.code,from:peer,watch:c.watch});return}
- case'realtime.send':{var c2=chans.get(d.channel);if(!c2)return no(id,'no_channel');if(c2.watch)return no(id,'watching');bc.postMessage({t:'frame',code:c2.code,from:peer,seat:peer,value:d.value});return ok(id,{})}
- case'realtime.close':{var c3=chans.get(d.channel);if(c3){chans.delete(c3.id);bc.postMessage({t:'leave',code:c3.code,from:peer})}return ok(id,{})}
+  var c={id:d.channel,code:act==='create'?code4():act==='match'?'MATCH':cd,peers:new Map(),max:F.multiplayer.maxPlayers,watch:act==='watch',seat:act==='create'?0:null,first:act==='create',direct:opt.directInvite===true,invitable:opt.invitable!==false,asks:{}};if(!c.code)return no(id,'code_required');
+  chans.set(c.id,c);ok(id,{status:{state:'waiting',code:c.code,players:1,local:true}});bc.postMessage({t:'join',code:c.code,from:peer,watch:c.watch});tellPeople(c);if(c.seat===null)setTimeout(function(){if(chans.get(c.id)===c&&c.seat===null){takeSeat(c);tellPeople(c)}},400);return}
+ case'realtime.send':{var c2=chans.get(d.channel);if(!c2)return no(id,'no_channel');if(c2.watch)return no(id,'watching');bc.postMessage({t:'frame',code:c2.code,from:peer,value:d.value});return ok(id,{})}
+ case'realtime.players':{var c4=chans.get(d.channel);if(!c4)return no(id,'closed');return ok(id,c4.watch?{status:'unavailable',reason:'watching',players:[]}:people(c4))}
+ case'realtime.setInvitable':{var c7=chans.get(d.channel);if(!c7||typeof d.value!=='boolean')return ok(id,false);c7.invitable=d.value;if(!d.value)Object.keys(c7.asks).forEach(function(to){answer(c7,to,palOf(to),'cancelled')});return ok(id,true)}
+ case'realtime.invite':{var c5=chans.get(d.channel),pal=palOf(d.to);if(!CAPS.invites)return no(id,'not_supported');if(!c5)return no(id,'closed');if(!c5.direct)return no(id,'needs_direct_invite');if(pal<0)return no(id,'bad_friend');if(!c5.invitable)return no(id,'not_invitable');if(social==='signed_out')return no(id,'signed_out');
+  if(!c5.asks[d.to])c5.asks[d.to]=REPLY[pal].map(function(x){return setTimeout(function(){answer(c5,d.to,pal,x[0])},x[1])});return ok(id,{status:REPLY[pal][0][1]?'sent':'waiting'})}
+ case'realtime.cancelInvite':{var c6=chans.get(d.channel);if(!c6||!c6.asks[d.to])return ok(id,false);answer(c6,d.to,palOf(d.to),'cancelled');return ok(id,true)}
+ case'realtime.close':{var c3=chans.get(d.channel);if(c3){endAsks(c3);chans.delete(c3.id);bc.postMessage({t:'leave',code:c3.code,from:peer})}return ok(id,{})}
  case'nearby.open':case'nearby.send':case'nearby.close':return no(id,'not_supported');
  default:return no(id,'unknown_op')}}catch(err){no(id,'failed')}});
 addEventListener('pagehide',function(){if(bc)chans.forEach(function(c){bc.postMessage({t:'leave',code:c.code,from:peer})})});
@@ -1147,7 +1249,7 @@ const BRIEF_FILE = 'DESIGN.md';
 // 各家编程 AI 默认读的项目说明文件名不一样，都指向同一份 AGENTS.md，规则只写一处。
 const POINTER = `# TapTap Play game
 
-The working guide for this game is AGENTS.md in this folder. Read all of it before designing or writing code, then answer ${BRIEF_FILE}.
+Start with the design goals in AGENTS.md and answer ${BRIEF_FILE}. Refer to the relevant SDK, testing and publishing sections as you work.
 
 @AGENTS.md
 `;
@@ -1157,25 +1259,25 @@ const LOCAL_ONLY_FILES = new Set(['AGENTS.md', BRIEF_FILE, ...Object.keys(GUIDE_
 
 const BRIEF_QUESTIONS = Object.freeze([
   { id: 'demo', title: 'The demo',
-    ask: 'A stranger scrolls to the game and the demo is playing. What moves in the first second, what do they understand within three seconds, and which one moment makes them want to play?' },
+    ask: 'What will someone scrolling past notice in the first few seconds? What makes them want to play?' },
   { id: 'takeover', title: 'Taking over',
     ask: 'Does the player continue the round the demo was playing ("takeover": "continue", the default) or start a new round at once ("takeover": "fresh" in game.json)? Why does that suit this game?' },
   { id: 'first-second', title: 'The first second of play',
-    ask: 'Right after the tap: what is on screen, what is the first thing the player does, and how does the game answer it? Nothing should need reading first.' },
+    ask: 'How will players know what to try first and see the result without an explanation?' },
   { id: 'mastery', title: 'What skill changes',
-    ask: 'With the same controls, what does a practiced player notice, plan or risk that a newcomer does not? Name two situations where the best choice differs.' },
-  { id: 'arc', title: 'Minute 5, minute 20, minute 60',
-    ask: 'What is new at each point: a rule, a situation or a goal, not only bigger numbers? Say which of these the first version includes.' },
+    ask: 'What new possibilities does practice reveal with the same controls?' },
+  { id: 'arc', title: 'How play evolves',
+    ask: 'How do decisions change as play unfolds? What can players experience in this version?' },
   { id: 'return', title: 'Coming back',
-    ask: 'Why open it again tomorrow, and what is waiting from the last visit (progress, an unfinished goal, a personal best)?' },
+    ask: 'What will players want to return to?' },
   { id: 'look', title: 'Subject and camera',
-    ask: 'What is the one thing the eye rests on, from which camera, and what makes a screenshot recognisable with the title hidden? Real-time 3D with procedural models is the default; say so if 2D serves this idea better.' },
+    ask: 'Where should players look during play? What makes this game recognizable in motion?' },
 ]);
 
 function briefTemplate(){
   return `# Design brief
 
-Answer every question before writing code, in the creator's language; two or three sentences each. If the creator gave no idea yet, offer three directions first, each with one line on what the demo shows and how the player takes over, and let them choose. Update this file when the design changes. It stays on this computer and is never published.
+Answer briefly in the creator's language before coding. Update the answers as the game evolves. This file stays local.
 
 ${BRIEF_QUESTIONS.map((q, i) => `## ${i + 1}. ${q.title}
 

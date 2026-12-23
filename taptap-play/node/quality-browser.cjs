@@ -7,12 +7,18 @@ const path = require('node:path');
 const os = require('node:os');
 const readline = require('node:readline');
 const vendor = path.resolve(__dirname, '../vendor/playwright-core');
+// Exactly what the bundled CLI asks for, for the main check and for the review
+// rehearsal (CHROME_ARGS in its quality-run.mjs). These are process switches: a
+// running Chrome cannot take them on later, so the resident browser starts with
+// them. The last two keep the shell and the game in one renderer, as the review does.
 const chromeArgs = [
   '--use-angle=swiftshader',
   '--enable-unsafe-swiftshader',
   '--ignore-gpu-blocklist',
   '--mute-audio',
   '--autoplay-policy=no-user-gesture-required',
+  '--disable-site-isolation-trials',
+  '--disable-features=IsolateOrigins,site-per-process',
 ];
 const endpointPattern = /^ws:\/\/127\.0\.0\.1:\d{1,5}\/[a-zA-Z0-9_-]{16,100}$/;
 
