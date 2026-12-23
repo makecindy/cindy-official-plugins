@@ -17,6 +17,7 @@ function writeSession(deviceSet,session){
 function forgetSession(deviceSet){try{fs.rmSync(sessionFile(deviceSet),{force:true});}catch{}}
 function hasSession(deviceSet){const value=readSession(deviceSet);return typeof value.token==='string'&&/^[0-9a-f]{64}$/.test(value.token)&&Number.isInteger(value.port)&&value.port>1023&&value.port<=65535;}
 let active=null;
+let nextServerId=0;
 let controls=null;
 // An open page's authenticated status polls count even without a live stream.
 // Keep a short grace after opening, polling or stream disconnection.
@@ -99,7 +100,7 @@ async function startViewer(binary,deviceSet,children,clipboardAction,{persist=tr
  if(active&&!active.stopped){if(active.starting)return active.starting;if(active.parked)await restartNative(active);return ready(active);}
  const previousPort=active?.port;
  if(active)await stopViewer();
- const current={binary,deviceSet,children,child:null,log:'',error:null,stopped:false,parked:false,crashes:[],lastExit:null,restartTimer:null,readsOnly:reads,reading:0,idleTimer:null};active=current;
+ const current={id:++nextServerId,binary,deviceSet,children,child:null,log:'',error:null,stopped:false,parked:false,crashes:[],lastExit:null,restartTimer:null,readsOnly:reads,reading:0,idleTimer:null};active=current;
  // Reserve the shared server before the first await. Its bridge is part of the
  // same startup, so all devices receive one completely initialized owner.
  current.starting=(async()=>{
@@ -224,9 +225,11 @@ async function acquireReads(binary,deviceSet,children,clipboardAction,{idleMs=RE
  let current=active;const child=current?.child;
  const up=current&&!current.stopped&&!current.starting&&!current.restartPromise&&child&&child.exitCode===null&&child.signalCode===null;
  if(!up)current=await startViewer(binary,deviceSet,children,clipboardAction,{persist:false,reads:true});
+ if(current.stopped||active!==current)throw Error('Viewer stopped');
  clearTimeout(current.idleTimer);current.reading++;
+ const token={id:current.id,generation:current.generation,base:current.base};
  let released=false;
- return {base:current.base,release(){
+ return {base:current.base,token,release(){
   if(released)return;released=true;current.reading--;
   if(!current.reading)stopWhenIdle(current,idleMs);
  }};
@@ -242,8 +245,24 @@ function stopWhenIdle(current,idleMs){
  },idleMs);
  current.idleTimer.unref?.();
 }
-// Stops a server that no longer answers, unless a viewer or Live Screen uses it.
-async function retireReads(){if(active?.readsOnly&&!viewing())await stopViewer();}
+// Stops a server that no longer answers, unless a viewer or Live Screen uses it,
+// or a newer server / generation has already replaced the one that was probed.
+async function retireReads(target){
+ const current=active;
+ if(!current||current.stopped||!current.readsOnly||current.starting||current.restartPromise||viewing())return false;
+ if(target!==undefined){
+  if(typeof target==='string'){if(current.base!==target)return false;}
+  else if(target&&typeof target==='object'){
+   const hasKey=target.id!==undefined||target.generation!==undefined||target.base!==undefined;
+   if(!hasKey)return false;
+   if(target.id!==undefined&&current.id!==target.id)return false;
+   if(target.generation!==undefined&&current.generation!==target.generation)return false;
+   if(target.base!==undefined&&current.base!==target.base)return false;
+  }else return false;
+ }
+ await stopViewer();
+ return true;
+}
 // The controller address for a device while the viewer already runs, without
 // starting anything; null when it is not running.
 function existingViewerUrl(udid,locale){

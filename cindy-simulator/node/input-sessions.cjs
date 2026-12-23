@@ -32,6 +32,11 @@ function createInputSessions({binary, deviceSet, children = new Set(), spawnImpl
   bootOf = udid => bootIdentity(deviceSet, udid), log = line => process.stderr.write(line + '\n')}) {
   const open = new Map(); // `${udid}|touch` or `${udid}|keys` → the session kept for the next call
   const busy = new Set(); // every session in use, kept or not
+  const lifters = new Set(); // short-lived lift-only processes started by end()
+  let closed = false;
+  let closing = null;
+
+  const closedError = () => Object.assign(new Error('Input sessions closed'), {code: 'INPUT_FAILED', execution: 'not_executed'});
 
   function start(device, pin) {
     const session = input.openSession(binary, ['--udid', device.udid, '--device-set', deviceSet, ...pin], {spawnImpl, now});
@@ -49,12 +54,19 @@ function createInputSessions({binary, deviceSet, children = new Set(), spawnImpl
     const held = entry.session.held();
     entry.session.close();
     if (!held) return true;
+    // Worker/pool shutdown already handles active sessions; never spawn a new lifter after close().
+    if (closed) return false;
     // The screen check never applies to a lift, so this process needs no pin (and no WindowServer connection).
     const lifter = start(device, []);
-    const ack = await lifter.session.send(input.liftOf(held), {deadline: now() + 5000});
-    lifter.session.close();
-    if (!ack.ok) log(`[baguette-input] a touch on ${device.udid} may still be down: ${ack.error || 'lift not confirmed'}`);
-    return ack.ok;
+    lifters.add(lifter);
+    try {
+      const ack = await lifter.session.send(input.liftOf(held), {deadline: now() + 5000});
+      if (!ack.ok && !closed) log(`[baguette-input] a touch on ${device.udid} may still be down: ${ack.error || 'lift not confirmed'}`);
+      return ack.ok;
+    } finally {
+      lifters.delete(lifter);
+      lifter.session.close();
+    }
   }
 
   /**
@@ -64,8 +76,10 @@ function createInputSessions({binary, deviceSet, children = new Set(), spawnImpl
    * of waiting behind, or interleaving with, the first one's gesture.
    */
   async function use(device, pin, fn, {keep = true} = {}) {
+    if (closed) throw closedError();
     const key = `${device.udid}|${pin.length ? 'touch' : 'keys'}`;
     const boot = keep ? await bootOf(device.udid) : null;
+    if (closed) throw closedError();
     // From here to `busy.add` nothing awaits: two callers cannot take one session.
     let entry = boot ? open.get(key) : null;
     if (entry && busy.has(entry)) entry = null;
@@ -83,7 +97,9 @@ function createInputSessions({binary, deviceSet, children = new Set(), spawnImpl
     catch (error) { entry.dropped = true; throw error; }
     finally {
       busy.delete(entry);
-      if (open.get(key) !== entry || entry.dropped || !entry.session.usable() || entry.session.held()) {
+      if (closed) {
+        forget(key, entry);
+      } else if (open.get(key) !== entry || entry.dropped || !entry.session.usable() || entry.session.held()) {
         forget(key, entry);
         // The action's own result stands whatever happens to the lift.
         await end(device, entry).catch(error => log(`[baguette-input] ${error.message}`));
@@ -104,14 +120,18 @@ function createInputSessions({binary, deviceSet, children = new Set(), spawnImpl
   }
 
   /** Worker exit: let go of anything still down, then close. Bounded by the caller. */
-  async function close() {
+  function close() {
+    if (closing) return closing;
+    closed = true;
     const entries = new Set([...open.values(), ...busy]);
     for (const [key, entry] of open) forget(key, entry);
-    await Promise.all([...entries].map(async entry => {
+    for (const lifter of lifters) lifter.session.close();
+    closing = Promise.all([...entries].map(async entry => {
       const held = entry.session.held();
       if (held) await entry.session.send(input.liftOf(held), {lift: true});
       entry.session.close();
-    }));
+    })).then(() => {});
+    return closing;
   }
 
   return {use, drop, close};
