@@ -1,4 +1,4 @@
-// Vendored from akiiwa-games/magpie-agentcompass-router src/axis-scores.js at 7549882db0fb239ba346b5561ecdc5cbcad255ff (MIT), itself ported from AgentCompass.
+// Vendored from akiiwa-games/magpie-agentcompass-router src/axis-scores.js at 123e529dc62c220c8ff7d9ab974fec02792bb651 (MIT), itself ported from AgentCompass.
 // Only the import paths differ from the source; regenerate with scripts/vendor_engine.mjs rather than edit.
 /**
  * Four-category (five-axis) scoring (`axis_scores.py`): the category scores of a model, the demand of a task, the panel targets
@@ -123,6 +123,28 @@ let defaultScored = null;
 /** `scoredModels()` of the shipped catalogue, built once. */
 export function defaultScoredModels() {
   return (defaultScored ||= scoredModels());
+}
+
+// How many operators' score documents one set of aliases and provider names keeps scored tables for.
+const USER_SCORED_SIZE = 16;
+const userScored = new WeakMap();
+/**
+ * `scoredModels` of the shipped catalogue under an operator's scores, built once per scores document (read by its content, so a
+ * document changed in place is scored again) and aliases and provider names, as `defaultScoredModels` is built once: a request ranks
+ * its pool several times, and each ranking would otherwise score every row again and resolve every name on a table of its own.
+ */
+export function userScoredModels({ aliases = MODEL_ALIASES, userScores, providerNames = PROVIDER_NAMES }) {
+  let byNames = userScored.get(aliases);
+  if (!byNames) userScored.set(aliases, (byNames = new WeakMap()));
+  let tables = byNames.get(providerNames);
+  if (!tables) byNames.set(providerNames, (tables = new Map()));
+  const key = JSON.stringify(userScores);
+  if (!tables.has(key)) {
+    const table = scoredModels({ aliases, userScores, providerNames });
+    if (tables.size >= USER_SCORED_SIZE) tables.clear();
+    tables.set(key, table);
+  }
+  return tables.get(key);
 }
 
 // ---------------------------------------------------------------------------- values, targets and fit
@@ -299,12 +321,15 @@ export function fiveAxisLevel(rows) {
   return total ? value / total : 0.0;
 }
 
-/** One demand level's worth of continuing a related worker: the largest positive `t3 - t2` among the demanded categories. */
+/**
+ * One demand level in panel standard deviations, shared by continuity and quota pricing: the demand-weighted mean of the panel
+ * continuity over exactly the categories fit counts (`fiveAxisTargets`, the same active set and denominator).
+ */
 export function fiveAxisContinuityValue(demand, targets) {
-  const gaps = Object.entries(demand)
-    .filter(([, w]) => w >= 1)
-    .map(([a]) => (targets[a] || {}).continuity);
-  return Math.max(0.0, ...gaps.filter((g) => isNumber(g) && g > 0));
+  const active = Object.keys(fiveAxisTargets(demand, targets));
+  const total = active.reduce((sum, a) => sum + demand[a], 0);
+  if (!total) return 0.0;
+  return active.reduce((sum, a) => sum + demand[a] * targets[a].continuity, 0) / total;
 }
 
 export { FIVE_AXIS_ANCHOR, SCORING_POLICY };

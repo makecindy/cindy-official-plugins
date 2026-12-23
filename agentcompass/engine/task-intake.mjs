@@ -1,4 +1,4 @@
-// Vendored from akiiwa-games/magpie-agentcompass-router src/task-intake.js at 7549882db0fb239ba346b5561ecdc5cbcad255ff (MIT), itself ported from AgentCompass.
+// Vendored from akiiwa-games/magpie-agentcompass-router src/task-intake.js at 123e529dc62c220c8ff7d9ab974fec02792bb651 (MIT), itself ported from AgentCompass.
 // Only the import paths differ from the source; regenerate with scripts/vendor_engine.mjs rather than edit.
 /**
  * The task as the allocator sees it (`task_intake.py`): its route kind, modality needs, named pins, hours and chain. The profile
@@ -186,6 +186,8 @@ export function normalizeTask(raw, { policy = SCORING_POLICY, routes = ROUTES, m
     handoff_ready: Boolean(chain.handoff_ready),
     needs_visual: needs.visual,
     local_only: Boolean(needs.local_only),
+    // The classifier's other fact (NEEDS_REPO_FILES_QUESTION): not a caller input, so it comes from the profile only.
+    needs_repo_files: Boolean(profile.needs_repo_files),
     file_transfer: Boolean(needs.file_transfer),
     outbound_ok: needs.outbound_ok === undefined ? null : needs.outbound_ok,
     constraint_bundle: typeof constraints.bundle === "string" ? constraints.bundle : null,

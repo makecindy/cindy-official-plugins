@@ -1,4 +1,4 @@
-// Vendored from akiiwa-games/magpie-agentcompass-router src/quota.js at 7549882db0fb239ba346b5561ecdc5cbcad255ff (MIT), itself ported from AgentCompass.
+// Vendored from akiiwa-games/magpie-agentcompass-router src/quota.js at 123e529dc62c220c8ff7d9ab974fec02792bb651 (MIT), itself ported from AgentCompass.
 // Only the import paths differ from the source; regenerate with scripts/vendor_engine.mjs rather than edit.
 /**
  * Quota accounts of the gateway: Magpie's quota snapshot normalized into one record per account (its windows, plan, state and
@@ -6,8 +6,8 @@
  *
  * What a window costs is the allocator's (`quota-economy.js`, `candidate-eval.js`): this module only reads and classifies. It
  * integrates with Magpie's quota telemetry:
- * 1. `quotas.json` (`{ "<provider>/<account>": { kind, quota: { windows: [...] }, balance } }`)
- * 2. `GET /v1/magpie/quotas` (`[{ provider, name, kind, windows: [...], balance }]`)
+ * 1. `quotas.json` (`{ "<provider>/<user>": { at, quota: { windows: [...], until, renew }, spans: [...] } }`)
+ * 2. `GET /v1/magpie/quotas` (`{ object: "list", data: [{ provider, name, user, kind, windows: [...], asOf, readAt }] }`, or its `data`)
  * 3. Magpie `Seat` objects in `strategies.agentcompass(pool, seats, options)`
  *    (`{ key, account, known, learns, used, soon, pace, weight, resting, tokens }`)
  *
@@ -17,8 +17,8 @@
 
 import { MODEL_ALIASES, SCORING_POLICY as DEFAULT_SCORING_POLICY, canonicalModel, pyRound } from "./catalog.mjs";
 import { PLAN_CAPACITY } from "./reference-data.mjs";
-import { configuredPlan, planTable, templateWindowScope } from "./plans.mjs";
-import { bindsAny } from "./quota-pools.mjs";
+import { UNKNOWN_PLAN_PRICED_AS, configuredPlan, planTable, templateWindowScope } from "./plans.mjs";
+import { bindsAny, pooledReading, windowReading } from "./quota-pools.mjs";
 import { fiveAxisWindowRecovery } from "./quota-economy.mjs";
 import { loadLiveQuotas } from "./quota-loader.mjs";
 
@@ -120,10 +120,12 @@ export function normalizePlan(provider, rawPlan) {
     const candSlug = planSlug(candidate);
     if (!candSlug) continue;
     const stripped = stripVendorWords(candSlug);
+    const id = configuredPlan(prov, candidate);
+    // A free plan the templates describe as an allowance of its own (`capacity_unpublished`) is a plan, not a lapsed one.
+    if (planTable(prov)[id]?.capacity_unpublished) return { raw: rawStr, key: id, known: true, inactive: false };
     if (INACTIVE_PLANS.has(candSlug) || (stripped && INACTIVE_PLANS.has(stripped))) {
       return { raw: rawStr, key: null, known: true, inactive: true };
     }
-    const id = configuredPlan(prov, candidate);
     if (id && id in planTable(prov)) return { raw: rawStr, key: id, known: true, inactive: false };
   }
   return { raw: rawStr, key: null, known: false, inactive: false };
@@ -342,139 +344,73 @@ export function inferWindowHours(windowObj = {}, resetHours = null) {
   return 168;
 }
 
+/** The used share a window reading states, in percent of one account; null when it states none. */
+function usedShare(raw) {
+  const num = (v) => typeof v === "number" && Number.isFinite(v);
+  const left = [raw.remaining, raw.remaining_pct_before_reset, raw.observed_remaining_pct].find(num);
+  if (left !== undefined) return 100 - clamp(left, 0, 100);
+  const used = [raw.used, raw.used_pct].find(num) ?? (num(raw.amount) && num(raw.limit) && raw.limit > 0 ? (raw.amount / raw.limit) * 100 : null);
+  // Above 100% is a used-up window; a negative share is not a reading.
+  return used === null || used < 0 ? null : Math.min(used, 100);
+}
+
+/** The reset a window reading states, in epoch milliseconds; null when it states none. */
+function resetTimeOf(raw, nowMs) {
+  const hours = [raw.resetHours, raw.resetsInHours].find((v) => typeof v === "number" && Number.isFinite(v));
+  if (hours !== undefined) return nowMs + hours * 3600000;
+  if (typeof raw.seconds_until_reset === "number" && Number.isFinite(raw.seconds_until_reset)) return nowMs + raw.seconds_until_reset * 1000;
+  return parseResetTimeMs(raw.resetsAt ?? raw.resets_at ?? raw.resetAt);
+}
+
 /**
- * Normalize a single window observation into AgentCompass's canonical `windowState`
- * (`allocator.py:window_state`).
+ * One window of a snapshot as it was read: the used share, what is left and the reset, none of them assumed. A pool's window
+ * carries its `members`, each one account's own reading; without them a window of several accounts is not read, never priced
+ * as one merged window. Magpie's marks are read as Magpie reads them: a window set `aside`, or that is its `text` alone, does
+ * not stop the account and is no window here (`allowanceOf`); one `notReadSince` has passed its reset.
  */
-export function normalizeWindowState(
-  rawWin,
-  provider = "default",
-  nowMs = Date.now(),
-  policy = DEFAULT_SCORING_POLICY,
-  accountStale = false,
-  planKey = undefined,
-  keepRates = true
-) {
+export function normalizeWindowState(rawWin, provider = "default", nowMs = Date.now(), policy = DEFAULT_SCORING_POLICY, accountStale = false) {
   if (!rawWin || typeof rawWin !== "object") return null;
+  if (rawWin.aside === true || rawWin.text === true) return null;
   if (rawWin.unlimited === true) {
-    return {
-      id: String(rawWin.name || rawWin.id || "unlimited"),
-      unlimited: true,
-      known: true,
-      short: false,
-      remaining: 100,
-      used: 0,
-      hours: 168,
-      resetHours: 168,
-      endHours: 168,
-      targetRemaining: 100,
-      stale: false,
-    };
+    return { id: String(rawWin.name || rawWin.id || "unlimited"), unlimited: true, known: true, short: false, remaining: 100, used: 0, hours: 168, resetHours: null, stale: false };
   }
 
   const id = String(rawWin.name || rawWin.id || "usage");
-  let remaining = null;
-  let used = null;
-
-  if (typeof rawWin.remaining === "number" && Number.isFinite(rawWin.remaining)) {
-    remaining = clamp(rawWin.remaining, 0, 100);
-    used = clamp(100 - remaining, 0, 100);
-  } else if (
-    typeof rawWin.remaining_pct_before_reset === "number" &&
-    Number.isFinite(rawWin.remaining_pct_before_reset)
-  ) {
-    remaining = clamp(rawWin.remaining_pct_before_reset, 0, 100);
-    used = clamp(100 - remaining, 0, 100);
-  } else if (
-    typeof rawWin.observed_remaining_pct === "number" &&
-    Number.isFinite(rawWin.observed_remaining_pct)
-  ) {
-    remaining = clamp(rawWin.observed_remaining_pct, 0, 100);
-    used = clamp(100 - remaining, 0, 100);
-  } else if (typeof rawWin.used === "number" && Number.isFinite(rawWin.used)) {
-    used = clamp(rawWin.used, 0, 100);
-    remaining = clamp(100 - used, 0, 100);
-  } else if (typeof rawWin.used_pct === "number" && Number.isFinite(rawWin.used_pct)) {
-    used = clamp(rawWin.used_pct, 0, 100);
-    remaining = clamp(100 - used, 0, 100);
-  } else if (
-    typeof rawWin.amount === "number" &&
-    typeof rawWin.limit === "number" &&
-    rawWin.limit > 0
-  ) {
-    used = clamp((rawWin.amount / rawWin.limit) * 100, 0, 100);
-    remaining = clamp(100 - used, 0, 100);
+  let used = usedShare(rawWin);
+  // Magpie writes a window that started again since it was read as used 0 with no reset (`elapsed`): it is a passed reset,
+  // not an unused window.
+  let resetMs = parseResetTimeMs(rawWin.notReadSince) ?? resetTimeOf(rawWin, nowMs);
+  const models = Array.isArray(rawWin.models) && rawWin.models.length > 0 ? rawWin.models : null;
+  const members = Array.isArray(rawWin.members)
+    ? rawWin.members.filter((m) => m && typeof m === "object").map((m) => ({ label: m.label ?? null, used: usedShare(m), resetMs: resetTimeOf(m, nowMs) }))
+    : [];
+  let remaining = used === null ? null : 100 - used;
+  if (members.length > 0) {
+    const pooled = pooledReading(id, members.map((m) => windowReading({ id, ...m }, nowMs)), models);
+    used = pooled.used_pct;
+    remaining = pooled.observed_remaining_pct;
+    resetMs = parseResetTimeMs(pooled.resets_at);
+  } else if (Number.isInteger(rawWin.accounts) && rawWin.accounts > 1) {
+    used = null;
+    remaining = null;
   }
 
-  let resetHours = null;
-  if (typeof rawWin.resetHours === "number" && Number.isFinite(rawWin.resetHours)) {
-    resetHours = rawWin.resetHours;
-  } else if (typeof rawWin.resetsInHours === "number" && Number.isFinite(rawWin.resetsInHours)) {
-    resetHours = rawWin.resetsInHours;
-  } else if (
-    typeof rawWin.seconds_until_reset === "number" &&
-    Number.isFinite(rawWin.seconds_until_reset)
-  ) {
-    resetHours = rawWin.seconds_until_reset / 3600;
-  } else {
-    const resetMs = parseResetTimeMs(rawWin.resetsAt ?? rawWin.resets_at ?? rawWin.resetAt);
-    if (resetMs !== null) {
-      resetHours = (resetMs - nowMs) / 3600000;
-    }
-  }
-
+  const resetHours = resetMs === null ? null : (resetMs - nowMs) / 3600000;
   const hours = inferWindowHours(rawWin, resetHours);
-  const shortHoursThreshold = Number(policy?.short_window_hours ?? 24);
-  const short = hours < shortHoursThreshold;
-
-  // If a rolling window hasn't started yet (remaining === 100, resetsAt === null), its full span is available
-  if (remaining === 100 && (resetHours === null || resetHours === undefined)) {
-    resetHours = hours;
-  }
-  // If reset time already passed in the past, treat remaining as unknown or renewed unless explicitly rate_limited
-  if (resetHours !== null && resetHours <= 0 && rawWin.rate_limited !== true) {
-    if (remaining !== null && remaining <= 0) {
-      // A window whose reset timestamp is in the past has already renewed!
-      remaining = 100;
-      used = 0;
-      resetHours = hours;
-    } else {
-      resetHours = hours;
-    }
-  }
-
-  if (remaining === null) {
-    return {
-      id,
-      hours,
-      short,
-      known: false,
-      stale: Boolean(accountStale || rawWin.stale),
-      models: rawWin.models || null,
-    };
-  }
-
-  // Default resetHours if omitted in shorthand test fixtures (`{ remaining: 80 }`)
-  if (resetHours === null || !Number.isFinite(resetHours) || resetHours <= 0) {
-    resetHours = short ? hours : hours * Math.max(0.1, remaining / 100);
-  }
-
-  const endHours = Math.max(0, resetHours);
-  const targetRemaining = 100 * Math.min(1.0, endHours / hours);
   return {
     id,
     hours,
-    short,
-    known: true,
+    short: hours < Number(policy?.short_window_hours ?? 24),
+    known: remaining !== null,
     stale: Boolean(accountStale || rawWin.stale),
-    remaining: round4(remaining),
-    used: round4(used),
-    resetHours: round4(resetHours),
-    endHours: round4(endHours),
-    targetRemaining: round4(targetRemaining),
+    remaining,
+    used,
+    resetHours,
+    resetMs,
     rateLimited: Boolean(rawWin.rate_limited || rawWin.rateLimited),
-    models: Array.isArray(rawWin.models) ? rawWin.models : null,
-    accounts: Number.isInteger(rawWin.accounts) && rawWin.accounts > 1 ? rawWin.accounts : undefined,
+    models,
+    ...(rawWin.scope ? { scope: rawWin.scope } : {}),
+    ...(members.length > 0 ? { members } : {}),
   };
 }
 
@@ -554,6 +490,12 @@ function classifyAccount(item, entry, plan, nowMs, maxAgeMs, freshMs) {
     prevOk
   );
   const readAt = firstTimeMs(
+    // Magpie's own times of the reading, in this order: `asOf` (a kept reading standing in), `readAt`, the `quotas.json` entry's `at`.
+    item.asOf,
+    item.quota?.asOf,
+    item.readAt,
+    item.quota?.readAt,
+    item.at,
     item.fetched_at,
     item.fetchedAt,
     item.updated_at,
@@ -565,6 +507,8 @@ function classifyAccount(item, entry, plan, nowMs, maxAgeMs, freshMs) {
   let state = ACCOUNT_STATES.READY;
   let reason = null;
   let failing = false;
+  // A reading that came back with nothing in it, not a read that failed: what it does show (a reset) still counts.
+  let emptyReading = false;
 
   if (item.disabled === true || item.enabled === false || status === "disabled") {
     state = ACCOUNT_STATES.DISABLED;
@@ -600,6 +544,7 @@ function classifyAccount(item, entry, plan, nowMs, maxAgeMs, freshMs) {
     (!hasReading && !metered)
   ) {
     failing = true;
+    emptyReading = !errorValue && item.available !== false && !entry.stale && !STATUS_USAGE_FAILING.has(status);
     const detail =
       typeof errorValue === "string"
         ? errorValue
@@ -640,7 +585,8 @@ function classifyAccount(item, entry, plan, nowMs, maxAgeMs, freshMs) {
   let excluded = false;
   if (failing) {
     state = ACCOUNT_STATES.USAGE_FAILING;
-    const anchorMs = lastSuccessMs ?? explicitFailingSinceMs ?? (poolLevel ? nowMs : null);
+    // With no good reading on file the clock starts at the first failure seen (`account_state.failing`).
+    const anchorMs = lastSuccessMs ?? explicitFailingSinceMs ?? readAt ?? (errorValue || STATUS_USAGE_FAILING.has(status) ? null : nowMs);
     excluded = anchorMs === null || nowMs - anchorMs >= maxAgeMs;
   } else if (state !== ACCOUNT_STATES.READY) {
     excluded = true;
@@ -664,7 +610,7 @@ function classifyAccount(item, entry, plan, nowMs, maxAgeMs, freshMs) {
     state === ACCOUNT_STATES.USAGE_FAILING
       ? explicitFailingSinceMs ?? lastSuccessMs
       : null;
-  return { state, reason, lastSuccessMs, excluded, warnings, failingSinceMs };
+  return { state, reason, lastSuccessMs, excluded, warnings, failingSinceMs, emptyReading };
 }
 
 function planInfoOf(item, provider, key) {
@@ -687,10 +633,32 @@ function planInfoOf(item, provider, key) {
   }
   if (!plan.known && !plan.inactive && plansProviders.includes(provider)) {
     warnings.push(
-      `${key}: plan ${plan.raw ? `"${plan.raw}" is not recognized` : "was not reported"}; capacity is sized as the smallest known ${provider} plan`
+      `${key}: plan ${plan.raw ? `"${plan.raw}" is not recognized` : "was not reported"}; its capacity is unknown${UNKNOWN_PLAN_PRICED_AS[provider] ? `, read with the windows of the ${UNKNOWN_PLAN_PRICED_AS[provider]} plan` : ""}`
     );
   }
   return { plan, warnings, conflict };
+}
+
+/** The name of one of Claude's per-model weeks, the one place nothing else says which models it counts (`claudeKinds`, `/usage`). */
+const CLAUDE_MODEL_WEEK = /^7 days · (.+)$/;
+
+/**
+ * A window with the models it counts, as Magpie states them beside the windows of `quotas.json` (`spans`, in the windows' order:
+ * `model`, a word in the model's id; `models`; `notModels`). `/v1/magpie/quotas` states none, so there, and for a Claude window
+ * the entry states none for, a week Claude names after a model counts that model (`claudeScopeModel`).
+ */
+function scopedWindow(raw, span, provider) {
+  if (!raw || typeof raw !== "object") return raw;
+  const list = (v) => (Array.isArray(v) && v.length > 0 ? v : null);
+  let word = typeof span?.model === "string" ? span.model.toLowerCase() : "";
+  const models = list(span?.models);
+  const notModels = models ? null : list(span?.notModels);
+  if (!word && !models && !notModels && normalizeProviderFamily(provider) === "claude") {
+    const named = CLAUDE_MODEL_WEEK.exec(String(raw.name ?? ""));
+    if (named) word = named[1].toLowerCase().replace(/[ .]/g, "-");
+  }
+  const scope = word || models || notModels ? { ...(word ? { word } : {}), ...(models ? { models } : {}), ...(notModels ? { notModels } : {}) } : null;
+  return { ...raw, ...(scope ? { scope } : {}), ...(span?.aside === true ? { aside: true } : {}) };
 }
 
 /** Build one canonical account record from a raw quota item (shared by every snapshot format). */
@@ -699,12 +667,9 @@ function buildAccountEntry(
   { key, provider, account, rawWindows, kind, unlimited, balance, stale, nowMs, policy, maxAgeMs, freshMs }
 ) {
   const { plan, warnings: planWarnings, conflict } = planInfoOf(item, provider, key);
-  const planKey = plansProviders.includes(provider) ? plan.key : undefined;
-  // Rates measured under another plan must not be carried over (a tier change reads as a demand jump).
-  const ratePlan = item.rate_plan ?? item.ratePlan;
-  const keepRates = !ratePlan || normalizePlan(provider, ratePlan).key === plan.key;
+  const spans = Array.isArray(item.spans) ? item.spans : [];
   const windows = rawWindows
-    .map((w) => normalizeWindowState(w, provider, nowMs, policy, stale, planKey, keepRates))
+    .map((w, i) => normalizeWindowState(scopedWindow(w, spans[i], provider), provider, nowMs, policy, stale))
     .filter(Boolean);
   const entry = {
     key,
@@ -720,6 +685,8 @@ function buildAccountEntry(
     planKey: plan.key,
     planKnown: plan.known,
     planConflict: conflict,
+    // Magpie's `until` is when the subscription ends only when it says it does not renew (`renew: "off"`).
+    expiresAt: firstTimeMs(item.expires_at, item.expiresAt, item.quota?.expires_at, (item.renew ?? item.quota?.renew) === "off" ? (item.until ?? item.quota?.until) : null),
     maxAgeHours: maxAgeMs / 3600000,
     windows,
   };
@@ -728,6 +695,7 @@ function buildAccountEntry(
   entry.reason = cls.reason;
   entry.lastSuccessAt = cls.lastSuccessMs === null ? null : new Date(cls.lastSuccessMs).toISOString();
   entry.excluded = cls.excluded;
+  entry.emptyReading = cls.emptyReading;
   entry.failingSince = cls.failingSinceMs === null ? null : new Date(cls.failingSinceMs).toISOString();
   entry.warnings = [...(cls.state === ACCOUNT_STATES.PLAN_INACTIVE ? [] : planWarnings), ...cls.warnings];
   return entry;
@@ -746,6 +714,7 @@ function buildAccountEntry(
  */
 export function normalizeQuotaSnapshot(rawQuotas, nowMs = Date.now(), policy = DEFAULT_SCORING_POLICY, opts = {}) {
   if (!rawQuotas || typeof rawQuotas !== "object") return [];
+  if (rawQuotas.object === "list" && Array.isArray(rawQuotas.data)) return normalizeQuotaSnapshot(rawQuotas.data, nowMs, policy, opts);
 
   const maxAgeHours =
     [opts?.usageMaxAgeHours, policy?.usage_max_age_hours, rawQuotas.usage_max_age_hours, rawQuotas.usageMaxAgeHours]
@@ -764,7 +733,8 @@ export function normalizeQuotaSnapshot(rawQuotas, nowMs = Date.now(), policy = D
     for (const item of rawQuotas) {
       if (!item || typeof item !== "object") continue;
       const provider = String(item.provider || item.type || "").trim().toLowerCase();
-      const account = String(item.name || item.account || item.user || provider || "default").trim();
+      // Magpie's `name` is the vendor's ("Claude"), the same on every account of it: `user` tells them apart.
+      const account = String(item.account || item.user || item.name || provider || "default").trim();
       const key = item.key || (provider ? `${provider}/${account}` : account);
       const rawWindows = Array.isArray(item.windows)
         ? item.windows
@@ -830,9 +800,6 @@ export function normalizeQuotaSnapshot(rawQuotas, nowMs = Date.now(), policy = D
           resetsAt: item.resetsAt ?? item.resets_at,
           resetHours: item.resetHours ?? item.resetsInHours,
           hours: item.hours,
-          capacity_usd: item.capacity_usd ?? item.capacityUsd,
-          pct_per_hour_24h: item.pct_per_hour_24h ?? item.pctPerHour24h,
-          pct_per_hour_3h: item.pct_per_hour_3h ?? item.pctPerHour3h,
           unlimited: item.unlimited,
         },
       ];
@@ -918,8 +885,14 @@ function entriesOf(rawQuotas, nowMs, policy) {
   return Array.isArray(rawQuotas._normalized) ? rawQuotas._normalized : normalizeQuotaSnapshot(rawQuotas, nowMs, policy);
 }
 
-/** The accounts of a snapshot that serve a model (by provider family). */
+/**
+ * The accounts of a snapshot that serve a model: those of the provider its name is prefixed with (`opencode/<model>`), else
+ * those of its provider family.
+ */
 export function accountsServing(entries, rawModel, aliases = MODEL_ALIASES) {
+  const name = String(rawModel || "").trim().toLowerCase();
+  const own = entries.filter((e) => e.provider && name.startsWith(`${e.provider}/`));
+  if (own.length > 0) return own;
   return entries.filter((e) => providerMatchesModel(e.provider, rawModel, aliases) || providerMatchesModel(e.key, rawModel, aliases));
 }
 
@@ -942,9 +915,10 @@ export function isModelQuotaExhausted(rawModel, rawQuotas, policy = DEFAULT_SCOR
     if (entry.excluded || balanceSpent(entry)) return true;
     if (entry.unlimited) return false;
     return (entry.windows || []).some((w) => {
-      if (!w.known || w.unlimited) return false;
+      // A reading says nothing about the cycle after its own reset.
+      if (!w.known || w.unlimited || (w.resetHours !== null && w.resetHours <= 0)) return false;
       const scope = templateWindowScope(entry.provider, entry.plan, w.id);
-      return bindsAny(names, scope, { models: w.models }) && w.remaining <= margin;
+      return bindsAny(names, scope, { models: w.models, scope: w.scope }) && w.remaining <= margin;
     });
   });
 }
@@ -1249,11 +1223,6 @@ export function shouldSkipQuotaAccount(acct, ctx, quotaAccounts) {
   return false;
 }
 
-/** The snapshot's accounts a Magpie account (`onAccount`'s, or `ctx`'s) is: by its full key, else by its name on its provider. */
-export function quotaAccountsMatching(acct, ctx, quotaAccounts) {
-  return Array.isArray(quotaAccounts) ? matchQuotaAccount(acct, ctx, quotaAccounts).exactMatches : [];
-}
-
 function matchQuotaAccount(acct, ctx, quotaAccounts) {
   const rawProv =
     acct.provider ||
@@ -1266,20 +1235,18 @@ function matchQuotaAccount(acct, ctx, quotaAccounts) {
     [
       typeof acct.key === "string" && acct.key.includes("/") ? acct.key : "",
       typeof acct.ref === "string" && acct.ref.includes("/") ? acct.ref : "",
-      acct.provider && acct.name ? `${acct.provider}/${acct.name}` : "",
       acct.provider && acct.account ? `${acct.provider}/${acct.account}` : "",
-      acctProv && acct.name ? `${acctProv}/${acct.name}` : "",
       acctProv && acct.account ? `${acctProv}/${acct.account}` : "",
     ]
       .filter((v) => typeof v === "string" && v.trim())
       .map((v) => v.trim())
   );
+  // Magpie's account (`internal/middleware/account.go`) names no seat: `name` is the provider's name, the same for every seat of it,
+  // and `ref` a hash keyed on this machine (`accountRef`), never a quotas key. Only an `account` or a `key` names a seat.
   const bareNames = new Set(
     [
-      acct.name,
       acct.account,
       typeof acct.key === "string" && !acct.key.includes("/") ? acct.key : "",
-      typeof acct.ref === "string" && !acct.ref.includes("/") ? acct.ref : "",
     ]
       .filter((v) => typeof v === "string" && v.trim())
       .map((v) => v.trim())
