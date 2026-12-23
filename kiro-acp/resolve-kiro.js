@@ -646,6 +646,14 @@ function writeUsageCache(nextCache, options) {
   }
 }
 
+function clearUsageCache(options) {
+  try {
+    fs.rmSync(usageCacheFile(options), { force: true });
+  } catch {
+    // Ignore cache cleanup errors.
+  }
+}
+
 function touchActiveTimestamp(nowMs = Date.now(), options) {
   if (nowMs - lastTouchedActiveMs < TOUCH_ACTIVE_MIN_INTERVAL_MS) return;
   lastTouchedActiveMs = nowMs;
@@ -937,6 +945,7 @@ module.exports = {
   chosenKiroFile,
   classifyModelGroup,
   clearChosenKiro,
+  clearUsageCache,
   detectKiro,
   findKiroCandidates,
   formatContextShort,

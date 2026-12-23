@@ -1311,7 +1311,7 @@ function shapeQuality(q, { key, fingerprint, quick, srv, durationMs }) {
     transfer: q.transfer || null,
     observations: obs.map(o => ({ id: o.id, area: o.area, level: o.level, title: o.title, finding: o.finding, basis: o.basis, suggestion: o.suggestion, retest: o.retest })),
     sincePrevious: q.sincePrevious || null,
-    unverified: (q.unverified || []).map(u => ({ id: u.id, what: u.what, how: u.how })),
+    unverified: (q.unverified || []).map(u => ({ id: u.id, what: u.what, why: u.why, how: u.how })),
     playQuestions: (q.playQuestions || []).map(x => ({ id: x.id, areaLabel: x.areaLabel, title: x.title, ask: x.ask, ifNo: x.ifNo })),
     sizes: (q.sizes || []).map(z => ({ name: z.name, label: z.label, width: z.width, height: z.height, skipped: !!z.skipped, shots: (z.shots || []).map(x => ({ file: x.file, label: x.label })) })),
     nextSteps: q.nextSteps || q.next || [],
@@ -1334,6 +1334,9 @@ function reusableReport(entry, quick) {
   const r = entry?.result;
   if (!r?.ok || r.partial || !r.browser?.used || !r.sizes.length || r.sizes.some(s => s.skipped)
       || r.quick !== quick || !r.files?.report || !entry.completedAt || Date.now() - entry.completedAt > 600000) return false;
+  // 单独看心跳或评审预演没做成（多半是时间用完或某一步失败）：再测一次才有结论，不拿这份结果顶替。快检本来就不做预演。
+  // 预演没做完时会写成 review.steps、review.low-end、review.weak-net；review.machine 是每次都有的固定说明，不算。
+  if (r.unverified?.some(u => u.id === 'heartbeat' || (!quick && u.id.startsWith('review') && u.id !== 'review.machine'))) return false;
   return entry.stamp && reportStamp(r.files.report) === entry.stamp && r.sizes.every(s => s.shots.every(shot => r.files.shots && fs.existsSync(path.join(r.files.shots, shot.file))));
 }
 
@@ -1754,6 +1757,19 @@ rl.on('line', async line => {
       const rec = followStore.put(p.gameId, p.patch || {});
       if (p.resetGate) followStore.clearGate(p.gameId);
       result = { ok: true, ...followOf(rec.gameId) };
+    } else if (req.method === 'follow/take-review') {
+      // Share the start lock so a concurrent publish cannot replace the request being consumed.
+      if (!follow.GAME_ID_RE.test(String(p.gameId || ''))) throw new Error('不是游戏 ID');
+      const unlock = follow.holdLock(path.join(FOLLOW_DIR, 'starts', p.gameId));
+      result = { ok: true, taken: false };
+      if (unlock) try {
+        const { follow: rec, gate } = followOf(p.gameId);
+        if (rec?.state === 'active' && rec.reviewOnReady && rec.sessionId === p.sessionId &&
+            rec.updatedAt === p.updatedAt && p.observationId && gate?.observationId === p.observationId && !gate.errors) {
+          followStore.put(p.gameId, { reviewOnReady: null });
+          result.taken = true;
+        }
+      } finally { unlock(); }
     } else if (req.method === 'follow/list') {
       result = { ok: true, follows: followStore.list().map(r => ({ follow: r, gate: followStore.gate(r.gameId) })) };
     } else if (req.method === 'follow/settings') {

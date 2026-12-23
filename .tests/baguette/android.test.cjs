@@ -27,6 +27,40 @@ test('SDK discovery reuses tools and images without downloads on Windows, Linux 
   for(const name of ['emulator/emulator','emulator/emulator.exe','platform-tools/adb','platform-tools/adb.exe','system-images/android-36/google_apis/x86_64/system.img']){const f=path.join(sdkRoot,name);await fs.mkdir(path.dirname(f),{recursive:true});await fs.writeFile(f,'');}
   for(const platform of ['darwin','win32','linux']){const sdk=createSdk(path.join(root,platform),{platform,arch:'x64',env:{ANDROID_HOME:sdkRoot},home:root});const actual=await sdk.inspect();assert.equal(actual.ready,true);assert.equal(actual.images[0].directory,image);assert.equal((await sdk.plan()).packages.length,0);await assert.rejects(sdk.install({planId:'invented',acceptLicenses:true}),e=>e.code==='SDK_CONFIRM_REQUIRED');}
 });
+test('Android image discovery keeps dotted API levels and skips preview directories',async t=>{
+  const root=await temp(t),existing=path.join(root,'existing');
+  for(const api of ['37.0','37.2','38.0-beta2','37.2.1','37x2']){
+    const dir=path.join(existing,'system-images','android-'+api,'google_apis_playstore','arm64-v8a');
+    await fs.mkdir(dir,{recursive:true});await fs.writeFile(path.join(dir,'system.img'),'');
+  }
+  const sdk=createSdk(root,{platform:'darwin',arch:'arm64',env:{ANDROID_HOME:existing},home:root});
+  const {images}=await sdk.inspect();
+  assert.deepEqual(images.map(i=>i.version).sort(),['37.0','37.2']);
+  const play=images.find(i=>i.version==='37.2');
+  assert.equal(play.identifier,'android:android-37.2:google_apis_playstore:arm64-v8a');
+  assert.equal(play.name,'Android API 37.2 · Google Play');
+});
+test('Android image plan selects the newest stable API by major and minor for this ABI',async t=>{
+  const root=await temp(t);
+  for(const name of ['emulator/emulator','platform-tools/adb']){
+    const file=path.join(root,'sdk',name);await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,'');
+  }
+  const image=(api,channel=0,abi='x86_64')=>`<remotePackage path="system-images;android-${api};google_apis;${abi}">
+    <channelRef ref="channel-${channel}"/><uses-license ref="license"/>
+    <archives><archive><complete><url>image.zip</url><size>1</size><checksum>${'a'.repeat(40)}</checksum></complete></archive></archives>
+  </remotePackage>`;
+  const xml=`<repository><license id="license">Test license</license>
+    ${image('36')}${image('37.2')}${image('37.10')}${image('38.0',1)}${image('39.0',0,'arm64-v8a')}${image('39.1-beta1')}
+  </repository>`;
+  t.mock.method(globalThis,'fetch',async()=>new Response(xml));
+  const sdk=createSdk(root,{platform:'linux',arch:'x64',env:{},home:root});
+  assert.deepEqual((await sdk.plan()).packages.map(p=>p.id),['system-images;android-37.10;google_apis;x86_64']);
+});
+test('Android image labels distinguish API minor versions and system image types',()=>{
+  assert.equal(M.runtimeLabel('android:android-37.2:google_apis_playstore:arm64-v8a'),'Android API 37.2 · Google Play');
+  assert.equal(M.runtimeLabel('android:android-37.0:google_apis:x86_64'),'Android API 37.0 · Google APIs');
+  assert.equal(M.runtimeLabel('android:android-36:default:x86_64'),'Android API 36 · AOSP');
+});
 test('mixed catalogs never offer Android models against iOS runtimes',()=>{
   const catalog={deviceTypes:[{identifier:'android:phone',platform:'android',name:'Android Phone'},{identifier:'iphone',platform:'ios',name:'iPhone'}],runtimes:[{identifier:'ios',platform:'ios',version:'27'},{identifier:'android',platform:'android',version:'36'}]};
   assert.deepEqual(M.runtimesFor(catalog,'android:phone').map(r=>r.identifier),['android']);assert.deepEqual(M.runtimesFor(catalog,'iphone').map(r=>r.identifier),['ios']);

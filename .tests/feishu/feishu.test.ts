@@ -301,14 +301,14 @@ describe('builtin feishu ghost', () => {
   });
 
   it('两段式目录:精品 + 直通 操作注册完整,无重名', () => {
-    expect(allNames).toHaveLength(313);
-    expect(new Set(allNames).size).toBe(313);
+    expect(allNames).toHaveLength(314);
+    expect(new Set(allNames).size).toBe(314);
     // 精品面抽查(每类目至少一个老 MCP 同名工具在场)。
     for (const name of [
       'whoami', 'read_by_url', 'search_and_read', 'media_download', 'meeting_content',
       'docx_read', 'docx_create', 'docx_upload_image', 'wiki_read', 'bitable_list_records',
       'sheet_read_range', 'sheet_merge_cells', 'sheet_set_column_width', 'sheet_set_range_style', 'sheet_insert_cell_media',
-      'im_send_message', 'im_upload_file', 'contact_search',
+      'im_send_message', 'im_prepare_bot_message', 'im_upload_file', 'contact_search',
       'calendar_create_event', 'approval_definitions_search', 'approval_definition_get',
     ]) {
       expect(allNames, name).toContain(name);

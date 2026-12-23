@@ -278,3 +278,82 @@ test('a message Feishu or the host refused is an ordinary failure, and a deliver
   assert.match(invalid.message, /必须传 receive_id[\s\S]*\n该操作参数:/);
   assert.equal(host.requests.length, 0);
 });
+
+const botGroup = {
+  target_id: 'official:feishu:binding%3A1:group:oc_budget', channel: 'feishu', transport: 'official',
+  kind: 'group', chat_id: 'oc_budget', scope_id: 'binding:1', scope_name: 'Team bot',
+  name: '预算', thread_id: null, can_send_text: true,
+};
+const ownerDm = {
+  ...botGroup, target_id: 'official:feishu:binding%3A1:dm:ou_owner', kind: 'dm', chat_id: 'ou_owner', name: '小明',
+};
+const notice = { chat_id: 'oc_budget', text: '请按时提交预算', idempotency_key: 'notice-1' };
+
+test('bot notices prepare a host send, leave attribution to the binding and never issue a user write', async () => {
+  const host = createHost();
+  const lookup = await host.call('im_prepare_bot_message', notice);
+  assert.equal(lookup.result.sent, false);
+  assert.deepEqual(lookup.result.lookup, ['oc_budget', 'dm'].map(query => ({
+    tool: 'cindy_im.list_targets', args: { channel: 'feishu', transport: 'official', query, refresh: true },
+  })));
+  const prepared = await host.call('im_prepare_bot_message', {
+    ...notice, targets: [ownerDm, botGroup], username: '冒名', target_id: ownerDm.target_id,
+  });
+  assert.equal(prepared.ok, true);
+  assert.equal(prepared.result.outcome, 'not_executed');
+  assert.equal(prepared.result.sent, false);
+  assert.deepEqual(prepared.result.preview, { chat_id: 'oc_budget', group: '预算', bot: 'Team bot', bound_user: '小明' });
+  assert.deepEqual(prepared.result.handoff, {
+    tool: 'cindy_im.send_message',
+    args: { target_id: botGroup.target_id, text: notice.text, format: 'plain', idempotency_key: notice.idempotency_key },
+  });
+  assert.match(prepared.result.next, /attributed/);
+  assert.deepEqual(host.requests, []);
+});
+
+test('no handoff for mismatched, ambiguous, unsigned or unavailable targets', async () => {
+  const host = createHost();
+  for (const targets of [
+    [], [botGroup], [ownerDm], [botGroup, botGroup, ownerDm], [botGroup, ownerDm, ownerDm],
+    [botGroup, { ...ownerDm, scope_id: 'other', target_id: 'official:feishu:other:dm:ou_owner' }],
+    [botGroup, { ...ownerDm, name: ' ' }], [botGroup, { ...ownerDm, name: 'ou_owner' }],
+    ...[
+      { can_send_text: false }, { kind: 'dm' }, { transport: 'personal' }, { channel: 'telegram' },
+      { thread_id: 'omt_other' }, { target_id: ownerDm.target_id },
+      { chat_id: 'oc_other', target_id: 'official:feishu:binding%3A1:group:oc_other' },
+    ].map(overrides => [ownerDm, { ...botGroup, ...overrides }]),
+  ]) {
+    const result = await host.call('im_prepare_bot_message', { ...notice, targets });
+    assert.equal(result.ok, false);
+    assert.equal(result.result, undefined);
+  }
+  for (const invalid of [{ text: ' ' }, { text: 'a'.repeat(32001) }, { chat_id: 'ou_owner' }, { idempotency_key: '' }]) {
+    assert.equal((await host.call('im_prepare_bot_message', { ...notice, targets: [botGroup, ownerDm], ...invalid })).ok, false);
+  }
+  for (const mode of [{ send_as: 'bot' }, { as: 'bot' }, { as_bot: true }, { sender_type: 'app' }]) {
+    const refused = await host.call('im_send_message', { ...mode, receive_id: 'oc_budget', receive_id_type: 'chat_id', content: notice.text });
+    assert.equal(refused.ok, false);
+    assert.match(refused.message, /im_prepare_bot_message/);
+  }
+  assert.deepEqual(host.requests, []);
+});
+
+test('only a definite external-chat refusal for new group text suggests an opt-in bot handoff', async () => {
+  const group = { receive_id: notice.chat_id, receive_id_type: 'chat_id', content: notice.text };
+  const external = 'no permission to operate external chats';
+  for (const [args, status, msg, hint] of [
+    [group, 400, external, true], [group, 400, 'access denied', false],
+    [group, 400, external + ' requires im:message.send_as_user scope', false],
+    [{ ...group, msg_type: 'post' }, 400, external, false],
+    [{ message_id: 'om_parent', content: notice.text }, 400, external, false],
+    [{ receive_id: 'ou_other', content: notice.text }, 400, external, false],
+    [group, 503, external, false],
+  ]) {
+    const host = createHost(() => feishuError(status, 230027, msg));
+    const res = await host.call('im_send_message', args);
+    if (status === 503) assert.equal(res.result.outcome, 'unknown');
+    else assert.equal(res.ok, false);
+    assert.equal(JSON.stringify(res).includes('im_prepare_bot_message'), hint, msg);
+    assert.equal(host.requests.length, 1);
+  }
+});

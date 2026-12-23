@@ -45,17 +45,16 @@ A library lookup can return `not_found` (404), `unavailable` (403, access denied
 
 ## Token Scopes & Plan Diagnostics
 
-Figma Personal Access Tokens use granular scopes configured in **Figma Settings → Security → Personal access tokens**:
+For a first connection, use **Figma Settings → Security → Personal access tokens → Generate new token**. Select `current_user:read` and `file_content:read` for verification, design links and exports. Add other scopes only for the requested tasks. Enter the token in Cindy’s secure input, never in chat. A successful account check does not verify access to a particular file.
 
 - `current_user:read` — `figma_status` (`GET /v1/me`)
 - `file_content:read` — `figma_get_file`, `figma_get_nodes`, `figma_render_images`
-- `file_metadata:read` — file metadata & branches
 - `file_versions:read` — `figma_get_versions`
 - `file_comments:read` / `file_comments:write` — `figma_get_comments`, `figma_post_comment`, `figma_delete_comment`
 - `file_dev_resources:read` — `figma_get_dev_resources`
 - `library_content:read` — `figma_get_design_system` for file libraries (`/v1/files/:key/*`)
 - `team_library_content:read` — `figma_get_design_system` for team libraries (`/v1/teams/:team_id/*`)
-- `projects:read` — `figma_list_files`
+- `projects:read` — `figma_list_files` (legacy project endpoints)
 - `folders:read` — `find_files` (team folders, subfolders and files)
 - `library_assets:read` — `lookup_library_components` (individual published keys)
 - `file_content:read` — `export_nodes_json`, `render_nodes`, `download_image_fills`

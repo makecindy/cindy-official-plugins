@@ -12,7 +12,8 @@ const pixels = require('./pixels.cjs');
 const {commandBudget} = require('./budget.cjs');
 const {appContainer} = require('./app-container.cjs');
 const {platform} = require('./control-model.js');
-const {fixedScreen} = require('./platform-screen.cjs');
+const {fixedScreen, phoneScreen} = require('./platform-screen.cjs');
+const {createInputSessions} = require('./input-sessions.cjs');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const SCREEN_TTL_MS = 8000;
@@ -24,12 +25,16 @@ const inlineImage = (bytes, enabled) => enabled && bytes?.length > 0 && bytes.le
   ? [{data: bytes.toString('base64')}] : null;
 const sameScreen = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction, spawnImpl = spawn, now = Date.now}) {
+// `reads` answers from the shared server (shared-reads.cjs); null or without it,
+// every read runs its own Baguette command. `sessions` keeps input processes open.
+function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction, spawnImpl = spawn, now = Date.now, children, reads = null,
+  sessions = createInputSessions({binary, deviceSet, children, spawnImpl, now})}) {
   const screens = new Map(); // udid → {screen, at (screen confirmed), tree, treeAt}
   const seen = new Map(); // udid → the screen the model last looked at (orientation and size)
   const noAx = new Map(); // udid → when the screen last had no accessibility elements
   const texts = new Map(); // udid → {elements, at, shape}: the last text read off the screen
   const corners = new Map(); // `${udid}|${panel}` → radius in points
+  const panels = new Map(); // udid → how many built-in panels it has (2 on a foldable)
   const dargs = device => ['--udid', device.udid, '--device-set', deviceSet];
   const bag = (words, device, args = [], options) => run(binary, [...words, ...dargs(device), ...args], options);
   const failure = (code, message, execution = 'not_executed') => new Failure(code, message, execution);
@@ -49,8 +54,12 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
   };
 
   // ---- observing ----
-  async function readTree(device, extra = [], deadline) {
-    const {stdout} = await bag(['describe-ui'], device, extra, budget(20000, deadline));
+  async function readTree(device, at, deadline) {
+    const {timeout} = budget(20000, deadline), until = now() + timeout;
+    const shared = await reads?.describe(device.udid, at, {deadline: until});
+    if (shared?.tree) return shared.tree;
+    if (shared?.error) throw failure('COMMAND_FAILED', shared.error);
+    const {stdout} = await bag(['describe-ui'], device, at ? ['--x', String(at.x), '--y', String(at.y)] : [], budget(20000, until));
     try { return JSON.parse(stdout); } catch { throw failure('INVALID_OUTPUT', 'Accessibility output was not JSON'); }
   }
   /** Current screen geometry (and tree). Cached briefly so taps stay fast. */
@@ -63,7 +72,7 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
     const cached = screens.get(device.udid);
     if (!fresh && cached?.tree && now() - cached.treeAt < SCREEN_TTL_MS) return cached;
     let tree;
-    try { tree = await readTree(device, [], deadline); }
+    try { tree = await readTree(device, null, deadline); }
     catch (error) {
       // An old tree cannot prove what is currently visible or safe to tap.
       // Geometry has its own separately confirmed cache for coordinate input.
@@ -76,13 +85,30 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
     if (G.compactTree(tree, entry.screen, {limit: 1}).total) noAx.delete(device.udid); else noAx.set(device.udid, now());
     return entry;
   }
-  const screenOf = screen => ({width: screen.width, height: screen.height, orientation: screen.orientation || 'portrait', target: screen.target});
+  // One key order whoever reported it: screens are compared, and input sessions reused, by their JSON.
+  const screenOf = ({width, height, orientation, target}) => ({width, height, orientation: orientation || 'portrait',
+    target: target?.pixelSize ? {screenId: target.screenId, litPanel: target.litPanel, pixelSize: {width: target.pixelSize.width, height: target.pixelSize.height}} : target});
   // What Baguette's `input --expected-screen` checks: the screen we planned against.
   const pinned = screen => screen.target?.pixelSize && screen.target.screenId !== undefined
     ? ['--expected-screen', JSON.stringify({width: screen.width, height: screen.height, orientation: screen.orientation, target: {screenId: screen.target.screenId, litPanel: screen.target.litPanel, pixelSize: screen.target.pixelSize}})] : [];
+  /** The live screen of a device with one panel, from simctl; null when simctl cannot settle it. */
+  async function connectedScreen(device, deadline) {
+    if (panels.get(device.udid) > 1) return null;
+    let found;
+    try { found = phoneScreen((await sim(['io', device.udid, 'enumerate'], budget(5000, deadline))).stdout); } catch { return null; }
+    if (found.panels) panels.set(device.udid, found.panels);
+    return found.screen;
+  }
+  /** Known to have exactly one built-in panel, so nothing that is kept open can face the wrong one. */
+  async function singlePanel(device, deadline) {
+    if (platform(device) !== 'iOS') return false;
+    if (!panels.has(device.udid)) await connectedScreen(device, deadline);
+    return panels.get(device.udid) === 1;
+  }
   /**
-   * Is a cached screen still the live one? An input session pinned to it binds
-   * only if it is (about 0.3 s, nothing is sent), versus about 2 s for a probe.
+   * Foldables, and Xcodes whose simctl leaves the orientation out: is a cached
+   * screen still the live one? An input process pinned to it binds only if it is
+   * (nothing is sent). A process of its own, but half the time of a probe there.
    */
   async function confirm(device, screen, deadline) {
     const pin = pinned(screen);
@@ -103,9 +129,16 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
       screens.set(device.udid, entry);
       return entry;
     }
+    const live = await connectedScreen(device, deadline);
+    if (live) {
+      if (cached && sameScreen(cached.screen, live)) { cached.at = now(); return cached; }
+      const entry = {screen: live, tree: null, at: now(), treeAt: 0};
+      screens.set(device.udid, entry);
+      return entry;
+    }
     if (cached && await confirm(device, cached.screen, deadline)) { cached.at = now(); return cached; }
     let probe;
-    try { probe = await readTree(device, ['--x', '1', '--y', '1'], deadline); }
+    try { probe = await readTree(device, {x: 1, y: 1}, deadline); }
     catch (error) {
       if (cached) return {...cached, stale: true};
       throw failure('SCREEN_UNAVAILABLE', `Could not read the screen geometry: ${error.message}. Take a screenshot and retry.`);
@@ -229,7 +262,14 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
     return dir;
   }
 
-  async function captureFrame(device, raw, divisor, deadline) {
+  // `shared`: the server's picture will do. It passes through a JPEG at full quality
+  // and, on a foldable, may show the panel that was lit up to 10 s ago; exact
+  // exports and foldables use the one-shot command, which has neither limit.
+  async function captureFrame(device, raw, divisor, deadline, shared = false) {
+    if (shared) {
+      const bytes = await reads?.screenshot(device.udid, {format: 'jpg', divisor, deadline: now() + budget(20000, deadline).timeout});
+      if (bytes) return void await fs.writeFile(raw, bytes, {mode: 0o600});
+    }
     // Capture is read-only; retry the backend's occasional transient failure once.
     await bag(['screenshot'], device, ['--format', 'png', '--output', raw, '--scale', String(divisor)], budget(20000, deadline))
       .catch(() => pause(300, deadline).then(() => bag(['screenshot'], device, ['--format', 'png', '--output', raw, '--scale', String(divisor)], budget(20000, deadline))));
@@ -247,7 +287,7 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
       const before = await geometry(device, {maxAge: 0, deadline: p._deadline});
       if (before.stale) throw failure('SCREEN_UNAVAILABLE', 'Current screen geometry could not be confirmed.');
       const screen = before.screen;
-      await captureFrame(device, raw, divisor, p._deadline);
+      await captureFrame(device, raw, divisor, p._deadline, !nativeResolution && (p._internal || p.format !== 'png') && await singlePanel(device, p._deadline));
       const afterFrame = await geometry(device, {maxAge: 0, deadline: p._deadline});
       if (afterFrame.stale || !sameScreen(afterFrame.screen, screen))
         throw failure('SCREEN_CHANGED', 'The screen turned or folded while capturing. Take a new screenshot.');
@@ -370,15 +410,24 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
     const steps = input.plan(screen, gesture);
     // Pinned to the screen the points were planned on: Baguette refuses if it turned meanwhile.
     budget(10000, deadline);
-    const session = input.openSession(binary, [...dargs(device), ...pinned(screen)], {spawnImpl, deadline, now});
-    try { return await input.perform(session, steps, {deadline, now}); }
+    // The check runs inside the session's own process, right before each contact it sends.
+    const pin = pinned(screen);
+    try { return await sessions.use(device, pin, session => input.perform(session, steps, {deadline, now}), {keep: pin.length > 0}); }
     catch (error) {
       if (error.execution === 'not_executed' && /changed|observe again/.test(error.message)) {
         forget(device.udid);
         throw failure('SCREEN_CHANGED', 'The screen turned or changed panel just now; nothing was sent. Take a screenshot and try again.');
       }
       throw error;
-    } finally { session.close(); }
+    }
+  }
+
+  /** A hardware button through the device's kept session; false when it has none (the caller runs its own command). */
+  async function press(device, button, duration = 0, deadline) {
+    // On a foldable, a session faces the panel that was lit when it opened.
+    if (!await singlePanel(device, deadline)) return false;
+    await sessions.use(device, [], session => input.perform(session, [{envelope: {type: 'button', button, duration}, waitMs: 0}], {deadline, now}));
+    return true;
   }
 
   async function after(device, p, result) {
@@ -518,7 +567,10 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
   // A small PNG of the whole screen in native orientation (about 270 px wide on iPad).
   async function frame(device, deadline) {
     try {
-      const {stdout} = await run(binary, ['screenshot', ...dargs(device), '--format', 'png', '--scale', '6'], {...budget(10000, deadline), trimOutput: false, encoding: 'buffer'});
+      const until = now() + budget(10000, deadline).timeout;
+      const shared = reads && await singlePanel(device, until) ? await reads.screenshot(device.udid, {format: 'png', divisor: 6, deadline: until}) : null;
+      if (shared) return {bytes: shared, image: pixels.decodePng(shared)};
+      const {stdout} = await run(binary, ['screenshot', ...dargs(device), '--format', 'png', '--scale', '6'], {...budget(10000, until), trimOutput: false, encoding: 'buffer'});
       return stdout && stdout.length ? {bytes: stdout, image: pixels.decodePng(stdout)} : null;
     } catch { return null; }
   }
@@ -692,7 +744,9 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
    */
   async function typeText(device, text, deadline) {
     budget(10000, deadline);
-    const session = input.openSession(binary, dargs(device), {spawnImpl, deadline, now});
+    return sessions.use(device, [], session => typeInto(session, device, text, deadline), {keep: await singlePanel(device, deadline)});
+  }
+  async function typeInto(session, device, text, deadline) {
     let switched = false, typed = 0;
     const send = async envelope => {
       try { await input.perform(session, [{envelope, waitMs: 0}], {deadline, now}); }
@@ -715,7 +769,6 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
       }
       return {typed, ...(switched ? {inputSource: 'The simulator keyboard was switched to English for typing (Ctrl+Space switches back).'} : {})};
     } catch (error) { if (typed || switched) error.execution = 'unknown'; throw error; }
-    finally { session.close(); }
   }
 
   // The edit menu's Paste item, as iOS labels it in common languages.
@@ -1035,7 +1088,8 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
     return reports.sort((a, b) => String(b.time).localeCompare(String(a.time))).slice(0, 5);
   }
 
-  return {observe, geometry, forget, forgetTree, describe, readText, screenshot, nativeScreenshot, tap, gesture, waitFor, settle, capture, setState, logs, executableOf, typeText, pasteByTouch, hasAccessibility, after};
+  return {observe, geometry, forget, forgetTree, describe, readText, screenshot, nativeScreenshot, tap, gesture, waitFor, settle, capture, setState, logs, executableOf, typeText, press, pasteByTouch, hasAccessibility, after,
+    dropSessions: sessions.drop, close: sessions.close};
 }
 
 const SOI = Buffer.from([0xff, 0xd8]), EOI = Buffer.from([0xff, 0xd9]);

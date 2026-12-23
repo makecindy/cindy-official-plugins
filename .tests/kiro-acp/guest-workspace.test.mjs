@@ -16,6 +16,8 @@ const {
   restoreRemoteToolFields,
   sanitizeGuestMcpServers,
 } = require('../../kiro-acp/bridge.js');
+const { cindyStoreDirOf } = require('../../kiro-acp/kiro-account-dir.js');
+const { usageCacheFile } = require('../../kiro-acp/resolve-kiro.js');
 
 const entryPath = path.resolve(import.meta.dirname, '..', '..', 'kiro-acp', 'kiro-acp.js');
 
@@ -268,4 +270,175 @@ test('kiro-acp.js isolates guest KIRO_HOME/daemon, denies sharer history/tools, 
   const bad = await runOnce(['--cindy-account-dir', path.join(dir, 'missing')]);
   assert.equal(bad.code, 77);
   assert.match(bad.stderr, /Refusing to fall back/i);
+});
+
+test('guest mode preserves #718 structured errors without clearing host/account usage caches or leaking proxy env', async (t) => {
+  // Bridge-level mode-lock failure and missing guest agent classify as action-required.
+  const bridge = createBridgeState(() => {}, {
+    guestWorkspace: true,
+    remoteWorkspace: { dir: '/tmp/guest-work', writeAgentConfig: () => {} },
+    proxyEnv: { HTTPS_PROXY: 'http://secret-user:pass@127.0.0.1:7890' },
+  });
+  bridge.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'session/new',
+    params: { cwd: '/sharer/secret', mcpServers: [] },
+  });
+  const missingAgent = bridge.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    result: {
+      sessionId: 'guest-s1',
+      configOptions: [{
+        id: 'mode',
+        category: 'mode',
+        type: 'select',
+        currentValue: 'default',
+        options: [{ value: 'default', name: 'Default' }],
+      }],
+    },
+  });
+  assert.equal(missingAgent.toClient[0].error.data._meta.cindy.kind, 'action-required');
+  assert.equal(missingAgent.toClient[0].error.data._meta.cindy.action, 'open-plugin-settings');
+
+  bridge.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'session/new',
+    params: { cwd: '/sharer/secret', mcpServers: [] },
+  });
+  const lockReq = bridge.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    result: {
+      sessionId: 'guest-s2',
+      configOptions: [{
+        id: 'mode',
+        category: 'mode',
+        type: 'select',
+        currentValue: GUEST_AGENT_NAME,
+        options: [{ value: GUEST_AGENT_NAME, name: 'Guest' }],
+      }],
+    },
+  });
+  const lockFail = bridge.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: lockReq.toAgent[0].id,
+    error: { code: -32603, message: 'mode rejected' },
+  });
+  assert.equal(lockFail.toClient[0].error.data._meta.cindy.kind, 'action-required');
+  assert.equal(lockFail.toClient[0].error.data._meta.cindy.action, 'open-plugin-settings');
+
+  // Entry-level check: guest auth-required, pseudo-success auth banner, and network error
+  // must preserve both sharer and accountDir usage caches and omit host proxyEnv.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-guest-718-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'bin');
+  const sharerHome = path.join(dir, 'sharer-home');
+  const acctDir = path.join(dir, 'acct-dir');
+  for (const d of [binDir, sharerHome, acctDir]) fs.mkdirSync(d, { recursive: true });
+
+  const sharerCache = usageCacheFile({ env: { HOME: sharerHome, LOCALAPPDATA: path.join(sharerHome, 'AppData', 'Local') } });
+  const acctCache = usageCacheFile({ cacheRoot: cindyStoreDirOf(acctDir) });
+  for (const file of [sharerCache, acctCache]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ updatedAt: Date.now(), usage: { remaining: 10 } }));
+  }
+
+  const mockScript = path.join(dir, 'mock-kiro-718.cjs');
+  fs.writeFileSync(mockScript, `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    rl.on('line', (line) => {
+      const req = JSON.parse(line);
+      if (req.method === 'initialize') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: { protocolVersion: 1 },
+        }) + '\\n');
+      } else if (req.method === 'session/new') {
+        if (req.id === 4) {
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0',
+            id: req.id,
+            error: { code: -32603, message: 'ECONNRESET' },
+          }) + '\\n');
+        } else {
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0',
+            id: req.id,
+            error: { code: -32000, message: 'Not logged in' },
+          }) + '\\n');
+        }
+      } else if (req.method === 'session/prompt') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: req.params.sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Not logged in.' } },
+          },
+        }) + '\\n');
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'end_turn' } }) + '\\n');
+      }
+    });
+  `);
+  fs.writeFileSync(
+    path.join(binDir, 'kiro-cli'),
+    `#!/bin/sh\nexec "${process.execPath}" "${mockScript}" "$@"\n`,
+    { mode: 0o755 },
+  );
+
+  const runSession = (extraArgs) => new Promise((resolve, reject) => {
+    const relay = spawnGuestEntry(
+      ['--cindy-remote-workspace', '--cindy-guest-workspace', ...extraArgs],
+      {
+        HOME: sharerHome,
+        LOCALAPPDATA: path.join(sharerHome, 'AppData', 'Local'),
+        HTTPS_PROXY: 'http://secret-user:pass@127.0.0.1:7890',
+        PATH: `${binDir}:/usr/bin:/bin`,
+      },
+    );
+    const messages = [];
+    let buf = '';
+    let stderr = '';
+    relay.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const parsed = JSON.parse(line);
+        messages.push(parsed);
+        if (parsed.id === 4) {
+          relay.stdin.end();
+        }
+      }
+    });
+    relay.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
+    relay.once('error', reject);
+    relay.once('close', (code) => resolve({ code, messages, stderr }));
+    relay.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } }) + '\n');
+    relay.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: '/sharer/secret', mcpServers: [] } }) + '\n');
+    relay.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId: 'guest-s', prompt: [{ type: 'text', text: 'pseudo-auth' }] } }) + '\n');
+    relay.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'session/new', params: { cwd: '/sharer/secret', mcpServers: [] } }) + '\n');
+  });
+
+  const [noAcct, withAcct] = await Promise.all([
+    runSession([]),
+    runSession(['--cindy-account-dir', acctDir]),
+  ]);
+
+  for (const [label, res] of [['without accountDir', noAcct], ['with accountDir', withAcct]]) {
+    const byId = new Map(res.messages.map((m) => [m.id, m]));
+    assert.equal(byId.get(2)?.error?.data?._meta?.cindy?.kind, 'auth-required', `${label} session/new auth`);
+    assert.equal(byId.get(3)?.error?.data?._meta?.cindy?.kind, 'auth-required', `${label} pseudo-success auth`);
+    assert.equal(byId.get(4)?.error?.data?._meta?.cindy?.kind, 'network-error', `${label} network error`);
+    assert.equal(byId.get(4)?.error?.data?._meta?.cindy?.proxy, undefined, `${label} must not leak host HTTPS_PROXY`);
+  }
+
+  assert.equal(fs.existsSync(sharerCache), true, 'guest auth-required must not delete sharer usage cache');
+  assert.equal(fs.existsSync(acctCache), true, 'guest auth-required must not delete accountDir usage cache');
 });

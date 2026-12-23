@@ -16,6 +16,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   INSTALL_COMMAND,
+  clearUsageCache,
   killTree,
   parseListModelsJson,
   readModelCatalogCache,
@@ -306,9 +307,16 @@ function run(kiroPath, account) {
     asyncConfigWaitMs: configMergeWaitMs(),
     contextWindows: initialContextWindows,
     guestWorkspace: isGuestWorkspace,
+    proxyEnv: isGuestWorkspace ? {} : undefined,
     remoteWorkspace: remoteSandbox
       ? { dir: remoteSandbox.dir, writeAgentConfig: remoteSandbox.writeAgentConfig }
       : null,
+    onAuthRequired: () => {
+      // Guest sessions never read or mutate persistent host/account usage caches.
+      if (!isGuestWorkspace) {
+        clearUsageCache(cacheOpts);
+      }
+    },
     onRemoteViolation: () => {
       stop('SIGTERM', REMOTE_WORKSPACE_EXIT_CODE);
     },

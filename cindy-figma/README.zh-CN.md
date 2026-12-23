@@ -6,6 +6,10 @@
 - **查组件来源**时，用已发布的组件或组件集 key 直接定位文件和节点。也能查看样式、历史版本、Dev Mode 关联链接和企业版变量。
 - **看评论**时，可以只看指定图层的讨论和回复。每次发表、回复或删除评论前，Cindy 都会请你确认。
 
-在下方设置区填入 Figma Personal Access Token（`figd_…`）即可开始使用。令牌仅由 Cindy 本地加密保存并用于访问 `api.figma.com`。
+### 首次连接
 
-验证账号需要 `current_user:read`，读稿和导出需要 `file_content:read`。搜团队文件加选 `folders:read`，按组件 key 查来源加选 `library_assets:read`。只有发表、回复或删除评论才需要 `file_comments:write`。
+1. 在 Figma 账号设置里打开 **Security → Personal access tokens**，点 **Generate new token**，名称可填 Cindy。
+2. 如果平时是发链接看稿和导出素材，勾选 `current_user:read`（验证账号）和 `file_content:read`（读稿、导出）即可。要按名称搜团队文件，再选 `folders:read`。其他用途见下方设置里的可选权限。
+3. 生成后立即复制令牌，它只显示一次。回到下方第 2 步粘贴，点击「保存并检查」。令牌由 Cindy 加密保存在本机，只发往 `api.figma.com`。请勿将令牌发到聊天里。
+
+账号验证成功后，发一个你有权限的设计稿链接试读。如果读不到文件，先确认 Figma 当前账号能打开该文件，再核对 `file_content:read`。令牌过期或权限不足时，可重新生成并更换。
