@@ -96,6 +96,14 @@ test('worker.js handles detect, setKiroPath, clearKiroPath, and unknown methods 
   assert.equal(det.result.version, '3.8.2');
   assert.equal(det.result.path, kiroBin);
   assert.equal(det.result.auth.identity, 'dev@example.test');
+  assert.equal(det.result.engineMode, 'auto');
+
+  const invalidMode = await worker.call(9, 'setEngineMode', { mode: 'v1' });
+  assert.deepEqual(invalidMode.result, { ok: false, error: 'invalid-mode' });
+  const setMode = await worker.call(10, 'setEngineMode', { mode: 'v2' });
+  assert.deepEqual(setMode.result, { ok: true, mode: 'v2' });
+  const detMode = await worker.call(11, 'detect', { locale: 'en' });
+  assert.equal(detMode.result.engineMode, 'v2');
 
   const usageRes = await worker.call(2, 'usage', {});
   assert.ok(usageRes.result);
@@ -132,7 +140,10 @@ test('worker.js handles detect, setKiroPath, clearKiroPath, and unknown methods 
   assert.equal(authCheck.ok, true);
   assert.equal(authCheck.summary, 'state=signed-in');
   assert.match(diag.result.summaryText, /\[Kiro Harness Diagnostics/);
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '..', '..', 'kiro-acp', 'ghost.json'), 'utf8'));
   const serializedDiag = JSON.stringify(diag.result);
+  assert.match(serializedDiag, new RegExp('plugin=' + manifest.version.replace(/\./g, '\\.')), 'diagnostics reports the plugin manifest version');
+  assert.doesNotMatch(serializedDiag, /plugin=unknown/);
   assert.doesNotMatch(serializedDiag, /dev@example\.test/, 'diagnostics must not leak account email');
   assert.doesNotMatch(serializedDiag, new RegExp(kiroBin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'diagnostics must not leak paths');
   assert.doesNotMatch(serializedDiag, /user:secret|token=abc|\/path/, 'diagnostics must strip proxy credentials and paths');

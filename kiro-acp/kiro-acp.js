@@ -19,6 +19,7 @@ const {
   clearUsageCache,
   killTree,
   parseListModelsJson,
+  readEngineMode,
   readModelCatalogCache,
   resolveKiroLaunchChoice,
   runKiroCommand,
@@ -48,6 +49,8 @@ const SILENCE_WARN_ATTEMPTS = 3;
 const DEFAULT_CONFIG_MERGE_WAIT_MS = 5_000;
 const ACP_ARGS = Object.freeze(['acp']);
 const REMOTE_ACP_ARGS = Object.freeze(['acp', '--agent-engine', 'v3', '--workspace-trust=trusted']);
+const ENGINE_MODE_V2_ARGS = Object.freeze(['acp', '--agent-engine', 'v2']);
+const ENGINE_MODE_V3_ARGS = Object.freeze(['acp', '--agent-engine', 'v3']);
 
 const argv = Array.isArray(process.argv) ? process.argv : [];
 const isGuestWorkspace = argv.includes('--cindy-guest-workspace');
@@ -365,6 +368,14 @@ function createWorkspaceSandbox(guest) {
 }
 
 function run(kiroPath, account) {
+  const engineMode = readEngineMode();
+  if (isRemoteWorkspace && engineMode === 'v2') {
+    exitAfterStderr(
+      '[kiro-acp] Engine mode "v2" is not supported for isolated remote or guest workspaces; select Auto or v3 in plugin settings.',
+      REMOTE_WORKSPACE_EXIT_CODE,
+    );
+    return;
+  }
   const cacheOpts = account ? { cacheRoot: account.cacheRoot } : undefined;
   let remoteSandbox = null;
   if (isRemoteWorkspace) {
@@ -379,7 +390,9 @@ function run(kiroPath, account) {
     }
   }
 
-  const spawnArgs = isRemoteWorkspace ? REMOTE_ACP_ARGS : ACP_ARGS;
+  const spawnArgs = isRemoteWorkspace
+    ? REMOTE_ACP_ARGS
+    : (engineMode === 'v3' ? ENGINE_MODE_V3_ARGS : (engineMode === 'v2' ? ENGINE_MODE_V2_ARGS : ACP_ARGS));
   const baseEnv = account ? account.env : process.env;
   let childEnv = baseEnv;
   if (isGuestWorkspace) {

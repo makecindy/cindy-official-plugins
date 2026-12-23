@@ -7,6 +7,8 @@
   var ACK_MAX_ATTEMPTS = 8;
   var RESULT_TIMEOUT_MS = 32000;
   var USAGE_RESULT_TIMEOUT_MS = 60000;
+  var ENGINE_MODE_TIMEOUT_MS = 10000;
+  var ENGINE_MODES = ['auto', 'v3', 'v2'];
 
   var COPY = {
     en: {
@@ -40,6 +42,16 @@
       usageStale: 'Showing cached balance (latest refresh failed).',
       usageReset: function (date) { return 'Resets on ' + date; },
       usageRemaining: function (rem, total, pct) { return rem + ' / ' + total + ' credits left (' + pct + '%)'; },
+      engineTitle: 'Engine mode',
+      engineStatus: 'New tasks only',
+      engineAuto: 'Auto (prefer v3)',
+      engineV3: 'v3 engine',
+      engineV2: 'v2 engine',
+      engineHelp: 'Applies to new tasks only. Remote and guest workspaces require v3 and will not start in v2 mode.',
+      engineSaving: 'Saving…',
+      engineSaved: 'Saved. New tasks will use this mode.',
+      engineError: 'Could not save engine mode.',
+      engineInvalid: 'Unsupported engine mode.',
       pathTitle: 'Kiro CLI location',
       pathPlaceholder: 'Paste the full path from `which kiro-cli` or `where kiro-cli`',
       pathSave: 'Use this path',
@@ -98,6 +110,16 @@
       usageStale: '当前显示缓存结果（最新刷新失败）。',
       usageReset: function (date) { return '重置日期：' + date; },
       usageRemaining: function (rem, total, pct) { return '剩余 ' + rem + ' / ' + total + ' 额度（' + pct + '%）'; },
+      engineTitle: '引擎模式',
+      engineStatus: '仅新任务生效',
+      engineAuto: '自动（优先 v3）',
+      engineV3: 'v3 引擎',
+      engineV2: 'v2 引擎',
+      engineHelp: '仅影响新任务。远程与访客工作区需要 v3，选择 v2 时会被拒绝启动。',
+      engineSaving: '正在保存…',
+      engineSaved: '已保存，新任务将使用该模式。',
+      engineError: '保存引擎模式失败。',
+      engineInvalid: '不支持该引擎模式。',
       pathTitle: 'Kiro CLI 路径',
       pathPlaceholder: '粘贴终端 `which kiro-cli`（Windows 为 `where kiro-cli`）输出的完整路径',
       pathSave: '使用此路径',
@@ -156,6 +178,16 @@
       usageStale: 'キャッシュ済み残高を表示中（最新の更新に失敗しました）。',
       usageReset: function (date) { return 'リセット日: ' + date; },
       usageRemaining: function (rem, total, pct) { return '残り ' + rem + ' / ' + total + ' クレジット (' + pct + '%)'; },
+      engineTitle: 'エンジンモード',
+      engineStatus: '新規タスクのみ',
+      engineAuto: '自動（v3 を優先）',
+      engineV3: 'v3 エンジン',
+      engineV2: 'v2 エンジン',
+      engineHelp: '新規タスクにのみ適用されます。リモート/ゲストワークスペースは v3 が必要で、v2 では起動を拒否します。',
+      engineSaving: '保存中…',
+      engineSaved: '保存しました。新しいタスクはこのモードを使用します。',
+      engineError: 'エンジンモードを保存できませんでした。',
+      engineInvalid: 'サポートされていないエンジンモードです。',
       pathTitle: 'Kiro CLI の場所',
       pathPlaceholder: '`which kiro-cli` または `where kiro-cli` のフルパスを入力',
       pathSave: 'このパスを使用',
@@ -214,6 +246,16 @@
       usageStale: '캐시된 잔액을 표시 중입니다(최근 새로고침 실패).',
       usageReset: function (date) { return '초기화 날짜: ' + date; },
       usageRemaining: function (rem, total, pct) { return '남은 크레딧 ' + rem + ' / ' + total + ' (' + pct + '%)'; },
+      engineTitle: '엔진 모드',
+      engineStatus: '새 작업에만 적용',
+      engineAuto: '자동(v3 우선)',
+      engineV3: 'v3 엔진',
+      engineV2: 'v2 엔진',
+      engineHelp: '새 작업에만 적용됩니다. 원격/게스트 작업 공간은 v3가 필요하며 v2에서는 시작을 거부합니다.',
+      engineSaving: '저장 중…',
+      engineSaved: '저장했습니다. 새 작업은 이 모드를 사용합니다.',
+      engineError: '엔진 모드를 저장하지 못했습니다.',
+      engineInvalid: '지원되지 않는 엔진 모드입니다.',
       pathTitle: 'Kiro CLI 위치',
       pathPlaceholder: '`which kiro-cli` 또는 `where kiro-cli`의 전체 경로를 붙여넣으세요',
       pathSave: '이 경로 사용',
@@ -250,6 +292,7 @@
   var autoUsageRequested = false;
   var busy = false;
   var diagBusy = false;
+  var engineBusy = false;
   var lastDiagnostics = null;
   var channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(CHANNEL_NAME) : null;
   var pending = {};
@@ -293,6 +336,14 @@
     diagCopyRow: document.getElementById('diag-copy-row'),
     diagCopy: document.getElementById('diag-copy'),
     diagNote: document.getElementById('diag-note'),
+    engineTitle: document.getElementById('engine-title'),
+    engineStatus: document.getElementById('engine-status'),
+    engineSelect: document.getElementById('engine-select'),
+    engineOptionAuto: document.getElementById('engine-option-auto'),
+    engineOptionV3: document.getElementById('engine-option-v3'),
+    engineOptionV2: document.getElementById('engine-option-v2'),
+    engineHelp: document.getElementById('engine-help'),
+    engineFeedback: document.getElementById('engine-feedback'),
     foot: document.getElementById('foot'),
   };
 
@@ -333,6 +384,13 @@
       el.diagRun.disabled = diagBusy;
     }
     if (el.diagCopy) el.diagCopy.textContent = c.diagCopy;
+    if (el.engineTitle) el.engineTitle.textContent = c.engineTitle;
+    if (el.engineStatus && !engineBusy) el.engineStatus.textContent = c.engineStatus;
+    if (el.engineOptionAuto) el.engineOptionAuto.textContent = c.engineAuto;
+    if (el.engineOptionV3) el.engineOptionV3.textContent = c.engineV3;
+    if (el.engineOptionV2) el.engineOptionV2.textContent = c.engineV2;
+    if (el.engineHelp) el.engineHelp.textContent = c.engineHelp;
+    if (el.engineSelect) el.engineSelect.setAttribute('aria-label', c.engineTitle);
     if (el.foot) el.foot.textContent = c.foot;
     renderSnapshot(lastSnapshot);
     if (lastDiagnostics) renderDiagnostics(lastDiagnostics);
@@ -344,6 +402,7 @@
     el.pathSave.disabled = disabled;
     el.pathClear.disabled = disabled;
     if (el.usageRefresh) el.usageRefresh.disabled = disabled || usageBusy;
+    if (el.engineSelect) el.engineSelect.disabled = disabled || engineBusy;
   }
 
   function formatCompactCount(val) {
@@ -467,6 +526,76 @@
     else el.pathFeedback.removeAttribute('data-tone');
   }
 
+  function showEngineFeedback(text, isError) {
+    if (!el.engineFeedback) return;
+    if (!text) {
+      el.engineFeedback.hidden = true;
+      el.engineFeedback.textContent = '';
+      el.engineFeedback.removeAttribute('data-tone');
+      return;
+    }
+    el.engineFeedback.hidden = false;
+    el.engineFeedback.textContent = text;
+    if (isError) el.engineFeedback.setAttribute('data-tone', 'error');
+    else el.engineFeedback.removeAttribute('data-tone');
+  }
+
+  function engineErrorMessage(code, detail) {
+    var c = t();
+    var base = code === 'invalid-mode' ? c.engineInvalid
+      : code === 'timeout' ? c.errTimeout
+      : code === 'worker-failed' ? c.engineError
+      : code === 'store-failed' ? c.engineError
+      : c.engineError;
+    return detail ? base + ' (' + detail + ')' : base;
+  }
+
+  function submitEngineMode() {
+    if (engineBusy || !el.engineSelect) return;
+    var mode = el.engineSelect.value;
+    if (ENGINE_MODES.indexOf(mode) === -1) {
+      showEngineFeedback(t().engineInvalid, true);
+      return;
+    }
+    var previousMode = lastSnapshot && (lastSnapshot.engineMode || (lastSnapshot.result && lastSnapshot.result.engineMode));
+    if (ENGINE_MODES.indexOf(previousMode) === -1) previousMode = 'auto';
+    engineBusy = true;
+    el.engineSelect.disabled = true;
+    el.engineStatus.textContent = t().engineSaving;
+    showEngineFeedback('', false);
+    sendChannelRequest(
+      { type: 'engine-mode-request', mode: mode },
+      'engine-mode-ack',
+      'engine-mode-result',
+      ENGINE_MODE_TIMEOUT_MS,
+    ).then(function (data) {
+      engineBusy = false;
+      el.engineSelect.disabled = busy;
+      el.engineStatus.textContent = t().engineStatus;
+      if (data && !data.timeout && data.result && data.result.ok && ENGINE_MODES.indexOf(data.result.mode) !== -1) {
+        var saved = data.result.mode;
+        if (data.snapshot) {
+          lastSnapshot = data.snapshot;
+        } else if (lastSnapshot && typeof lastSnapshot === 'object') {
+          lastSnapshot = Object.assign({}, lastSnapshot, {
+            engineMode: saved,
+            result: lastSnapshot.result ? Object.assign({}, lastSnapshot.result, { engineMode: saved }) : lastSnapshot.result,
+          });
+        } else {
+          lastSnapshot = { engineMode: saved };
+        }
+        el.engineSelect.value = saved;
+        showEngineFeedback(t().engineSaved, false);
+        return;
+      }
+      var result = data && data.result;
+      var code = result ? result.error : (data && data.timeout ? 'timeout' : 'worker-failed');
+      var detail = result && (result.message || result.detail);
+      el.engineSelect.value = previousMode;
+      showEngineFeedback(engineErrorMessage(code, detail), true);
+    });
+  }
+
   function formatAuth(res, c) {
     if (!res || !res.installed) return c.unknown;
     var auth = res.auth;
@@ -493,11 +622,17 @@
       el.note.hidden = true;
       el.detail.hidden = true;
       el.guide.hidden = true;
+      if (el.engineSelect && !engineBusy) el.engineSelect.value = 'auto';
       renderUsage(null);
       return;
     }
 
     var res = snap.result;
+    var mode = snap.engineMode || (res && res.engineMode);
+    if (ENGINE_MODES.indexOf(mode) === -1) mode = 'auto';
+    if (el.engineSelect && !engineBusy && document.activeElement !== el.engineSelect) {
+      el.engineSelect.value = mode;
+    }
     el.version.textContent = (res && res.version) ? 'v' + res.version : c.unknown;
     el.path.textContent = (res && res.path) || c.unknown;
     el.auth.textContent = formatAuth(res, c);
@@ -883,6 +1018,11 @@
   el.pathClear.addEventListener('click', function () {
     submitPath('clear', '');
   });
+  if (el.engineSelect) {
+    el.engineSelect.addEventListener('change', function () {
+      submitEngineMode();
+    });
+  }
 
   if (typeof cindy !== 'undefined' && typeof cindy.onHostMessage === 'function') {
     cindy.onHostMessage(function (message) {
