@@ -200,3 +200,47 @@ test('memory recycling waits for reads, and a server parked after crashing is le
  for(let i=0;i<6;i++){const child=v.launched.at(-1),n=v.launched.length;child.exitCode=1;child.emit('close',1,null);if(i<5)await until(()=>v.launched.length>n);}
  const n=v.launched.length;await assert.rejects(v.acquire(),/parked/);assert.equal(v.launched.length,n);
 });
+
+test('a stale hung-server probe from a replaced or recycled reads server does not stop the newer healthy server',async()=>{
+ // Case 1: server #1 is replaced by server #2 on a new port while checkHung(#1) is still in flight.
+ const v=viewerContext();
+ let finishProbe;
+ const probeStarted=new Promise(resolve=>{
+  v.reads=createSharedReads({
+   acquire:v.acquire,
+   retire:target=>v.viewer.retireReads(target),
+   request:async url=>{
+    if(url.endsWith('/simulators')){
+     resolve(url);
+     await new Promise(r=>{finishProbe=r;});
+     throw Object.assign(new Error('ECONNREFUSED old server'),{code:'ECONNREFUSED'});
+    }
+    throw Object.assign(new Error('No answer in time'),{code:'READ_TIMEOUT'});
+   },
+  });
+ });
+ assert.equal(await v.reads.describe(A,null,soon()),null);
+ await probeStarted;
+ assert.equal(v.launched.length,1);
+ await v.viewer.stopViewer();
+ const lease2=await v.acquire();
+ assert.equal(v.launched.length,2);
+ finishProbe();
+ await new Promise(r=>setTimeout(r,30));
+ assert.equal(v.launched[1].signalCode,null,'replaced server #2 stays alive');
+
+ // Case 2: same-port restart via recycleIfBloated increments generation; stale token for old generation must not kill new generation.
+ const staleToken=lease2.token;
+ lease2.release();
+ assert.equal(await v.viewer.recycleIfBloated({rssKb:()=>4*1024*1024,now:Date.now()+600000}),true);
+ assert.equal(v.launched.length,3);
+ assert.equal(await v.viewer.retireReads(staleToken),false,'stale generation token is ignored on same-port restart');
+ assert.equal(v.launched[2].signalCode,null);
+
+ // Case 3: matching token for the current hung generation still stops it.
+ const lease3=await v.acquire();
+ const currentToken=lease3.token;
+ lease3.release();
+ assert.equal(await v.viewer.retireReads(currentToken),true);
+ assert.equal(v.launched[2].signalCode,'SIGTERM');
+});

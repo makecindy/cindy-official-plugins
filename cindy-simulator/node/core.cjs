@@ -103,7 +103,7 @@ function agent(){return agentImpl||(agentImpl=require('./agent.cjs').createAgent
 // The viewer's server, for reads: one process instead of one per read.
 function sharedReads(){
  const viewer=require('./viewer.cjs');
- return require('./shared-reads.cjs').createSharedReads({acquire:()=>viewer.acquireReads(BINARY,DEVICE_SET,children,clipboardAction),retire:()=>viewer.retireReads()});
+ return require('./shared-reads.cjs').createSharedReads({acquire:()=>viewer.acquireReads(BINARY,DEVICE_SET,children,clipboardAction),retire:target=>viewer.retireReads(target)});
 }
 function apps(){return appsImpl||(appsImpl=require('./apps.cjs').createApps({sim,run,Failure}));}
 const BUNDLE_ID=/^[A-Za-z0-9][A-Za-z0-9.-]+$/;
