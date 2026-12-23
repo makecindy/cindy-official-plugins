@@ -17,6 +17,7 @@ const {
   withEagerMcpServers,
 } = require('./agy-mcp.js');
 const { attachReferencePricesToMessage } = require('./agy-reference-prices.js');
+const { UNPROTECTED_MESSAGE } = require('./permission-gate.js');
 
 const STEERING_METHOD = '_session/steering';
 const INTERNAL_ERROR = -32603;
@@ -450,6 +451,11 @@ function createSteeringRelay(onSteeringDispatch, options = {}) {
       return nativeSteering;
     },
 
+    /** The id of Cindy's request for the running turn of a session. */
+    activePromptId(sessionId) {
+      return turns.get(sessionId)?.hostId;
+    },
+
     completeInitializeResult(result) {
       if (!isObject(result)) return result;
       if (result._meta?.steering?.supported === true) {
@@ -687,8 +693,9 @@ function createSteeringRelay(onSteeringDispatch, options = {}) {
 /**
  * `createImageRelay(push)` (optional) makes the relay that passes generated images to Cindy
  * (agy-generated-images.js); `push` sends a message to Cindy in order with the relayed ones.
+ * `permissionGate` (optional) is the per-turn permission gate (permission-gate.js).
  */
-function attachSteering(input, output, child, stop, errorRelay, verification, requestUsageRelay, createImageRelay, hostRoutingRelay) {
+function attachSteering(input, output, child, stop, errorRelay, verification, requestUsageRelay, createImageRelay, hostRoutingRelay, permissionGate) {
   const steering = createSteeringRelay(
     errorRelay?.steeringDispatched,
     hostRoutingRelay ? { checkClientRequest: (request) => hostRoutingRelay.handleClientRequest(request) } : undefined,
@@ -699,6 +706,7 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
   let isAntigravity = false;
   let defaultsToLazyMcp = false;
   let elicitationForm = false;
+  let unprotected = false;
   let toAgent;
   let toClient;
 
@@ -713,6 +721,15 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
 
   function safePush(stream, text) {
     if (!stream.destroyed && !stream.readableEnded) stream.push(text);
+  }
+
+  /** Answers the running prompt with the reason, then stops agy before it does anything else. */
+  function endUnprotectedTurn(sessionId) {
+    if (unprotected) return;
+    unprotected = true;
+    const id = steering.activePromptId(sessionId);
+    if (id !== undefined) pushToClient(makeError(id, UNPROTECTED_MESSAGE));
+    stop();
   }
 
   function normalizeToolMessage(message) {
@@ -744,9 +761,14 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
     if (!message) return line;
     if (message.method) {
       if (message.id !== undefined) steering.handleAgentRequest(message);
-      const normalized = isAntigravity ? normalizeToolMessage(message) : undefined;
+      const gated = isAntigravity && permissionGate ? permissionGate.agentMessage(message) : message;
+      if (gated === null) {
+        endUnprotectedTurn(message.params.sessionId);
+        return null;
+      }
+      const normalized = isAntigravity ? normalizeToolMessage(gated) : undefined;
       if (normalized === null) return null;
-      let outgoing = normalized || message;
+      let outgoing = normalized || gated;
       if (isAntigravity && hostRoutingRelay) {
         outgoing = hostRoutingRelay.handleNotification(outgoing);
       }
@@ -789,7 +811,8 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
       isAntigravity = agentInfo?.name === 'Antigravity ACP Server';
       defaultsToLazyMcp = isAntigravity && versionAtLeast(agentInfo?.version, LAZY_MCP_MIN_VERSION);
       if (isAntigravity) {
-        const result = steering.completeInitializeResult(completeInitializeResult(message.result));
+        let result = steering.completeInitializeResult(completeInitializeResult(message.result));
+        if (permissionGate) result = permissionGate.completeInitializeResult(result);
         const completed = { ...message, result };
         if (hostRoutingRelay) {
           const authStep = hostRoutingRelay.handleInitializeResponse(completed);
@@ -907,6 +930,11 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
       for (const item of handled.toClient ?? []) pushToClient(item);
       for (const item of handled.toAgent ?? []) pushToAgent(item);
       if (!handled.forward) return null;
+    }
+    const refused = permissionGate?.clientRequest(outgoing);
+    if (refused) {
+      endUnprotectedTurn(params.sessionId);
+      return null;
     }
     errorRelay?.request(outgoing);
     requestUsageRelay?.request(outgoing);

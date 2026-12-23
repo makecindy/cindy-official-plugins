@@ -10,6 +10,8 @@
 
 在支持 `google-generative-ai` 宿主模型路由的 Cindy 版本上，Antigravity 还会作为执行引擎出现在兼容的 Cindy Gemini API 模型供应商（如 Google Gemini API 或自定义 `google-generative-ai` 端点）下。这类本机任务会以 `modelProvider: "gemini"` 启动 `agy`，经 Cindy 单会话环回代理和短时口令转发推理请求，并使用独立的会话数据目录（`antigravity-cli-host-routed`），真实 API Key 不会进入插件，也不影响已有的 Google 账号订阅池。
 
+使用 agy 1.6.2 及以上版本时，本机任务也能回复需要逐次确认工具调用的消息，例如接入 Cindy 的群聊里其他成员发来的消息。处理这类消息时，Antigravity 每次调用工具前都会先询问 Cindy，子 Agent 的调用也一样，由 Cindy 按该聊天的规则决定。Antigravity 里已保存的放行规则不会跳过这一步。检查无法进行时，该次调用会被拒绝，或任务停止。调用被拒绝后，Antigravity 会结束本轮，有时不会附带文字回复。其他消息沿用 Antigravity 原有的权限流程。远程和分享任务暂不支持。
+
 Antigravity 生成的图片一保存就会显示在 Cindy 里，本机任务和远程、分享任务都一样。远程和分享任务（agy 1.5.19 及以上，hooks 模式）里，Antigravity 可以生成图片，也可以编辑同一会话里的图片：用户附上的图片、通过 `cindy_exec` `Read` 读到的图片和它之前生成的图片。fail-closed 的 `PreToolUse` 校验会拒绝 agy 所在电脑上的其他任何文件。任务所在电脑上的 Cindy 支持时，模型用 `cindy_exec` `Write` 加 `media_url` 把生成的图片存进项目：插件把图片路径换成它在 Cindy 里的地址，由 Cindy 写入它已为该任务保存的图片；不支持时图片只留在聊天里。
 
 ## 通过 Cindy 自定义 Gemini 连接使用网关

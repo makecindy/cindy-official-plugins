@@ -26,6 +26,7 @@ const { createGeneratedImageRelay } = require('./agy-generated-images.js');
 const { createVerification } = require('./agy-verification.js');
 const { attachSteering } = require('./agy-steering.js');
 const { createRequestUsageRelay } = require('./agy-request-usage.js');
+const { createPermissionGate } = require('./permission-gate.js');
 const {
   HOST_ROUTED_APP_DATA_DIR_NAME,
   HOST_ROUTING_EXIT_CODE,
@@ -119,7 +120,9 @@ function run(agyPath, options) {
   const isolatedCwd = options && typeof options.cwd === 'string' && options.cwd
     ? null
     : createIsolatedCwd('cindy-agy-cwd-', { parentDir: verification?.dir || hostLog?.dir });
+  const permissionGate = createPermissionGate(isolatedCwd?.dir);
   const disposeDiagnostics = () => {
+    permissionGate?.close();
     isolatedCwd?.dispose();
     verification?.dispose();
     hostLog?.dispose();
@@ -247,6 +250,7 @@ function run(agyPath, options) {
       },
     }),
     hostRoutingRelay,
+    permissionGate,
   );
   child.stdin.on('error', () => {
     // EPIPE after agy exited; the exit handler takes care of shutting down.

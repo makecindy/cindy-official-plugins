@@ -128,8 +128,10 @@ if (args.at(-1) === '/usage') {
   process.exit(0);
 }
 
+const remoteHooks = fs.existsSync('.agents/hooks.json')
+  ? JSON.parse(fs.readFileSync('.agents/hooks.json', 'utf8'))['cindy-remote-workspace'] : undefined;
 if (process.env.FAKE_LAUNCH_LOG) {
-  const hasHooks = fs.existsSync('.agents/hooks.json');
+  const hasHooks = Boolean(remoteHooks);
   const migratedMarker = Boolean(geminiDir && fs.existsSync(path.join(geminiDir, 'config', '.migrated')));
   const hostGlobalMcp = Boolean(geminiDir && fs.existsSync(path.join(geminiDir, 'config', 'mcp_config.json')));
   const appDataLink = Boolean(geminiDir && fs.existsSync(path.join(geminiDir, appDataName))
@@ -271,8 +273,8 @@ process.stdin.on('data', (chunk) => {
         });
       }
     } else if (method === 'session/prompt') {
-      if (fs.existsSync('.agents/hooks.json') && !fs.existsSync('.agents/cindy-hooks-loaded')) {
-        const spec = JSON.parse(fs.readFileSync('.agents/hooks.json', 'utf8'))['cindy-remote-workspace'].SessionStart[0];
+      if (remoteHooks && !fs.existsSync('.agents/cindy-hooks-loaded')) {
+        const spec = remoteHooks.SessionStart[0];
         const cp = require('node:child_process');
         if (process.platform === 'win32') {
           cp.execFileSync('cmd.exe', ['/d', '/s', '/c', '"' + spec.command + '"'], { cwd: '.agents', windowsVerbatimArguments: true });

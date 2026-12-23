@@ -323,8 +323,8 @@ function quotePosixSingle(value) {
 const NODE_GATE_CLIENT_SOURCE = `'use strict';
 const fs = require('node:fs');
 const http = require('node:http');
-const MAX_STDIN = ${MAX_BODY_BYTES};
 const cfg = JSON.parse(fs.readFileSync('${READ_GATE_CONFIG_FILE}', 'utf8'));
+const MAX_STDIN = cfg.maxBodyBytes || ${MAX_BODY_BYTES};
 const chunks = [];
 let size = 0;
 process.stdin.on('data', (c) => {
@@ -368,9 +368,12 @@ process.stdin.on('end', () => {
  * answer (empty: the tool runs as usual; otherwise the hook decision the gate wrote) and falls
  * back to the fixed `deny`; `advisory` prints the gate's answer too but prints nothing when the
  * gate cannot answer, for checks whose only job is to help a call that would fail anyway.
+ * `fallback` replaces the command that prints the fixed `deny`.
  */
-function writeReadGateHookAssets(agentsDir, { url, token, runner, denyFile, platform = process.platform }) {
-  const fallback = platform === 'win32' ? `type ${denyFile}` : `cat ${denyFile}`;
+function writeReadGateHookAssets(agentsDir, {
+  url, token, runner, denyFile, maxBodyBytes, platform = process.platform,
+  fallback = platform === 'win32' ? `type ${denyFile}` : `cat ${denyFile}`,
+}) {
   if (runner.kind === 'curl') {
     const curlConfig = [
       `url = "${url}"`,
@@ -405,7 +408,7 @@ function writeReadGateHookAssets(agentsDir, { url, token, runner, denyFile, plat
   if (runner.kind === 'node') {
     fs.writeFileSync(
       path.join(agentsDir, READ_GATE_CONFIG_FILE),
-      `${JSON.stringify({ url, token })}\n`,
+      `${JSON.stringify({ url, token, maxBodyBytes })}\n`,
       { encoding: 'utf8', mode: 0o600 },
     );
     fs.writeFileSync(
@@ -432,7 +435,7 @@ function writeReadGateHookAssets(agentsDir, { url, token, runner, denyFile, plat
  * `advisory`): `{ body }` is sent as it is, `null` leaves the payload to the checks here.
  * Always closes cleanly without keeping sockets alive on exit.
  */
-function createReadFileGate({ getAppDataDir, getActiveSessionId, getServerNames = () => [], denyReason, runner, decide = null, platform = process.platform }) {
+function createReadFileGate({ getAppDataDir, getActiveSessionId, getServerNames = () => [], denyReason, runner, decide = null, maxBodyBytes = MAX_BODY_BYTES, platform = process.platform }) {
   const token = crypto.randomBytes(32).toString('base64url');
   const denyBody = `${JSON.stringify({ decision: 'deny', reason: denyReason })}\n`;
   const sockets = new Set();
@@ -460,7 +463,7 @@ function createReadFileGate({ getAppDataDir, getActiveSessionId, getServerNames 
     req.on('data', (chunk) => {
       if (rejected) return;
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBodyBytes) {
         rejected = true;
         respond(res, 413, denyBody);
         req.destroy();

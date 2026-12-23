@@ -643,7 +643,7 @@ describe('agy-acp plugin', { concurrency: 12, timeout: 20_000 }, () => {
     await waitFor(() => !isAlive(pid), 3_000, 'fake agy to exit');
   });
 
-  test('local agy-acp, client probes, and usage runs use an isolated empty cwd instead of shared temp', async (t) => {
+  test('local agy-acp, client probes, and usage runs use an isolated cwd instead of shared temp', async (t) => {
     const cwdFile = path.join(os.tmpdir(), `agy-acp-cwd-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
     t.after(() => fs.rmSync(cwdFile, { force: true }));
     const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_CWDFILE: cwdFile } });
@@ -655,7 +655,7 @@ describe('agy-acp plugin', { concurrency: 12, timeout: 20_000 }, () => {
     await waitFor(() => bridge.stdout.bytes().length >= EXPECTED_RESPONSE.length, 8_000, 'local initialize response');
     const bridgeCwd = JSON.parse(fs.readFileSync(cwdFile, 'utf8'));
     assert.ok(!samePath(bridgeCwd.cwd, os.tmpdir()), 'local agy must not inherit shared os.tmpdir()');
-    assert.deepEqual(bridgeCwd.files, [], 'isolated cwd must stay empty so agy watches nothing there');
+    assert.deepEqual(bridgeCwd.files, official ? ['.agents'] : [], 'isolated cwd holds only the permission hooks of this launch');
     bridge.child.stdin.end();
     assert.equal((await bridge.closed).code, 0);
     assert.ok(!fs.existsSync(bridgeCwd.cwd), 'isolated bridge cwd is removed after exit');
