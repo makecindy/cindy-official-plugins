@@ -84,7 +84,11 @@ test('worker.js handles detect, setKiroPath, clearKiroPath, and unknown methods 
     { mode: 0o755 },
   );
 
-  const worker = startWorker({ HOME: home, PATH: `${binDir}:/usr/bin:/bin` });
+  const worker = startWorker({
+    HOME: home,
+    PATH: `${binDir}:/usr/bin:/bin`,
+    HTTPS_PROXY: 'http://user:secret@proxy.example:8443/path?token=abc',
+  });
   t.after(() => worker.close());
 
   const det = await worker.call(1, 'detect', { locale: 'zh-CN' });
@@ -117,6 +121,22 @@ test('worker.js handles detect, setKiroPath, clearKiroPath, and unknown methods 
 
   const unknown = await worker.call(7, 'does/not/exist', {});
   assert.equal(unknown.error.code, -32601);
+
+  const diag = await worker.call(8, 'diagnostics', { locale: 'en' });
+  assert.equal(diag.result.ok, true);
+  assert.equal(typeof diag.result.generatedAt, 'number');
+  const cliCheck = diag.result.checks.find((check) => check.id === 'cli');
+  const authCheck = diag.result.checks.find((check) => check.id === 'auth');
+  assert.equal(cliCheck.ok, true);
+  assert.match(cliCheck.summary, /kiro-cli 3\.8\.2 \(auto\)/);
+  assert.equal(authCheck.ok, true);
+  assert.equal(authCheck.summary, 'state=signed-in');
+  assert.match(diag.result.summaryText, /\[Kiro Harness Diagnostics/);
+  const serializedDiag = JSON.stringify(diag.result);
+  assert.doesNotMatch(serializedDiag, /dev@example\.test/, 'diagnostics must not leak account email');
+  assert.doesNotMatch(serializedDiag, new RegExp(kiroBin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'diagnostics must not leak paths');
+  assert.doesNotMatch(serializedDiag, /user:secret|token=abc|\/path/, 'diagnostics must strip proxy credentials and paths');
+  assert.match(serializedDiag, /HTTPS_PROXY=http:\/\/proxy\.example:8443/);
 
   const exitCode = await worker.close();
   assert.equal(exitCode, 0);
@@ -321,4 +341,9 @@ test('worker never reuses quota for an unidentified login or a failed usage comm
   assert.equal(failed.result.usage.windows[0].remainingPercent, 30);
   const cached = await worker.call(6, 'usageDetail', {});
   assert.equal(cached.result.usage.windows[0].remainingPercent, 30);
+});
+
+test('worker allows slow kiro-cli /usage probes to finish', () => {
+  const workerSource = fs.readFileSync(workerPath, 'utf8');
+  assert.match(workerSource, /USAGE_PROBE_TIMEOUT_MS = 45_000/);
 });
