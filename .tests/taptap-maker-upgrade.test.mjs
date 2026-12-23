@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { applyPatches, applyVendorFilePatches, sha256, validateArchiveEntries, verifyVendor, fileHashes } from '../.github/scripts/sync-maker-runtime.mjs';
+import { applyPatches, applyVendorFilePatches, copyVendorOnlyFiles, sha256, validateArchiveEntries, verifyVendor, fileHashes } from '../.github/scripts/sync-maker-runtime.mjs';
 import { assemble } from '../taptap-maker/vendor/taptap-maker/skills/maker-ui-workflow/scripts/assemble-ui.mjs';
 
-const recipe = JSON.parse(readFileSync(new URL('../.github/maker-runtime/0.0.46.json', import.meta.url)));
+const recipe = JSON.parse(readFileSync(new URL('../.github/maker-runtime/0.0.48.json', import.meta.url)));
 const vendor = fileURLToPath(new URL('../taptap-maker/vendor/taptap-maker/', import.meta.url));
 
 test('formal keeps the upstream preview archive digest verification and adds redirect rejection', () => {
@@ -16,7 +16,6 @@ test('formal keeps the upstream preview archive digest verification and adds red
   assert.match(source, /fetch\(CDN\+"\/"\+platform\+"\/latest\.json",\{redirect:"error",signal:/);
   assert.match(source, /release\.version\+"\/UrhoXRuntime\.zip"/);
 });
-
 
 test('formal preserves the restricted tools/list reason metadata on the formal Runtime structure', () => {
   const source = readFileSync(path.join(vendor, 'dist/maker.js'), 'utf8');
@@ -29,6 +28,17 @@ test('formal keeps the virtual stdin PAT path after the module renumbering', () 
   assert.match(source, /Buffer\.concat\(chunks\)\.toString\(\"utf8\"\)/);
 });
 
+test('0.0.48 preserves slice guard, winter flag, and local preview screenshot schema', () => {
+  const source = readFileSync(path.join(vendor, 'dist/maker.js'), 'utf8');
+  assert.ok(source.includes('function requireRegularMakerProject(projectRoot)'));
+  assert.ok(source.includes('function getMakerProjectKind(projectId,targetDir)'));
+  assert.ok(source.includes('workbench-winter'));
+  assert.ok(source.includes('name:"maker_local_preview"'));
+  assert.ok(source.includes('enum:["status","start","refresh","stop","install","screenshot"]'));
+  assert.ok(source.includes('tab:{type:"string",pattern:"^[a-f0-9-]{36}$"'));
+  assert.ok(source.includes('TAPTAP_MAKER_DISTRIBUTION==="cindy_plugin"'));
+  assert.deepEqual(recipe.vendorOnlyFiles, ['docs/MAKER_SVG_EDITOR.md']);
+});
 
 test('reviewed upstream can be reconstructed and patched reproducibly', () => {
   const patched = readFileSync(path.join(vendor, 'dist/maker.js'), 'utf8');
@@ -71,6 +81,36 @@ test('inventory rejects missing, changed and unexpected vendor files', () => {
     assert.throws(() => verifyVendor(directory, fixture), /inventory differs/);
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('vendor-only files require a reviewed hash and never overwrite package files', () => {
+  const sourceDir = mkdtempSync(path.join(os.tmpdir(), 'maker-vendor-only-src-'));
+  const destDir = mkdtempSync(path.join(os.tmpdir(), 'maker-vendor-only-dst-'));
+  try {
+    mkdirSync(path.join(sourceDir, 'docs'), { recursive: true });
+    const content = 'reviewed guide';
+    writeFileSync(path.join(sourceDir, 'docs/guide.md'), content);
+    const fixture = {
+      vendorOnlyFiles: ['docs/guide.md'],
+      vendorHashes: { 'docs/guide.md': sha256(Buffer.from(content)) },
+    };
+    copyVendorOnlyFiles(sourceDir, destDir, fixture);
+    assert.equal(readFileSync(path.join(destDir, 'docs/guide.md'), 'utf8'), content);
+    assert.throws(() => copyVendorOnlyFiles(sourceDir, destDir, fixture), /already exists/);
+    for (const unsafe of ['../escape', '/absolute', 'nested/../escape', 'nested\\escape', '']) {
+      assert.throws(() => copyVendorOnlyFiles(sourceDir, destDir, {
+        vendorOnlyFiles: [unsafe],
+        vendorHashes: { [unsafe]: 'unused' },
+      }), /Unsafe vendor-only file path/);
+    }
+    assert.throws(() => copyVendorOnlyFiles(sourceDir, destDir, {
+      vendorOnlyFiles: ['docs/guide.md'],
+      vendorHashes: { 'docs/guide.md': '0'.repeat(64) },
+    }), /Unreviewed vendor-only file/);
+  } finally {
+    rmSync(sourceDir, { recursive: true, force: true });
+    rmSync(destDir, { recursive: true, force: true });
   }
 });
 

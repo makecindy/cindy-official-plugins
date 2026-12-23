@@ -357,8 +357,8 @@ unzip -Z1 /tmp/my-plugin-1.0.0.cindy
 宿主能力接入，不再作为常规更新的合并硬门禁。
 
 `taptap-maker/vendor/taptap-maker/` 固定随插件分发官方
-`@taptap/maker@0.0.46`。升级时应整体替换 npm 包发布内容并同步更新插件版本，
-在官方包包含等价修复前，保留以下经审查的 Cindy 兼容补丁。正式版 0.0.46 延续当前 tools/list 结构，正式配方继续保留 V4：
+`@taptap/maker@0.0.48`。升级时应整体替换 npm 包发布内容并同步更新插件版本，
+在官方包包含等价修复前，保留以下经审查的 Cindy 兼容补丁。正式版 0.0.48 延续当前 tools/list 结构，正式配方继续保留 V4：
 
 - `normalizeRemoteProxyExecutionState` 接受 `executed`，保留确定已执行状态
   （最初补丁：`ff54f59`）；新版状态汇总函数也保留该状态，冲突时返回 `unknown`。
