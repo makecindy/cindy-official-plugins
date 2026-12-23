@@ -410,6 +410,7 @@ var MESSAGES = {
     prNeedHead: '询问卡片需要 head(改动所在的分支)',
     prBadPr: 'pr 需要是 GitHub PR 链接或编号',
     prBadCardId: 'card_id 无效',
+    prBadWorkingDir: 'working_dir 需要是本机目录的绝对路径',
     prCardNotFound: '找不到 card_id 对应的卡片，已新建一张',
     prCardExpired: '这张 PR 卡片的本地状态已过期，请让 Agent 刷新卡片，或直接在 GitHub 操作',
     prCardReadFailed: '暂时读不到这张 PR 卡片的状态，请稍后再试',
@@ -767,6 +768,7 @@ var MESSAGES = {
     prNeedHead: 'An ask card needs head (the branch with the changes)',
     prBadPr: 'pr must be a GitHub pull request URL or number',
     prBadCardId: 'Invalid card_id',
+    prBadWorkingDir: 'working_dir must be an absolute local directory path',
     prCardNotFound: 'No card matches card_id, so a new one was created',
     prCardExpired: 'This PR card’s saved state has expired. Ask the agent to refresh the card, or use GitHub directly.',
     prCardReadFailed: 'Could not read this PR card’s state right now. Try again in a moment.',
@@ -1124,6 +1126,7 @@ var MESSAGES = {
     prNeedHead: '確認カードには head(変更のあるブランチ)が必要です',
     prBadPr: 'pr には GitHub の PR URL か番号を指定してください',
     prBadCardId: 'card_id が無効です',
+    prBadWorkingDir: 'working_dir にはローカルディレクトリの絶対パスを指定してください',
     prCardNotFound: 'card_id に対応するカードがないため、新しく作成しました',
     prCardExpired: 'この PR カードの保存状態は期限切れです。エージェントにカードの更新を依頼するか、GitHub で直接操作してください',
     prCardReadFailed: 'この PR カードの状態を読み込めませんでした。しばらくしてからもう一度お試しください',
@@ -1481,6 +1484,7 @@ var MESSAGES = {
     prNeedHead: '확인 카드에는 head(변경이 있는 브랜치)가 필요합니다',
     prBadPr: 'pr은 GitHub PR URL이나 번호여야 합니다',
     prBadCardId: 'card_id가 올바르지 않습니다',
+    prBadWorkingDir: 'working_dir는 로컬 디렉터리의 절대 경로여야 합니다',
     prCardNotFound: 'card_id에 해당하는 카드가 없어 새로 만들었습니다',
     prCardExpired: '이 PR 카드의 저장 상태가 만료되었습니다. 에이전트에게 카드 새로 고침을 요청하거나 GitHub에서 직접 작업하세요',
     prCardReadFailed: '지금 이 PR 카드의 상태를 읽을 수 없습니다. 잠시 후 다시 시도하세요',
@@ -5777,6 +5781,7 @@ async function savePrFollowModelForScope(card, settings, scope, route) {
 var PR_STATUS_QUERY =
   'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){' +
   'number id title url author{login} state isDraft merged mergeable mergeStateStatus headRefOid reviewDecision baseRefName headRefName ' +
+  'isCrossRepository headRepository{nameWithOwner} ' +
   'mergeQueueEntry{id state} ' +
   'commits(last:1){nodes{commit{statusCheckRollup{state}}}} reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}';
 
@@ -5933,6 +5938,12 @@ async function fetchPrStatusRest(repo, number, callId) {
     return restAuthStale ? { err: t('status404'), authStale: true } : { err: t('status404') };
   }
   var merged = Boolean(pr.merged || pr.merged_at);
+  var restHeadRepo = pr.head && pr.head.repo && typeof pr.head.repo.full_name === 'string' && PR_REPO_RE.test(pr.head.repo.full_name.trim())
+    ? pr.head.repo.full_name.trim()
+    : null;
+  var restCrossRepo = restHeadRepo
+    ? restHeadRepo.toLowerCase() !== repo.toLowerCase()
+    : (pr.head && pr.head.repo === null ? true : null);
   var restOut = {
     pr: {
       number: typeof pr.number === 'number' ? pr.number : number,
@@ -5943,6 +5954,8 @@ async function fetchPrStatusRest(repo, number, callId) {
       draft: pr.draft === true,
       base: pr.base && typeof pr.base.ref === 'string' ? pr.base.ref : '',
       head: pr.head && typeof pr.head.ref === 'string' ? pr.head.ref : '',
+      ...(restHeadRepo ? { headRepo: restHeadRepo } : {}),
+      ...(typeof restCrossRepo === 'boolean' ? { crossRepo: restCrossRepo } : {}),
       ci: null,
       openThreads: null,
       mergeState: mapRestMergeState(pr.mergeable_state, pr.mergeable),
@@ -6317,6 +6330,12 @@ async function fetchPrStatus(repo, number, callId, options) {
     });
   var mergeAuthGen = typeof mergeInfo.authGen === 'number' ? mergeInfo.authGen : beforeMergeInfoGen;
   var totalAuthStale = Boolean(statusAuthStale || mergeInfo.authStale || authCacheGen !== mergeAuthGen);
+  var gqlHeadRepo = pr.headRepository && typeof pr.headRepository.nameWithOwner === 'string' && PR_REPO_RE.test(pr.headRepository.nameWithOwner.trim())
+    ? pr.headRepository.nameWithOwner.trim()
+    : (pr.isCrossRepository === false ? repo : null);
+  var gqlCrossRepo = typeof pr.isCrossRepository === 'boolean'
+    ? pr.isCrossRepository
+    : (gqlHeadRepo ? gqlHeadRepo.toLowerCase() !== repo.toLowerCase() : null);
   var out = {
     pr: {
       number: pr.number,
@@ -6327,6 +6346,8 @@ async function fetchPrStatus(repo, number, callId, options) {
       draft: pr.isDraft === true,
       base: pr.baseRefName || '',
       head: pr.headRefName || '',
+      ...(gqlHeadRepo ? { headRepo: gqlHeadRepo } : {}),
+      ...(typeof gqlCrossRepo === 'boolean' ? { crossRepo: gqlCrossRepo } : {}),
       ci: rollup ? rollup.state : null,
       openThreads: threads.filter(function (n) { return n && n.isResolved === false; }).length,
       mergeState: pr.mergeStateStatus || null,
@@ -8285,7 +8306,52 @@ async function reconcileBoundSchedule(card, row, options) {
   if (verifiedHook) adoptPrHookRule(card, verifiedHook);
 }
 
-function buildCardScheduleInput(card, dir, model, dedicated) {
+function isLocalAbsolutePathInput(value) {
+  if (typeof value !== 'string') return false;
+  var trimmed = value.trim();
+  if (!trimmed || trimmed.length > 4096 || trimmed.indexOf('\0') >= 0) return false;
+  return /^(?:\/|[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/.test(trimmed);
+}
+
+async function resolveCardDedicatedTarget(card) {
+  if (!card || !card.repo || !cindy.node || typeof cindy.node.request !== 'function') return null;
+  var workingDir = isLocalAbsolutePathInput(card.workingDir) ? card.workingDir.trim() : '';
+  var sourceWorkdir = isLocalAbsolutePathInput(card.sourceWorkdir) ? card.sourceWorkdir.trim() : '';
+  if (!workingDir && !sourceWorkdir) return null;
+  var prObj = card.pr && typeof card.pr === 'object' ? card.pr : null;
+  var headRef = (prObj && typeof prObj.head === 'string' && prObj.head.trim()) ||
+    (typeof card.head === 'string' && card.head.trim()) || '';
+  var baseRef = (prObj && typeof prObj.base === 'string' && prObj.base.trim()) ||
+    (typeof card.base === 'string' && card.base.trim()) || '';
+  try {
+    var resp = await cindy.node.request({
+      method: 'resolveDedicatedFollowTarget',
+      params: {
+        repo: card.repo,
+        ...(prObj && typeof prObj.headRepo === 'string' && prObj.headRepo ? { headRepo: prObj.headRepo } : {}),
+        ...(prObj && typeof prObj.crossRepo === 'boolean' ? { crossRepo: prObj.crossRepo } : {}),
+        ...(headRef ? { headRef: headRef } : {}),
+        ...(baseRef ? { baseRef: baseRef } : {}),
+        publishedHere: card.publishedHere === true,
+        ...(workingDir ? { workingDir: workingDir } : {}),
+        ...(sourceWorkdir ? { sourceWorkdir: sourceWorkdir } : {}),
+      },
+    });
+    var res = resp && resp.ok !== false ? (resp.result || null) : null;
+    if (!res || typeof res !== 'object') return null;
+    var resolvedDir = isLocalAbsolutePathInput(res.workingDir) ? res.workingDir.trim() : '';
+    if (!resolvedDir) return null;
+    var resolvedBaseRef = typeof res.baseRef === 'string' && res.baseRef.trim() ? res.baseRef.trim() : '';
+    return {
+      workingDir: resolvedDir,
+      ...(resolvedBaseRef ? { baseRef: resolvedBaseRef } : {}),
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+function buildCardScheduleInput(card, dir, model, dedicated, dedicatedTarget) {
   var url = followUrl(card);
   var input = {
     name: 'PR #' + card.pr.number,
@@ -8304,6 +8370,8 @@ function buildCardScheduleInput(card, dir, model, dedicated) {
       sourceSessionId: card.sessionId,
       title: prTaskTitle(card),
       useWorktree: 'auto',
+      ...(dedicatedTarget && dedicatedTarget.workingDir ? { workingDir: dedicatedTarget.workingDir } : {}),
+      ...(dedicatedTarget && dedicatedTarget.baseRef ? { baseRef: dedicatedTarget.baseRef } : {}),
     };
   } else {
     input.targetSessionId = prFollowOwnerSessionId(card);
@@ -8370,27 +8438,59 @@ function isUnsupportedBoundPluginEngineOverride(err) {
   return /A plugin engine schedule starts a new task each run|Plugin engines run on the automation host only|Explicit scheduled model Harness requires a supported Harness and model|A plugin engine schedule must choose the plugin engine as its model|SSH automation targets must keep their current Harness|Collaborative tasks cannot switch to or from a plugin engine|This task cannot switch to or from a plugin engine|INVALID_ARGS[^\n]*\b(?:modelAgentKind|agentKind)\b|Invalid (?:enum value|option)[^\n]*\bacp\b/i.test(msg);
 }
 
+function isDedicatedBaseRefFailure(err) {
+  if (hasUnrecognizedScheduleKey(err, 'baseRef')) return true;
+  var issues = err && Array.isArray(err.validationErrors) ? err.validationErrors : null;
+  if (issues) {
+    for (var i = 0; i < issues.length; i++) {
+      var issue = issues[i];
+      if (issue && Array.isArray(issue.path) && issue.path.indexOf('baseRef') >= 0) return true;
+    }
+  }
+  var code = String(err && err.errorCode || '');
+  var msg = String(err && (err.message || err) || '');
+  if (code === 'WORKTREE_UNAVAILABLE' || /\bWORKTREE_UNAVAILABLE\b/.test(msg)) return true;
+  return /\bbase_ref\b|\bbaseRef\b|not-on-remote|no such branch/i.test(msg);
+}
+
+function isDedicatedWorkingDirFailure(err) {
+  if (hasUnrecognizedScheduleKey(err, 'workingDir')) return true;
+  var issues = err && Array.isArray(err.validationErrors) ? err.validationErrors : null;
+  if (issues) {
+    for (var i = 0; i < issues.length; i++) {
+      var issue = issues[i];
+      if (issue && Array.isArray(issue.path) && issue.path.indexOf('workingDir') >= 0) return true;
+    }
+  }
+  var msg = String(err && (err.message || err) || '');
+  return /\bworking_dir\b|unrecognized key[^\n]*\bworkingDir\b|dedicatedSession\.workingDir\b/i.test(msg);
+}
+
 async function createCardSchedule(card, settings, options) {
   var dedicated = Boolean(options && options.dedicated);
   var createCallId = options && options.createCallId;
   await ensureLocale();
   var dir = (await cardFollowSkillEnv()).dir;
   var model = prSettingsForAgent(effectivePrSettings(card, settings), true).follow_model;
-  var input = buildCardScheduleInput(card, dir, model, dedicated);
+  var dedicatedTarget = dedicated ? await resolveCardDedicatedTarget(card) : null;
+  var effectiveModel = model;
+  var effectiveTarget = dedicatedTarget;
+  var usedTaskModelFallback = false;
+  var input = buildCardScheduleInput(card, dir, effectiveModel, dedicated, effectiveTarget);
   var defaults = scheduleConfigSnapshot(input);
   try {
     var created = await sendPrScheduleCreate(card, input, createCallId);
     return { created: created, defaults: defaults, usedTaskModelFallback: false };
   } catch (err) {
     var retryErr = err;
-    if (input.modelGroup && isUnsupportedScheduleModelGroup(err)) {
+    if (input.modelGroup && isUnsupportedScheduleModelGroup(retryErr)) {
       var existingBeforeGroupFallback = await schedulesForPr(card);
-      if (existingBeforeGroupFallback.length > 0) throw err;
+      if (existingBeforeGroupFallback.length > 0) throw retryErr;
       // Older hosts reject unknown modelGroup on strict schedule_create schemas;
       // fall back to the concrete 6-field model route that accompanied it.
-      var withoutGroupModel = Object.assign({}, model);
-      delete withoutGroupModel.model_group;
-      var withoutGroupInput = buildCardScheduleInput(card, dir, withoutGroupModel, dedicated);
+      effectiveModel = Object.assign({}, effectiveModel);
+      delete effectiveModel.model_group;
+      var withoutGroupInput = buildCardScheduleInput(card, dir, effectiveModel, dedicated, effectiveTarget);
       var withoutGroupDefaults = scheduleConfigSnapshot(withoutGroupInput);
       try {
         return {
@@ -8402,17 +8502,51 @@ async function createCardSchedule(card, settings, options) {
         retryErr = nextErr;
       }
     }
-    if (model && model.model_agent_kind === 'acp' && isUnsupportedBoundPluginEngineOverride(retryErr)) {
+    if (effectiveModel && effectiveModel.model_agent_kind === 'acp' && isUnsupportedBoundPluginEngineOverride(retryErr)) {
       var existing = await schedulesForPr(card);
       if (existing.length > 0) throw retryErr;
       // Older hosts or tasks that disallow explicit bound ACP overrides still accept
       // a bound schedule without model override fields, using the task's current model.
-      var fallbackInput = buildCardScheduleInput(card, dir, null, dedicated);
+      effectiveModel = null;
+      usedTaskModelFallback = true;
+      var fallbackInput = buildCardScheduleInput(card, dir, null, dedicated, effectiveTarget);
       var fallbackDefaults = scheduleConfigSnapshot(fallbackInput);
       try {
         return { created: await sendPrScheduleCreate(card, fallbackInput, createCallId), defaults: fallbackDefaults, usedTaskModelFallback: true };
       } catch (acpFallbackErr) {
         retryErr = acpFallbackErr;
+      }
+    }
+    if (dedicated && effectiveTarget && effectiveTarget.baseRef && isDedicatedBaseRefFailure(retryErr)) {
+      var existingBeforeBaseRefFallback = await schedulesForPr(card);
+      if (existingBeforeBaseRefFallback.length > 0) throw retryErr;
+      effectiveTarget = { workingDir: effectiveTarget.workingDir };
+      var withoutBaseRefInput = buildCardScheduleInput(card, dir, effectiveModel, dedicated, effectiveTarget);
+      var withoutBaseRefDefaults = scheduleConfigSnapshot(withoutBaseRefInput);
+      try {
+        return {
+          created: await sendPrScheduleCreate(card, withoutBaseRefInput, createCallId),
+          defaults: withoutBaseRefDefaults,
+          usedTaskModelFallback: usedTaskModelFallback,
+        };
+      } catch (baseRefErr) {
+        retryErr = baseRefErr;
+      }
+    }
+    if (dedicated && effectiveTarget && effectiveTarget.workingDir && isDedicatedWorkingDirFailure(retryErr)) {
+      var existingBeforeWorkingDirFallback = await schedulesForPr(card);
+      if (existingBeforeWorkingDirFallback.length > 0) throw retryErr;
+      effectiveTarget = null;
+      var withoutWorkingDirInput = buildCardScheduleInput(card, dir, effectiveModel, dedicated, null);
+      var withoutWorkingDirDefaults = scheduleConfigSnapshot(withoutWorkingDirInput);
+      try {
+        return {
+          created: await sendPrScheduleCreate(card, withoutWorkingDirInput, createCallId),
+          defaults: withoutWorkingDirDefaults,
+          usedTaskModelFallback: usedTaskModelFallback,
+        };
+      } catch (workingDirErr) {
+        retryErr = workingDirErr;
       }
     }
     if (dedicated && isUnsupportedDedicatedSession(retryErr)) {
@@ -9582,6 +9716,11 @@ async function prCardTool(args, callId, fromLegacyStop) {
   if (repo && !PR_REPO_RE.test(repo)) return fail(t('prNeedRepo'));
   var cardId = a.card_id !== undefined && a.card_id !== null && a.card_id !== '' ? String(a.card_id) : '';
   if (cardId && !PR_CARD_ID_RE.test(cardId)) return fail(t('prBadCardId'));
+  var explicitWorkingDir = '';
+  if (a.working_dir !== undefined && a.working_dir !== null && a.working_dir !== '') {
+    if (!isLocalAbsolutePathInput(a.working_dir)) return fail(t('prBadWorkingDir'));
+    explicitWorkingDir = a.working_dir.trim();
+  }
 
   var notes = [];
   var card = cardId ? await readPrCard(cardId) : null;
@@ -9712,6 +9851,8 @@ async function prCardTool(args, callId, fromLegacyStop) {
       if (owner.overrides && !card.overrides) card.overrides = JSON.parse(JSON.stringify(owner.overrides));
       delete card.scheduleTargetSessionId;
       delete card.dedicatedFollowSource;
+      delete card.workingDir;
+      delete card.sourceWorkdir;
     } else if (owner.sessionId && owner.sessionId !== sessionId) {
       // Reuse a local card even when a different task currently holds the follow-up.
       var local = card || selectPrCardOwner(candidates, null, sessionId, true);
@@ -9741,6 +9882,19 @@ async function prCardTool(args, callId, fromLegacyStop) {
   if (a.files_total !== undefined) card.filesTotal = prCount(a.files_total);
   if (typeof a.renamed === 'boolean') {
     card.renamed = a.renamed;
+  }
+  // Enforce Host §4.13: only persist or forward local, non-read-only workspace paths to the Node worker.
+  var sessionCtx = a.session_context && typeof a.session_context === 'object' ? a.session_context : null;
+  if (sessionCtx && sessionCtx.workdir_is_local === false) {
+    delete card.workingDir;
+    delete card.sourceWorkdir;
+  } else if (sessionCtx && sessionCtx.workdir_is_local === true && sessionCtx.workdir_is_read_only !== true) {
+    if (isLocalAbsolutePathInput(sessionCtx.workdir)) {
+      card.sourceWorkdir = sessionCtx.workdir.trim();
+    }
+    if (explicitWorkingDir) {
+      card.workingDir = explicitWorkingDir;
+    }
   }
   // Before native card-managed schedules, following=true or a persisted Stop
   // intent was the whole saved follow record. Both permit read-only discovery.

@@ -21,6 +21,32 @@ const MAX_SHARED_RATE_LIMIT_MS = 2 * 60 * 60_000;
 const GATE_ACTIONS = new Set(['last_result', 'ack', 'resume', 'wait']);
 const MAX_GATE_RESUME_CHARS = 1000;
 const MAX_GATE_PLAN_BYTES = 32 * 1024;
+const MAX_GIT_FILE_BYTES = 4 * 1024;
+const MAX_GIT_CONFIG_BYTES = 256 * 1024;
+const MAX_PACKED_REFS_BYTES = 2 * 1024 * 1024;
+const MAX_GIT_ASCENT = 32;
+const MAX_SUBREPO_SCAN_DEPTH = 3;
+const MAX_SUBREPO_SCAN_DIRS = 200;
+const SUBREPO_SCAN_SKIP_DIRS = new Set([
+  '.git',
+  'node_modules',
+  '.cindy-worktrees',
+  'vendor',
+  'dist',
+  'build',
+  'target',
+  'out',
+  '.next',
+  '.nuxt',
+  '.gradle',
+  '.cache',
+  'tmp',
+  'Pods',
+  'DerivedData',
+  '.venv',
+  'venv',
+  '__pycache__',
+]);
 let gateModulePromise = null;
 
 function followSkillDir(installation) {
@@ -422,6 +448,452 @@ async function runPrGateAction(params, stateDir = defaultPrStateDir()) {
   }
 }
 
+function extractGitHubSlugFromRemoteUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+  if (!trimmed) return null;
+  let owner = '';
+  let repo = '';
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const host = parsed.hostname.toLowerCase();
+      if (host !== 'github.com' && host !== 'ssh.github.com') return null;
+      const match = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(parsed.pathname);
+      if (!match) return null;
+      owner = match[1];
+      repo = match[2];
+    } catch {
+      return null;
+    }
+  } else {
+    const scp = /^(?:[^@/\s:]+@)?(?:github\.com|ssh\.github\.com):([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(trimmed);
+    if (!scp) return null;
+    owner = scp[1];
+    repo = scp[2];
+  }
+  if (!owner || !repo || owner === '.' || owner === '..' || repo === '.' || repo === '..') return null;
+  const slug = `${owner}/${repo}`.toLowerCase();
+  return REPO_RE.test(slug) ? slug : null;
+}
+
+function parseGitConfigValue(raw) {
+  let out = '';
+  let inQuote = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inQuote) {
+      if (ch === '\\' && i + 1 < raw.length) {
+        const next = raw[++i];
+        if (next === 'n') out += '\n';
+        else if (next === 't') out += '\t';
+        else if (next === 'b') out += '\b';
+        else out += next;
+      } else if (ch === '"') {
+        inQuote = false;
+      } else {
+        out += ch;
+      }
+    } else if (ch === '"') {
+      inQuote = true;
+    } else if (ch === '#' || ch === ';') {
+      break;
+    } else {
+      out += ch;
+    }
+  }
+  return out.trim();
+}
+
+function parseGitConfig(content) {
+  let section = '';
+  let currentRemote = '';
+  let bare = false;
+  let worktree = '';
+  const remotes = new Map();
+
+  for (const line of String(content || '').split(/\r?\n/)) {
+    const coreMatch = /^\s*\[\s*core\s*\]\s*(?:[#;].*)?$/i.exec(line);
+    if (coreMatch) {
+      section = 'core';
+      currentRemote = '';
+      continue;
+    }
+    const remoteMatch = /^\s*\[\s*remote\s+"((?:\\.|[^"\\])+)"\s*\]\s*(?:[#;].*)?$/i.exec(line);
+    if (remoteMatch) {
+      section = 'remote';
+      currentRemote = remoteMatch[1].replace(/\\(["\\])/g, '$1');
+      if (currentRemote && !remotes.has(currentRemote)) remotes.set(currentRemote, new Set());
+      continue;
+    }
+    if (/^\s*\[/.test(line)) {
+      section = '';
+      currentRemote = '';
+      continue;
+    }
+    if (!section || /^\s*(?:[#;]|$)/.test(line)) continue;
+    const kv = /^\s*([A-Za-z0-9-]+)(?:\s*=\s*(.*))?$/.exec(line);
+    if (!kv) continue;
+    const key = kv[1].toLowerCase();
+    const val = kv[2] === undefined ? 'true' : parseGitConfigValue(kv[2]);
+    if (section === 'core') {
+      if (key === 'bare') bare = val.toLowerCase() === 'true';
+      else if (key === 'worktree' && val) worktree = val;
+    } else if (section === 'remote' && currentRemote && key === 'url') {
+      const slug = extractGitHubSlugFromRemoteUrl(val);
+      if (slug) remotes.get(currentRemote).add(slug);
+    }
+  }
+  return { bare, worktree, remotes };
+}
+
+function hasDotGitEntry(dirPath) {
+  try {
+    const st = fs.lstatSync(path.join(dirPath, '.git'));
+    return st.isDirectory() || st.isFile();
+  } catch {
+    return false;
+  }
+}
+
+function inspectGitCheckout(startDir, options = {}) {
+  if (typeof startDir !== 'string' || !startDir.trim() || startDir.includes('\0')) return null;
+  const trimmed = startDir.trim();
+  if (!path.isAbsolute(trimmed)) return null;
+  let cur;
+  try {
+    cur = fs.realpathSync(trimmed);
+    if (!fs.statSync(cur).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  const maxAscent = options.directOnly === true ? 1 : MAX_GIT_ASCENT;
+  for (let depth = 0; depth < maxAscent; depth++) {
+    const dotGit = path.join(cur, '.git');
+    let st = null;
+    try { st = fs.lstatSync(dotGit); } catch { st = null; }
+    if (st) {
+      if (st.isSymbolicLink()) return null;
+      let gitDir = null;
+      let commonDir = null;
+      let isLinkedWorktree = false;
+      try {
+        if (st.isDirectory()) {
+          gitDir = fs.realpathSync(dotGit);
+          commonDir = gitDir;
+        } else if (st.isFile() && st.size <= MAX_GIT_FILE_BYTES) {
+          const rawGitFile = fs.readFileSync(dotGit, 'utf8');
+          const match = /^gitdir:\s*(.+?)\s*$/m.exec(rawGitFile);
+          if (!match) return null;
+          gitDir = fs.realpathSync(path.resolve(cur, match[1]));
+          if (!fs.statSync(gitDir).isDirectory()) return null;
+          const commondirFile = path.join(gitDir, 'commondir');
+          let commonSt = null;
+          try { commonSt = fs.lstatSync(commondirFile); } catch { commonSt = null; }
+          if (commonSt) {
+            if (!commonSt.isFile() || commonSt.size > MAX_GIT_FILE_BYTES) return null;
+            const relCommon = fs.readFileSync(commondirFile, 'utf8').trim();
+            if (!relCommon) return null;
+            commonDir = fs.realpathSync(path.resolve(gitDir, relCommon));
+            if (!fs.statSync(commonDir).isDirectory()) return null;
+            isLinkedWorktree = commonDir !== gitDir;
+          } else {
+            commonDir = gitDir;
+          }
+        } else {
+          return null;
+        }
+
+        const configPath = path.join(commonDir, 'config');
+        const cfgSt = fs.lstatSync(configPath);
+        if (!cfgSt.isFile() || cfgSt.size > MAX_GIT_CONFIG_BYTES) return null;
+        const parsed = parseGitConfig(fs.readFileSync(configPath, 'utf8'));
+        if (parsed.bare) return null;
+
+        let primaryRoot = cur;
+        if (isLinkedWorktree) {
+          if (parsed.worktree) {
+            primaryRoot = fs.realpathSync(path.resolve(commonDir, parsed.worktree));
+          } else if (path.basename(commonDir) === '.git') {
+            primaryRoot = fs.realpathSync(path.dirname(commonDir));
+          } else {
+            return null;
+          }
+          if (!fs.statSync(primaryRoot).isDirectory()) return null;
+          if (!parsed.worktree) {
+            const primaryDotGit = fs.lstatSync(path.join(primaryRoot, '.git'));
+            if (!primaryDotGit.isDirectory()) return null;
+          }
+        }
+
+        const allSlugs = new Set();
+        for (const slugs of parsed.remotes.values()) {
+          for (const slug of slugs) allSlugs.add(slug);
+        }
+        return {
+          checkoutRoot: cur,
+          primaryRoot,
+          gitDir,
+          commonDir,
+          remotes: parsed.remotes,
+          allSlugs,
+        };
+      } catch {
+        return null;
+      }
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
+function isValidGitRefSegment(segment) {
+  if (!segment || segment === '.' || segment === '..') return false;
+  if (segment.startsWith('.') || segment.endsWith('.') || segment.endsWith('.lock')) return false;
+  for (let i = 0; i < segment.length; i++) {
+    const code = segment.charCodeAt(i);
+    if (code <= 32 || code === 127) return false;
+    const ch = segment[i];
+    if (ch === '~' || ch === '^' || ch === ':' || ch === '?' || ch === '*' || ch === '[' || ch === '\\') {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isValidGitBranchName(ref) {
+  if (typeof ref !== 'string') return false;
+  const trimmed = ref.trim();
+  if (!trimmed || trimmed !== ref || trimmed.length > 255) return false;
+  if (trimmed === 'HEAD' || trimmed === '@' || trimmed.startsWith('-')) return false;
+  if (trimmed.startsWith('/') || trimmed.endsWith('/') || trimmed.includes('//')) return false;
+  if (trimmed.includes('..') || trimmed.includes('@{')) return false;
+  return trimmed.split('/').every(isValidGitRefSegment);
+}
+
+function hasGitRef(commonDir, fullRef) {
+  if (!commonDir || typeof fullRef !== 'string' || !fullRef.startsWith('refs/')) return false;
+  const parts = fullRef.split('/');
+  if (parts.length < 3 || !parts.every(isValidGitRefSegment)) return false;
+  try {
+    const loose = path.join(commonDir, ...parts);
+    if (fs.lstatSync(loose).isFile()) return true;
+  } catch { /* check packed-refs */ }
+  try {
+    const packedPath = path.join(commonDir, 'packed-refs');
+    const st = fs.lstatSync(packedPath);
+    if (!st.isFile() || st.size > MAX_PACKED_REFS_BYTES) return false;
+    const content = fs.readFileSync(packedPath, 'utf8');
+    for (const line of content.split(/\r?\n/)) {
+      if (!line || line.startsWith('#') || line.startsWith('^')) continue;
+      const space = line.indexOf(' ');
+      if (space > 0 && line.slice(space + 1).trim() === fullRef) return true;
+    }
+  } catch { /* ignore */ }
+  return false;
+}
+
+function pickRemoteForSlug(remotesMap, slug) {
+  if (!remotesMap || !slug) return null;
+  const matches = [];
+  for (const [remoteName, slugs] of remotesMap.entries()) {
+    if (slugs.has(slug) && isValidGitBranchName(remoteName)) {
+      matches.push(remoteName);
+    }
+  }
+  if (!matches.length) return null;
+  if (matches.includes('origin')) return 'origin';
+  if (matches.includes('upstream')) return 'upstream';
+  return matches[0];
+}
+
+function scoreCheckoutMatch(info, targetSlug, fallbackHeadSlug) {
+  if (!info || !info.allSlugs) return 0;
+  if (info.allSlugs.has(targetSlug)) return 2;
+  if (fallbackHeadSlug && info.allSlugs.has(fallbackHeadSlug)) return 1;
+  return 0;
+}
+
+function scanSubrepoCheckouts(rootDir, targetSlug, fallbackHeadSlug) {
+  if (typeof rootDir !== 'string' || !rootDir.trim() || rootDir.includes('\0') || !path.isAbsolute(rootDir.trim())) {
+    return null;
+  }
+  let scanRoot;
+  try {
+    scanRoot = fs.realpathSync(rootDir.trim());
+    if (!fs.statSync(scanRoot).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+
+  const inspectedRoots = new Set();
+  let bestFallback = null;
+  const checkDirectSubrepo = (candidateDir) => {
+    if (!hasDotGitEntry(candidateDir)) return null;
+    const info = inspectGitCheckout(candidateDir, { directOnly: true });
+    if (!info || inspectedRoots.has(info.primaryRoot)) return null;
+    inspectedRoots.add(info.primaryRoot);
+    const score = scoreCheckoutMatch(info, targetSlug, fallbackHeadSlug);
+    if (score === 2) return info;
+    if (score === 1 && !bestFallback) bestFallback = info;
+    return null;
+  };
+
+  const repoNames = [targetSlug.split('/')[1]];
+  if (fallbackHeadSlug) {
+    const headName = fallbackHeadSlug.split('/')[1];
+    if (headName && !repoNames.includes(headName)) repoNames.push(headName);
+  }
+  for (const name of repoNames) {
+    if (!name) continue;
+    for (const candidate of [
+      path.join(scanRoot, 'repos', name),
+      path.join(scanRoot, name),
+      path.join(scanRoot, 'packages', name),
+    ]) {
+      const exact = checkDirectSubrepo(candidate);
+      if (exact) return exact;
+    }
+  }
+
+  const visitedDirs = new Set([scanRoot]);
+  const queue = [{ dir: scanRoot, depth: 0 }];
+  let scanned = 0;
+
+  while (queue.length > 0 && scanned < MAX_SUBREPO_SCAN_DIRS) {
+    const { dir, depth } = queue.shift();
+    if (depth >= MAX_SUBREPO_SCAN_DEPTH) continue;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    entries.sort((a, b) => {
+      const rank = (name) => (name === 'repos' ? 0 : name.startsWith('.') ? 2 : 1);
+      const diff = rank(a.name) - rank(b.name);
+      return diff !== 0 ? diff : a.name.localeCompare(b.name);
+    });
+    for (const entry of entries) {
+      if (scanned >= MAX_SUBREPO_SCAN_DIRS) break;
+      if (SUBREPO_SCAN_SKIP_DIRS.has(entry.name)) continue;
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      let realChild;
+      try {
+        realChild = fs.realpathSync(path.join(dir, entry.name));
+        if (visitedDirs.has(realChild)) continue;
+        if (!fs.statSync(realChild).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      visitedDirs.add(realChild);
+      scanned += 1;
+      if (hasDotGitEntry(realChild)) {
+        const exact = checkDirectSubrepo(realChild);
+        if (exact) return exact;
+      } else {
+        queue.push({ dir: realChild, depth: depth + 1 });
+      }
+    }
+  }
+  return bestFallback;
+}
+
+function resolveDedicatedBaseRef(checkout, params) {
+  const headRef = typeof params.headRef === 'string' ? params.headRef.trim() : '';
+  if (!isValidGitBranchName(headRef)) return null;
+  const baseRefName = typeof params.baseRef === 'string' ? params.baseRef.trim() : '';
+  const targetSlug = params.targetSlug;
+  const crossRepo = typeof params.crossRepo === 'boolean' ? params.crossRepo : null;
+  const headSlug = params.headSlug;
+  const publishedHere = params.publishedHere === true;
+
+  const effectiveHeadSlug = crossRepo === false ? targetSlug : headSlug;
+  if (effectiveHeadSlug) {
+    const headRemote = pickRemoteForSlug(checkout.remotes, effectiveHeadSlug);
+    if (headRemote) return `refs/remotes/${headRemote}/${headRef}`;
+  }
+
+  if (crossRepo === true) {
+    if (publishedHere && baseRefName && headRef !== baseRefName && hasGitRef(checkout.commonDir, `refs/heads/${headRef}`)) {
+      return `refs/heads/${headRef}`;
+    }
+    return null;
+  }
+
+  // crossRepo unknown (e.g. partial status): only pick a ref already verifiable in local git metadata.
+  const targetRemote = pickRemoteForSlug(checkout.remotes, targetSlug);
+  if (targetRemote && hasGitRef(checkout.commonDir, `refs/remotes/${targetRemote}/${headRef}`)) {
+    return `refs/remotes/${targetRemote}/${headRef}`;
+  }
+  if (publishedHere && (!baseRefName || headRef !== baseRefName) && hasGitRef(checkout.commonDir, `refs/heads/${headRef}`)) {
+    return `refs/heads/${headRef}`;
+  }
+  return null;
+}
+
+function resolveDedicatedFollowTarget(params) {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    return { workingDir: null, baseRef: null };
+  }
+  const targetSlug = normalizeRepo(params.repo);
+  const rawHeadRepo = typeof params.headRepo === 'string' && REPO_RE.test(params.headRepo.trim())
+    ? params.headRepo.trim().toLowerCase()
+    : null;
+  const crossRepo = typeof params.crossRepo === 'boolean'
+    ? params.crossRepo
+    : (rawHeadRepo ? rawHeadRepo !== targetSlug : null);
+  const fallbackHeadSlug = crossRepo === false ? null : rawHeadRepo;
+
+  const candidateDirs = [];
+  for (const raw of [params.workingDir, params.sourceWorkdir]) {
+    if (typeof raw === 'string' && raw.trim() && !raw.includes('\0') && path.isAbsolute(raw.trim())) {
+      const trimmed = raw.trim();
+      if (!candidateDirs.includes(trimmed)) candidateDirs.push(trimmed);
+    }
+  }
+
+  let matched = null;
+  let fallbackMatched = null;
+  for (const dir of candidateDirs) {
+    const direct = inspectGitCheckout(dir);
+    const directScore = scoreCheckoutMatch(direct, targetSlug, fallbackHeadSlug);
+    if (directScore === 2) {
+      matched = direct;
+      break;
+    }
+    if (directScore === 1 && !fallbackMatched) {
+      fallbackMatched = direct;
+    }
+    const scanned = scanSubrepoCheckouts(dir, targetSlug, fallbackHeadSlug);
+    const scannedScore = scoreCheckoutMatch(scanned, targetSlug, fallbackHeadSlug);
+    if (scannedScore === 2) {
+      matched = scanned;
+      break;
+    }
+    if (scannedScore === 1 && !fallbackMatched) {
+      fallbackMatched = scanned;
+    }
+  }
+
+  const chosen = matched || fallbackMatched;
+  if (!chosen) return { workingDir: null, baseRef: null };
+  const baseRef = resolveDedicatedBaseRef(chosen, {
+    targetSlug,
+    headSlug: rawHeadRepo,
+    crossRepo,
+    headRef: params.headRef,
+    baseRef: params.baseRef,
+    publishedHere: params.publishedHere === true,
+  });
+  return {
+    workingDir: chosen.primaryRoot,
+    baseRef,
+  };
+}
+
 // Cindy loads this entry through its own bootstrap instead of running it as Node main.
 if (require.main === module || globalThis.__CINDY_NODE__) {
   readline.createInterface({ input: process.stdin }).on('line', async line => {
@@ -455,6 +927,8 @@ if (require.main === module || globalThis.__CINDY_NODE__) {
         reply.result = await recordRateLimitState(req.params);
       } else if (req.method === 'prGateAction') {
         reply.result = await runPrGateAction(req.params);
+      } else if (req.method === 'resolveDedicatedFollowTarget') {
+        reply.result = resolveDedicatedFollowTarget(req.params);
       } else {
         throw new Error('Unsupported method');
       }
@@ -475,4 +949,7 @@ module.exports = {
   readRateLimitState,
   recordRateLimitState,
   runPrGateAction,
+  extractGitHubSlugFromRemoteUrl,
+  inspectGitCheckout,
+  resolveDedicatedFollowTarget,
 };

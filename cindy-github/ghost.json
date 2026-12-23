@@ -194,6 +194,10 @@
           "draft": {
             "type": "boolean",
             "description": "可选:已知是否为草稿 PR（例如刚创建 PR 后传入，用于限流降级卡展示）"
+          },
+          "working_dir": {
+            "type": "string",
+            "description": "可选:目标仓库的本机目录绝对路径（聚合工作区下跟进子仓 PR 时传入或自动从当前工作区解析，用于为独立跟进任务创建对应子仓 worktree）"
           }
         }
       }
