@@ -16,7 +16,7 @@ const {
   restoreRemoteToolFields,
   sanitizeGuestMcpServers,
 } = require('../../kiro-acp/bridge.js');
-const { cindyStoreDirOf } = require('../../kiro-acp/kiro-account-dir.js');
+const { cindyStoreDirOf, kiroAuthDataDirForEnv } = require('../../kiro-acp/kiro-account-dir.js');
 const { usageCacheFile } = require('../../kiro-acp/resolve-kiro.js');
 
 const entryPath = path.resolve(import.meta.dirname, '..', '..', 'kiro-acp', 'kiro-acp.js');
@@ -167,7 +167,7 @@ test('bridge guest mode locks agent to cindy-guest, blocks history methods, stri
   assert.match(violations[0], /Guest workspace violation/i);
 });
 
-test('kiro-acp.js isolates guest KIRO_HOME/daemon, denies sharer history/tools, combines with accountDir, and cleans up temp dir', async (t) => {
+test('kiro-acp.js isolates guest HOME/XDG/auth store, denies sharer history/tools, combines with accountDir, and cleans up temp dir', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-guest-entry-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const binDir = path.join(dir, 'bin');
@@ -175,17 +175,43 @@ test('kiro-acp.js isolates guest KIRO_HOME/daemon, denies sharer history/tools, 
   const acctDir = path.join(dir, 'acct-dir');
   for (const d of [binDir, sharerHome, acctDir]) fs.mkdirSync(d, { recursive: true });
 
+  const sharerEnv = {
+    HOME: sharerHome,
+    USERPROFILE: sharerHome,
+    XDG_DATA_HOME: path.join(sharerHome, 'xdg-data'),
+    LOCALAPPDATA: path.join(sharerHome, 'AppData', 'Local'),
+  };
+  const acctEnv = {
+    HOME: acctDir,
+    USERPROFILE: acctDir,
+    XDG_DATA_HOME: path.join(acctDir, 'xdg-data'),
+    LOCALAPPDATA: path.join(acctDir, 'AppData', 'Local'),
+  };
+  const sharerAuthDir = kiroAuthDataDirForEnv(sharerEnv);
+  const acctAuthDir = kiroAuthDataDirForEnv(acctEnv);
+  for (const [authDir, marker] of [[sharerAuthDir, 'sharer-auth'], [acctAuthDir, 'acct-auth']]) {
+    fs.mkdirSync(authDir, { recursive: true });
+    fs.writeFileSync(path.join(authDir, 'auth.mock'), marker);
+  }
+
   const mockScript = path.join(dir, 'mock-kiro.cjs');
   fs.writeFileSync(mockScript, `
     const fs = require('node:fs');
     const path = require('node:path');
     const readline = require('node:readline');
     const rl = readline.createInterface({ input: process.stdin });
+    function authDirOf(env) {
+      if (process.platform === 'darwin') return path.join(env.HOME, 'Library', 'Application Support', 'kiro-cli');
+      if (process.platform === 'win32') return path.join(env.LOCALAPPDATA || '', 'kiro-cli');
+      return path.join(env.XDG_DATA_HOME || path.join(env.HOME, '.local', 'share'), 'kiro-cli');
+    }
     rl.on('line', (line) => {
       const req = JSON.parse(line);
       if (req.method === 'initialize') {
         const agentFile = path.join(process.cwd(), '.kiro', 'agents', 'cindy-guest.json');
         const agent = JSON.parse(fs.readFileSync(agentFile, 'utf8'));
+        let authMarker = null;
+        try { authMarker = fs.readFileSync(path.join(authDirOf(process.env), 'auth.mock'), 'utf8').trim(); } catch {}
         process.stdout.write(JSON.stringify({
           jsonrpc: '2.0',
           id: req.id,
@@ -196,9 +222,13 @@ test('kiro-acp.js isolates guest KIRO_HOME/daemon, denies sharer history/tools, 
             home: process.env.HOME,
             kiroHome: process.env.KIRO_HOME,
             kiroDataDir: process.env.KIRO_DATA_DIR || null,
+            xdgConfigHome: process.env.XDG_CONFIG_HOME || null,
             xdgDataHome: process.env.XDG_DATA_HOME || null,
+            xdgCacheHome: process.env.XDG_CACHE_HOME || null,
+            xdgStateHome: process.env.XDG_STATE_HOME || null,
             daemonDir: process.env.KIRO_DAEMON_DIR,
             kiroApiKey: process.env.KIRO_API_KEY || null,
+            authMarker,
             agent,
           },
         }) + '\\n');
@@ -216,7 +246,15 @@ test('kiro-acp.js isolates guest KIRO_HOME/daemon, denies sharer history/tools, 
   const runOnce = (extraArgs) => new Promise((resolve) => {
     const relay = spawnGuestEntry(
       ['--cindy-remote-workspace', '--cindy-guest-workspace', ...extraArgs],
-      { HOME: sharerHome, KIRO_API_KEY: 'host-key', PATH: `${binDir}:/usr/bin:/bin` },
+      {
+        HOME: sharerHome,
+        USERPROFILE: sharerHome,
+        XDG_DATA_HOME: sharerEnv.XDG_DATA_HOME,
+        LOCALAPPDATA: sharerEnv.LOCALAPPDATA,
+        KIRO_DATA_DIR: path.join(sharerHome, 'scoped-data'),
+        KIRO_API_KEY: 'host-key',
+        PATH: `${binDir}:/usr/bin:/bin`,
+      },
     );
     let stdout = '';
     let stderr = '';
@@ -242,13 +280,23 @@ test('kiro-acp.js isolates guest KIRO_HOME/daemon, denies sharer history/tools, 
   assert.deepEqual(r1.agent.resources, []);
   assert.deepEqual(r1.agent.hooks, {});
   assert.equal(r1.kiroApiKey, null);
+  assert.equal(r1.authMarker, 'sharer-auth', 'guest links only the sharer auth store into its sandbox');
+  assert.notEqual(r1.home, sharerHome, 'guest HOME is isolated from sharer HOME');
   assert.notEqual(r1.kiroHome, path.join(sharerHome, '.kiro'));
+  assert.notEqual(r1.kiroDataDir, path.join(sharerHome, 'scoped-data'), 'guest ignores ambient KIRO_DATA_DIR');
+  assert.notEqual(r1.kiroDataDir, path.join(sharerHome, 'xdg-data'), 'guest ignores ambient XDG_DATA_HOME');
+  assert.equal(r1.kiroDataDir, r1.xdgDataHome);
+  assert.notEqual(r1.xdgConfigHome, path.join(sharerHome, '.config'));
+  assert.notEqual(r1.xdgCacheHome, path.join(sharerHome, '.cache'));
   assert.notEqual(r1.cwd, r2.cwd);
+  assert.notEqual(r1.home, r2.home);
   assert.notEqual(r1.kiroHome, r2.kiroHome);
   assert.notEqual(r1.daemonDir, r2.daemonDir);
-  assert.equal(r2.home, acctDir, 'guest mode combined with --cindy-account-dir derives HOME from accountDir');
-  assert.equal(r2.kiroDataDir, path.join(acctDir, 'kiro-data'), 'guest mode reuses KIRO_DATA_DIR from kiro-account-dir.js');
-  assert.equal(r2.xdgDataHome, path.join(acctDir, 'xdg-data'), 'guest mode reuses XDG_DATA_HOME from kiro-account-dir.js');
+  assert.equal(r2.authMarker, 'acct-auth', 'guest combined with accountDir links that account auth store only');
+  assert.notEqual(r2.home, acctDir, 'guest mode combined with --cindy-account-dir does not reuse its HOME');
+  assert.notEqual(r2.kiroDataDir, path.join(acctDir, 'kiro-data'), 'guest mode keeps ephemeral KIRO_DATA_DIR');
+  assert.notEqual(r2.xdgDataHome, path.join(acctDir, 'xdg-data'), 'guest mode keeps ephemeral XDG_DATA_HOME');
+  assert.equal(r2.kiroDataDir, r2.xdgDataHome);
   assert.equal(r2.kiroApiKey, null, 'combined guest + accountDir strips ambient KIRO_API_KEY');
   assert.notEqual(r2.kiroHome, path.join(acctDir, '.kiro'), 'guest mode keeps ephemeral KIRO_HOME sandbox');
 
@@ -260,11 +308,15 @@ test('kiro-acp.js isolates guest KIRO_HOME/daemon, denies sharer history/tools, 
   assert.equal(unverified.code, 77);
   assert.match(unverified.stderr, /Refusing to fall back/i);
 
-  // Ephemeral guest directories are cleaned up after exit.
+  // Ephemeral guest directories are cleaned up after exit without removing source auth stores.
   assert.equal(fs.existsSync(r1.cwd), false);
+  assert.equal(fs.existsSync(r1.home), false);
   assert.equal(fs.existsSync(r1.kiroHome), false);
   assert.equal(fs.existsSync(r2.cwd), false);
+  assert.equal(fs.existsSync(r2.home), false);
   assert.equal(fs.existsSync(r2.kiroHome), false);
+  assert.equal(fs.readFileSync(path.join(sharerAuthDir, 'auth.mock'), 'utf8'), 'sharer-auth');
+  assert.equal(fs.readFileSync(path.join(acctAuthDir, 'auth.mock'), 'utf8'), 'acct-auth');
 
   // Invalid --cindy-account-dir fails closed with exit 77 even in guest mode.
   const bad = await runOnce(['--cindy-account-dir', path.join(dir, 'missing')]);

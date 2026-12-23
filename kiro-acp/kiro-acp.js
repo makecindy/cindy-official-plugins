@@ -34,6 +34,7 @@ const {
   cindyStoreDirOf,
   ensureAccountSubdirs,
   isIsolationUnverified,
+  kiroAuthDataDirForEnv,
   parseAccountDirArg,
 } = require('./kiro-account-dir.js');
 
@@ -114,14 +115,52 @@ function listenForStop(stop) {
 }
 
 function buildGuestEnv(sandbox, baseEnv) {
-  const env = { ...(baseEnv || process.env) };
-  delete env.KIRO_API_KEY;
-  delete env.KIRO_TEST_DB_PATH;
+  const sourceEnv = baseEnv || process.env;
+  const sourceAuthDir = kiroAuthDataDirForEnv(sourceEnv);
+  const env = { ...sourceEnv };
+  const deleteEnvKey = (name) => {
+    const upper = name.toUpperCase();
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === upper) delete env[key];
+    }
+  };
+  deleteEnvKey('KIRO_API_KEY');
+  deleteEnvKey('KIRO_TEST_DB_PATH');
+  deleteEnvKey('KIRO_DATA_DIR');
+  if (process.platform === 'win32') {
+    deleteEnvKey('HOMEDRIVE');
+    deleteEnvKey('HOMEPATH');
+  }
+  env.HOME = sandbox.guestHome;
+  env.XDG_CONFIG_HOME = sandbox.guestConfig;
+  env.XDG_DATA_HOME = sandbox.guestData;
+  env.XDG_STATE_HOME = sandbox.guestState;
+  env.XDG_CACHE_HOME = sandbox.guestCache;
+  if (process.platform === 'win32') {
+    env.USERPROFILE = sandbox.guestHome;
+    env.APPDATA = sandbox.guestConfig;
+    env.LOCALAPPDATA = sandbox.guestData;
+  }
   env.KIRO_HOME = sandbox.kiroHome;
+  env.KIRO_DATA_DIR = sandbox.guestData;
   env.KIRO_DAEMON_DIR = sandbox.daemonDir;
-  env.XDG_CONFIG_HOME = sandbox.kiroHome;
-  env.XDG_STATE_HOME = sandbox.daemonDir;
-  env.XDG_CACHE_HOME = sandbox.daemonDir;
+
+  // Expose only the credential/auth store inside the isolated guest home; the
+  // guest's personal files, config, caches, and session data stay in the sandbox.
+  const targetAuthDir = kiroAuthDataDirForEnv(env);
+  if (sourceAuthDir && targetAuthDir && sourceAuthDir !== targetAuthDir) {
+    let sourceExists = false;
+    try {
+      sourceExists = fs.statSync(sourceAuthDir).isDirectory();
+    } catch {
+      // Signed-out or absent default/account store: nothing to link.
+    }
+    if (sourceExists) {
+      fs.mkdirSync(path.dirname(targetAuthDir), { recursive: true, mode: 0o700 });
+      fs.symlinkSync(sourceAuthDir, targetAuthDir, process.platform === 'win32' ? 'junction' : 'dir');
+      if (Array.isArray(sandbox.linkedPaths)) sandbox.linkedPaths.push(targetAuthDir);
+    }
+  }
   return env;
 }
 
@@ -132,11 +171,20 @@ function createWorkspaceSandbox(guest) {
   const kiroHome = guest ? path.join(root, 'kiro-home') : null;
   const kiroHomeAgentsDir = guest ? path.join(kiroHome, 'agents') : null;
   const daemonDir = guest ? path.join(root, 'daemon') : null;
+  const guestHome = guest ? path.join(root, 'guest-home') : null;
+  const guestConfig = guest ? path.join(root, 'guest-config') : null;
+  const guestData = guest ? path.join(root, 'guest-data') : null;
+  const guestCache = guest ? path.join(root, 'guest-cache') : null;
+  const guestState = guest ? path.join(root, 'guest-state') : null;
+  const linkedPaths = [];
   const agentName = guest ? GUEST_AGENT_NAME : REMOTE_AGENT_NAME;
   fs.mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
   if (guest) {
     fs.mkdirSync(kiroHomeAgentsDir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(daemonDir, { recursive: true, mode: 0o700 });
+    for (const dir of [guestHome, guestConfig, guestData, guestCache, guestState]) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
   }
 
   const writeAgentConfig = (mcpServerNames) => {
@@ -174,6 +222,13 @@ function createWorkspaceSandbox(guest) {
   writeAgentConfig([]);
 
   const cleanup = () => {
+    for (const linkPath of linkedPaths) {
+      try {
+        if (fs.lstatSync(linkPath).isSymbolicLink()) fs.unlinkSync(linkPath);
+      } catch {
+        // Link already removed or never created.
+      }
+    }
     try {
       fs.rmSync(root, { recursive: true, force: true });
     } catch {
@@ -181,7 +236,20 @@ function createWorkspaceSandbox(guest) {
     }
   };
 
-  return { dir: workDir, root, kiroHome, daemonDir, writeAgentConfig, cleanup };
+  return {
+    dir: workDir,
+    root,
+    kiroHome,
+    daemonDir,
+    guestHome,
+    guestConfig,
+    guestData,
+    guestCache,
+    guestState,
+    linkedPaths,
+    writeAgentConfig,
+    cleanup,
+  };
 }
 
 function run(kiroPath, account) {
@@ -201,7 +269,19 @@ function run(kiroPath, account) {
 
   const spawnArgs = isRemoteWorkspace ? REMOTE_ACP_ARGS : ACP_ARGS;
   const baseEnv = account ? account.env : process.env;
-  const childEnv = isGuestWorkspace ? buildGuestEnv(remoteSandbox, baseEnv) : baseEnv;
+  let childEnv = baseEnv;
+  if (isGuestWorkspace) {
+    try {
+      childEnv = buildGuestEnv(remoteSandbox, baseEnv);
+    } catch (error) {
+      if (remoteSandbox) remoteSandbox.cleanup();
+      exitAfterStderr(
+        `[kiro-acp] Could not prepare isolated guest environment (${describe(error)}).`,
+        REMOTE_WORKSPACE_EXIT_CODE,
+      );
+      return;
+    }
+  }
   let child;
   log(`starting ${kiroPath} ${spawnArgs.join(' ')}${isGuestWorkspace ? ' (guest isolated)' : ''}${account ? ' (isolated account)' : ''}`);
   try {

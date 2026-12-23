@@ -130,6 +130,25 @@ test('buildAccountEnv redirects Kiro/XDG/Windows dirs and strips host credential
   assert.equal(winEnv.KIRO_API_KEY, undefined);
 });
 
+test('kiroAuthDataDirForEnv resolves the per-platform Kiro auth data directory', () => {
+  assert.equal(
+    accountDir.kiroAuthDataDirForEnv({ HOME: '/Users/example' }, { platform: 'darwin' }),
+    '/Users/example/Library/Application Support/kiro-cli',
+  );
+  assert.equal(
+    accountDir.kiroAuthDataDirForEnv({ HOME: '/home/example', XDG_DATA_HOME: '/home/example/data' }, { platform: 'linux' }),
+    '/home/example/data/kiro-cli',
+  );
+  assert.equal(
+    accountDir.kiroAuthDataDirForEnv({ HOME: '/home/example' }, { platform: 'linux' }),
+    '/home/example/.local/share/kiro-cli',
+  );
+  assert.equal(
+    accountDir.kiroAuthDataDirForEnv({ USERPROFILE: 'C:\\Users\\example', LOCALAPPDATA: 'D:\\Local' }, { platform: 'win32' }),
+    'D:\\Local\\kiro-cli',
+  );
+});
+
 test('kiro-acp.js fails closed with exit 77 for invalid or unverified accountDir and isolates valid accountDir', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-entry-acct-'));
   const bin = path.join(dir, 'bin');
