@@ -27,7 +27,7 @@ Cancelling a streaming reply produced the ACP result `stopReason: cancelled`, co
 - Settings support model discovery, sign-in detection and a manual refresh. The available models depend on the local CLI and account.
 - Local workspaces and remote workspaces (`--cindy-remote-workspace`, via an isolated `cindy-remote` Kiro agent that disables local built-in tools and only exposes attached Cindy remote MCP tools) are supported. Cross-account guest and host-tools-only workspaces remain rejected at startup.
 - Credits & quota polling (`usage` / `usageDetail`), live context usage ring (`usage_update` for both ACP V2 and V3), and native `/compact` are supported.
-- Leaked tool-call XML fragments emitted by experimental models are stripped from streamed text and recovered automatically once per turn; transient ACP errors are retried with backoff.
+- Leaked tool-call XML fragments emitted by experimental models are stripped from streamed text and recovered automatically once per turn; transient ACP errors are retried with backoff. ACP errors carry structured `error.data._meta.cindy` metadata (`usage-limit` reset time/model, sanitized `network-error` proxy, `auth-required`, `overloaded`, and actionable `action-required` messages), and retries honor `Retry-After` with jitter while never replaying tool side effects of uncertain state.
 
 ## How It Works
 
