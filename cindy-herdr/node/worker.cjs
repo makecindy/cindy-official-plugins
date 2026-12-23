@@ -543,8 +543,12 @@ async function reconcileNewPanes(paneIds, previousPaneIds, socket, backlog, sinc
   for (const paneId of fresh) {
     if (liveArrived(paneId)) continue;
     try {
-      const agent = await callOnce('agent.get', { pane_id: paneId }, 15000);
-      const status = agent && (agent.status || agent.agent_status);
+      // callOnce 已解开 result。普通 shell 分屏没有 agent，不需要反复补查。
+      const result = await callOnce('agent.get', { target: paneId }, 15000).catch(function (error) {
+        if (error.code === 'agent_not_found') return { agent: null };
+        throw error;
+      });
+      const status = result.agent && result.agent.agent_status;
       reconcileRetries[paneId] = 0;
       if (!stillCurrent()) {
         // 主动退订：到此为止。连接被新订阅替换：把还没核对的 pane

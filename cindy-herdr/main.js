@@ -63,6 +63,7 @@ const runtimeStrings = {
     nodeFailed: 'Node 工作进程调用失败',
     missingTarget: '缺少 target（session、window 或 pane 的名字）',
     missingTextOrKeys: '缺少 text 或 keys',
+    machineNotSupported: '此插件仅支持本机，未执行请求。要操作远程机器，请使用 herdr-bridge。',
     unknownPanelAction: '未知的面板动作：',
     preferenceSaveFailed: '订阅已打开，但「已订阅」偏好没能写入存储；重启后可能需要重新订阅。',
     preferenceSaveFailedUnsubscribe: '订阅已停止，但退订偏好没能写入存储；重启后可能会自动恢复订阅，届时请重新退订。',
@@ -87,6 +88,7 @@ const runtimeStrings = {
     nodeFailed: 'The bundled Node worker call failed',
     missingTarget: 'target is required (session, window, or pane name)',
     missingTextOrKeys: 'text or keys is required',
+    machineNotSupported: 'This plugin only supports the local machine. No action was taken. Use herdr-bridge for remote machines.',
     unknownPanelAction: 'Unknown panel action: ',
     preferenceSaveFailed: 'Subscribed, but the preference could not be persisted; a restart may need subscribing again.',
     preferenceSaveFailedUnsubscribe: 'Unsubscribed, but the preference could not be persisted; a restart may resubscribe, so unsubscribe again then.',
@@ -97,6 +99,13 @@ const runtimeStrings = {
     tmuxMissingHint: 'tmux is not installed on this computer. Install it to list sessions and panes here.'
   }
 };
+
+runtimeStrings.ja = Object.assign({}, runtimeStrings.en, {
+  machineNotSupported: 'このプラグインはローカル専用です。操作は実行されませんでした。リモート操作には herdr-bridge を使用してください。'
+});
+runtimeStrings.ko = Object.assign({}, runtimeStrings.en, {
+  machineNotSupported: '이 플러그인은 로컬 컴퓨터만 지원하므로 요청을 실행하지 않았습니다. 원격 작업에는 herdr-bridge를 사용하세요.'
+});
 
 let runtime = runtimeStrings.en;
 // 语言加载竞态：旧请求晚回时不能覆盖新请求的结果。
@@ -706,16 +715,16 @@ async function triggerAutomation() {
 
 const tools = {
   async herdr_state(args) {
-    const params = {};
-    if (args.workspace_id) params.workspace_id = args.workspace_id;
-    const raw = await herdrCall('session.snapshot', params, args.__callId);
-    const snapshot = unwrapSnapshot(raw);
-    const workspaces = (snapshot && snapshot.workspaces) || [];
-    const tabs = (snapshot && snapshot.tabs) || [];
-    const panes = (snapshot && snapshot.panes) || [];
-    const agents = (snapshot && snapshot.agents) || [];
+    // session.snapshot 总是返回整个会话，必须在这里同步过滤所有集合和焦点。
+    const raw = await herdrCall('session.snapshot', {}, args.__callId);
+    const snapshot = unwrapSnapshot(raw) || {};
+    const inWorkspace = row => args.workspace_id === undefined || row.workspace_id === args.workspace_id;
+    const workspaces = (snapshot.workspaces || []).filter(inWorkspace);
+    const tabs = (snapshot.tabs || []).filter(inWorkspace);
+    const panes = (snapshot.panes || []).filter(inWorkspace);
+    const agents = (snapshot.agents || []).filter(inWorkspace);
     return {
-      focused: snapshot && snapshot.focused,
+      focused: snapshot.focused && inWorkspace(snapshot.focused) ? snapshot.focused : undefined,
       workspaces: workspaces.map(function (workspace) {
         return {
           workspace_id: workspace.workspace_id,
@@ -1206,7 +1215,15 @@ async function panelState() {
   };
 }
 
+// 在拆解参数前检查目标，避免忽略 machine 后向同名本机 pane 发出操作。
+// herdr_call 和 herdr_control 还允许直接传入底层 params。
+function isLocalRequest(args) {
+  return (args.machine === undefined || args.machine === 'local')
+    && (!args.params || args.params.machine === undefined || args.params.machine === 'local');
+}
+
 async function handlePanelRequest(request) {
+  if (!isLocalRequest(request)) throw new Error(runtime.machineNotSupported);
   const action = request.action;
   if (action === 'state') return panelState();
   if (action === 'read') {
@@ -1310,6 +1327,11 @@ cindy.onHostMessage(async function (msg) {
     const handler = tools[msg.tool];
     if (!handler) return;
     const args = Object.assign({}, msg.args || {});
+    if (!isLocalRequest(args)) {
+      return replyTool(msg.callId, false, {
+        errorCode: 'MACHINE_NOT_SUPPORTED', message: runtime.machineNotSupported
+      });
+    }
     args.__callId = msg.callId;
     let result;
     try {

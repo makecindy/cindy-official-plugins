@@ -1285,10 +1285,109 @@ test('a lost schedule_create receipt is reported as outcome-unknown', async () =
   );
 });
 
-test('a subscription handover delivers each event exactly once', async () => {
+function localConsole(snapshot = {}) {
+  const listeners = [];
+  const requests = [];
+  const replies = [];
+  let onPanelMessage;
+  const sandbox = {
+    BroadcastChannel: class {
+      addEventListener(_, listener) { onPanelMessage = listener; }
+      postMessage(message) { replies.push(message); }
+    },
+    fetch: async () => ({ ok: true, json: async () => ({ herdrSubscribed: false }) }),
+    cindy: {
+      request: async () => ({ context: { locale: 'en' } }),
+      onHostMessage: listener => listeners.push(listener),
+      send: async message => { replies.push(message); },
+      node: { request: async request => {
+        requests.push(request);
+        // session.snapshot ignores workspace_id and always returns the entire session.
+        return { ok: true, result: { snapshot } };
+      } }
+    }
+  };
+  vm.runInNewContext(readFileSync(path.join(root, 'cindy-herdr/main.js'), 'utf8'), sandbox);
+  return {
+    requests,
+    async tool(tool, args) {
+      for (const listener of listeners) await listener({ type: 'tool-call', tool, args, callId: 'test' });
+      return replies.shift();
+    },
+    async panel(args) {
+      await onPanelMessage({ data: { type: 'panel-request', reqId: 'panel', ...args } });
+      return replies.shift();
+    },
+    async deliver(events) {
+      for (const event of events) {
+        for (const listener of listeners) {
+          await listener({ type: 'event', name: 'node-notification', ...event });
+        }
+      }
+      return replies;
+    }
+  };
+}
+
+test('herdr_state scopes every collection and focus to the requested workspace', async () => {
+  const rows = ['w1', 'w2'].map(workspace_id => ({
+    workspace_id, tab_id: workspace_id + ':t1', pane_id: workspace_id + ':p1'
+  }));
+  const app = localConsole({
+    focused: rows[0], workspaces: rows, tabs: rows, panes: rows, agents: rows
+  });
+  for (const [args, expected] of [
+    [{ workspace_id: 'w2' }, ['w2']],
+    [{ workspace_id: 'missing' }, []],
+    [{ workspace_id: 'w1' }, ['w1']],
+    [{}, ['w1', 'w2']]
+  ]) {
+    const { ok, result } = await app.tool('herdr_state', args);
+    assert.equal(ok, true);
+    for (const key of ['workspaces', 'tabs', 'panes', 'agents']) {
+      assert.deepEqual(Array.from(result[key], row => row.workspace_id), expected, key);
+    }
+    assert.equal(result.focused?.workspace_id, expected.includes('w1') ? 'w1' : undefined);
+    assert.deepEqual(Object.keys(app.requests.at(-1).params.params), []);
+  }
+});
+
+test('non-local targets never reach local tools, raw Herdr calls or panel writes', async () => {
+  const app = localConsole();
+  const manifest = JSON.parse(readFileSync(path.join(root, 'cindy-herdr/ghost.json'), 'utf8'));
+  const input = { pane_id: 'w1:p1', text: 'test' };
+  for (const { name } of manifest.tools) {
+    const reply = await app.tool(name, { ...input, machine: 'remote' });
+    assert.equal(reply.ok, false, name);
+    assert.equal(reply.errorCode, 'MACHINE_NOT_SUPPORTED', name);
+  }
+  for (const machine of [null, '', false, ' local ', 0]) {
+    const reply = await app.tool('herdr_send', { ...input, machine });
+    assert.equal(reply.errorCode, 'MACHINE_NOT_SUPPORTED');
+  }
+  for (const tool of ['herdr_call', 'herdr_control']) {
+    const reply = await app.tool(tool, {
+      method: 'pane.send_text', area: 'pane', action: 'close', params: { ...input, machine: 'remote' }
+    });
+    assert.equal(reply.errorCode, 'MACHINE_NOT_SUPPORTED');
+  }
+  const panel = await app.panel({ action: 'submit', ...input, machine: 'remote' });
+  assert.equal(panel.ok, false);
+  assert.equal(app.requests.length, 0);
+  for (const args of [input, { ...input, machine: 'local' }]) {
+    assert.equal((await app.tool('herdr_send', args)).ok, true);
+  }
+  assert.deepEqual(app.requests.map(r => r.params.method), ['pane.send_text', 'pane.send_text']);
+});
+
+async function withSubscriptionWorker(run) {
   const dir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'herdr-handover-'));
   const socketPath = path.join(dir, 'herdr.sock');
   const conns = [];
+  // The final lookup is an ordinary shell pane. Reaching it means both agent
+  // responses have already been processed by the worker.
+  const statuses = new Map([['w1:p1', 'working'], ['w1:p2', 'working'], ['w1:p3', null]]);
+  const lookups = [];
 
   const server = net.createServer((conn) => {
     let buffer = '';
@@ -1304,7 +1403,21 @@ test('a subscription handover delivers each event exactly once', async () => {
           conns.push(conn);
           conn.write(JSON.stringify({ id: request.id, result: { ok: true } }) + '\n');
         } else if (request.method === 'pane.list') {
-          conn.write(JSON.stringify({ id: request.id, result: { panes: [{ pane_id: 'w1:p1' }] } }) + '\n');
+          const panes = Array.from(statuses.keys(), pane_id => ({ pane_id }));
+          conn.write(JSON.stringify({ id: request.id, result: { panes } }) + '\n');
+        } else if (request.method === 'agent.get') {
+          const target = request.params.target;
+          lookups.push(target);
+          let response;
+          if (!target) {
+            response = { error: { code: 'invalid_request', message: 'missing target' } };
+          } else if (!statuses.get(target)) {
+            response = { error: { code: 'agent_not_found', message: 'no agent in pane' } };
+          } else {
+            const agent = { pane_id: target, agent_status: statuses.get(target) };
+            response = { result: { type: 'agent_info', agent } };
+          }
+          conn.write(JSON.stringify({ id: request.id, ...response }) + '\n');
         } else {
           conn.write(JSON.stringify({ id: request.id, result: {} }) + '\n');
         }
@@ -1360,6 +1473,17 @@ test('a subscription handover delivers each event exactly once', async () => {
   try {
     await call('herdr/subscribe', {});
     await waitFor(() => conns.length === 1, 'first subscription');
+    await run({ call, waitFor, conns, notifications, statuses, lookups });
+  } finally {
+    worker.kill();
+    for (const conn of conns) conn.destroy();
+    await new Promise((resolve) => server.close(resolve));
+    await fsPromises.rm(dir, { recursive: true, force: true });
+  }
+}
+
+test('a subscription handover delivers each event exactly once', async () => {
+  await withSubscriptionWorker(async ({ call, waitFor, conns, notifications }) => {
     await call('herdr/subscribe', {});
     await waitFor(() => conns.length === 2, 'second subscription');
 
@@ -1374,12 +1498,34 @@ test('a subscription handover delivers each event exactly once', async () => {
     await new Promise((resolve) => setTimeout(resolve, 600));
     assert.equal(notifications.length, 1,
       `expected one event delivery, got ${notifications.length}`);
-  } finally {
-    worker.kill();
-    await new Promise((resolve) => server.close(resolve));
-    for (const conn of conns) { try { conn.destroy(); } catch (error) { void error; } }
-    await fsPromises.rm(dir, { recursive: true, force: true });
-  }
+  });
+});
+
+test('reconnecting reconciles blocked and done once even without live events during the gap', async () => {
+  await withSubscriptionWorker(async ({ waitFor, conns, notifications, statuses, lookups }) => {
+    await waitFor(() => lookups.length >= 3, 'initial agent lookups');
+    assert.deepEqual(lookups, ['w1:p1', 'w1:p2', 'w1:p3']);
+    assert.equal(notifications.length, 0);
+    conns[0].destroy();
+    statuses.set('w1:p1', 'blocked');
+    statuses.set('w1:p2', 'done');
+    await waitFor(() => lookups.length >= 6 && notifications.length >= 2, 'reconciled events');
+    assert.deepEqual(notifications.map(msg => msg.params.data), [
+      { pane_id: 'w1:p1', agent_status: 'blocked', reconciled: true },
+      { pane_id: 'w1:p2', agent_status: 'done', reconciled: true }
+    ]);
+    // A second disconnect with unchanged state must not wake the automation again.
+    conns[1].destroy();
+    await waitFor(() => lookups.length >= 9, 'repeated lookups after reconnect');
+    conns[2].write(JSON.stringify({
+      event: 'pane.agent_status_changed', data: { pane_id: 'w1:p2', agent_status: 'working' }
+    }) + '\n');
+    await waitFor(() => notifications.some(n => n.params.data.agent_status === 'working'), 'live update');
+    assert.equal(notifications.length, 3);
+    const messages = await localConsole().deliver(notifications);
+    assert.deepEqual(messages.filter(m => m.type === 'notify').map(m => m.tone), ['warning', 'success']);
+    assert.equal(messages.filter(m => m.type === 'badge' && m.unread).length, 2);
+  });
 });
 
 

@@ -25,6 +25,13 @@ a second backend, so one plugin is enough for both terminal managers.
 
 ## Limits
 
+- Tools and the panel operate locally. Omit `machine` or set it to `"local"`.
+  Tools reject other values with `MACHINE_NOT_SUPPORTED` before sending a local request.
+- Set `workspace_id` on `herdr_state` to limit the results to that workspace and
+  its tabs, panes and agents. An unknown ID returns empty lists. Omit the ID for all workspaces.
+- After reconnecting, the plugin checks each pane and reports any new blocked
+  or done state still present. It cannot recover states that came and went
+  while disconnected.
 - Long waits (`herdr_wait`, `herdr_prompt` with `wait_until`) run in bounded
   segments under one `timeout_ms` budget and fail when that budget runs out.
 - `tmux_send` with `keys` accepts key names only (`"Enter"`, `"C-c"`); values

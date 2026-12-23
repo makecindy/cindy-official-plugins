@@ -7,6 +7,12 @@
 
 ## 边界
 
+- 工具和面板仅操作本机。省略 `machine` 或指定 `"local"` 均可。工具收到其他值时
+  返回 `MACHINE_NOT_SUPPORTED`，不会向本机发送请求。
+- `herdr_state` 指定 `workspace_id` 后，只返回该工作区的标签、分屏和 agent。
+  工作区不存在时，各列表为空。省略该参数可查看全部工作区。
+- 事件订阅重连后，插件会核对各分屏的当前状态，补报仍处于 blocked 或 done
+  且上次未报告的状态。断线期间出现又消失的状态无法通过这次核对还原。
 - 长等待（`herdr_wait`、`herdr_prompt` 带 `wait_until`）会在同一个 `timeout_ms`
   预算内拆成多段执行，预算用完仍未命中就报错。
 - `tmux_send` 的 `keys` 只接受键名（`"Enter"`、`"C-c"`）：含分隔符或以 `-` 开头的
