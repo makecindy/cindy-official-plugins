@@ -8313,6 +8313,36 @@ function isLocalAbsolutePathInput(value) {
   return /^(?:\/|[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/.test(trimmed);
 }
 
+function isWritableLocalSessionContext(sessionCtx) {
+  return Boolean(
+    sessionCtx &&
+    typeof sessionCtx === 'object' &&
+    sessionCtx.workdir_is_local === true &&
+    sessionCtx.workdir_is_read_only === false
+  );
+}
+
+function syncCardWorkspaceContext(card, sessionCtx, explicitWorkingDir, fromLegacyStop) {
+  if (!card || fromLegacyStop) return;
+  if (!isWritableLocalSessionContext(sessionCtx)) {
+    delete card.workingDir;
+    delete card.sourceWorkdir;
+    return;
+  }
+  var prevSourceWorkdir = isLocalAbsolutePathInput(card.sourceWorkdir) ? card.sourceWorkdir.trim() : '';
+  var nextSourceWorkdir = isLocalAbsolutePathInput(sessionCtx.workdir) ? sessionCtx.workdir.trim() : '';
+  if (nextSourceWorkdir) {
+    card.sourceWorkdir = nextSourceWorkdir;
+  } else {
+    delete card.sourceWorkdir;
+  }
+  if (explicitWorkingDir) {
+    card.workingDir = explicitWorkingDir;
+  } else if (prevSourceWorkdir && prevSourceWorkdir !== nextSourceWorkdir) {
+    delete card.workingDir;
+  }
+}
+
 async function resolveCardDedicatedTarget(card) {
   if (!card || !card.repo || !cindy.node || typeof cindy.node.request !== 'function') return null;
   var workingDir = isLocalAbsolutePathInput(card.workingDir) ? card.workingDir.trim() : '';
@@ -9721,6 +9751,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
     if (!isLocalAbsolutePathInput(a.working_dir)) return fail(t('prBadWorkingDir'));
     explicitWorkingDir = a.working_dir.trim();
   }
+  var sessionCtx = a.session_context && typeof a.session_context === 'object' ? a.session_context : null;
 
   var notes = [];
   var card = cardId ? await readPrCard(cardId) : null;
@@ -9856,6 +9887,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
     } else if (owner.sessionId && owner.sessionId !== sessionId) {
       // Reuse a local card even when a different task currently holds the follow-up.
       var local = card || selectPrCardOwner(candidates, null, sessionId, true);
+      syncCardWorkspaceContext(local, sessionCtx, explicitWorkingDir, fromLegacyStop);
       return prOtherTask(owner, callId, sessionId, local, a.to_latest === true, stateOp);
     } else {
       card = owner;
@@ -9883,19 +9915,8 @@ async function prCardTool(args, callId, fromLegacyStop) {
   if (typeof a.renamed === 'boolean') {
     card.renamed = a.renamed;
   }
-  // Enforce Host §4.13: only persist or forward local, non-read-only workspace paths to the Node worker.
-  var sessionCtx = a.session_context && typeof a.session_context === 'object' ? a.session_context : null;
-  if (sessionCtx && sessionCtx.workdir_is_local === false) {
-    delete card.workingDir;
-    delete card.sourceWorkdir;
-  } else if (sessionCtx && sessionCtx.workdir_is_local === true && sessionCtx.workdir_is_read_only !== true) {
-    if (isLocalAbsolutePathInput(sessionCtx.workdir)) {
-      card.sourceWorkdir = sessionCtx.workdir.trim();
-    }
-    if (explicitWorkingDir) {
-      card.workingDir = explicitWorkingDir;
-    }
-  }
+  // Enforce Host §4.13: only persist or retain workspace paths when the current context is confirmed local and writable.
+  syncCardWorkspaceContext(card, sessionCtx, explicitWorkingDir, fromLegacyStop);
   // Before native card-managed schedules, following=true or a persisted Stop
   // intent was the whole saved follow record. Both permit read-only discovery.
   var legacyPendingStop = updating && !card.scheduleId && !card.scheduleAction && card.pending === 'stop';
@@ -11209,6 +11230,11 @@ async function prCardAction(msg) {
     return;
   }
   if (card.sessionId && card.sessionId !== msg.sessionId) return;
+  var clickSessionCtx = (msg.session_context && typeof msg.session_context === 'object' ? msg.session_context : null) ||
+    (msg.sessionContext && typeof msg.sessionContext === 'object' ? msg.sessionContext : null);
+  if (clickSessionCtx && ('workdir_is_local' in clickSessionCtx || 'workdir_is_read_only' in clickSessionCtx)) {
+    syncCardWorkspaceContext(card, clickSessionCtx, '', false);
+  }
   // 旧版淘汰可能误删过活跃卡的锚点别名:校验归属后再补回,避免跨会话点击写盘。
   if (lookup.missingAlias) await repairPrCardAlias(id, card.id);
   var action = String(msg.actionId || '');

@@ -16042,6 +16042,152 @@ test('dedicated follow-up resolves aggregate subrepo workingDir, linked worktree
         }
       }
       assert.equal(workerProbes, 0);
+
+      // 3b) Same card transitions from writable local mode to read-only (plan), unconfirmed-local, or existing_task refresh:
+      //     cached workingDir and sourceWorkdir must be cleared so subsequent dedicated follow-up never leaks stale paths.
+      for (const [idx, transitionCtx] of [
+        { session_id: 's-ro-transition', workdir: aggRoot, workdir_is_local: true, workdir_is_read_only: true },
+        { session_id: 's-unconfirmed-transition' },
+        { session_id: 's-remote-transition', workdir: aggRoot, workdir_is_local: false, workdir_is_read_only: false },
+      ].entries()) {
+        const prNum = 310 + idx;
+        let transitionProbes = 0;
+        const { hostApi: trHostApi, createAttempts: trAttempts } = followScheduler({
+          supportsDedicatedSession: true,
+          resolveDedicatedTarget(params) {
+            transitionProbes += 1;
+            return followWorker.resolveDedicatedFollowTarget(params);
+          },
+        });
+        const trRt = createPrRuntime({
+          hostApi: trHostApi,
+          kv: { prCard: { autoFollow: false, independentFollow: true } },
+          github: richPrGraphql({ owner: 'taptap', repo: 'design', number: prNum, headRefName: `feat/tr-${prNum}` }),
+        });
+        const writableSessionCtx = {
+          session_id: transitionCtx.session_id,
+          workdir: aggRoot,
+          workdir_is_local: true,
+          workdir_is_read_only: false,
+        };
+        const openedWritable = await trRt.tool({
+          repo: 'taptap/design',
+          pr: prNum,
+          published: true,
+          working_dir: designWorktree,
+          session_context: writableSessionCtx,
+        });
+        const cardId = openedWritable.reply.result.card_id;
+
+        // Refresh the same card after switching to read-only / unconfirmed / remote context, then click Follow.
+        await trRt.tool({
+          card_id: cardId,
+          session_context: transitionCtx,
+        });
+        await trRt.click(openedWritable.callId, 'pr:follow', { sessionId: transitionCtx.session_id });
+        assert.equal(transitionProbes, 0, `transition idx=${idx} must not probe local filesystem after unsafe refresh`);
+        assert.deepEqual(trAttempts[0].dedicatedSession, {
+          sourceSessionId: transitionCtx.session_id,
+          title: `#${prNum} PR ${prNum}`,
+          useWorktree: 'auto',
+        });
+      }
+
+      // 3c) Writable ask card -> read-only publish refresh (autoFollow=true) and existing_task read-only refresh -> stop -> follow:
+      {
+        let askToRoProbes = 0;
+        const { hostApi: askHostApi, createAttempts: askAttempts, rows: askRows } = followScheduler({
+          supportsDedicatedSession: true,
+          resolveDedicatedTarget(params) {
+            askToRoProbes += 1;
+            return followWorker.resolveDedicatedFollowTarget(params);
+          },
+        });
+        const askRt = createPrRuntime({
+          hostApi: askHostApi,
+          kv: { prCard: { autoFollow: true, independentFollow: true } },
+          github: richPrGraphql({ owner: 'taptap', repo: 'design', number: 315, headRefName: 'feat/ask-ro' }),
+        });
+        const askRes = await askRt.tool({
+          repo: 'taptap/design',
+          head: 'feat/ask-ro',
+          base: 'main',
+          working_dir: designWorktree,
+          session_context: localCtx,
+        });
+        const publishedInRo = await askRt.tool({
+          card_id: askRes.reply.result.card_id,
+          pr: 315,
+          published: true,
+          session_context: { session_id: 's1', workdir: aggRoot, workdir_is_local: true, workdir_is_read_only: true },
+        });
+        assert.equal(publishedInRo.reply.result.follow_state, 'active');
+        assert.equal(askToRoProbes, 0);
+        assert.deepEqual(askAttempts[0].dedicatedSession, {
+          sourceSessionId: 's1',
+          title: '#315 PR 315',
+          useWorktree: 'auto',
+        });
+
+        // Session s-peer caches paths in writable mode (per-PR independent follow enabled on a viewed PR),
+        // then refreshes in read-only mode while s-owner's dedicated task owns follow-up;
+        // once the active schedule ends, clicking Follow directly on s-peer's card (without another pr_card call) still must not leak cached paths.
+        askRt.kv.prCard.autoFollow = false;
+        askRt.setGithub(richPrGraphql({ owner: 'taptap', repo: 'design', number: 316, headRefName: 'feat/peer-ro' }));
+        const peerWritable = await askRt.tool({
+          repo: 'taptap/design',
+          pr: 316,
+          published: true,
+          working_dir: designWorktree,
+          session_context: { session_id: 's-peer', workdir: aggRoot, workdir_is_local: true, workdir_is_read_only: false },
+        });
+        // Start follow-up from s-owner while s-peer holds an idle card with cached paths.
+        const ownerCard = await askRt.tool({
+          repo: 'taptap/design',
+          pr: 316,
+          published: true,
+          session_context: { session_id: 's-owner' },
+        });
+        await askRt.click(ownerCard.callId, 'pr:follow', { sessionId: 's-owner' });
+        assert.equal(askRows.size, 2);
+        // s-peer refreshes in read-only mode while existing_task is active (hits prOtherTask path).
+        const peerRo = await askRt.tool({
+          card_id: peerWritable.reply.result.card_id,
+          session_context: { session_id: 's-peer', workdir: aggRoot, workdir_is_local: true, workdir_is_read_only: true },
+        });
+        assert.equal(peerRo.reply.result.disposition, 'existing_task');
+        // Remove s-owner's schedule and click Follow directly on s-peer's card without another tool call.
+        for (const [id, row] of askRows.entries()) {
+          if (String(row.name).includes('316')) askRows.delete(id);
+        }
+        await askRt.click(peerWritable.callId, 'pr:follow', { sessionId: 's-peer' });
+        assert.equal(askToRoProbes, 0);
+        assert.deepEqual(askAttempts.at(-1).dedicatedSession, {
+          sourceSessionId: 's-peer',
+          title: '#316 PR 316',
+          useWorktree: 'auto',
+        });
+
+        // Direct click carrying read-only session_context without an intervening pr_card refresh also strips cached paths.
+        askRt.setGithub(richPrGraphql({ owner: 'taptap', repo: 'design', number: 317, headRefName: 'feat/click-ro' }));
+        const clickCard = await askRt.tool({
+          repo: 'taptap/design',
+          pr: 317,
+          published: true,
+          working_dir: designWorktree,
+          session_context: { session_id: 's-click-ro', workdir: aggRoot, workdir_is_local: true, workdir_is_read_only: false },
+        });
+        await askRt.click(clickCard.callId, 'pr:follow', {
+          sessionId: 's-click-ro',
+          session_context: { session_id: 's-click-ro', workdir: aggRoot, workdir_is_local: true, workdir_is_read_only: true },
+        });
+        assert.equal(askToRoProbes, 0);
+        assert.deepEqual(askAttempts.at(-1).dedicatedSession, {
+          sourceSessionId: 's-click-ro',
+          title: '#317 PR 317',
+          useWorktree: 'auto',
+        });
+      }
     }
 
     // 4) Progressive schedule_create fallback:
