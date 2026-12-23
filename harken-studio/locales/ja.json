@@ -1,0 +1,167 @@
+{
+  "name": "Harken Studio",
+  "description": "Harken Studio の公式プラグインです。Cindy のチャットと右側のワークベンチを組み合わせて、オーディオプロジェクトを制作できます。",
+  "whenToUse": "Harken Hub でのプロジェクト登録とバージョン選択、Harken Studio のプロジェクト検索、読み取り専用ファイルの確認、オーディオオブジェクトの編集、取り消しとやり直し、音声のインポート、変換、試聴、出力レベルの監視、プロジェクトの保存、Pack の書き出し、トラブルの診断。",
+  "mainView": {
+    "title": "Harken Studio"
+  },
+  "tools": {
+    "health_check": {
+      "description": "プラグインと Node ワーカーをチェックし、利用可否、バージョン、診断機能を返します。Harken Hub、Harken Studio、プロジェクトにはアクセスしません。"
+    },
+    "diagnostics_query": {
+      "description": "このプラグインインスタンスの診断記録から機密情報を除いて表示します。診断 ID と件数はどちらか一方だけを指定します。diskUnavailable が true の場合はブラウザーのバッファのみを確認しています。",
+      "parameters": {
+        "/properties/diagnosticId": {
+          "description": "HSP 診断 ID の全文。一致した記録の直前のイベントも最大 5 件返します。"
+        },
+        "/properties/limit": {
+          "description": "直近の記録を返す件数。1～20 件で指定します。既定は 10 件です。"
+        }
+      }
+    },
+    "project_list": {
+      "description": "Harken Hub に登録されたプロジェクトを一覧表示します。同名のプロジェクトは親フォルダーと key で区別します。metadata.supportedBuilds にはインストール済みの対応バージョンと buildId が入ります。続きは nextCursor で取得します。",
+      "parameters": {
+        "/properties/cursor": {
+          "description": "前のページで返された nextCursor。"
+        }
+      }
+    },
+    "project_session": {
+      "description": "project_list の key で接続し、読み取り専用ファイル数 readOnlyCount を報告します。新規作成して接続した後や、開いた後、編集後、保存後は、右側で閲覧や試聴ができるよう接続を維持します。disconnect はユーザーが切断またはプロジェクトを閉じるよう明示した場合に限り、作業の締めくくりには使いません。切断してもデスクトップ版 Studio は終了しません。create は空のプロジェクトを作成し、Hub に登録してバージョンを指定します。add は既存プロジェクトを登録します。登録だけなら開く必要はありません。remove は登録だけを解除します。バージョンが未指定で候補が複数ある場合は、selectVersion に key または path と、ユーザーが metadata.supportedBuilds から選んだ buildId を渡し、key で開きます。バージョンを推測しないでください。ユーザー自身が Hub で選択するか、デスクトップで開くこともできます。自動モードで確認を省くのはバックグラウンド操作だけです。openDesktop は明示的な依頼がある場合に限り、必ずユーザーの確認を得てデスクトップの Harken Studio を起動し、Hub を更新します。登録に失敗した場合は登録とバージョン指定のみを行います。結果が不明な操作は再実行しないでください。Cindy の右側のワークベンチには、バックグラウンドまたはデスクトップの現在のセッションのツリー、未保存の変更、メーターがリアルタイムで反映されますが、取り消しボタンはありません。デスクトップ版 Studio を開かずに、対象を選んでスペースキーで試聴できます。",
+      "parameters": {
+        "/properties/action": {
+          "description": "open には key、disconnect には session、create と add には path が必要です。selectVersion、remove、openDesktop には key または path の一方だけを指定します。"
+        },
+        "/properties/key": {
+          "description": "project_list で取得した登録済みプロジェクトのキー。"
+        },
+        "/properties/session": {
+          "description": "現在のプロジェクトのセッショントークン。"
+        },
+        "/properties/path": {
+          "description": ".hsp ファイルの絶対パス。新規作成時はプロジェクトと同名の、まだ存在しないフォルダーを指定します。"
+        },
+        "/properties/buildId": {
+          "description": "selectVersion では必須、create では任意です。ユーザーが選択したバージョンの buildId を metadata.supportedBuilds から正確に指定します。auto は使用できません。"
+        }
+      }
+    },
+    "project_query": {
+      "description": "まず catalog で利用可能なクエリと引数を確認します。readOnlyFiles では読み取り専用ファイルの相対パスを取得します。検索にはクエリキーと引数を、次のページには session と cursor のみを指定します。書き込みや画面操作はできません。",
+      "parameters": {
+        "/properties/session": {
+          "description": "現在のプロジェクトのセッショントークン。"
+        },
+        "/properties/query": {
+          "description": "catalog、readOnlyFiles またはカタログ内のクエリキー。writeCatalog で編集操作、changes で正味の変更と確認待ちの状態を調べます。結果が不明な場合は inspectWrite の fields に元の 1 ステップ {operation, fields} を渡します。取り消しややり直しの結果が不明な場合は fields に元の history の方向だけを指定します。「名前を付けて保存」の応答が途絶えた場合は、元のプロジェクトとコピーを別々に開き、それぞれで fields を省略して inspectWrite を実行し、project_write(review) で状態を明示的に確認します。「名前を付けて保存」は再実行しないでください。"
+        },
+        "/properties/fields": {
+          "description": "カタログに記載されたクエリの引数。ファイルにはプロジェクトからの相対パスを指定します。"
+        },
+        "/properties/cursor": {
+          "description": "前のページで返された nextCursor。"
+        }
+      }
+    },
+    "project_audition": {
+      "description": "Studio の試聴機能を使います。停止時は正の auditionId を指定し、全停止を明示的に依頼された場合のみ all を指定します。再生待ちは再生中に含めません。再生中でも実際に音が出ているとは限りません。ミュートとソロは一時的です。試聴にはメインプラットフォームを使い、指定すると複数選択が上書きされる場合があります。変換済み音声の試聴ではキャッシュが作成される場合があります。これらの操作では project_save を呼び出しません。",
+      "parameters": {
+        "/properties/session": {
+          "description": "現在のプロジェクトのセッショントークン。"
+        },
+        "/properties/action": {
+          "description": "再生、停止、状態の確認、コンテナの選択履歴のリセット、バスのミュートまたはソロ、プレビュー設定の取得、setPreview による設定の保存。"
+        },
+        "/properties/objectPath": {
+          "description": "再生またはリセット対象の正確なオブジェクトパス。Match と Blend はリセットできません。"
+        },
+        "/properties/gameObjectId": {
+          "description": "ゲームオブジェクトの番号。省略できます。"
+        },
+        "/properties/auditionId": {
+          "description": "play が返した正の試聴 ID。0 は指定しないでください。"
+        },
+        "/properties/fadeMs": {
+          "description": "フェードアウト時間（ミリ秒）。"
+        },
+        "/properties/all": {
+          "description": "全停止を明示的に依頼された場合のみ true を指定し、auditionId は省略します。"
+        },
+        "/properties/busName": {
+          "description": "ミュートまたはソロの対象バス名または GUID。"
+        },
+        "/properties/enabled": {
+          "description": "ミュートまたはソロの有効・無効を切り替えます。"
+        },
+        "/properties/platformId": {
+          "description": "プレビューに使うメインプラットフォームの UUID。現在の複数選択が上書きされる場合があります。"
+        },
+        "/properties/allPlatforms": {
+          "description": "対応環境で編集範囲のみを設定します。試聴には引き続きメインプラットフォームを使います。"
+        },
+        "/properties/language": {
+          "description": "プレビューに使うプロジェクトの言語。"
+        },
+        "/properties/mediaMode": {
+          "description": "原音または変換済み音声を試聴します。"
+        }
+      }
+    },
+    "project_write": {
+      "description": "まず writeCatalog を確認し、変更内容とディスクへの影響を説明します。steps、review、history のいずれか 1 つを指定します。バックグラウンドでの取り消しとやり直しは明示的な依頼があるときに 1 ステップだけ行います。コンテナーに steps はありません。mode は 0 ランダム、2 シーケンス、4 マッチ、5 ブレンドのみです。マッチでは selections に matchAxes と matchRows を設定します。空では再生できません。ランダムとシーケンスでは playType を 1 にすると子を一巡し、0 では 1 件だけ再生します。個別フィールドには setFieldGroupField を使い、scope に Shared を指定するか platformIds を渡します。output は outputBusRef と outputBusVolume、3D は spatialRating で spatial.is3DEnabled を true にし、spatial.attenuationRef に減衰の GUID を指定します。残りは spatial.attenuationDistanceScaling と spatial.panning です。フォルダー直下の最上位オブジェクトでは Local/Inherit の切り替えや再構築を行いません。対象範囲が継承中でローカル編集が必要な場合のみ setFieldGroupMode で Local に切り替えます。単一プラットフォームには platformIds を指定してください（Shared のモード変更は各プラットフォームのモードをリセットします）。空間ミックスは setItemProperty で spatializationMix を設定します。エラー時は即座に停止し、結果不明の操作は再実行しません。バックグラウンドでの変更後は音声や空フォルダーの変更も含め、ユーザーが保存の延期を明示しない限り、直ちに changes の全ページを確認して project_save を呼び出します。既定では確認後、自動モードではそのまま保存します。デスクトップでは project_save を呼び出さず、Harken Studio での保存をユーザーに案内します。",
+      "parameters": {
+        "/properties/session": {
+          "description": "現在のプロジェクトのセッショントークン。"
+        },
+        "/properties/steps": {
+          "description": "operation と fields を含む操作を実行順に並べます。ファイルごとに分割した後のステップ番号は 1 から始まります。新しいフォルダー（Layers/ などの分類名から開始）や親オブジェクトは先に単独で作成し、その中の項目の作成や編集は次の呼び出しで行います。duplicateItems を実行するとそれ以前の編集は取り消せません。moveItem の移動先は folder で指定します。イベントの steps.targetObjectID には対象の authoringHandle が必要です。objectId は使えません。音声の編集はディスクに即時反映されます。インポート前に全ファイルを列挙します。再リンクと上書きは元の音声を置き換えます。restoreAudioResource は同一フォルダー内のファイル名を変更し、参照切れを修復します。convert はキャッシュのみに書き込み、変換だけならプロジェクトを保存しません。変換ルールの変更では変換を実行しません。既定の言語は書き出し時の代替言語で、試聴言語は変わりません。Sidechain では duckTarget を true にします。コピーと切り取りはクリップボードのみを更新します。バインディングの解除は指定アドレス、オーバーライドの解除は単一プラットフォームに限ります。setModulatorBinding は全バインディングを置き換えます。実行時には無効な対象、変数、ランタイム ID、短すぎるカーブが無視されます。"
+        },
+        "/properties/review": {
+          "description": "現状を確認してから inspectWrite が返した review を渡し、操作を再実行せずにロックを解除します。steps は省略します。"
+        },
+        "/properties/history": {
+          "description": "バックグラウンド専用です。session と history だけを渡し、確認済みの操作を 1 ステップだけ取り消すか、やり直します。Cindy の右側のワークベンチに取り消しボタンはありません。一括実行や自動での繰り返しは禁止です。"
+        }
+      }
+    },
+    "project_save": {
+      "description": "確認済みの変更だけを保存します。中断後は現状を確認して changes の最終ページの review を使い、操作をやり直しません。このターンのバックグラウンド編集が完了したら、ユーザーが保存の延期を明示しない限り、直ちに changes の全ページを確認して project_save を呼び出します。既定では確認後、自動モードではそのまま保存します。デスクトップでは project_save を呼び出さず、Harken Studio での保存をユーザーに案内します。「名前を付けて保存」は明示的な依頼がある場合のみ saveAs を指定し、review と併用しません。コピーには確認済みの変更と登録済みで実在する音声ファイルが含まれ、元のプロジェクトは変更されません。Hub にコピーを登録し、バージョンを指定してセッションを終了します。結果が不明な場合は再実行しないでください。",
+      "parameters": {
+        "/properties/session": {
+          "description": "現在のプロジェクトのセッショントークン。"
+        },
+        "/properties/review": {
+          "description": "changes の最終ページの review で確認済みの変更を直接保存します。すでに変更がない場合は通知だけを消し、保存は行いません。"
+        },
+        "/properties/saveAs": {
+          "description": "元のプロジェクトの外に新しく作るフォルダー内の .hsp ファイルの絶対パス。"
+        }
+      }
+    },
+    "project_pack": {
+      "description": "保存済みのプロジェクトから小規模な Pack のみを書き出します。まず書き出し可能か確認し、出力先には空または未作成のフォルダーを指定します。自動クリーンアップは常に無効です。出力先が空でない場合や古いファイルの自動削除が必要な場合は、Harken Studio で Pack を書き出すよう案内してください。個別の波形設定を取得できないことを伝え、波形用フォルダーを別途指定している場合は事前の確認をユーザーに依頼します。結果が不明な場合は出力先とビルド履歴を確認し、自動で再実行しないでください。新規または指定のアクションごとに project_query で getActionPackPlan に actionStableId を渡し、全対象プラットフォームで permitted: true を確認してから書き出します。一括書き出しで一部が失敗しても、作成済みの Pack は出力先に残ります。",
+      "parameters": {
+        "/properties/session": {
+          "description": "現在のプロジェクトのセッショントークン。"
+        },
+        "/properties/outputPath": {
+          "description": "空または未作成のフォルダー。省略するとプロジェクトの設定が使われます。"
+        },
+        "/properties/actionName": {
+          "description": "このアクションだけを書き出します。"
+        },
+        "/properties/platformIds": {
+          "description": "プロジェクトのプラットフォーム UUID の一覧。"
+        },
+        "/properties/language": {
+          "description": "書き出す言語。"
+        },
+        "/properties/all": {
+          "description": "すべての Pack を書き出します。"
+        }
+      }
+    }
+  }
+}

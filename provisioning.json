@@ -232,6 +232,11 @@
     },
     "cindy-pet": {
       "audience": "all"
+    },
+    "harken-studio": {
+      "audience": {
+        "emails": []
+      }
     }
   }
 }
