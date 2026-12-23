@@ -15,11 +15,16 @@
  * Started with `--cindy-remote-workspace` (the task's files and commands are on another
  * computer), dsh runs with its own file and command tools switched off for this one
  * process; see remote-workspace.js. Nothing in the user's dsh profile is changed.
+ *
+ * Started with `CINDY_HOST_MODEL_PROXY_*` environment variables (Cindy host-model
+ * routing), dsh runs with a private per-launch overlay pointing at Cindy's loopback
+ * proxy and isolating it from ~/.dsh/.credentials.yaml; see dsh-host-routing.js.
  */
 
 const os = require('node:os');
 const { resolveDshChoice, spawnDsh, killTree } = require('./resolve-dsh.js');
 const remoteWorkspace = require('./remote-workspace.js');
+const hostRouting = require('./dsh-host-routing.js');
 
 /** dsh normally exits right after stdin closes; force it if it lingers. */
 const STDIN_END_GRACE_MS = 5_000;
@@ -69,8 +74,52 @@ function listenForStop(stop) {
   };
 }
 
+function relayLines(source, target, onLine, options) {
+  const endTarget = Boolean(options && options.endTarget);
+  let pending = [];
+  let paused = false;
+
+  const emitLine = (lineBuffer) => {
+    const out = onLine(lineBuffer);
+    if (out === null) return;
+    if (!target.write(out) && !paused) {
+      paused = true;
+      source.pause();
+      target.once('drain', () => {
+        paused = false;
+        source.resume();
+      });
+    }
+  };
+
+  source.on('data', (chunk) => {
+    if (options && options.isClosed && options.isClosed()) return;
+    let start = 0;
+    let index;
+    while ((index = chunk.indexOf(0x0a, start)) !== -1) {
+      const piece = chunk.subarray(start, index + 1);
+      const line = pending.length ? Buffer.concat([...pending, piece]) : piece;
+      pending = [];
+      start = index + 1;
+      emitLine(line);
+    }
+    if (start < chunk.length) pending.push(chunk.subarray(start));
+  });
+
+  source.on('end', () => {
+    if (pending.length && !(options && options.isClosed && options.isClosed())) {
+      emitLine(Buffer.concat(pending));
+      pending = [];
+    }
+    if (endTarget) {
+      try { target.end(); } catch { /* ignore */ }
+    }
+  });
+}
+
 function run(dshPath, args, cwd, options) {
   const guest = Boolean(options && options.guest);
+  const hostRoute = options && options.hostRoute ? options.hostRoute : null;
   let child;
   try {
     child = spawnDsh(dshPath, args, { stdio: ['pipe', 'pipe', 'pipe'], ...(cwd ? { cwd } : {}) });
@@ -88,7 +137,7 @@ function run(dshPath, args, cwd, options) {
     if (finished) return;
     finished = true;
     clearTimeout(forceTimer);
-    if (!guest) process.stdin.unpipe(child.stdin);
+    if (!guest && !hostRoute) process.stdin.unpipe(child.stdin);
     const done = () => process.exit(code);
     if (process.stdout.writableLength > 0) {
       process.stdout.once('drain', done);
@@ -141,18 +190,44 @@ function run(dshPath, args, cwd, options) {
   });
 
   // Byte-for-byte relay for local and same-account launches; in guest-workspace mode,
-  // block `session/list` so an invited user can never enumerate the sharer's local sessions.
-  if (guest) {
-    let pending = [];
-    process.stdin.on('data', (chunk) => {
-      if (finished || childExited) return;
-      let start = 0;
-      let index;
-      while ((index = chunk.indexOf(0x0a, start)) !== -1) {
-        const piece = chunk.subarray(start, index + 1);
-        const line = pending.length ? Buffer.concat([...pending, piece]) : piece;
-        pending = [];
-        start = index + 1;
+  // block `session/list` so an invited user can never enumerate the sharer's local sessions;
+  // in host-model routing mode, project ACP model option ids between Cindy and dsh.
+  if (hostRoute) {
+    const bridge = hostRouting.createAcpHostRouteBridge(hostRoute);
+    relayLines(
+      process.stdin,
+      child.stdin,
+      (line) => {
+        let parsed = null;
+        try { parsed = JSON.parse(line.toString('utf8')); } catch { parsed = null; }
+        if (!parsed) return line;
+        const outcome = bridge.handleClientMessage(parsed);
+        if (outcome.action === 'reply') {
+          process.stdout.write(`${JSON.stringify(outcome.message)}\n`);
+          return null;
+        }
+        if (outcome.action === 'drop') return null;
+        return outcome.message === parsed ? line : `${JSON.stringify(outcome.message)}\n`;
+      },
+      { endTarget: true, isClosed: () => finished || childExited },
+    );
+    relayLines(
+      child.stdout,
+      process.stdout,
+      (line) => {
+        let parsed = null;
+        try { parsed = JSON.parse(line.toString('utf8')); } catch { parsed = null; }
+        if (!parsed) return line;
+        const projected = bridge.handleAgentMessage(parsed);
+        return projected === parsed ? line : `${JSON.stringify(projected)}\n`;
+      },
+      { endTarget: false, isClosed: () => finished },
+    );
+  } else if (guest) {
+    relayLines(
+      process.stdin,
+      child.stdin,
+      (line) => {
         let parsed = null;
         try { parsed = JSON.parse(line.toString('utf8')); } catch { parsed = null; }
         if (parsed && typeof parsed === 'object' && parsed.method === 'session/list') {
@@ -163,25 +238,20 @@ function run(dshPath, args, cwd, options) {
               error: { code: -32601, message: 'session/list is not available for shared sessions' },
             }) + '\n');
           }
-          continue;
+          return null;
         }
-        if (!child.stdin.write(line)) {
-          process.stdin.pause();
-          child.stdin.once('drain', () => process.stdin.resume());
-        }
-      }
-      if (start < chunk.length) pending.push(chunk.subarray(start));
-    });
-    process.stdin.on('end', () => {
-      try { child.stdin.end(); } catch { /* ignore */ }
-    });
+        return line;
+      },
+      { endTarget: true, isClosed: () => finished || childExited },
+    );
+    child.stdout.pipe(process.stdout, { end: false });
   } else {
     process.stdin.pipe(child.stdin);
+    child.stdout.pipe(process.stdout, { end: false });
   }
   child.stdin.on('error', () => {
     // EPIPE after dsh exited; the exit handler takes care of shutting down.
   });
-  child.stdout.pipe(process.stdout, { end: false });
   child.stderr.pipe(process.stderr, { end: false });
 
   process.stdin.on('end', () => {
@@ -235,22 +305,54 @@ function runRemoteWorkspace(dshPath, guest) {
   });
 }
 
-const choice = resolveDshChoice();
-const dshPath = choice.path;
-if (dshPath) {
-  if (remoteWorkspace.isRemoteWorkspaceLaunch(process.argv)) {
-    runRemoteWorkspace(dshPath, remoteWorkspace.isGuestWorkspaceLaunch(process.argv));
-  } else {
-    run(dshPath, LOCAL_ARGS);
+function runHostModelRoute(dshPath, route) {
+  let dir;
+  try {
+    dir = hostRouting.prepareLaunchDir(route);
+  } catch (error) {
+    exitAfterStderr(
+      `[dsh-acp] Could not prepare the host-model routing launch (${describe(error)}). DeepSeek Harness was not started.`,
+      hostRouting.HOST_ROUTING_EXIT_CODE,
+    );
+    return;
   }
-} else if (choice.source === 'chosen') {
+  run(dshPath, hostRouting.launchArgs(), dir, { hostRoute: route });
+  process.once('exit', () => hostRouting.removeLaunchDir(dir));
+}
+
+const isRemote = remoteWorkspace.isRemoteWorkspaceLaunch(process.argv);
+const hostRouteState = hostRouting.readHostModelRoute(process.env);
+
+if (hostRouteState.active && isRemote) {
   exitAfterStderr(
-    `[dsh-acp] The DeepSeek Harness (dsh) chosen in the plugin settings is no longer available at ${choice.chosen}. Choose it again in the DeepSeek Harness settings, or switch back to finding it automatically, then start the task again.`,
-    NOT_FOUND_EXIT_CODE,
+    '[dsh-acp] Cindy host-model routing cannot be combined with remote or guest workspace mode. DeepSeek Harness was not started.',
+    hostRouting.HOST_ROUTING_EXIT_CODE,
+  );
+} else if (hostRouteState.active && !hostRouteState.ok) {
+  exitAfterStderr(
+    `[dsh-acp] Incomplete or invalid Cindy host-model routing configuration: ${hostRouteState.detail}. DeepSeek Harness was not started.`,
+    hostRouting.HOST_ROUTING_EXIT_CODE,
   );
 } else {
-  exitAfterStderr(
-    '[dsh-acp] DeepSeek Harness (dsh) was not found on this computer. Install it with "npm i -g @deepseek-ai/dsh" (requires Node.js 24.9 or later), then start the task again.',
-    NOT_FOUND_EXIT_CODE,
-  );
+  const choice = resolveDshChoice();
+  const dshPath = choice.path;
+  if (dshPath) {
+    if (isRemote) {
+      runRemoteWorkspace(dshPath, remoteWorkspace.isGuestWorkspaceLaunch(process.argv));
+    } else if (hostRouteState.active) {
+      runHostModelRoute(dshPath, hostRouteState.route);
+    } else {
+      run(dshPath, LOCAL_ARGS);
+    }
+  } else if (choice.source === 'chosen') {
+    exitAfterStderr(
+      `[dsh-acp] The DeepSeek Harness (dsh) chosen in the plugin settings is no longer available at ${choice.chosen}. Choose it again in the DeepSeek Harness settings, or switch back to finding it automatically, then start the task again.`,
+      NOT_FOUND_EXIT_CODE,
+    );
+  } else {
+    exitAfterStderr(
+      '[dsh-acp] DeepSeek Harness (dsh) was not found on this computer. Install it with "npm i -g @deepseek-ai/dsh" (requires Node.js 24.9 or later), then start the task again.',
+      NOT_FOUND_EXIT_CODE,
+    );
+  }
 }
