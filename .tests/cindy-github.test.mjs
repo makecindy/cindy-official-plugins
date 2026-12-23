@@ -7313,7 +7313,10 @@ test('legacy hook stays active without repair banner only after an actual post-u
     const rt = createPrRuntime({ github: prGraphql(), hostApi });
     const opened = await rt.tool({ repo: 'octo/repo', pr: 42, following: true });
     rows.set('old', { id: 'old', targetSessionId: 's1', status: 'active', recurring: true, updatedAt: 1000, lastFiredAt: 2000, preRunHook: oldFollowHook(url) });
-    runs.set('old', [verifiedNodeRun('old', { firedAt: 2000, status: 'success', hookStatus: 'passed', exitCode: 0 })]);
+    runs.set('old', [verifiedNodeRun('old', {
+      firedAt: 2000, status: 'success', hookStatus: 'passed', exitCode: 0,
+      stdout: '[pr-heartbeat-gate] PASS octo/repo#42 reason=changed (events=[remarks])\nCINDY_RECHECK_PENDING=run-2000\n- 1 new comment\nCINDY_PRECHECK_OK\nCINDY_PR_NODE=22\n',
+    })]);
     const refreshed = await rt.tool({ card_id: opened.callId });
     assert.equal(refreshed.reply.result.follow_state, 'active');
     assert.equal(refreshed.reply.result.legacy_hook_repair, undefined);
@@ -11966,6 +11969,7 @@ process.stdout.write('HTTP/2 200 OK\\r\\ncontent-type: application/json\\r\\n\\r
     });
     assert.equal(out.status, expect, out.stderr + out.stdout);
     assert.match(out.stdout, reason);
+    return out.stdout;
   };
   invoke(2, /idle/);
   jobs = [job, ...[124,125,126,127].map(id => ({ id, status: 'queued', steps: [] }))];
@@ -11980,9 +11984,12 @@ process.stdout.write('HTTP/2 200 OK\\r\\ncontent-type: application/json\\r\\n\\r
   job.status = 'completed'; job.conclusion = 'failure'; job.name = 'release';
   run.conclusion = 'failure';
   invoke(1, /identity unavailable/, [], {...tick,scheduleId:'other'});
-  invoke(0, /allowed/, [], {event:'schedule-pre-run',scheduleId:'test',runId:'test'});
+  for (const id of ['test', 'self-test']) {
+    assert.doesNotMatch(invoke(0, /allowed/, [], { ...tick, scheduleId: id, runId: id, recheckPendingSupported: true }),
+      /CINDY_RECHECK_PENDING=/);
+  }
   assert.equal(read(), null, 'test mode never consumes candidates');
-  invoke(0, /allowed/, [], tick);
+  assert.doesNotMatch(invoke(0, /allowed/, [], tick), /CINDY_RECHECK_PENDING=/);
   assert.deepEqual(read().allowed.map(e => e.id), ['2:final:failure']);
   assert.deepEqual(read().filtered, [], 'final-only run did not request job events');
   invoke(2, /awaiting receipt/, [], tick);
@@ -12021,9 +12028,11 @@ process.stdout.write('HTTP/2 200 OK\\r\\ncontent-type: application/json\\r\\n\\r
   run.status = 'completed'; run.conclusion = 'success';
   const id = '5:final:success';
   for (let count=1; count<=3;count++) {
-    invoke(0,/allowed/);
+    const payload = { ...tick, runId: `scheduler-run-${count}`, recheckPendingSupported: true };
+    const pendingLine = count < 3 ? `CINDY_RECHECK_PENDING=${payload.runId}\n` : '';
+    assert.equal(invoke(0, /allowed/, [], payload), `Actions check: allowed\n${pendingLine}CINDY_PRECHECK_OK\n`);
     assert.equal(read().attempts[id].count,count);
-    invoke(2,/awaiting receipt/);
+    assert.doesNotMatch(invoke(2, /awaiting receipt/, [], payload), /CINDY_RECHECK_PENDING=/);
     const record = read();
     record.attempts[id].after = 0;
     state.saveDecision(dir,'test-card',record);
@@ -12050,6 +12059,17 @@ process.stdout.write('HTTP/2 200 OK\\r\\ncontent-type: application/json\\r\\n\\r
   run.run_attempt = 6; run.conclusion = 'failure';
   invoke(0, /allowed/, [], push(sha));
   invoke(2, /awaiting receipt/, [], push(other));
+
+  // A new event does not make an older event's final attempt safe to defer.
+  cfg.scheduleId = tick.scheduleId = 'mixed-attempts';
+  const older = { id: '4:final:failure', kind: 'run_final', final: true, attempt: 4 };
+  state.saveDecision(dir, 'test-card', {
+    scheduleId: cfg.scheduleId, allowed: [older], filtered: [], attempts: { [older.id]: { count: 2, after: 0 } },
+  });
+  const negotiated = { ...tick, recheckPendingSupported: true };
+  assert.doesNotMatch(invoke(0, /allowed/, [], negotiated), /CINDY_RECHECK_PENDING=/);
+  assert.equal(read().attempts[older.id].count, 3);
+  assert.equal(read().attempts['6:final:failure'].count, 1);
 });
 
 test('Actions precheck bounds the whole serial read so a hanging request still saves backoff', async t => {

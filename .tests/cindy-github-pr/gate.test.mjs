@@ -5,9 +5,11 @@ import path from 'node:path';
 import test from 'node:test';
 import { execFile, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { Readable } from 'node:stream';
 
 import {
   runGate,
+  readHookTrigger,
   decide,
   evaluateWatch,
   eventReport,
@@ -187,6 +189,161 @@ function snap(overrides = {}) {
 }
 
 const comment = (id, author, at, body = 'please fix', extra = {}) => ({ id, author, body, createdAt: at, updatedAt: at, url: `https://gh/${id}`, ...extra });
+
+const recheckRunId = '00000000-0000-4000-8000-000000000042';
+const recheckPayload = {
+  event: 'schedule-pre-run', scheduleId: 'test-schedule', lastFinishedAt: T0,
+  recheckPendingSupported: true, runId: recheckRunId,
+};
+
+async function setRecheckTrigger(fx, overrides) {
+  const stdin = Readable.from([JSON.stringify({ ...recheckPayload, ...overrides })]);
+  fx.setTrigger(await readHookTrigger(stdin));
+}
+
+function assertRecheck(result, expected) {
+  const lines = result.stdout.split('\n');
+  const marker = `CINDY_RECHECK_PENDING=${recheckRunId}`;
+  assert.deepEqual(lines.filter(line => line.startsWith('CINDY_RECHECK_PENDING=')), expected ? [marker] : []);
+  if (expected) {
+    assert.match(lines[0], /^\[pr-heartbeat-gate\] PASS /);
+    assert.equal(lines[1], marker);
+    assert.match(result.stdout, /CINDY_PRECHECK_OK\nCINDY_PR_NODE=\d+\n$/);
+  }
+}
+
+test('negotiates a pending receipt before a long report and keeps it out of state and replay', async t => {
+  const fx = createFixture(t);
+  await setRecheckTrigger(fx, { lastFinishedAt: null });
+  fx.setSnapshot(snap({
+    verdict: 'NEEDS_WORK', blockers: ['ci_failing'],
+    checks: [check('build', 'failed', { required: true, detailsUrl: 'https://ci.example.test/' + 'x'.repeat(9000) })],
+  }));
+  const result = await fx.run();
+  assert.equal(result.code, 0);
+  assert.ok(result.stdout.length > 8192);
+  assertRecheck(result, true);
+  assert.equal(result.stdout.slice(0, 8192).split('\n')[1], `CINDY_RECHECK_PENDING=${recheckRunId}`);
+  assert.ok(fx.readState().pendingWatch);
+  for (const file of [fx.stateFile(), fx.stateFile() + '.trace.jsonl']) {
+    const content = fs.readFileSync(file, 'utf8');
+    assert.ok(!content.includes(recheckRunId));
+    assert.doesNotMatch(content, /recheckPendingSupported|CINDY_RECHECK_PENDING/);
+  }
+});
+
+test('omits the pending receipt for old stdin, invalid IDs, diagnostics and other output modes', async t => {
+  const cases = [
+    ['no stdin', null, []],
+    ['no flag', { recheckPendingSupported: undefined }, []],
+    ['non-boolean flag', { recheckPendingSupported: 'true' }, []],
+    ['no runId', { runId: undefined }, []],
+    ...['', 42, 'two words', 'run\n', 'run\nnext', 'run\u2028next', 'x'.repeat(129)].map(runId => ['invalid runId', { runId }, []]),
+    ...['test', 'self-test'].map(id => [id, { scheduleId: id, runId: id }, []]),
+    ['reserved diagnostic schedule', { scheduleId: 'self-test' }, []],
+    ['json', {}, ['--json']],
+  ];
+  for (const [name, payload, args] of cases) await t.test(name, async st => {
+    const fx = createFixture(st);
+    fx.setSnapshot(snap());
+    if (payload) await setRecheckTrigger(fx, payload);
+    const result = await fx.run(args);
+    assert.equal(result.code, 0, result.stderr);
+    assertRecheck(result, false);
+    assert.ok(!result.stdout.includes('CINDY_RECHECK_PENDING='));
+  });
+
+  const fx = createFixture(t);
+  fx.setSnapshot(snap());
+  await setRecheckTrigger(fx);
+  await fx.run();
+  for (const args of [['--last-result'], ['--ack'], ['--defer', '5'], ['--resume', 'handled']]) {
+    const result = await fx.run(args);
+    assert.equal(result.code, 0, result.stderr);
+    assertRecheck(result, false);
+  }
+});
+
+test('a pending receipt exception preserves the successful gate decision', async t => {
+  const fx = createFixture(t);
+  fx.setSnapshot(snap());
+  fx.setTrigger({ recheck: { recheckPendingSupported: true, get runId() { throw new Error('receipt failed'); } } });
+  const result = await fx.run();
+  assert.equal(result.code, 0, result.stderr);
+  assertRecheck(result, false);
+  assert.ok(fx.readState().pendingWatch);
+});
+
+test('terminal receipts stop before the configured last fast attempt and stay off in backoff', async t => {
+  for (const [state, maxPassAttempts, args] of [
+    ['MERGED', 3, []],
+    ['CLOSED', 2, ['--rule', 'final', '--max-pass-attempts', '2']],
+  ]) await t.test(state, async st => {
+    const fx = createFixture(st);
+    fx.setSnapshot(snap({ state, closed: true, merged: state === 'MERGED' }));
+    await setRecheckTrigger(fx);
+    for (let attempt = 1; attempt <= maxPassAttempts; attempt++) {
+      const result = await fx.run(args);
+      assert.equal(result.code, 0, result.stderr);
+      assert.match(result.stdout, /reason=terminal /);
+      assertRecheck(result, attempt < maxPassAttempts);
+      fx.advance(5);
+    }
+    const skipped = await fx.run(args);
+    assert.equal(skipped.code, 2);
+    assert.match(skipped.stdout, /reason=terminal-backoff /);
+    assertRecheck(skipped, false);
+    fx.advance(31);
+    const reminder = await fx.run(args);
+    assert.equal(reminder.code, 0);
+    assert.match(reminder.stdout, /reason=terminal-backoff-attempt /);
+    assertRecheck(reminder, false);
+  });
+});
+
+test('author replies use the normal pending receipt rules', async t => {
+  const fx = createFixture(t);
+  const args = ['--rule', 'author_replies'];
+  fx.setSnapshot(snap({ author: 'contributor' }));
+  await setRecheckTrigger(fx);
+  await fx.run(args);
+  fx.advance(5);
+  fx.setSnapshot(snap({ author: 'contributor', comments: [comment('reply', 'contributor', iso(fx.now()))] }));
+  const result = await fx.run(args);
+  assert.equal(result.code, 0, result.stderr);
+  assertRecheck(result, true);
+});
+
+test('one-shot wakes omit the pending receipt even when carrying normal work', async t => {
+  for (const reason of ['defer-expired', 'silence-guard', 'outdated-thread-cleanup', 'changed']) await t.test(reason, async st => {
+    const fx = createFixture(st);
+    const base = reason === 'silence-guard' ? snap({ verdict: 'NEEDS_WORK', blockers: ['review_threads_open'] }) : snap();
+    fx.setSnapshot(base);
+    await setRecheckTrigger(fx);
+    await fx.run();
+    assert.equal((await fx.run(['--resume', 'handled'])).code, 0);
+    if (reason === 'defer-expired') {
+      assert.equal((await fx.run(['--defer', '5'])).code, 0);
+      fx.advance(5);
+    } else if (reason === 'silence-guard') {
+      fx.advance(24 * 60 + 1);
+    } else {
+      fx.advance(5);
+      fx.setSnapshot({
+        ...base, cleanup: outdatedCleanup('outdated'),
+        ...(reason === 'changed' ? { comments: [comment('new', 'reviewer', iso(fx.now()))] } : {}),
+      });
+    }
+    const result = await fx.run();
+    assert.equal(result.code, 0, result.stderr);
+    assert.ok(result.stdout.split('\n')[0].includes(`reason=${reason} `), result.stdout);
+    if (reason === 'changed') {
+      assert.ok(fx.readState().pendingWatch);
+      assert.match(result.stdout, /Outdated unresolved review threads/);
+    }
+    assertRecheck(result, false);
+  });
+});
 
 /** 已确认处理完的基线:看过这个快照上的一切。 */
 function seenWatch(s, now = T0) {
@@ -4974,9 +5131,10 @@ test('PR custom wake rule validates the file and response, retries locally witho
   const cli = (opts = flags) => {
     const proc = spawnSync(process.execPath, [gatePath, PR_URL, '--snapshot', path.join(fx.root, 'fake-pr-snapshot.mjs'),
       '--state-dir', path.join(fx.root, 'custom-state'), '--min-pass-spacing-minutes', '0', '--no-pacing', ...opts], {
-      env: { ...env, HOME: home, USERPROFILE: home, FAKE_SNAPSHOT_OUT: path.join(fx.root, 'snapshot.json') }, encoding: 'utf8',
+      env: { ...env, HOME: home, USERPROFILE: home, FAKE_SNAPSHOT_OUT: path.join(fx.root, 'snapshot.json') },
+      input: JSON.stringify(recheckPayload), encoding: 'utf8',
     });
-    return { code: proc.status, body: JSON.parse(proc.stdout), err: proc.stderr };
+    return { code: proc.status, stdout: proc.stdout, body: opts.includes('--json') ? JSON.parse(proc.stdout) : null, err: proc.stderr };
   };
   const current = () => new Date().toISOString();
   fx.setSnapshot({ ...source, comments: [{ ...source.comments[0], createdAt: current(), updatedAt: current() }] });
@@ -5019,6 +5177,9 @@ test('PR custom wake rule validates the file and response, retries locally witho
   assert.match(recovered.body.report, /keep this/);
   assert.doesNotMatch(recovered.body.report, /ping @me/);
   assert.ok(read().ruleState.entries.some(x => candidatesBefore.includes(x.candidate.id)));
+  const releasedAgain = cli(flags.filter(flag => flag !== '--json'));
+  assert.equal(releasedAgain.code, 0, releasedAgain.err);
+  assertRecheck(releasedAgain, true);
   assert.equal(cli(['--ack', '--json']).code, 0);
   fx.setSnapshot({ ...source, comments: [comment('later', 'contributor', current(), 'skip all')] });
   fs.writeFileSync(script, 'process.exit(2)');
@@ -5392,22 +5553,25 @@ test('unacked pending updates escalate backoff (30m -> 30m -> 60m -> 120m), sile
     checks: [check('build', 'failed', { required: true })],
   });
   fx.setSnapshot(red);
+  await setRecheckTrigger(fx);
 
   // 3 fast attempts (spaced >= 6 min).
   for (let i = 0; i < 3; i += 1) {
     if (i > 0) fx.advance(10);
-    const res = await fx.run(['--json']);
+    const res = await fx.run();
     assert.equal(res.code, 0);
+    assertRecheck(res, true);
   }
 
   // Backoff cycle 1 -> next in 30m; cycle 2 -> next in 30m; cycle 3 -> next in 60m; cycle 4 -> next in 120m; cycle 5 -> final + stuckSilenced.
   const expectedDelays = [30, 30, 60, 120];
   for (let i = 0; i < expectedDelays.length; i += 1) {
     fx.advance(i === 0 ? 10 : expectedDelays[i - 1] + 1);
-    const res = await fx.run(['--json']);
+    const res = await fx.run();
     assert.equal(res.code, 0);
-    assert.equal(res.json().reason, 'retry-backoff-attempt');
-    assert.match(res.json().detail, new RegExp(`next in ${expectedDelays[i]} min`));
+    assert.match(res.stdout, /reason=retry-backoff-attempt /);
+    assert.match(res.stdout, new RegExp(`next in ${expectedDelays[i]} min`));
+    assertRecheck(res, false);
     // Mid-window tick must skip with retry-backoff.
     fx.advance(Math.floor(expectedDelays[i] / 2));
     const mid = await fx.run(['--json']);
@@ -5419,10 +5583,11 @@ test('unacked pending updates escalate backoff (30m -> 30m -> 60m -> 120m), sile
 
   // Cycle 5 (final backoff retry): emits final warning and arms stuckSilenced.
   fx.advance(1);
-  const finalWake = await fx.run(['--json']);
+  const finalWake = await fx.run();
   assert.equal(finalWake.code, 0);
-  assert.equal(finalWake.json().reason, 'retry-backoff-attempt');
-  assert.match(finalWake.json().detail, /final backoff retry/);
+  assert.match(finalWake.stdout, /reason=retry-backoff-attempt /);
+  assert.match(finalWake.stdout, /final backoff retry/);
+  assertRecheck(finalWake, false);
   assert.equal(fx.readState().stuckSilenced, true);
 
   // An empty pass (< 5 min after final reminder) still replays the final reminder without silencing prematurely.
