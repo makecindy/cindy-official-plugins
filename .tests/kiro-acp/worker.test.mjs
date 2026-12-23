@@ -132,7 +132,10 @@ test('worker.js handles detect, setKiroPath, clearKiroPath, and unknown methods 
   assert.equal(authCheck.ok, true);
   assert.equal(authCheck.summary, 'state=signed-in');
   assert.match(diag.result.summaryText, /\[Kiro Harness Diagnostics/);
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '..', '..', 'kiro-acp', 'ghost.json'), 'utf8'));
   const serializedDiag = JSON.stringify(diag.result);
+  assert.match(serializedDiag, new RegExp('plugin=' + manifest.version.replace(/\./g, '\\.')), 'diagnostics reports the plugin manifest version');
+  assert.doesNotMatch(serializedDiag, /plugin=unknown/);
   assert.doesNotMatch(serializedDiag, /dev@example\.test/, 'diagnostics must not leak account email');
   assert.doesNotMatch(serializedDiag, new RegExp(kiroBin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'diagnostics must not leak paths');
   assert.doesNotMatch(serializedDiag, /user:secret|token=abc|\/path/, 'diagnostics must strip proxy credentials and paths');

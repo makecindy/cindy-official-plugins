@@ -61,7 +61,7 @@ const USAGE_IDLE_TTL_MS = 60 * 60 * 1000;
 
 var PLUGIN_VERSION = 'unknown';
 try {
-  PLUGIN_VERSION = require('../ghost.json').version || PLUGIN_VERSION;
+  PLUGIN_VERSION = require('./ghost.json').version || PLUGIN_VERSION;
 } catch {
   // Keep diagnostics usable when the manifest is unavailable in a test fixture.
 }
