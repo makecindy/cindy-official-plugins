@@ -719,12 +719,14 @@ function classifyCindyError(errorObj, precomputedText, context = {}) {
     return proxy ? { kind: 'network-error', proxy } : { kind: 'network-error' };
   }
   if (
-    err.code === -32000 ||
-    /not logged in|unauthenticated|authentication required|auth required|expired token|invalid token|credentials|unauthorized|please log in|kiro-cli login/i.test(text)
+    /not logged in|unauthenticated|authentication required|auth required|login required|expired token|token expired|invalid token|credentials|unauthorized|please log in|kiro-cli login/i.test(text)
   ) {
     return { kind: 'auth-required' };
   }
-  if (/usage limit|credit limit|quota exceeded|rate limit|too many requests|monthly limit|out of credits/i.test(text)) {
+  // Kiro CLI also uses ACP's auth code for throttling. Only override it
+  // with specific evidence, never a bare number in a request ID.
+  if (/usage limit|credit limit|quota exceeded|rate[-_ ]limit|too many requests|monthly limit|out of credits|\bhttp(?:\/[\d.]+)?\s+429\b/i.test(text)
+    || [data.status, data.statusCode].some(status => status === 429 || status === '429')) {
     const resetsAt = parseResetTimestampMs(text, data, nowMs);
     return {
       kind: 'usage-limit',
@@ -732,9 +734,10 @@ function classifyCindyError(errorObj, precomputedText, context = {}) {
       ...(currentModelId ? { model: currentModelId } : {}),
     };
   }
-  if (/overloaded|service unavailable|temporarily unavailable|capacity|throttl/i.test(text)) {
+  if (/overloaded|service unavailable|temporarily unavailable|capacity|throttl|USER_REQUEST_RATE_EXCEEDED/i.test(text)) {
     return { kind: 'overloaded' };
   }
+  if (err.code === -32000) return { kind: 'auth-required' };
   if (allowsActionRequired) {
     if (/requires kiro cli v3|unsupported agent engine|agent engine v3/i.test(text)) {
       return buildActionRequiredMeta('v3-required');
@@ -818,7 +821,11 @@ function enrichErrorIfNeeded(msg, context = {}) {
     }
   }
 
-  if (!cindyError && nextMessage === msg.error.message) return msg;
+  // Hosts can act on the raw ACP auth code before inspecting Cindy metadata.
+  const kind = cindyError?.kind ?? msg.error.data?._meta?.cindy?.kind;
+  const normalizeCode = kind === 'action-required' ||
+    (msg.error.code === -32000 && ['usage-limit', 'overloaded', 'network-error'].includes(kind));
+  if (!normalizeCode && !cindyError && nextMessage === msg.error.message) return msg;
 
   const existingData = msg.error.data && typeof msg.error.data === 'object' && !Array.isArray(msg.error.data)
     ? msg.error.data
@@ -829,7 +836,7 @@ function enrichErrorIfNeeded(msg, context = {}) {
     ...msg,
     error: {
       ...msg.error,
-      ...(cindyError && cindyError.kind === 'action-required' ? { code: -32603 } : {}),
+      ...(normalizeCode ? { code: -32603 } : {}),
       message: nextMessage,
       ...(cindyError
         ? {

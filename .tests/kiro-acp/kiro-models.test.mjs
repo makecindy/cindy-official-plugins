@@ -262,3 +262,14 @@ test('listModels combines a real-shaped CLI catalog with ACP models with and wit
     ['auto', '1M ctx'], ['claude-test', '0.5x credits · Balanced'],
   ]);
 });
+
+test('#746 a structured throttle on session/new does not sign the model probe out', async (t) => {
+  const { kiroPath } = makeMockAcpBinary(t, [
+    "require('node:readline').createInterface({ input: process.stdin }).on('line', line => {",
+    '  const { id, method } = JSON.parse(line);',
+    "  const error = { code: -32000, message: 'Internal error', data: { reason: 'USER_REQUEST_RATE_EXCEEDED' } };",
+    "  console.log(JSON.stringify(method === 'initialize' ? { id, result: {} } : { id, error }));",
+    '});',
+  ].join('\n'));
+  await assert.rejects(kiroModels.listModels({}, { kiroPath, skipCliCatalog: true }), { code: -32000 });
+});

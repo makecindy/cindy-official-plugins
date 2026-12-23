@@ -414,3 +414,83 @@ test('worker accountLoginCancel also cancels during the final whoami verificatio
   assert.deepEqual(loginRes.result, { ok: false, error: 'cancelled' });
   assert.equal(accountDir.isIsolationUnverified(acct), true);
 });
+
+test('#746 re-login verifies the same account without logging out or unlocking unverified stores', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-relogin-'));
+  const log = path.join(root, 'calls.log');
+  function mockCli() {
+    const name = require('node:path').basename(process.env.HOME);
+    const record = method => require('node:fs').appendFileSync(process.env.CALL_LOG, name + ':' + method + '\n');
+    const cmd = process.argv[2];
+    record(cmd);
+    if (cmd === '--version') return console.log('kiro-cli 3.14.0');
+    if (cmd === 'whoami') {
+      if (name === 'unknown') process.exit(1);
+      if (name === 'out' && !require('node:fs').existsSync(process.env.HOME + '/fresh.mock')) {
+        return console.log('{"loggedIn":false}');
+      }
+      return console.log(JSON.stringify({ email: name + '@example.test' }));
+    }
+    if (cmd === 'login') {
+      if (name === 'out') return require('node:fs').writeFileSync(process.env.HOME + '/fresh.mock', 'new');
+      console.error('error: Already logged in, please logout with kiro-cli logout first');
+      process.exit(1);
+    }
+    if (cmd !== 'acp') process.exit(2);
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method } = JSON.parse(line);
+      record(method);
+      let result = {};
+      if (method === 'initialize') result = { agentCapabilities: { sessionCapabilities: { close: {}, delete: {} } } };
+      if (method === 'session/new') {
+        if (name === 'pending') return;
+        if (name === 'expired' || name === 'limited') {
+          const message = name === 'expired' ? 'Authentication required' : 'ThrottlingException';
+          return console.log(JSON.stringify({ id, error: { code: -32000, message } }));
+        }
+        if (name !== 'invalid') result = { sessionId: 'check' };
+      }
+      console.log(JSON.stringify({ id, result }));
+    });
+  }
+  fs.writeFileSync(path.join(root, 'kiro-cli'), '#!' + process.execPath + '\n(' + mockCli.toString() + ')();', { mode: 0o755 });
+  const home = path.join(root, 'default');
+  fs.mkdirSync(home);
+  const worker = startWorker({ HOME: home, PATH: root + ':/usr/bin:/bin', CALL_LOG: log });
+  t.after(async () => {
+    await worker.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  let id = 0;
+  const login = dir => worker.call(++id, 'accountLogin', { harnessId: 'kiro', methodId: 'kiro-cli', accountDir: dir });
+  const calls = () => fs.readFileSync(log, 'utf8');
+  assert.deepEqual((await login()).result, { ok: true });
+  for (const name of ['verified', 'expired', 'limited', 'invalid', 'unknown', 'out', 'pending', 'blocked']) {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'auth.mock'), 'existing');
+    if (name === 'blocked') accountDir.markIsolationUnverified(dir);
+    const attempt = login(dir);
+    if (name === 'pending') {
+      const deadline = Date.now() + 4000;
+      while (!calls().includes('pending:session/new')) {
+        if (Date.now() > deadline) throw new Error('session probe did not start');
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.equal((await login(dir)).result.error, 'busy');
+      await worker.call(++id, 'accountLoginCancel', { harnessId: 'kiro', accountDir: dir });
+    }
+    const { result } = await attempt;
+    assert.equal(result.ok, name === 'verified' || name === 'out', name);
+    if (name === 'pending') assert.equal(result.error, 'cancelled');
+    assert.equal(accountDir.isIsolationUnverified(dir), name === 'blocked', name);
+    assert.equal(fs.readFileSync(path.join(dir, 'auth.mock'), 'utf8'), 'existing');
+  }
+  for (const name of ['default', 'verified']) {
+    const commands = calls().split('\n').filter(line => line.startsWith(name + ':')).map(line => line.split(':')[1]);
+    assert.deepEqual(commands.filter(cmd => cmd !== '--version'),
+      ['whoami', 'acp', 'initialize', 'session/new', 'session/close', 'session/delete']);
+  }
+  assert.doesNotMatch(calls(), /:logout|:session\/prompt|blocked:acp/);
+  assert.deepEqual(calls().match(/^\w+:login$/gm), ['out:login', 'blocked:login']);
+});

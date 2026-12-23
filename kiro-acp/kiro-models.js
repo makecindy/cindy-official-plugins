@@ -18,6 +18,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { classifyCindyError } = require('./bridge.js');
 const {
   classifyModelGroup,
   formatContextShort,
@@ -53,7 +54,9 @@ function modeKey(value) {
 
 function isAuthRequiredError(error) {
   if (!error) return false;
-  if (error.code === -32000) return true;
+  if (error.code === -32000) {
+    return (error.data?._meta?.cindy?.kind ?? classifyCindyError(error)?.kind) === 'auth-required';
+  }
   const message = String(error.message || '');
   return /\bauthentication\s+required\b|\bnot\s+logged\s+in\b|\bunauthenticated\b|\blogin\s+required\b/i.test(message);
 }
@@ -253,7 +256,7 @@ function connect(child, deadline, onNotification) {
         if (message.error) {
           entry.reject(Object.assign(
             new Error(message.error.message || 'kiro-cli returned an error'),
-            { rpcError: true, code: message.error.code },
+            { rpcError: true, code: message.error.code, data: message.error.data },
           ));
         } else {
           entry.resolve(message.result || {});
@@ -338,11 +341,23 @@ async function fetchCliModelCatalog(kiroPath, options) {
   }
 }
 
+// Use a private, empty working directory for sign-in checks so a project
+// cannot supply workspace configuration to the new session.
+async function verifyExistingSession(kiroPath, options) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-kiro-login-'));
+  try {
+    const result = await listModels({}, { ...options, kiroPath, cwd, verifySessionOnly: true, probeTimeoutMs: 8000 });
+    return result.supported;
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
 async function listModels(params, options) {
   const kiroPath = (options && options.kiroPath) || resolveKiroLaunchChoice(options).path;
   if (!kiroPath) return { supported: false, reason: 'not-installed' };
   const cwd = (options && options.cwd) || probeFolder();
-  const cliCatalogPromise = options && options.skipCliCatalog
+  const cliCatalogPromise = options?.verifySessionOnly || options?.skipCliCatalog
     ? Promise.resolve(null)
     : fetchCliModelCatalog(kiroPath, options);
   const child = spawnKiro(kiroPath, ['acp'], options);
@@ -398,6 +413,22 @@ async function listModels(params, options) {
         throw error;
       }
       sessionId = typeof result.sessionId === 'string' ? result.sessionId : null;
+    }
+
+    async function closeProbeSession() {
+      if (sessionId && sessionCaps.close) {
+        await call('session/close', { sessionId }).catch(() => {});
+      }
+      if (createdNew && sessionId && sessionCaps.delete) {
+        return call('session/delete', { sessionId }).then(() => true, () => false);
+      }
+      return false;
+    }
+
+    if (options?.verifySessionOnly) {
+      if (!sessionId?.trim()) return { supported: false, reason: 'invalid-session' };
+      await closeProbeSession();
+      return { supported: true };
     }
 
     // Prefer the richest configOptions: an async `config_option_update` with `model`
@@ -460,14 +491,7 @@ async function listModels(params, options) {
       }
     }
 
-    let deletedSession = false;
-    if (sessionId && sessionCaps.close) {
-      await call('session/close', { sessionId }).catch(() => {});
-    }
-    if (createdNew && sessionId && sessionCaps.delete) {
-      const deleted = await call('session/delete', { sessionId }).then(() => true, () => false);
-      if (deleted) deletedSession = true;
-    }
+    const deletedSession = await closeProbeSession();
 
     const cliCatalog = await cliCatalogPromise;
     if (cliCatalog && Array.isArray(cliCatalog.models) && cliCatalog.models.length > 0) {
@@ -508,6 +532,7 @@ module.exports = {
   effortsFromKiroModelMeta,
   isAuthRequiredError,
   listModels,
+  verifyExistingSession,
   modelsFromConfigOptions,
   modelsFromLegacySession,
   modesFromConfigOptions,
