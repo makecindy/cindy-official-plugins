@@ -3,6 +3,7 @@
 const net = require('node:net');
 const readline = require('node:readline');
 const { defaultSocketPath, socketEndpoint } = require('./socket-path.cjs');
+const { createRemoteCli, MachineError } = require('./remote-cli.cjs');
 
 const DEFAULT_TIMEOUT_MS = 120000;
 // Herdr 自己的等待（参数里的 timeout_ms）先到点并返回 timeout；worker 的 socket
@@ -1062,7 +1063,15 @@ async function tmuxSend(target, params, deadline) {
 
 // --- RPC ----------------------------------------------------------------
 
+const remote = createRemoteCli();
+const remoteReads = new Map([
+  ['herdr/remote-snapshot', remote.snapshot],
+  ['herdr/remote-read', remote.read]
+]);
+
 const handlers = {
+  'herdr/machines': remote.machines,
+
   async ping() {
     return callOnce('ping', {}, 10000);
   },
@@ -1448,15 +1457,27 @@ readline.createInterface({ input: process.stdin }).on('line', async function (li
     fail(null, -32700, 'Parse error');
     return;
   }
-  const handler = handlers[request.method];
+  const params = request.params || {};
+  const remoteRead = remoteReads.get(request.method);
+  // A selector must never reach the generic socket RPC, local write queues or tmux.
+  if ((!remoteRead && params.machine !== undefined && params.machine !== 'local')
+      || (params.params?.machine !== undefined && params.params.machine !== 'local')) {
+    fail(request.id, -32602, 'MACHINE_NOT_SUPPORTED');
+    return;
+  }
+  const handler = remoteRead || handlers[request.method];
   if (!handler) {
     fail(request.id, -32601, 'Method not found: ' + request.method);
     return;
   }
   try {
-    const result = await handler(request.params || {});
+    const result = await handler(params);
     reply({ jsonrpc: '2.0', id: request.id, result: result });
   } catch (error) {
+    if (remoteRead || request.method === 'herdr/machines') {
+      fail(request.id, -32000, error instanceof MachineError ? error.code : 'MACHINE_CLI_FAILED');
+      return;
+    }
     fail(request.id, -32000, error && error.message ? error.message : String(error));
   }
 });

@@ -1,13 +1,16 @@
 {
   "name": "Herdr 控制台",
-  "description": "本机 Herdr 与 tmux 的终端控制台：查看工作区/标签/分屏与 agent 状态、读取画面、发送输入与按键、等待状态变化，并把 blocked/done 事件接成 Cindy 通知与自动化。面向本机终端——本机没装 Herdr 也能直接操作 tmux；要管理远程 SSH 机器和工作区，用 herdr-bridge。",
-  "whenToUse": "需要看 Herdr 里正在跑什么 agent、读某个分屏的输出、给 agent 派活、等待它完成或需要授权；或者要看/操作本机 tmux 的 session、pane 与画面；或者想把终端事件接到 Cindy 通知与自动化时找我",
+  "description": "控制本机 Herdr 和 tmux，接收本机 blocked/done 通知并触发自动化。可通过 Herdr CLI 按需查询已保存的 SSH 机器状态和终端画面。远程只读，机器管理和远程输入请用 herdr-bridge。",
+  "whenToUse": "查看本机或已保存远程机器的 Herdr agent 状态和画面，操作本机 Herdr 或 tmux，或设置本机事件通知与自动化。",
   "tools": {
+    "herdr_machines": {
+      "description": "列出 Herdr 已启用的远程机器档案（ID、标签、会话、最近观测状态）。不连接远端，unknown 表示尚无观测。请用 ID 指定 machine。"
+    },
     "herdr_state": {
-      "description": "读取 Herdr 当前状态：工作区、标签、分屏与 agent 列表（含 agent 状态、工作目录、标题）。想知道「现在 Herdr 里有什么、谁在做什么」时先调用它。"
+      "description": "列出 Herdr 工作区、标签、分屏和 agent 状态。默认本机。查询远端时传入 herdr_machines 返回的 machine ID 或唯一标签，按需通过 SSH 只读查询。truncated 为 true 时可指定 workspace_id 缩小范围。"
     },
     "herdr_read": {
-      "description": "读取一个分屏或 agent 的终端输出。source=visible 是当前画面，recent 是最近若干行，recent_unwrapped 适合看日志（忽略软换行）。"
+      "description": "读取指定分屏或 agent 的终端输出。默认本机，远端必须传入相同的 machine。visible 读当前画面，recent 读最近几行，recent_unwrapped 去掉软换行。远程截断标记 null 表示完整性未知。"
     },
     "herdr_prompt": {
       "description": "给 Herdr 里的 agent 发一段提示词。可选 wait_until 等待它进入某个状态（idle/working/blocked/done/unknown），等待时长受 timeout_ms 限制（默认 120000）。目标已经 blocked 时不会发送，直接返回。若返回 HERDR_OUTCOME_UNKNOWN，请先读取画面确认提示是否已送达。"

@@ -4,6 +4,31 @@
 把本机 Herdr 终端工作区接进 Cindy：查看工作区、标签、分屏与 agent 状态，
 读取终端画面，给 agent 派活，并把 Herdr 事件变成 Cindy 通知与自动化。同一套
 插件也接管本机 tmux session 作为第二个后端，两种终端管理器用一个插件就够。
+还可以按需查看 Herdr 已保存的 SSH 机器上的 agent 状态和终端画面。
+
+## 查看远程机器
+
+1. 让 Cindy 用 `herdr_machines` 列出已启用的档案。这个操作只读取本机配置，
+   不探测连通性。状态来自本次 worker 运行期间最近一次观测，初始为 `unknown`。
+2. 让 Cindy 查看指定机器上的 agent。调用 `herdr_state` 时将档案 ID 或唯一标签
+   作为 `machine`。遇到同名标签或名为 `local` 的档案，请使用 ID。
+   可用 `workspace_id` 限定工作区。
+3. 调用 `herdr_read` 时保留相同的 `machine`，并指定 `pane_id` 或 agent 的 `target`。
+   不同服务器可能有同名分屏，请结合机器、会话和终端 ID 识别目标。
+   CLI 读屏返回纯文本，`truncated: null` 表示无法判断是否完整。
+
+省略 `machine` 或指定 `local` 时使用本机。远程查询失败后不要去掉机器参数重试。
+面板、写入、原始 RPC、等待、tmux、通知和自动化仍限本机。远程输入和机器管理请用 herdr-bridge。
+
+远程查询需要 PATH 中的 Herdr CLI 支持机器转发，且远端对应会话的服务正在运行。
+请先确认可以非交互式登录。插件未申请继承完整环境，终端里的 SSH agent 在 Cindy
+中可能不可用。遇到 `auth_required` 时请在终端执行 `herdr machine reconnect <id>`，
+遇到 `host_key` 时请先核对主机密钥。插件不会自动重试。Windows 远端存在
+[上游已知问题](https://github.com/herdrdev/herdr/issues/5128)。
+
+每台机器的并发快照请求共用一次查询，远程命令 30 秒超时。快照过大时省略部分条目，
+读屏过长时保留末尾，均标记 `truncated: true`。可指定工作区或减少行数。
+CLI 输出超过 8 MiB 时返回 `MACHINE_OUTPUT_LIMIT`。
 
 ## 边界
 
@@ -27,7 +52,7 @@
 
 ## 使用前提
 
-- 同机运行 Herdr 0.9.5 或更新版本。
+- 操作本机 Herdr 时，需在同机运行 Herdr 0.9.5 或更新版本。
 - Herdr socket 位于用户配置目录下（Windows 为 `%APPDATA%\herdr\herdr.sock`，
   Unix 为 `~/.config/herdr/herdr.sock`），或用 `HERDR_SOCKET_PATH` 指定。Windows 上
   插件会自动连接 Herdr 对应的命名管道；该 socket 路径只是 marker 文件。
@@ -43,8 +68,11 @@
 
 ## 权限说明
 
-插件带一个随包 Node 工作进程，权限等同当前登录用户；它只访问本机 Herdr
-socket 和本机 tmux 可执行文件，不建立任何网络连接——唤醒自动化走宿主调度器。
+随包 Node 工作进程以当前用户身份运行。本机操作使用 Herdr socket 和 tmux。
+仅在明确请求远程状态或画面时，插件才会调用 `herdr --machine <id>`，由 Herdr
+和 OpenSSH 根据已有配置建立 SSH 连接。插件不保存凭证，不在后台轮询远端。
+档案列表不返回 SSH 目标。返回给 Cindy 的状态和画面可能包含敏感路径和终端文本。
+本机自动化仍由宿主调度器唤醒。
 
 ## 第三方标识
 

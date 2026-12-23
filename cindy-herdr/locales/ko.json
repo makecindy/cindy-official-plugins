@@ -1,13 +1,16 @@
 {
   "name": "Herdr 콘솔",
-  "description": "로컬 Herdr와 tmux를 다루는 콘솔: 작업 공간/탭/창과 에이전트 상태 확인, 화면 읽기, 입력과 키 전송, 상태 변화 대기, blocked/done 이벤트를 Cindy 알림과 자동화로 연결합니다. 로컬 터미널용이며 Herdr가 없어도 tmux를 직접 조작할 수 있습니다. 원격 SSH 머신과 작업 공간 관리는 herdr-bridge를 사용하세요.",
-  "whenToUse": "로컬 Herdr 에이전트 상태를 확인하거나 입력을 보내고 상태 변화를 기다릴 때, Herdr 또는 tmux 창을 조작하거나 Herdr 이벤트를 Cindy에 연결할 때 사용합니다.",
+  "description": "로컬 Herdr와 tmux를 제어하고 로컬 blocked/done 이벤트를 알림과 자동화에 연결합니다. 저장된 SSH 컴퓨터의 상태와 화면은 필요할 때 Herdr CLI로 읽을 수 있습니다. 원격 입력과 컴퓨터 관리는 herdr-bridge를 사용하세요.",
+  "whenToUse": "로컬 또는 저장된 원격 Herdr의 상태와 화면을 확인하거나 로컬 터미널 제어, 알림 및 자동화 설정에 사용합니다.",
   "tools": {
+    "herdr_machines": {
+      "description": "활성화된 원격 프로필의 ID, 이름, 세션 및 마지막 확인 상태를 표시합니다. 원격으로 연결하지 않습니다. unknown은 미확인 상태입니다. machine에는 ID를 사용하세요."
+    },
     "herdr_state": {
-      "description": "Herdr의 작업 공간, 탭, 창, 에이전트를 상태, 작업 디렉터리, 제목과 함께 나열합니다."
+      "description": "Herdr 작업 공간, 탭, 창 및 에이전트를 표시합니다. 기본값은 로컬입니다. SSH로 읽으려면 machine에 herdr_machines의 ID 또는 고유한 이름을 지정하세요. 잘린 경우 workspace_id로 범위를 좁히세요."
     },
     "herdr_read": {
-      "description": "창 또는 에이전트의 터미널 출력을 읽습니다. 현재 화면은 visible, 최근 줄은 recent, 줄바꿈이 제거된 최근 줄은 recent_unwrapped를 사용합니다."
+      "description": "창 또는 에이전트 출력을 읽습니다. 기본값은 로컬이며 원격 조회 시 같은 machine을 지정하세요. visible은 현재 화면, recent는 최근 줄, recent_unwrapped는 자동 줄바꿈을 제거한 기록입니다. truncated=null은 전체 출력인지 알 수 없다는 뜻입니다."
     },
     "herdr_prompt": {
       "description": "Herdr 에이전트에게 프롬프트를 보냅니다. wait_until 을 주면 그 상태(idle/working/blocked/done/unknown)가 될 때까지 timeout_ms 안에서 기다립니다(기본 120000). 대상이 이미 blocked 면 아무것도 보내지 않고 그대로 돌려줍니다. 결과가 HERDR_OUTCOME_UNKNOWN 이면 도착 여부를 먼저 확인하세요."

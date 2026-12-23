@@ -6,6 +6,37 @@ Connect Cindy to a local Herdr terminal workspace: inspect workspaces, tabs,
 panes and agents, read the terminal output, drive agents, and turn Herdr events
 into Cindy notifications and automations. It also covers local tmux sessions as
 a second backend, so one plugin is enough for both terminal managers.
+You can also inspect Herdr agents and terminal output on saved SSH machines on demand.
+
+## Read a saved machine
+
+1. Ask Cindy to list saved Herdr machines (`herdr_machines`). This reads enabled
+   profiles locally. Status is the last observation in this worker, initially
+   `unknown`. Listing profiles does not check connectivity.
+2. Ask for agent status on a specific machine. Pass its profile ID as `machine`
+   to `herdr_state`. A unique label also works. Use an ID for duplicate labels or
+   a machine named `local`. Optionally filter by `workspace_id`.
+3. Pass the same `machine` to `herdr_read` with a `pane_id` or agent `target`.
+   Keep machine, session and terminal ID together. Pane IDs can repeat across servers.
+   CLI reads are plain text. `truncated: null` means completeness is unknown.
+
+Omitting `machine` or using `local` selects the local backend. Never retry a failed
+remote query without its selector. The panel, writes, raw RPC, waits, tmux,
+notifications and automations remain local. Use herdr-bridge for remote input
+and machine management.
+
+Remote queries require a compatible Herdr CLI on PATH and a running server for
+the saved session. Check noninteractive SSH access first. The worker does not
+request full environment inheritance, so an SSH agent available in your shell
+may be unavailable in Cindy. For `auth_required`, authenticate in a terminal with
+`herdr machine reconnect <id>`. For `host_key`, verify the host key before reconnecting.
+There is no automatic retry. Windows remote servers have a
+[known upstream issue](https://github.com/herdrdev/herdr/issues/5128).
+
+Concurrent snapshot requests share one command per machine. Remote commands
+time out after 30 seconds. Oversized snapshots omit rows and oversized reads
+keep the tail, both marked `truncated: true`. Narrow the workspace or request
+fewer lines. CLI output over 8 MiB fails with `MACHINE_OUTPUT_LIMIT`.
 
 ## What it does
 
@@ -34,7 +65,7 @@ a second backend, so one plugin is enough for both terminal managers.
 
 ## Requirements
 
-- Herdr 0.9.5 or newer running on the same machine.
+- For local Herdr operations, Herdr 0.9.5 or newer running on the same machine.
 - The Herdr socket under the user config directory (`%APPDATA%\herdr\herdr.sock` on
   Windows, `~/.config/herdr/herdr.sock` on Unix), or the path given by
   `HERDR_SOCKET_PATH`. On Windows the plugin connects to Herdr's named pipe
@@ -53,10 +84,12 @@ runs on a timer.
 
 ## Privacy
 
-The plugin runs a bundled Node worker with the permissions of your user
-account. It talks only to the local Herdr socket and the local tmux executable.
-The worker opens no network connection at all: waking the automation goes
-through the Cindy host scheduler.
+The bundled Node worker runs as your user. Local operations use the Herdr
+socket and tmux. Only an explicit remote status or screen request runs
+`herdr --machine <id>` to connect over SSH using Herdr and OpenSSH settings.
+The plugin does not store credentials or poll remote machines. The discovery
+tool omits SSH targets. Status and terminal output returned to Cindy can
+contain sensitive paths and text. Local automation uses the Cindy host scheduler.
 
 ## Third-party marks
 

@@ -99,6 +99,7 @@ const runtimeStrings = {
 };
 
 let runtime = runtimeStrings.en;
+let machineLanguage = 'en';
 // 语言加载竞态：旧请求晚回时不能覆盖新请求的结果。
 let localeLoadSeq = 0;
 
@@ -109,9 +110,11 @@ async function loadRuntimeLocale() {
     if (seq !== localeLoadSeq) return;
     const context = (response && response.context) || {};
     const locale = context.uiLocale || context.locale;
+    machineLanguage = locale;
     runtime = runtimeStrings[locale] || runtimeStrings.en;
   } catch (error) {
     if (seq !== localeLoadSeq) return;
+    machineLanguage = 'en';
     runtime = runtimeStrings.en;
   }
 }
@@ -704,18 +707,65 @@ async function triggerAutomation() {
 
 // --- Tool implementations ------------------------------------------------
 
+// Codes cross the Node bridge. Keep SSH stderr and private profile details out of tool replies.
+const machineMessages = {
+  MACHINE_NOT_SUPPORTED: ['Only state and read accept a remote machine.', '仅状态和读屏工具支持远程机器。', 'リモート対応は状態取得と画面の読み取りのみです。', '원격에서는 상태 및 화면 조회만 가능합니다.'],
+  MACHINE_NOT_FOUND: ['Unknown or disabled machine. Refresh herdr_machines.', '机器不存在或已禁用，请刷新 herdr_machines。', 'マシンが不明か無効です。herdr_machines を更新してください。', '없거나 비활성화된 컴퓨터입니다. herdr_machines를 새로 고치세요.'],
+  MACHINE_AMBIGUOUS: ['Duplicate label. Use a profile ID from herdr_machines.', '标签重名，请使用 herdr_machines 返回的档案 ID。', '同名のマシンがあります。herdr_machines の ID を指定してください。', '이름이 중복됩니다. herdr_machines의 ID를 사용하세요.'],
+  MACHINE_TARGET_INVALID: ['Check the target and read options.', '请检查读取目标和参数。', '対象と読み取り設定を確認してください。', '대상과 읽기 옵션을 확인하세요.'],
+  MACHINE_AUTH_REQUIRED: ['Authenticate in a terminal with herdr machine reconnect <id>.', '请在终端运行 herdr machine reconnect <id> 完成认证。', '端末で herdr machine reconnect <id> を実行し認証してください。', '터미널에서 herdr machine reconnect <id>로 인증하세요.'],
+  MACHINE_HOST_KEY: ['Verify the SSH host key before reconnecting.', '请核对 SSH 主机密钥后再连接。', '再接続の前に SSH ホスト鍵を確認してください。', '다시 연결하기 전에 SSH 호스트 키를 확인하세요.'],
+  MACHINE_INCOMPATIBLE: ['Check both Herdr versions for machine forwarding support.', '请检查两端的 Herdr 版本是否支持机器转发。', '両端の Herdr がマシン転送に対応しているか確認してください。', '양쪽 Herdr 버전이 원격 전달을 지원하는지 확인하세요.'],
+  MACHINE_OFFLINE: ['Check the connection and remote Herdr server.', '请检查连接和远程 Herdr 服务。', '接続とリモートの Herdr サーバーを確認してください。', '연결과 원격 Herdr 서버를 확인하세요.'],
+  MACHINE_TIMEOUT: ['Herdr query timed out.', 'Herdr 查询超时。', 'Herdr の照会がタイムアウトしました。', 'Herdr 조회 시간이 초과되었습니다.'],
+  MACHINE_CLI_MISSING: ['Herdr CLI was not found on PATH.', '在 PATH 中找不到 Herdr CLI。', 'PATH に Herdr CLI がありません。', 'PATH에서 Herdr CLI를 찾지 못했습니다.'],
+  MACHINE_CLI_FAILED: ['Herdr CLI failed.', 'Herdr CLI 调用失败。', 'Herdr CLI の実行に失敗しました。', 'Herdr CLI 실행에 실패했습니다.'],
+  MACHINE_INVALID_RESPONSE: ['Invalid Herdr response.', 'Herdr 响应无效。', 'Herdr の応答が無効です。', 'Herdr 응답이 잘못되었습니다.'],
+  MACHINE_OUTPUT_LIMIT: ['Herdr output exceeds the size limit.', 'Herdr 输出超过大小限制。', 'Herdr の出力が上限を超えました。', 'Herdr 출력이 크기 제한을 초과했습니다.'],
+  MACHINE_BUSY: ['Profile changed during a query. Refresh machines.', '查询时档案已变更，请刷新机器列表。', '照会中に設定が変わりました。マシン一覧を更新してください。', '조회 중 프로필이 변경되었습니다. 목록을 새로 고치세요.']
+};
+
+function machineMessage(code) {
+  const index = ['en', 'zh-CN', 'ja', 'ko'].indexOf(machineLanguage);
+  return machineMessages[code][Math.max(0, index)];
+}
+
+function isLocal(machine) {
+  return machine === undefined || machine === 'local';
+}
+
+async function remoteRequest(method, params, callId) {
+  try {
+    // Allow 10s each for local discovery and revalidation around the 30s remote command.
+    return await nodeRequest(method, params, callId, 55000);
+  } catch (error) {
+    const match = String(error.message).match(/\bMACHINE_[A-Z_]+\b/);
+    const code = match && machineMessages[match[0]] ? match[0] : 'MACHINE_CLI_FAILED';
+    const failure = new Error(machineMessage(code));
+    failure.machineCode = code;
+    throw failure;
+  }
+}
+
 const tools = {
+  async herdr_machines(args) {
+    return remoteRequest('herdr/machines', {}, args.__callId);
+  },
+
   async herdr_state(args) {
-    const params = {};
-    if (args.workspace_id) params.workspace_id = args.workspace_id;
-    const raw = await herdrCall('session.snapshot', params, args.__callId);
-    const snapshot = unwrapSnapshot(raw);
-    const workspaces = (snapshot && snapshot.workspaces) || [];
-    const tabs = (snapshot && snapshot.tabs) || [];
-    const panes = (snapshot && snapshot.panes) || [];
-    const agents = (snapshot && snapshot.agents) || [];
+    const remote = !isLocal(args.machine);
+    const raw = remote
+      ? await remoteRequest('herdr/remote-snapshot', { machine: args.machine, workspace_id: args.workspace_id }, args.__callId)
+      : await herdrCall('session.snapshot', {}, args.__callId);
+    const snapshot = unwrapSnapshot(raw) || {};
+    const inWorkspace = row => args.workspace_id === undefined || row.workspace_id === args.workspace_id;
+    const workspaces = (snapshot.workspaces || []).filter(inWorkspace);
+    const tabs = (snapshot.tabs || []).filter(inWorkspace);
+    const panes = (snapshot.panes || []).filter(inWorkspace);
+    const agents = (snapshot.agents || []).filter(inWorkspace);
     return {
-      focused: snapshot && snapshot.focused,
+      ...(remote ? { machine: raw.machine, session: raw.session, truncated: raw.truncated } : {}),
+      focused: snapshot.focused && inWorkspace(snapshot.focused) ? snapshot.focused : undefined,
       workspaces: workspaces.map(function (workspace) {
         return {
           workspace_id: workspace.workspace_id,
@@ -738,6 +788,7 @@ const tools = {
       }),
       panes: panes.map(function (pane) {
         return {
+          ...(remote ? { terminal_id: pane.terminal_id } : {}),
           pane_id: pane.pane_id,
           workspace_id: pane.workspace_id,
           tab_id: pane.tab_id,
@@ -751,6 +802,7 @@ const tools = {
       }),
       agents: agents.map(function (agent) {
         return {
+          ...(remote ? { terminal_id: agent.terminal_id, name: agent.name } : {}),
           agent: agent.agent,
           pane_id: agent.pane_id,
           workspace_id: agent.workspace_id,
@@ -764,6 +816,12 @@ const tools = {
   },
 
   async herdr_read(args) {
+    if (!isLocal(args.machine)) {
+      return remoteRequest('herdr/remote-read', {
+        machine: args.machine, pane_id: args.pane_id, target: args.target,
+        source: args.source, lines: args.lines, strip_ansi: args.strip_ansi
+      }, args.__callId);
+    }
     const source = args.source || 'visible';
     const params = {
       source: source,
@@ -1207,6 +1265,9 @@ async function panelState() {
 }
 
 async function handlePanelRequest(request) {
+  if (!isLocal(request.machine) || !isLocal(request.params?.machine)) {
+    throw new Error(machineMessage('MACHINE_NOT_SUPPORTED'));
+  }
   const action = request.action;
   if (action === 'state') return panelState();
   if (action === 'read') {
@@ -1310,13 +1371,20 @@ cindy.onHostMessage(async function (msg) {
     const handler = tools[msg.tool];
     if (!handler) return;
     const args = Object.assign({}, msg.args || {});
+    const allowRemote = msg.tool === 'herdr_state' || msg.tool === 'herdr_read';
+    if (!isLocal(args.params?.machine) || (!isLocal(args.machine) &&
+        (!allowRemote || typeof args.machine !== 'string' || !args.machine.trim()))) {
+      return replyTool(msg.callId, false, {
+        errorCode: 'MACHINE_NOT_SUPPORTED', message: machineMessage('MACHINE_NOT_SUPPORTED')
+      });
+    }
     args.__callId = msg.callId;
     let result;
     try {
       result = await handler(args);
     } catch (error) {
       await replyTool(msg.callId, false, {
-        errorCode: isUnknownOutcome(error) ? 'HERDR_OUTCOME_UNKNOWN' : 'HERDR_REQUEST_FAILED',
+        errorCode: error.machineCode || (isUnknownOutcome(error) ? 'HERDR_OUTCOME_UNKNOWN' : 'HERDR_REQUEST_FAILED'),
         message: error && error.message ? error.message : String(error)
       });
       return;

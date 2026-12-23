@@ -1,13 +1,16 @@
 {
   "name": "Herdr Console",
-  "description": "Console for local Herdr and tmux: inspect agent state, read panes, send input, and turn blocked/done events into Cindy notifications and automations. tmux works even without Herdr. For local terminals - use herdr-bridge for remote SSH machines.",
-  "whenToUse": "Use to inspect local Herdr agents and their panes, send prompts or input, wait for agent states, manage local Herdr and tmux panes, or bridge Herdr events into Cindy.",
+  "description": "Control local Herdr and tmux, and turn local blocked/done events into notifications and automations. Inspect saved SSH machines on demand through the Herdr CLI. Remote access is read-only. Use herdr-bridge for remote input and machine management.",
+  "whenToUse": "Inspect local or saved remote Herdr agents and panes, control local Herdr or tmux, or configure local event notifications and automations.",
   "tools": {
+    "herdr_machines": {
+      "description": "List enabled remote Herdr profiles with ID, label, session and last observed status. No remote connections. Unknown means unobserved. Use the ID as machine."
+    },
     "herdr_state": {
-      "description": "List Herdr workspaces, tabs, panes, and agents, including status, working directories, and titles."
+      "description": "List Herdr workspaces, tabs, panes and agents. Defaults to local. For read-only SSH queries pass a profile ID from herdr_machines or a unique label as machine. If truncated, narrow the query with workspace_id."
     },
     "herdr_read": {
-      "description": "Read pane or agent terminal output. Use visible for the current screen, recent for the latest lines, or recent_unwrapped for unwrapped log lines."
+      "description": "Read a pane or agent. Defaults to local. For remote reads pass the same machine as in herdr_state. Use visible for the screen, recent for history or recent_unwrapped for unwrapped logs. Remote truncated=null means completeness is unknown."
     },
     "herdr_prompt": {
       "description": "Send a prompt to a Herdr agent. With wait_until it waits for the agent to reach one of those states (idle/working/blocked/done/unknown), bounded by timeout_ms (default 120000). A target that is already blocked receives nothing. If the result is HERDR_OUTCOME_UNKNOWN, read the pane first to see whether the prompt arrived."
