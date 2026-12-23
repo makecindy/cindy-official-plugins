@@ -28,10 +28,11 @@ function tick(ms = 0) {
 }
 
 /** Loads main.js in a vm with stubbed host APIs and returns a driver. */
-async function loadMain({ detect, listModels, usageDetail, kv } = {}) {
+async function loadMain({ detect, listModels, usageDetail, diagnostics, kv } = {}) {
   const { FakeChannel, instances } = makeChannelClass();
   const publishes = [];
   const fetchCalls = [];
+  const nodeRequests = [];
   const sandbox = {
     console,
     setTimeout,
@@ -53,9 +54,11 @@ async function loadMain({ detect, listModels, usageDetail, kv } = {}) {
       request: () => Promise.resolve({ ok: true, context: { locale: 'en' } }),
       node: {
         request: (request) => {
+          nodeRequests.push(request);
           if (request.method === 'detect') return Promise.resolve({ ok: true, result: typeof detect === 'function' ? detect() : detect });
           if (request.method === 'listModels') return listModels;
           if (request.method === 'usageDetail' && usageDetail) return usageDetail();
+          if (request.method === 'diagnostics' && diagnostics) return diagnostics();
           return Promise.resolve({ ok: false });
         },
       },
@@ -71,6 +74,7 @@ async function loadMain({ detect, listModels, usageDetail, kv } = {}) {
     channel,
     publishes,
     fetchCalls,
+    nodeRequests,
     async detectRequest(reqId, refreshModels) {
       channel.deliver({ type: 'detect-request', reqId, refreshModels });
       const deadline = Date.now() + 2000;
@@ -90,6 +94,16 @@ async function loadMain({ detect, listModels, usageDetail, kv } = {}) {
         await tick(5);
       }
       throw new Error('usage-result not received');
+    },
+    async diagnosticsRequest(reqId) {
+      channel.deliver({ type: 'diagnostics-request', reqId });
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline) {
+        const result = channel.posted.find((m) => m.type === 'diagnostics-result' && m.reqId === reqId);
+        if (result) return result;
+        await tick(5);
+      }
+      throw new Error('diagnostics-result not received');
     },
     snapshots() {
       return channel.posted.filter((m) => m.type === 'snapshot-updated').map((m) => m.snapshot);
@@ -247,13 +261,15 @@ class FakeElement {
 }
 
 /** Loads settings.js with a fake DOM and returns the rendered elements. */
-async function loadSettings({ manualUsage = false } = {}) {
+async function loadSettings({ manualUsage = false, diagnostics = null, clipboard = null } = {}) {
   const ids = [
     'badge', 'label-version', 'label-path', 'label-auth', 'label-models', 'version', 'path',
     'auth', 'models', 'recheck', 'detail', 'note', 'guide', 'providers-row', 'open-providers',
     'providers-hint', 'path-title', 'path-status', 'path-form', 'path-input', 'path-save',
     'path-clear', 'path-help', 'path-feedback', 'foot',
     'usage-section', 'usage-title', 'usage-status', 'usage-refresh', 'usage-bars', 'usage-note',
+    'diag-title', 'diag-desc', 'diag-status', 'diag-run', 'diag-output', 'diag-copy-row',
+    'diag-copy', 'diag-note',
   ];
   const elements = {};
   for (const id of ids) {
@@ -265,13 +281,14 @@ async function loadSettings({ manualUsage = false } = {}) {
   const { FakeChannel, instances } = makeChannelClass();
   const posted = [];
   const detectRequests = [];
+  const diagnosticsRequests = [];
   const resultTimers = new Map();
   const sandbox = {
     console,
     setTimeout: (fn, ms) => {
-      if (ms !== 32000) return setTimeout(fn, ms);
+      if (ms !== 32000 && ms !== 60000) return setTimeout(fn, ms);
       const timer = Symbol('result-timeout');
-      resultTimers.set(timer, fn);
+      resultTimers.set(timer, { fn, ms });
       return timer;
     },
     clearTimeout: (timer) => {
@@ -291,6 +308,16 @@ async function loadSettings({ manualUsage = false } = {}) {
       return Promise.resolve({ ok: true, status: 200 });
     },
     cindy: { request: () => Promise.resolve({ ok: true, context: { uiLocale: 'en' } }), onHostMessage: () => {} },
+    ...(clipboard ? {
+      navigator: {
+        clipboard: {
+          writeText: (text) => {
+            clipboard.push(text);
+            return Promise.resolve();
+          },
+        },
+      },
+    } : {}),
     BroadcastChannel: class extends FakeChannel {
       postMessage(message) {
         posted.push(message);
@@ -317,6 +344,15 @@ async function loadSettings({ manualUsage = false } = {}) {
             });
           }, 1);
         }
+        if (message.type === 'diagnostics-request') {
+          diagnosticsRequests.push(message);
+          setTimeout(() => {
+            this.deliver({ type: 'diagnostics-ack', reqId: message.reqId });
+            if (diagnostics) {
+              this.deliver({ type: 'diagnostics-result', reqId: message.reqId, diagnostics });
+            }
+          }, 1);
+        }
       }
     },
   };
@@ -324,7 +360,7 @@ async function loadSettings({ manualUsage = false } = {}) {
   await tick(30);
   const channel = instances[0];
   return {
-    elements, channel, posted, detectRequests,
+    elements, channel, posted, detectRequests, diagnosticsRequests, resultTimers,
     usageRequests: () => posted.filter((m) => m.type === 'usage-request'),
     async respondUsage(request, usageDetail, snapshot) {
       channel.deliver({ type: 'usage-result', reqId: request.reqId, usageDetail, snapshot });
@@ -332,9 +368,10 @@ async function loadSettings({ manualUsage = false } = {}) {
     },
     async expireUsageRequest() {
       assert.equal(resultTimers.size, 1, 'only the outstanding usage request may expire');
-      const [timer, expire] = resultTimers.entries().next().value;
+      const [timer, entry] = resultTimers.entries().next().value;
+      assert.equal(entry.ms, 60000, 'usage result timeout must outlast the slow worker probe');
       resultTimers.delete(timer);
-      expire();
+      entry.fn();
       await tick();
     },
   };
@@ -491,4 +528,93 @@ test('settings.js clears displayed quota on transport timeout, not showing the p
   await driver.respondUsage(timedOut, aQuota, quotaSnapshot(AVAILABLE, aQuota));
   assert.equal(elements.usageBars.children.length, 0);
   assert.match(elements.usageNote.textContent, /Timed out/);
+});
+
+test('main.js runs sanitized diagnostics through the worker and returns the report', async () => {
+  const report = {
+    ok: true,
+    generatedAt: 123456789,
+    checks: [
+      { id: 'cli', ok: true, summary: 'kiro-cli 3.8.2 (auto)' },
+      { id: 'auth', ok: true, summary: 'state=signed-in' },
+    ],
+    summaryText: '[Kiro Harness Diagnostics · test]\n- OK [cli] kiro-cli 3.8.2 (auto)',
+  };
+  const driver = await loadMain({
+    detect: AVAILABLE,
+    listModels: Promise.resolve({ ok: true, result: { supported: true, models: [] } }),
+    diagnostics: () => Promise.resolve({ ok: true, result: report }),
+  });
+  const response = await driver.diagnosticsRequest('req-diag');
+  assert.deepEqual(response.diagnostics, report);
+  const request = driver.nodeRequests.find((entry) => entry.method === 'diagnostics');
+  assert.ok(request);
+  assert.equal(request.timeoutMs, 20000);
+  assert.equal(channelMessageType(driver.channel, 'diagnostics-ack', 'req-diag'), true);
+});
+
+function channelMessageType(channel, type, reqId) {
+  return channel.posted.some((message) => message.type === type && message.reqId === reqId);
+}
+
+test('main.js gives slow /usage probes a longer timeout budget', async () => {
+  let resolveUsage;
+  const driver = await loadMain({
+    detect: AVAILABLE,
+    listModels: Promise.resolve({ ok: true, result: { supported: true, models: [] } }),
+    usageDetail: () => new Promise((resolve) => { resolveUsage = resolve; }),
+  });
+  const pending = driver.usageRequest('req-slow-usage');
+  await tick(10);
+  const request = driver.nodeRequests.find((entry) => entry.method === 'usageDetail');
+  assert.ok(request);
+  assert.equal(request.timeoutMs, 55000);
+  resolveUsage({ ok: true, result: { ok: true, usage: null, detail: null } });
+  await pending;
+});
+
+test('settings.js renders the diagnostics report and copies the sanitized text', async () => {
+  const report = {
+    ok: true,
+    generatedAt: 123456789,
+    checks: [
+      { id: 'cli', ok: true, summary: 'kiro-cli 3.8.2 (auto)' },
+      { id: 'auth', ok: true, summary: 'state=signed-in' },
+      { id: 'env', ok: true, summary: 'os=test' },
+    ],
+    summaryText: '[Kiro Harness Diagnostics · test]\n- OK [cli] kiro-cli 3.8.2 (auto)\n- OK [env] os=test',
+  };
+  const copied = [];
+  const driver = await loadSettings({ diagnostics: report, clipboard: copied });
+  const { elements } = driver;
+  assert.equal(elements.diagTitle.textContent, 'Health diagnostics');
+  assert.equal(elements.diagRun.textContent, 'Run diagnostics');
+
+  elements.diagRun.click();
+  await tick(20);
+  assert.equal(driver.diagnosticsRequests.length, 1);
+  assert.equal(elements.diagStatus.textContent, 'Diagnostics complete (3/3 checks passed).');
+  assert.equal(elements.diagOutput.hidden, false);
+  assert.equal(elements.diagOutput.textContent, report.summaryText);
+  assert.equal(elements.diagCopyRow.hidden, false);
+  assert.equal(elements.diagNote.hidden, true);
+
+  elements.diagCopy.click();
+  await tick(5);
+  assert.deepEqual(copied, [report.summaryText]);
+  assert.equal(elements.diagNote.hidden, false);
+  assert.equal(elements.diagNote.textContent, 'Sanitized diagnostic report copied.');
+  assert.equal(elements.diagNote.attrs['data-tone'], undefined);
+});
+
+test('settings.js shows diagnostic failures without pretending a report exists', async () => {
+  const driver = await loadSettings({ diagnostics: { ok: false, error: 'worker-failed' } });
+  const { elements } = driver;
+  elements.diagRun.click();
+  await tick(20);
+  assert.equal(elements.diagOutput.hidden, true);
+  assert.equal(elements.diagCopyRow.hidden, true);
+  assert.equal(elements.diagNote.hidden, false);
+  assert.equal(elements.diagNote.attrs['data-tone'], 'error');
+  assert.match(elements.diagNote.textContent, /Diagnostics failed: worker-failed/);
 });
