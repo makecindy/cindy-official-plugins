@@ -341,6 +341,22 @@ async function fetchCliModelCatalog(kiroPath, options) {
   }
 }
 
+function waitForProbeExit(child, timeoutMs) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve(true);
+  }
+  return new Promise((resolve) => {
+    const finish = (exited) => {
+      clearTimeout(timer);
+      child.off('exit', onExit);
+      resolve(exited);
+    };
+    const onExit = () => finish(true);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    child.once('exit', onExit);
+  });
+}
+
 // Use a private, empty working directory for sign-in checks so a project
 // cannot supply workspace configuration to the new session.
 async function verifyExistingSession(kiroPath, options) {
@@ -349,7 +365,13 @@ async function verifyExistingSession(kiroPath, options) {
     const result = await listModels({}, { ...options, kiroPath, cwd, verifySessionOnly: true, probeTimeoutMs: 8000 });
     return result.supported;
   } finally {
-    fs.rmSync(cwd, { recursive: true, force: true });
+    // A lingering filesystem lock must not replace the ACP verification result.
+    try {
+      fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 });
+    } catch {
+      // Best-effort cleanup: report without exposing the path or account data.
+      console.warn('[kiro-acp] Could not remove the temporary sign-in probe directory.');
+    }
   }
 }
 
@@ -517,7 +539,14 @@ async function listModels(params, options) {
     };
   } finally {
     try { child.stdin.end(); } catch { /* already closed */ }
-    if (child.exitCode === null && child.signalCode === null) {
+    if (options?.verifySessionOnly) {
+      // Windows can keep the private cwd locked until the ACP process exits.
+      // Bound both graceful shutdown and the wait after forced termination.
+      if (!await waitForProbeExit(child, STOP_GRACE_MS)) {
+        killTree(child, 'SIGKILL');
+        await waitForProbeExit(child, STOP_GRACE_MS);
+      }
+    } else if (child.exitCode === null && child.signalCode === null) {
       const timer = setTimeout(() => killTree(child, 'SIGKILL'), STOP_GRACE_MS);
       if (typeof timer.unref === 'function') timer.unref();
       child.once('exit', () => clearTimeout(timer));

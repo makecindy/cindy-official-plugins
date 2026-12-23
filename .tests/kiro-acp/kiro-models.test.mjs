@@ -273,3 +273,79 @@ test('#746 a structured throttle on session/new does not sign the model probe ou
   ].join('\n'));
   await assert.rejects(kiroModels.listModels({}, { kiroPath, skipCliCatalog: true }), { code: -32000 });
 });
+
+test('verifyExistingSession waits for ACP exit before removing its private cwd', async (t) => {
+  const { kiroPath } = makeMockAcpBinary(t, `
+    const rl = require('node:readline').createInterface({ input: process.stdin });
+    rl.on('line', line => {
+      const { id, method } = JSON.parse(line);
+      console.log(JSON.stringify({ id, result: method === 'session/new' ? { sessionId: 'verified' } : {} }));
+    });
+    rl.on('close', () => setTimeout(() => process.exit(0), 200));
+  `);
+  const remove = fs.rmSync;
+  let child;
+  let cwd;
+  let cleanupCalled = false;
+  t.after(() => { if (cwd) remove(cwd, { recursive: true, force: true }); });
+  t.mock.method(fs, 'rmSync', (dir, options) => {
+    if (dir === cwd) {
+      cleanupCalled = true;
+      // Simulate Windows refusing to delete the cwd of a live process.
+      if (child.exitCode === null && child.signalCode === null) {
+        throw Object.assign(new Error('working directory is in use'), { code: 'EBUSY' });
+      }
+    }
+    return remove(dir, options);
+  });
+  // Observe the real child and its actual private working directory.
+  const makeTemp = fs.mkdtempSync;
+  t.mock.method(fs, 'mkdtempSync', (...args) => (cwd = makeTemp(...args)));
+  assert.equal(await kiroModels.verifyExistingSession(kiroPath, { onSpawn: value => { child = value; } }), true);
+  assert.equal(cleanupCalled, true);
+  assert.equal(child.exitCode, 0);
+  assert.equal(fs.existsSync(cwd), false);
+});
+
+test('verifyExistingSession kills a stuck ACP child after the shutdown grace period', async (t) => {
+  const { kiroPath } = makeMockAcpBinary(t, `
+    const rl = require('node:readline').createInterface({ input: process.stdin });
+    rl.on('line', line => {
+      const { id, method } = JSON.parse(line);
+      console.log(JSON.stringify({ id, result: method === 'session/new' ? { sessionId: 'verified' } : {} }));
+    });
+    rl.on('close', () => setInterval(() => {}, 1000));
+  `);
+  let child;
+  assert.equal(await kiroModels.verifyExistingSession(kiroPath, { onSpawn: value => { child = value; } }), true);
+  assert.equal(child.signalCode, 'SIGKILL');
+});
+
+test('verifyExistingSession preserves ACP verification results if temporary cleanup fails', async (t) => {
+  const { kiroPath } = makeMockAcpBinary(t, `
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method } = JSON.parse(line);
+      if (method === 'session/new' && process.env.MOCK_PROBE_FAILURE === '1') {
+        return console.log(JSON.stringify({ id, error: { code: -32000, message: 'ThrottlingException' } }));
+      }
+      console.log(JSON.stringify({ id, result: method === 'session/new' ? { sessionId: 'verified' } : {} }));
+    });
+  `);
+  const remove = fs.rmSync;
+  const tempDirs = [];
+  const makeTemp = fs.mkdtempSync;
+  t.mock.method(fs, 'mkdtempSync', (...args) => {
+    const dir = makeTemp(...args);
+    tempDirs.push(dir);
+    return dir;
+  });
+  t.after(() => { for (const dir of tempDirs) remove(dir, { recursive: true, force: true }); });
+  t.mock.method(fs, 'rmSync', (dir, options) => {
+    if (tempDirs.includes(dir)) throw Object.assign(new Error('temporary directory still locked'), { code: 'EPERM' });
+    return remove(dir, options);
+  });
+  assert.equal(await kiroModels.verifyExistingSession(kiroPath), true);
+  await assert.rejects(kiroModels.verifyExistingSession(kiroPath, {
+    env: { ...process.env, MOCK_PROBE_FAILURE: '1' },
+  }), { code: -32000, message: 'ThrottlingException' });
+});
