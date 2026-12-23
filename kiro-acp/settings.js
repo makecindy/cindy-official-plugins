@@ -6,6 +6,7 @@
   var ACK_RETRY_MS = 400;
   var ACK_MAX_ATTEMPTS = 8;
   var RESULT_TIMEOUT_MS = 32000;
+  var USAGE_RESULT_TIMEOUT_MS = 60000;
 
   var COPY = {
     en: {
@@ -55,6 +56,15 @@
       errNotRunnable: 'Found the file, but `kiro-cli --version` failed.',
       errStoreFailed: 'Could not save the setting.',
       errTimeout: 'Timed out waiting for the plugin worker.',
+      diagTitle: 'Health diagnostics',
+      diagDesc: 'Checks the local kiro-cli version, sign-in state, cached credit status, runtime, and proxy settings. The report is sanitized (no email addresses, paths, or credentials) and can be copied for support.',
+      diagRun: 'Run diagnostics',
+      diagRunning: 'Running diagnostics…',
+      diagCopy: 'Copy report',
+      diagCopied: 'Sanitized diagnostic report copied.',
+      diagCopyFailed: 'Could not copy automatically. Select the report text below to copy it.',
+      diagDone: function (passed, total) { return 'Diagnostics complete (' + passed + '/' + total + ' checks passed).'; },
+      diagFailed: function (detail) { return detail ? 'Diagnostics failed: ' + detail : 'Diagnostics failed.'; },
       foot: 'Kiro Harness uses your local kiro-cli login session. No credentials are stored in this plugin.',
     },
     'zh-CN': {
@@ -104,6 +114,15 @@
       errNotRunnable: '找到了该文件，但运行 `kiro-cli --version` 失败。',
       errStoreFailed: '保存设置失败。',
       errTimeout: '等待插件后台响应超时。',
+      diagTitle: '健康诊断',
+      diagDesc: '检查本机 kiro-cli 版本、登录状态、额度缓存、运行环境与代理设置。报告已自动脱敏（不含邮箱、路径或凭据），可直接复制用于报障。',
+      diagRun: '运行诊断',
+      diagRunning: '正在诊断…',
+      diagCopy: '复制报告',
+      diagCopied: '已复制脱敏诊断报告。',
+      diagCopyFailed: '无法自动复制，请手动选中下方报告文本复制。',
+      diagDone: function (passed, total) { return '诊断完成（' + passed + '/' + total + ' 项通过）。'; },
+      diagFailed: function (detail) { return detail ? '诊断失败：' + detail : '诊断失败。'; },
       foot: 'Kiro Harness 直接使用本机 `kiro-cli login` 登录会话，插件本身不保存任何凭证。',
     },
     ja: {
@@ -153,6 +172,15 @@
       errNotRunnable: 'ファイルは見つかりましたが `kiro-cli --version` が失敗しました。',
       errStoreFailed: '設定を保存できませんでした。',
       errTimeout: 'プラグインワーカーの応答がタイムアウトしました。',
+      diagTitle: 'ヘルス診断',
+      diagDesc: 'ローカルの kiro-cli バージョン、サインイン状態、クレジットキャッシュ、実行環境、プロキシ設定を確認します。レポートは自動でマスクされ（メール、パス、認証情報を含みません）、サポート用にコピーできます。',
+      diagRun: '診断を実行',
+      diagRunning: '診断中…',
+      diagCopy: 'レポートをコピー',
+      diagCopied: 'マスク済みの診断レポートをコピーしました。',
+      diagCopyFailed: '自動でコピーできませんでした。下のレポートテキストを選択してコピーしてください。',
+      diagDone: function (passed, total) { return '診断完了（' + passed + '/' + total + ' 項目が正常）。'; },
+      diagFailed: function (detail) { return detail ? '診断に失敗しました: ' + detail : '診断に失敗しました。'; },
       foot: 'Kiro Harness はローカルの `kiro-cli login` セッションを使用します。このプラグインには認証情報を保存しません。',
     },
     ko: {
@@ -202,6 +230,15 @@
       errNotRunnable: '파일을 찾았지만 `kiro-cli --version` 실행에 실패했습니다.',
       errStoreFailed: '설정을 저장할 수 없습니다.',
       errTimeout: '플러그인 워커 응답 시간이 초과되었습니다.',
+      diagTitle: '상태 진단',
+      diagDesc: '로컬 kiro-cli 버전, 로그인 상태, 크레딧 캐시, 실행 환경 및 프록시 설정을 확인합니다. 보고서는 자동으로 마스킹되어(이메일, 경로, 자격 증명 미포함) 지원 요청용으로 복사할 수 있습니다.',
+      diagRun: '진단 실행',
+      diagRunning: '진단 중…',
+      diagCopy: '보고서 복사',
+      diagCopied: '마스킹된 진단 보고서를 복사했습니다.',
+      diagCopyFailed: '자동으로 복사하지 못했습니다. 아래 보고서 텍스트를 선택하여 복사하세요.',
+      diagDone: function (passed, total) { return '진단 완료 (' + passed + '/' + total + '개 통과).'; },
+      diagFailed: function (detail) { return detail ? '진단 실패: ' + detail : '진단 실패.'; },
       foot: 'Kiro Harness는 로컬 `kiro-cli login` 세션을 사용합니다. 이 플러그인에는 별도의 자격 증명이 저장되지 않습니다.',
     },
   };
@@ -212,6 +249,8 @@
   var usageBusy = false;
   var autoUsageRequested = false;
   var busy = false;
+  var diagBusy = false;
+  var lastDiagnostics = null;
   var channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(CHANNEL_NAME) : null;
   var pending = {};
 
@@ -246,6 +285,14 @@
     pathClear: document.getElementById('path-clear'),
     pathHelp: document.getElementById('path-help'),
     pathFeedback: document.getElementById('path-feedback'),
+    diagTitle: document.getElementById('diag-title'),
+    diagDesc: document.getElementById('diag-desc'),
+    diagStatus: document.getElementById('diag-status'),
+    diagRun: document.getElementById('diag-run'),
+    diagOutput: document.getElementById('diag-output'),
+    diagCopyRow: document.getElementById('diag-copy-row'),
+    diagCopy: document.getElementById('diag-copy'),
+    diagNote: document.getElementById('diag-note'),
     foot: document.getElementById('foot'),
   };
 
@@ -279,8 +326,16 @@
     el.pathSave.textContent = c.pathSave;
     el.pathClear.textContent = c.pathClear;
     el.pathHelp.textContent = c.pathHelp;
-    el.foot.textContent = c.foot;
+    if (el.diagTitle) el.diagTitle.textContent = c.diagTitle;
+    if (el.diagDesc) el.diagDesc.textContent = c.diagDesc;
+    if (el.diagRun) {
+      el.diagRun.textContent = diagBusy ? c.diagRunning : c.diagRun;
+      el.diagRun.disabled = diagBusy;
+    }
+    if (el.diagCopy) el.diagCopy.textContent = c.diagCopy;
+    if (el.foot) el.foot.textContent = c.foot;
     renderSnapshot(lastSnapshot);
+    if (lastDiagnostics) renderDiagnostics(lastDiagnostics);
   }
 
   function setControlsDisabled(disabled) {
@@ -531,7 +586,92 @@
     }
   }
 
-  function sendChannelRequest(payload, ackType, resultType) {
+  function showDiagNote(text, isError) {
+    if (!el.diagNote) return;
+    if (!text) {
+      el.diagNote.hidden = true;
+      el.diagNote.textContent = '';
+      el.diagNote.removeAttribute('data-tone');
+      return;
+    }
+    el.diagNote.hidden = false;
+    el.diagNote.textContent = text;
+    if (isError) el.diagNote.setAttribute('data-tone', 'error');
+    else el.diagNote.removeAttribute('data-tone');
+  }
+
+  function renderDiagnostics(diagnostics) {
+    if (!el.diagOutput || !el.diagStatus || !el.diagCopyRow) return;
+    lastDiagnostics = diagnostics || null;
+    var c = t();
+    var report = diagnostics && diagnostics.ok === true && typeof diagnostics.summaryText === 'string'
+      ? diagnostics.summaryText
+      : '';
+    if (!report) {
+      el.diagStatus.textContent = '';
+      el.diagOutput.hidden = true;
+      el.diagOutput.textContent = '';
+      el.diagCopyRow.hidden = true;
+      var detail = diagnostics && (diagnostics.error || diagnostics.message);
+      showDiagNote(c.diagFailed(detail ? String(detail).slice(0, 200) : ''), true);
+      return;
+    }
+    var checks = Array.isArray(diagnostics.checks) ? diagnostics.checks : [];
+    var passed = checks.filter(function (check) { return check && check.ok === true; }).length;
+    el.diagStatus.textContent = c.diagDone(passed, checks.length);
+    el.diagOutput.textContent = report;
+    el.diagOutput.hidden = false;
+    el.diagCopyRow.hidden = false;
+    showDiagNote('', false);
+  }
+
+  function requestDiagnostics() {
+    if (diagBusy) return;
+    diagBusy = true;
+    lastDiagnostics = null;
+    el.diagRun.disabled = true;
+    el.diagRun.textContent = t().diagRunning;
+    el.diagStatus.textContent = '';
+    el.diagOutput.hidden = true;
+    el.diagOutput.textContent = '';
+    el.diagCopyRow.hidden = true;
+    showDiagNote('', false);
+    sendChannelRequest(
+      { type: 'diagnostics-request' },
+      'diagnostics-ack',
+      'diagnostics-result',
+    ).then(function (data) {
+      diagBusy = false;
+      el.diagRun.disabled = false;
+      el.diagRun.textContent = t().diagRun;
+      if (data && !data.timeout && data.diagnostics) {
+        renderDiagnostics(data.diagnostics);
+      } else {
+        renderDiagnostics({
+          ok: false,
+          error: data && data.timeout ? t().errTimeout : 'worker-failed',
+        });
+      }
+    });
+  }
+
+  function copyDiagnostics() {
+    var report = lastDiagnostics && lastDiagnostics.ok === true
+      ? lastDiagnostics.summaryText
+      : '';
+    if (!report) return;
+    if (typeof navigator !== 'undefined' && navigator.clipboard
+      && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(report).then(
+        function () { showDiagNote(t().diagCopied, false); },
+        function () { showDiagNote(t().diagCopyFailed, true); },
+      );
+    } else {
+      showDiagNote(t().diagCopyFailed, true);
+    }
+  }
+
+  function sendChannelRequest(payload, ackType, resultType, timeoutMs) {
     return new Promise(function (resolve) {
       if (!channel) {
         resolve({ timeout: true });
@@ -543,11 +683,12 @@
       var attempts = 0;
       var acked = false;
       var retryTimer = null;
+      var waitMs = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : RESULT_TIMEOUT_MS;
       var timeoutTimer = setTimeout(function () {
         clearInterval(retryTimer);
         delete pending[reqId];
         resolve({ timeout: true });
-      }, RESULT_TIMEOUT_MS);
+      }, waitMs);
 
       pending[reqId] = {
         ackType: ackType,
@@ -641,6 +782,7 @@
       { type: 'usage-request', force: force === true },
       'usage-ack',
       'usage-result',
+      USAGE_RESULT_TIMEOUT_MS,
     ).then(function (data) {
       usageBusy = false;
       if (el.usageRefresh) {
@@ -721,6 +863,12 @@
   });
   if (el.usageRefresh) {
     el.usageRefresh.addEventListener('click', function () { refreshUsage(true); });
+  }
+  if (el.diagRun) {
+    el.diagRun.addEventListener('click', function () { requestDiagnostics(); });
+  }
+  if (el.diagCopy) {
+    el.diagCopy.addEventListener('click', function () { copyDiagnostics(); });
   }
   el.openProviders.addEventListener('click', function () {
     fetch('/harnesses/open-settings', {

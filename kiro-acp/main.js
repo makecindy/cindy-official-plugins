@@ -14,6 +14,9 @@
  *   page -> { type: 'path-request', reqId, op: 'set' | 'clear', path? }
  *   main -> { type: 'path-ack', reqId }
  *   main -> { type: 'path-result', reqId, result, snapshot? }
+ *   page -> { type: 'diagnostics-request', reqId }
+ *   main -> { type: 'diagnostics-ack', reqId }
+ *   main -> { type: 'diagnostics-result', reqId, diagnostics }
  */
 (function () {
   'use strict';
@@ -22,6 +25,8 @@
   var HARNESS_ID = 'kiro';
   var DETECT_TIMEOUT_MS = 30000;
   var MODELS_TIMEOUT_MS = 70000;
+  var USAGE_DETAIL_TIMEOUT_MS = 55000;
+  var DIAGNOSTICS_TIMEOUT_MS = 20000;
   var MODELS_MIN_INTERVAL_MS = 60000;
   var MODELS_RETRY_MS = 4000;
   var MAX_REMEMBERED_REQUESTS = 32;
@@ -482,7 +487,7 @@
         return cindy.node.request({
           method: 'usageDetail',
           params: { force: force === true },
-          timeoutMs: 30000,
+          timeoutMs: USAGE_DETAIL_TIMEOUT_MS,
         });
       })
       .catch(function (error) {
@@ -502,6 +507,29 @@
           return rpcFail;
         }
         lastUsageDetail = response.result;
+        return response.result;
+      });
+  }
+
+  function runDiagnosticsRequest() {
+    return Promise.resolve()
+      .then(function () {
+        return cindy.node.request({
+          method: 'diagnostics',
+          params: { locale: locale },
+          timeoutMs: DIAGNOSTICS_TIMEOUT_MS,
+        });
+      })
+      .catch(function (error) {
+        return { ok: false, message: String((error && error.message) || error) };
+      })
+      .then(function (response) {
+        if (!response || response.ok !== true || !response.result || typeof response.result !== 'object') {
+          return {
+            ok: false,
+            error: shortString(response && (response.message || response.errorCode), 200) || 'worker-failed',
+          };
+        }
         return response.result;
       });
   }
@@ -546,6 +574,19 @@
             reqId: data.reqId,
             usageDetail: usageDetail,
             snapshot: snapshot(),
+          });
+        });
+        return;
+      }
+
+      if (data.type === 'diagnostics-request') {
+        channel.postMessage({ type: 'diagnostics-ack', reqId: data.reqId });
+        if (!remember(data.reqId)) return;
+        runDiagnosticsRequest().then(function (diagnostics) {
+          channel.postMessage({
+            type: 'diagnostics-result',
+            reqId: data.reqId,
+            diagnostics: diagnostics,
           });
         });
       }
