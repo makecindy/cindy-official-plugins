@@ -11,12 +11,14 @@ const {spawn,spawnSync} = require('node:child_process');
 const readline = require('node:readline');
 const {pathToFileURL} = require('node:url');
 const HOME_STATE = path.join(os.homedir(), '.agent-compass', 'cindy-plugin');
+const CONFIG = path.join(HOME_STATE, 'config.json');
 // Configuration, read again on every request so a fix made after a failed roll applies to its retry. First found wins:
 //   router.json next to this file (scripts/build_plugin.py), then ~/.agent-compass/cindy-plugin/router.json:
 //     {"command": [...complete roll command...], "accountMappings": [...], "stateRoot": "..."}  the external CLI
 //   ~/.agent-compass/cindy-plugin/config.json {"engine": "cli"}: the external CLI found on PATH or in ~/.local/bin, the
 //     built-in engine when it is not installed
 //   none of them (a market install): the built-in engine
+// `allowedProviders` / `excludedProviders` hold for every engine: a router.json that names neither takes config.json's.
 function validateClassifierConfig(value) {
   if (!value || typeof value !== 'object') return {};
   const out = {};
@@ -49,10 +51,19 @@ function validateClassifierConfig(value) {
 function settings() {
   for (const file of [path.join(__dirname, 'router.json'), path.join(HOME_STATE, 'router.json')]) {
     if (!fs.existsSync(file)) continue;
-    try {return {...JSON.parse(fs.readFileSync(file, 'utf8')), engine:'cli', source:file};}
-    catch (error) {return {source:file, error:'Unreadable plugin configuration '+file+': '+error.message};}
+    let reading=file;
+    try {
+      const value=JSON.parse(fs.readFileSync(file, 'utf8'));
+      let choice=value;
+      if (value.allowedProviders===undefined && value.excludedProviders===undefined && fs.existsSync(CONFIG)) {
+        reading=CONFIG;
+        choice=JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+      }
+      const {allowedProviders,excludedProviders}=choice || {};
+      return {...value, ...validateClassifierConfig({allowedProviders,excludedProviders}), engine:'cli', source:file};
+    } catch (error) {return {source:reading, error:'Unreadable plugin configuration '+reading+': '+error.message};}
   }
-  const file = path.join(HOME_STATE, 'config.json');
+  const file = CONFIG;
   if (!fs.existsSync(file)) return {engine:'builtin', source:null};
   try {
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -142,6 +153,13 @@ function contract(result, ctx, task) {
   const modeId=bundle.modeId ?? MODES[harness];
   if (modeId!==MODES[harness]) throw Error('Cindy cannot reproduce '+harness+' permission mode '+JSON.stringify(modeId)+'; reroute, an explicitly restricted route is not widened.');
   return {bundle:{...bundle,harness,modeId},prompt:task+RETURN_CHANNEL};
+}
+// The external CLI knows nothing of config.json's provider choice, so its route is held to it here, by the Cindy provider the
+// account is bound to (main.js selectRoute reads the same bindings). An account bound to none is refused there.
+function leftOut(conf, bundle, mappings) {
+  const bound=mappings.filter(m=>m.routerProvider===bundle.provider && m.routerAccount===bundle.account).map(m=>m.providerId);
+  const ids=bundle.providerId ? [bundle.providerId] : bound.length ? bound : bundle.provider===bundle.account ? [bundle.provider] : [];
+  return ids.find(id=>(conf.allowedProviders && !conf.allowedProviders.includes(id)) || conf.excludedProviders?.includes(id));
 }
 const writeDiag = (file, data) => {try {fs.writeFileSync(file, data);} catch {}};
 // Routes Cindy refused to create a task on. A retry routes elsewhere for 15 min, doubling with each consecutive refusal up
@@ -400,7 +418,7 @@ async function handle(method, params) {
     // Nothing was created yet: route again with the current configuration, account map and catalog, so a retry after
     // a fix is not stuck on the answer that failed.
     const mappings=accountMappings(conf);
-    const result=await route(conf,params.task,ctx,dir,catalog,root,{
+    let result=await route(conf,params.task,ctx,dir,catalog,root,{
       operation,
       parent:ctx.session_id,
       classifyViaHost:Boolean(params.classifyViaHost),
@@ -410,6 +428,13 @@ async function handle(method, params) {
     if (result.status==='classify') {
       return {operation, parent:ctx.session_id, state:'classify', engine:result.engine, classifier:result.classifier};
     }
+    // self/split/a router-side launch are the router's answer to the parent, not a Cindy task.
+    const {bundle,prompt}=result.status==='native' ? contract(result,ctx,params.task) : {bundle:null,prompt:''};
+    const barred=bundle && result.engine==='cli' ? leftOut(conf,bundle,mappings) : undefined;
+    if (barred!==undefined) result={...result, status:'blocked', reason:'provider_left_out',
+      decision:{...(result.decision || {}), reason:'provider_left_out'},
+      error:'The AgentCompass CLI chose the Cindy provider '+barred+', which allowedProviders / excludedProviders leave out; nothing was started.',
+      next_action:'Turn that account off in AgentCompass, or change the provider choice, then roll again. Nothing was started.'};
     // A blocked answer is not saved over the receipt: a caller may already hold this operation from an earlier answer.
     if (result.status==='blocked') {
       return {
@@ -425,8 +450,6 @@ async function handle(method, params) {
         attempts:(old?.attempts || 0)+1,
       };
     }
-    // self/split/a router-side launch are the router's answer to the parent, not a Cindy task.
-    const {bundle,prompt}=result.status==='native' ? contract(result,ctx,params.task) : {bundle:null,prompt:''};
     const record={parent:ctx.session_id, state:'prepared', engine:result.engine, router:result, bundle, prompt,
                   directory:ctx.workdir, mappings, attempts:(old?.attempts || 0)+1};
     atomic(file,record);

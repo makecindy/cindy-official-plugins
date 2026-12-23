@@ -1108,6 +1108,20 @@ test('a CLI route that has to wait for a quota window is blocked and leaves no r
   assert.deepEqual(receipts(p), []);
 });
 
+test('a CLI route on a Cindy provider the user left out is blocked and leaves no receipt; an allowed one goes on', () => {
+  for (const choice of [{excludedProviders: ['xd']}, {allowedProviders: ['own']}]) {
+    for (const [providerId, state, saved] of [['xd', 'blocked', 0], ['own', 'prepared', 1]]) {
+      const p = plugin(native({provider: 'codex', harness: 'codex', account: 'work', model: 'm', effort: 'high'}));
+      const file = path.join(p.out, 'router.json');
+      fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file, 'utf8')), ...choice,
+        accountMappings: [{routerProvider: 'codex', routerAccount: 'work', providerId, agentKind: 'codex'}]}));
+      const [reply] = rpc(p, [prepare(p, 'x')]);
+      assert.deepEqual([reply.result?.state, receipts(p).length], [state, saved], JSON.stringify(reply));
+      if (state === 'blocked') assert.deepEqual([reply.result.bundle, reply.result.router.decision.reason], [null, 'provider_left_out']);
+    }
+  }
+});
+
 test('fleet bundles without modeId get the explicit launcher default and the Cindy return channel', () => {
   for (const [harness, mode] of [['codex', 'full-access'], ['claude', 'bypassPermissions'], ['pi', 'full-access']]) {
     const p = plugin(native({provider: harness, harness, account: harness, model: 'm', effort: 'high'}));
