@@ -249,6 +249,8 @@
   function sanitizeResult(raw) {
     var result = {
       available: raw.available === true,
+      gatewayMode: raw.gatewayMode,
+      systemSettings: raw.systemSettings === true,
       path: shortString(raw.path, 1024),
       customPath: shortString(raw.customPath, 1024),
       customPathConfigured: raw.customPathConfigured === true,
@@ -423,6 +425,8 @@
         }
         if (!result || result.supported !== true || !Array.isArray(result.models)) return undefined;
         var next = sanitizeModels(result.models);
+        // A listing without a single usable model is a failed one: keep the list Cindy already shows.
+        if (!next.length) return undefined;
         var nextModes = sanitizeModes(result.modes);
         var nextDefault = nextModes.indexOf(result.defaultMode) !== -1 ? result.defaultMode : null;
         var changed = JSON.stringify(next) !== JSON.stringify(models || [])
@@ -636,6 +640,15 @@
       if (handleCliMaintenance(data)) return;
       if (!data || typeof data !== 'object') return;
       if (typeof data.reqId !== 'string' || data.reqId.length > 64) return;
+      if (data.type === 'gateway-mode-request') {
+        channel.postMessage({ type: 'gateway-mode-ack', reqId: data.reqId });
+        if (!remember(data.reqId)) return;
+        nodeCall('saveGatewayMode', { params: { mode: data.mode } }).then(function (saved) {
+          if (saved && saved.ok && lastResult) lastResult.gatewayMode = saved.mode;
+          channel.postMessage({ type: 'gateway-mode-result', reqId: data.reqId, ok: Boolean(saved && saved.ok), mode: saved && saved.mode });
+        });
+        return;
+      }
       if (data.type === 'detect-request') {
         channel.postMessage({ type: 'detect-ack', reqId: data.reqId });
         if (!remember(data.reqId)) return;

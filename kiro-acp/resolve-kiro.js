@@ -617,14 +617,21 @@ function readJsonCacheFile(filePath) {
   }
 }
 
+function cacheStoreRoot(options) {
+  if (options && typeof options.cacheRoot === 'string' && options.cacheRoot) {
+    return options.cacheRoot;
+  }
+  return storeRoot(options);
+}
+
 function usageCacheFile(options) {
   const ctx = context(options);
-  return ctx.p.join(storeRoot(options), USAGE_CACHE_FILE);
+  return ctx.p.join(cacheStoreRoot(options), USAGE_CACHE_FILE);
 }
 
 function modelCatalogFile(options) {
   const ctx = context(options);
-  return ctx.p.join(storeRoot(options), MODEL_CATALOG_FILE);
+  return ctx.p.join(cacheStoreRoot(options), MODEL_CATALOG_FILE);
 }
 
 function readUsageCache(options) {
@@ -636,6 +643,14 @@ function writeUsageCache(nextCache, options) {
     writeJsonAtomic(usageCacheFile(options), nextCache);
   } catch {
     // Ignore cache write errors.
+  }
+}
+
+function clearUsageCache(options) {
+  try {
+    fs.rmSync(usageCacheFile(options), { force: true });
+  } catch {
+    // Ignore cache cleanup errors.
   }
 }
 
@@ -930,6 +945,7 @@ module.exports = {
   chosenKiroFile,
   classifyModelGroup,
   clearChosenKiro,
+  clearUsageCache,
   detectKiro,
   findKiroCandidates,
   formatContextShort,

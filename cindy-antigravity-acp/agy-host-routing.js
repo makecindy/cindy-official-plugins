@@ -185,6 +185,73 @@ function projectConfigOptionsForHostModel(configOptions, hostModelId) {
   return changed ? projected : configOptions;
 }
 
+function gatewayRelay(modelId, confirmAuth) {
+  const active = new Map();
+  const opening = new Map();
+  const failure = (id) => ({
+    jsonrpc: '2.0', id,
+    error: { code: -32603, message: 'Antigravity Gateway could not confirm the selected connection and model. Check the Gateway connection and retry.' },
+  });
+  function validate(sessionId, options) {
+    const model = findModelConfigOption(options);
+    if (!model || model.currentValue !== modelId || !collectSelectValues(model).includes(modelId)) {
+      active.delete(sessionId);
+      return false;
+    }
+    active.set(sessionId, model.id || 'model');
+    return true;
+  }
+  return {
+    handleInitializeResponse(message) { return { action: 'passthrough', message }; },
+    handleAgentResponse() { return null; },
+    handleSessionOpenResponse(message, fallbackSessionId) {
+      const sessionId = message.result?.sessionId || fallbackSessionId;
+      const pending = opening.get(fallbackSessionId);
+      if (fallbackSessionId && pending?.id !== message.id) {
+        return { action: 'passthrough', message: failure(message.id) };
+      }
+      opening.delete(fallbackSessionId);
+      active.delete(fallbackSessionId || sessionId);
+      if (message.error) return { action: 'passthrough', message };
+      const options = message.result?.configOptions === undefined ? pending?.options : message.result.configOptions;
+      const ok = sessionId && (!fallbackSessionId || sessionId === fallbackSessionId) &&
+        confirmAuth() && validate(sessionId, options);
+      return { action: 'passthrough', message: ok ? message : failure(message.id) };
+    },
+    handleClientRequest(message) {
+      const params = message.params;
+      if (isSessionOpen(message.method) && params?.sessionId) {
+        if (message.id === undefined || opening.has(params.sessionId)) return { toClient: failure(message.id) };
+        active.delete(params.sessionId);
+        opening.set(params.sessionId, { id: message.id });
+      }
+      const modelOption = params?.configId === 'model' || (params?.configId && params.configId === active.get(params.sessionId));
+      const isPromptDispatch = message.method === 'session/prompt' || message.method === '_session/steering';
+      if (isPromptDispatch && !confirmAuth()) active.delete(params?.sessionId);
+      if ((isPromptDispatch && !active.has(params?.sessionId)) ||
+          (message.method === 'session/set_model' && params?.modelId !== modelId) ||
+          (message.method === 'session/set_config_option' && modelOption && params?.value !== modelId)) {
+        return { toClient: failure(message.id) };
+      }
+      if (message.method === 'session/close') {
+        opening.delete(params?.sessionId);
+        active.delete(params?.sessionId);
+      }
+      return null;
+    },
+    handleNotification(message) {
+      const update = message.params?.update;
+      if (update?.sessionUpdate === 'config_option_update') {
+        const { sessionId } = message.params;
+        const pending = opening.get(sessionId);
+        if (pending && message.method === 'session/update') pending.options = update.configOptions;
+        else if (active.has(sessionId)) validate(sessionId, update.configOptions);
+      }
+      return message;
+    },
+  };
+}
+
 /**
  * ACP bridge adapter for host-routed `google-generative-ai` tasks:
  *  - Automatically runs `authenticate({ methodId: "gemini-api-key" })` after `initialize` so
@@ -193,7 +260,8 @@ function projectConfigOptionsForHostModel(configOptions, hostModelId) {
  *    the model configOption back as `hostModelRoute.modelId` so Cindy's model/effort checks succeed
  *    while the loopback proxy pins every upstream HTTP request to the authorized model.
  */
-function createHostRoutingRelay(hostModelRoute) {
+function createHostRoutingRelay(hostModelRoute, confirmAuth = () => false) {
+  if (hostModelRoute.gateway) return gatewayRelay(hostModelRoute.modelId, confirmAuth);
   const hostModelId = typeof hostModelRoute?.modelId === 'string' ? hostModelRoute.modelId.trim() : '';
   let internalSeq = 0;
   let pendingAuth = null;

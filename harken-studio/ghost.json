@@ -1,0 +1,315 @@
+{
+  "name": "Harken Studio",
+  "description": "Official Harken Studio plugin. Work on audio projects in Cindy using chat and the workbench on the right.",
+  "whenToUse": "Harken Hub project registration and version selection, Harken Studio project queries, read-only files, audio object editing, undo and redo, audio import, conversion, audition, output meters, saving, pack export and diagnostics.",
+  "mainView": {
+    "title": "Harken Studio",
+    "icon": "chart-column",
+    "preferredIcon": "podcast",
+    "open": "sidebar",
+    "side": "right",
+    "html": "workbench.html"
+  },
+  "tools": [
+    {
+      "name": "health_check",
+      "description": "Check the plugin and its Node worker. Returns readiness, version and diagnostic capabilities without accessing Harken Hub, Harken Studio or projects.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "diagnostics_query",
+      "description": "Read redacted diagnostics for this plugin instance. Supply either a diagnostic ID or a count. If diskUnavailable is true, only the browser buffer was checked.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "diagnosticId": {
+            "type": "string",
+            "description": "Exact HSP diagnostic ID. Also returns up to five preceding events."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "description": "Number of recent records to return, from 1 to 20. Defaults to 10."
+          }
+        },
+        "maxProperties": 1,
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "project_list",
+      "description": "List Harken Hub projects by parent folder and key. metadata.supportedBuilds lists installed, supported versions and their buildId values. Use nextCursor to continue.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "string",
+            "description": "Continuation token from the last page."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "project_session",
+      "description": "Open by project_list key and report readOnlyCount. Stay connected after creating and connecting, opening, editing or saving so users can browse and audition in the right sidebar. Call disconnect only on explicit request to disconnect or close the project, never as cleanup. Desktop Studio stays open. create registers and pins a blank project. add registers without opening. remove only unregisters. If ambiguous, use selectVersion with key or path and the user’s chosen buildId from metadata.supportedBuilds, then open by key. Never guess. Users can choose in Hub or open on desktop. Auto mode skips background prompts only. openDesktop requires an explicit request and user confirmation to launch Harken Studio and update Hub. If registration fails, only finish registration and binding. Never replay unknown actions. Cindy’s sidebar shows the live background or desktop tree, unsaved changes and meters, with no undo button. Select an object and press Space to audition without desktop Studio.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "Use key for open, session for disconnect, path for create or add. For selectVersion, remove or openDesktop supply exactly one of key or path.",
+            "enum": [
+              "open",
+              "disconnect",
+              "create",
+              "add",
+              "selectVersion",
+              "remove",
+              "openDesktop"
+            ]
+          },
+          "key": {
+            "type": "string",
+            "description": "Registered project key from project_list."
+          },
+          "session": {
+            "type": "string",
+            "description": "Current session token."
+          },
+          "path": {
+            "type": "string",
+            "description": "Full absolute .hsp path. To create a project, use a new folder named after the project."
+          },
+          "buildId": {
+            "type": "string",
+            "description": "Required for selectVersion, optional for create. Use the exact user-selected buildId from metadata.supportedBuilds. Never use auto."
+          }
+        },
+        "required": ["action"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "project_query",
+      "description": "Check catalog for queries and fields. Use readOnlyFiles for project-relative paths. Supply a query key and fields, or just session and cursor set to the previous nextCursor for another page. No writes or UI control.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "string",
+            "description": "Current session token."
+          },
+          "query": {
+            "type": "string",
+            "description": "catalog, readOnlyFiles or a key from catalog. Use writeCatalog for available edits, changes for net changes and pending status, inspectWrite with the original single step {operation, fields} in fields to check an unknown outcome. For an unknown undo or redo result, call inspectWrite with only the original history direction in fields. After a lost Save As response, open the original and the copy separately. For each, use inspectWrite without fields and explicitly verify its state with project_write(review). Never repeat Save As."
+          },
+          "fields": {
+            "type": "object",
+            "description": "Query arguments listed in catalog. Use project-relative file names."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Continuation token from the last page."
+          }
+        },
+        "required": ["session"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "project_audition",
+      "description": "Use Studio audition. Stop by a positive auditionId or explicitly request all. A queued item is not active. Activity does not prove audible output. Mute and solo are temporary. Preview uses the primary platform. Setting a platform may replace the multi-selection. Converted playback may cache files. Do not call project_save for these actions.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "string",
+            "description": "Current session token."
+          },
+          "action": {
+            "type": "string",
+            "description": "Play, stop, check state, reset container selection memory, mute or solo a bus, read preview or use setPreview to persist preferences.",
+            "enum": ["play", "stop", "state", "reset", "mute", "solo", "preview", "setPreview"]
+          },
+          "objectPath": {
+            "type": "string",
+            "description": "Exact object path for play or reset. Match and Blend do not support reset."
+          },
+          "gameObjectId": {
+            "type": "integer",
+            "description": "Optional game object number."
+          },
+          "auditionId": {
+            "type": "integer",
+            "description": "Positive ID from play. Never pass zero.",
+            "minimum": 1
+          },
+          "fadeMs": {
+            "type": "number",
+            "description": "Fade out in milliseconds."
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Stop all only when explicitly requested. Omit auditionId in that case."
+          },
+          "busName": {
+            "type": "string",
+            "description": "Bus name or GUID for mute or solo."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Enable or disable mute or solo."
+          },
+          "platformId": {
+            "type": "string",
+            "description": "Primary preview platform UUID. This can replace the current platform selection."
+          },
+          "allPlatforms": {
+            "type": "boolean",
+            "description": "Editing scope only, when supported. Audition still uses the primary platform."
+          },
+          "language": {
+            "type": "string",
+            "description": "Project language for preview."
+          },
+          "mediaMode": {
+            "type": "string",
+            "description": "Audition original or converted audio.",
+            "enum": ["Original", "Converted"]
+          }
+        },
+        "required": ["session", "action"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "project_write",
+      "description": "Check writeCatalog; explain disk risks. Pick steps, review or history. Undo/redo one headless step on request only. Container has no steps: mode 0 random, 2 sequence, 4 match (set matchAxes and matchRows in selections; empty cannot play) or 5 blend; random/sequence playType 1 queues one round, 0 plays one. Use setFieldGroupField (Shared or platformIds): output has outputBusRef, outputBusVolume; spatialRating has spatial.is3DEnabled, spatial.attenuationRef (GUID), spatial.attenuationDistanceScaling, spatial.panning. Top-level folder items do not switch Local/Inherit or rebuild. Switch to Local only if the target scope still inherits and needs local edits; pass platformIds per platform (Shared mode resets platform modes). Use setItemProperty for spatializationMix. Stop on error; never replay unknown results. After headless edits including audio, read all changes pages and call project_save unless deferred (ask prompts, auto saves). On desktop never call project_save; tell users to save in Studio.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "string",
+            "description": "Current session token."
+          },
+          "steps": {
+            "type": "array",
+            "description": "Ordered operations with operation and fields. Steps are numbered from one after splitting files. Create a new folder (prefixed with Layers/ or its bucket) or parent item in a prior call before creating or editing items inside it. duplicateItems cuts undo history. moveItem uses folder. steps.targetObjectID needs authoringHandle, never objectId. Audio edits affect disk now. List imports together. Relink and overwrite replace originals. restoreAudioResource renames a file in place to fix a reference. convert writes cache only. Skip saves for it alone. Rules do not convert. Default language affects export, not preview. Sidechain requires duckTarget true. Copy/cut only update the clipboard. Clear bindings by address, overrides per platform. setModulatorBinding replaces all bindings. Runtime skips invalid targets, variables, runtime IDs and short curves.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "type": "string"
+                },
+                "fields": {
+                  "type": "object"
+                }
+              },
+              "required": ["operation", "fields"],
+              "additionalProperties": false
+            }
+          },
+          "review": {
+            "type": "string",
+            "description": "Only after checking current state, pass review from inspectWrite to release the lock without replay. Omit steps."
+          },
+          "history": {
+            "type": "string",
+            "enum": ["undo", "redo"],
+            "description": "Headless only. Send just session and history to undo or redo one verified step. Cindy’s right sidebar has no undo button. Never batch or repeat automatically."
+          }
+        },
+        "required": ["session"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "project_save",
+      "description": "Save verified changes only. After an interruption verify the current state and use review from the final changes page without replaying edits. After completing this turn’s headless edits, immediately check all pages of changes and call project_save unless the user explicitly defers saving. Ask mode prompts, auto saves directly. On desktop never call project_save. Remind the user to save in Harken Studio. For an explicit Save As request use saveAs without review. The copy keeps verified edits and existing registered audio. The original stays unchanged. Hub registers and pins the copy, the session ends. Never replay an uncertain result.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "string",
+            "description": "Current session token."
+          },
+          "review": {
+            "type": "string",
+            "description": "Use the review token from the final changes page to save verified edits directly. If already clean, clear the notice without saving."
+          },
+          "saveAs": {
+            "type": "string",
+            "description": "Full absolute path of the new .hsp file in a new folder outside the source project."
+          }
+        },
+        "required": ["session"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "project_pack",
+      "description": "Export small packs from saved projects only. Check readiness first. Require a new or empty output folder. Cleanup is forced off. If the folder is not empty or automatic cleanup is needed, ask the user to export packs in Harken Studio. Tell users that separate waveform settings are unavailable and to check any separate waveform folder first. If uncertain, check output and build history. Never retry automatically. Before export, use project_query with getActionPackPlan and actionStableId for each new or requested Action. Require permitted: true on every target platform. A full export can leave completed platform packs on disk if other Actions fail.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "string",
+            "description": "Current session token."
+          },
+          "outputPath": {
+            "type": "string",
+            "description": "Empty or new folder. Defaults to the project setting."
+          },
+          "actionName": {
+            "type": "string",
+            "description": "Export this action only."
+          },
+          "platformIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Project platform UUIDs."
+          },
+          "language": {
+            "type": "string",
+            "description": "Language."
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Export all packs."
+          }
+        },
+        "required": ["session"],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "schemaVersion": 3,
+  "id": "harken-studio",
+  "version": "0.1.0",
+  "minCindyVersion": "0.1.184",
+  "icon": "assets/icon.png",
+  "entry": "main.js",
+  "settingsHtml": "settings.html",
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "node": {
+    "entry": "node/worker.cjs",
+    "protocol": "json-rpc-stdio"
+  },
+  "network": {
+    "hosts": ["venus-1459151234.cos.ap-shanghai.myqcloud.com"]
+  },
+  "confirm": true
+}

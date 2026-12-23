@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -28,6 +28,31 @@ export function applyVendorFilePatches(directory, recipe) {
     }
     const filename = path.join(directory, file.path);
     writeFileSync(filename, applyPatches(readFileSync(filename, 'utf8'), file));
+  }
+}
+
+export function copyVendorOnlyFiles(sourceDirectory, destinationDirectory, recipe) {
+  const files = recipe.vendorOnlyFiles || [];
+  if (!Array.isArray(files)) throw new Error('Invalid vendor-only file list');
+  for (const relative of files) {
+    if (typeof relative !== 'string' || !relative || path.isAbsolute(relative) ||
+        relative.includes('\\') || relative.split('/').some((part) => !part || part === '.' || part === '..')) {
+      throw new Error('Unsafe vendor-only file path');
+    }
+    if (!Object.hasOwn(recipe.vendorHashes, relative)) {
+      throw new Error('Unreviewed vendor-only file: ' + relative);
+    }
+    const source = path.join(sourceDirectory, relative);
+    const destination = path.join(destinationDirectory, relative);
+    const stat = lstatSync(source);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Unsafe vendor-only source: ' + relative);
+    const bytes = readFileSync(source);
+    if (sha256(bytes) !== recipe.vendorHashes[relative]) {
+      throw new Error('Unreviewed vendor-only file: ' + relative);
+    }
+    if (existsSync(destination)) throw new Error('Vendor-only file already exists in package: ' + relative);
+    mkdirSync(path.dirname(destination), { recursive: true });
+    writeFileSync(destination, bytes);
   }
 }
 
@@ -99,6 +124,7 @@ async function main() {
     const bundle = path.join(next, 'dist/maker.js');
     writeFileSync(bundle, applyPatches(readFileSync(bundle, 'utf8'), recipe));
     applyVendorFilePatches(next, recipe);
+    copyVendorOnlyFiles(vendor, next, recipe);
     cpSync(path.join(vendor, 'LICENSE'), path.join(next, 'LICENSE'));
     verifyVendor(next, recipe);
     execFileSync(process.execPath, ['--check', bundle]);

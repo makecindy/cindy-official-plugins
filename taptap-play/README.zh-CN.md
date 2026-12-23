@@ -10,6 +10,8 @@
 - **发布和分享**。在卡片里登录、确认待关联的愿望、查看发布进度、复制社区版链接。登录授权时可选择允许在此工具内确认新版创作者协议。开启后，协议更新时可直接在卡片上阅读并点「同意并发布」。未开启时，用发布账号在[我的社区作品](https://play.taptap.com/works)顶部确认，再回卡片点「继续发布」。版本页能对比改动、试玩和确认回退。
 - **跟进作品**。作品卡显示推荐评审进度，能逐条查看意见，开关自动跟进和本地修改。可按作品名或编号查询有权查看的评论和游玩数据。
 
+只发布社区版时，原申请仍评审旧版。要继续复测，可以直接告诉 Cindy「发布这次修订版，并用它替换原申请的送审版本」。如果修订版已经公开，只需指定用它继续复测，无需重复上传。自动修改的内容在你同意发布前只保留在本地。
+
 [创作与发布指南](https://play.taptap.com/create/)由 CLI 维护。打开工作台「指南」页签可离线搜索。Cindy 通过 `manage_game` 的 `guide` 读取同一份随包指南，和新项目的 `AGENTS.md` 同源。工作台展示 CLI 的检查结果和下一步。
 
 ## 从原帖到玩家回复
@@ -35,6 +37,7 @@ node taptap-play/scripts/sync-cli.mjs --repo <CLI源码目录> --check
 
 加 `--check` 只对比这六个文件，不写入或下载。创作和发布规则只在 CLI 源码里改。
 
+- macOS 上，自检使用插件保持打开的 Chrome。CLI 要的参数只在 Chrome 启动时生效，所以 `node/quality-browser.cjs` 里的 `chromeArgs` 必须和 CLI 要求的完全一致。同步后如果两边不一致，测试会失败。这时更新参数列表，不要放宽比较。
 - 自检和换封面要用的 `playwright-core` 不提交进仓库：`binary-dependencies.json` 锁定了 npm 上的确切版本包，CI 打包时把列出的文件收进 `vendor/playwright-core/`。本地开发运行 `node taptap-play/scripts/sync-cli.mjs --vendor-only` 准备同样的文件。
 - 预览用到的平台常量（安全响应头、首屏压缩口径、运行限制、安全区、评审尺寸、存档上限）由 CLI 的 `preview-policy.mjs` 统一导出。测试指向 CLI 源码时会逐项对比平台源码（浏览器检查还需要本机有 Chrome）：
 

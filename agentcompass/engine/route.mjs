@@ -1,6 +1,6 @@
 // The built-in AgentCompass router for Cindy: classifies the task through Cindy's quick-text channel (or uses an explicit caller
 // profile), applies the profile-driven split and self gates, and ranks every route the user's Cindy can actually run (its live
-// `tasks.models()` catalog) with the AgentCompass v0.7.3 allocator, by capability fit and session continuity: the catalog cannot say
+// `tasks.models()` catalog) with the AgentCompass v0.7.24 allocator, by capability fit and session continuity: the catalog cannot say
 // which connection is the user's own sign-in and which is the Cindy gateway, so no quota reading is attached to any of them and every
 // row runs on the engine's built-in gateway account. No keyword/regex task heuristics, no network, no credentials, no third-party modules.
 import fs from 'node:fs';
@@ -23,7 +23,7 @@ export const HARNESS = {cc: 'claude', codex: 'codex', pi: 'pi'};
 export const routeKey = (harness, providerId, model) => `${harness}\0${providerId}\0${model}`;
 const MODE = {claude: 'bypassPermissions', codex: 'full-access', pi: 'full-access'};
 
-// ---- classifier schema & prompt (AgentCompass v0.7.3: scorer_client.py SCORER_PROMPT, task_intake.py TASK_PROFILE_SCHEMA) -------
+// ---- classifier schema & prompt (AgentCompass v0.7.24: scorer_client.py SCORER_PROMPT, task_intake.py TASK_PROFILE_SCHEMA) ------
 // The 11 work kinds a classifier may name (task_intake.WORK_KINDS); `other_or_mixed` is a route, never an answer.
 export {WORK_KINDS};
 
@@ -67,10 +67,28 @@ export const AGENTCOMPASS_SCORER_PROMPT =
   'a genuinely composite task spanning two distinct atomic domains.\n' +
   '2. `primary_level` (1..3) & `secondary_level` (0..3): `1` = routine/localized/coarse, `2` = standard module/page/' +
   'analysis, `3` = frontier/coupled/fine-grained (`0` ONLY when `secondary_kind` is `"none"`).\n' +
-  '3. `access`, `local_only`, `needs_visual`: `code_audit` is ALWAYS `access: "read-only"`; local repo ' +
-  '`code_implementation` and `frontend_ui` are ALWAYS `access: "write"`. `local_only: true` ONLY when depending on ' +
-  'un-inlined local files/repos/processes/GUI (`false` when inputs are inlined or from the public web, even if an output ' +
-  'path is named). `needs_visual: true` whenever inspecting images/photos/screenshots/mockups or operating a GUI.\n' +
+  '3. `access`, `needs_repo_files`, `local_only`, `needs_visual`: `code_audit` is ALWAYS `access: "read-only"`; saving a ' +
+  'review or research report via `--output` or to an output/`_tmp/` path without modifying repository files does not by ' +
+  'itself make `access` `"write"` or `local_only` `true` (judge `local_only` strictly by inputs and runtime dependencies); ' +
+  '`code_implementation` and `frontend_ui` on a repository\'s files are ALWAYS `access: "write"`. Two separate facts: ' +
+  '`needs_repo_files: true` when the work reads/runs/reviews/changes existing un-inlined files of the project repository ' +
+  '(`false` when inputs are inlined or from the public web, even if an output path is named); `local_only: true` ONLY when ' +
+  'a packaged snapshot of the Git repository(ies) (including local uncommitted changes, unpushed commits, and extra read-only ' +
+  'Git repositories via `--ref-workspace`) elsewhere cannot do the work because it needs this machine\'s: (1) running processes/' +
+  'daemons/local services, desktop GUI/installed apps, or hardware; (2) credentials, signed-in accounts, or host-bound ' +
+  'network/server access (`git push`/`gh`, ssh, VPS, Perforce, internal servers); (3) runtime behaviour specific to the OS ' +
+  'named under `This machine runs` (work needing an OS this machine does not run is `false`); or (4) existing non-Git/Perforce ' +
+  'files outside the packaged Git repository(ies) or files ignored by git read as inputs (logs, caches, databases, state). ' +
+  '`local_only: false` when a packaged Git snapshot elsewhere suffices: editing tracked files, running the repo\'s own tests, ' +
+  'reviewing local uncommitted diffs or unpushed commits, or read-only code audits spanning multiple local Git repositories ' +
+  '(packaged via `--workspace` + `--ref-workspace`, without needing this machine\'s exclusive git history/branches or committing ' +
+  'directly into the original worktree); local absolute/worktree paths, `--output` / output / `_tmp/` report paths, or rule/skill doc ' +
+  'paths (boilerplate—an output path alone never causes `local_only: true`); naming a GUI/daemon source file (`tray/deploy.py`) ' +
+  'without using the running instance; or negated/offline/mock constraints (`do not push`, `offline mocks only`). ' +
+  '`needs_visual: true` ONLY when completing the task requires directly viewing, inspecting, or understanding visual content ' +
+  '(images, photos, screenshots, design mockups, video frames—whether attached, in the repository, or fetched to compare ' +
+  'visually) or operating a live GUI (`false` when completing the task requires no direct visual inspection, including ' +
+  'text-only searches about image style libraries, open datasets, video links, or UI documentation).\n' +
   '4. `wants_fast`: `true` ONLY when affirmatively requesting fast mode, priority tier, urgent/ASAP turnaround, or a ' +
   'pre-reset quota sprint (`pre-reset sprint`, `before quota resets`, `重置前冲刺`) without negation (`do not use fast ' +
   'mode` -> `false`; runtime step adverbs like `click immediately` or ordinary quota mentions -> `false`).\n' +
@@ -165,8 +183,8 @@ export const ONESHOT_PROMPT_LIMIT = 32768;
 // The host answers (or reports TIMEOUT) within 60 s; this only ends the wait on a host that never answers.
 export const DEFAULT_CLASSIFIER_TIMEOUT_MS = 65000;
 export const DEFAULT_CLASSIFIER_CACHE_TTL_MS = 10 * 60 * 1000;
-// 5: the v0.7.0 profile, unchanged through v0.7.3. An entry of an older version is a miss, and ages out of the file within the cache's lifetime.
-const SCORE_CACHE_VERSION = 5;
+// 6: the v0.7.24 profile (needs_repo_files added). An entry of an older version is a miss, and ages out of the file within the cache's lifetime.
+const SCORE_CACHE_VERSION = 6;
 const SCORE_CACHE_MAX = 200;
 
 // ---- gates (purely profile-driven; zero text inspection) -----------------------------------------------------------
@@ -606,7 +624,19 @@ export function routeTask(task, catalog, {
   // with "". Which effort Cindy then runs is its own and is not verified.
   const offeredEfforts = row => (row.efforts || []).filter(Boolean);
 
-  const runnable = (catalog?.models || []).filter(row => HARNESS[row?.route?.agentKind] && row.route.providerId && row.route.model);
+  const offeredRows = (catalog?.models || []).filter(row => HARNESS[row?.route?.agentKind] && row.route.providerId && row.route.model);
+  // The user's own provider choice (config.json `allowedProviders` / `excludedProviders`): a provider it leaves out is never
+  // chosen automatically. A model or effort the caller named is not automatic routing, so the choice does not hold it back.
+  const providerChosen = row => (!config?.allowedProviders || config.allowedProviders.includes(row.route.providerId))
+    && !config?.excludedProviders?.includes(row.route.providerId);
+  const runnable = pinned ? offeredRows : offeredRows.filter(providerChosen);
+  const providersOut = [...new Set(offeredRows.filter(row => !runnable.includes(row)).map(row => row.route.providerId))];
+  const providersUnknown = pinned ? [] : [...new Set([...(config?.allowedProviders || []), ...(config?.excludedProviders || [])])]
+    .filter(id => !offeredRows.some(row => row.route.providerId === id));
+  const providerInfo = {
+    ...(providersOut.length ? {providers_left_out: providersOut} : {}),
+    ...(providersUnknown.length ? {providers_not_in_catalog: providersUnknown} : {}),
+  };
 
   let profile = null;
   let profileSource = 'unavailable';
@@ -707,6 +737,16 @@ export function routeTask(task, catalog, {
     };
   }
 
+  if (!runnable.length && offeredRows.length) {
+    return {
+      status: 'blocked',
+      engine: 'builtin',
+      ...outcome,
+      decision: {reason: 'no_route', ...outcome, ...classifierInfo, ...providerInfo},
+      error: `The provider choice in config.json (allowedProviders / excludedProviders) leaves out every provider Cindy offers (${providersOut.join(', ')}); nothing was started.`,
+      next_action: 'Do the task in this session, or tell the user which setting leaves the providers out. The setting is the user\'s own: do not change it.',
+    };
+  }
   if (!runnable.length) {
     return {
       status: 'blocked',
@@ -774,6 +814,7 @@ export function routeTask(task, catalog, {
     ...classifierInfo,
     ...pinnedInfo,
     ...(skipped.length ? {cooling_down: skipped} : {}),
+    ...providerInfo,
   };
   if (decision.error === 'invalid_caller_profile') {
     return unavailableRoute('invalid_caller_profile', `Invalid caller profile: ${decision.warnings.join('; ')}`, null, {

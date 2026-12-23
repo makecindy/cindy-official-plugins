@@ -1,4 +1,4 @@
-// Vendored from akiiwa-games/magpie-agentcompass-router src/candidate-ranking.js at 7549882db0fb239ba346b5561ecdc5cbcad255ff (MIT), itself ported from AgentCompass.
+// Vendored from akiiwa-games/magpie-agentcompass-router src/candidate-ranking.js at 123e529dc62c220c8ff7d9ab974fec02792bb651 (MIT), itself ported from AgentCompass.
 // Only the import paths differ from the source; regenerate with scripts/vendor_engine.mjs rather than edit.
 /**
  * Ranking and ordering of evaluated candidates (`candidate_ranking.py`).
@@ -16,24 +16,34 @@ import { FIVE_AXIS_ANCHOR } from "./reference-data.mjs";
 import { evaluateBundle, namedEffortBundles, pinMatchedIds } from "./candidate-eval.mjs";
 import { applyFiveAxisEconomy } from "./quota-economy.mjs";
 
-export const FIVE_AXIS_ORDER_KEYS = ["net_score", "wait_hours", "completion_hours", "usd", "axis_level", "harness_place"];
+export const FIVE_AXIS_ORDER_KEYS = ["net_score", "wait_hours", "unmetered", "pace_slack", "completion_hours", "usd", "axis_level", "harness_place"];
 
 /**
  * Lexicographic order, in tuple order: 1. net score descending (exact float, never rounded: the quota economy is a term of N, never
- * a tie-break); 2. wait before the start ascending; 3. faster completion (wait + expected hours) ascending; 4. fewer list-price
- * USD ascending; 5. demand-weighted category level descending, then sibling harness place ascending.
+ * a tie-break); 2. wait before the start ascending; 3. a route whose account is declared unmetered or unlimited before any other
+ * (at equal N and wait a subscription quota window is the allowance to keep); 4. larger binding-window pace slack descending;
+ * 5. faster completion (wait + expected hours) ascending; 6. fewer list-price USD ascending; 7. demand-weighted category level
+ * descending, then sibling harness place ascending.
  */
 export function fiveAxisOrder(candidate) {
   const k = candidate.components;
   const waitH = Number(candidate.available_in_hours || 0.0);
   const doneKey = pyRound(waitH + Number(candidate.duration_hours), 4);
   const usd = Number(candidate.expected_usd !== null && candidate.expected_usd !== undefined ? candidate.expected_usd : Number.POSITIVE_INFINITY);
-  return [-Number(candidate.score), pyRound(waitH, 4), doneKey, pyRound(usd, 4), -pyRound(Number(k.five_axis_level || 0.0), 4), k.harness_place || 0];
+  return [
+    -Number(candidate.score),
+    pyRound(waitH, 4),
+    candidate.unmetered ? 0 : 1,
+    -pyRound(Number(k.pace_slack || 0.0), 6),
+    doneKey,
+    pyRound(usd, 4),
+    -pyRound(Number(k.five_axis_level || 0.0), 4),
+    k.harness_place || 0,
+  ];
 }
 
-export function compareOrder(a, b) {
-  const x = fiveAxisOrder(a);
-  const y = fiveAxisOrder(b);
+/** Two `fiveAxisOrder` tuples compared, in tuple order. */
+function compareKeys(x, y) {
   for (let i = 0; i < x.length; i++) {
     if (x[i] < y[i]) return -1;
     if (x[i] > y[i]) return 1;
@@ -41,12 +51,19 @@ export function compareOrder(a, b) {
   return 0;
 }
 
-/** The name of the first key of `fiveAxisOrder` on which `first` beats `second` ("tie" when none does). */
-export function fiveAxisDecidingKey(first, second) {
-  const x = fiveAxisOrder(first);
-  const y = fiveAxisOrder(second);
+export function compareOrder(a, b) {
+  return compareKeys(fiveAxisOrder(a), fiveAxisOrder(b));
+}
+
+/** The name of the first key of two `fiveAxisOrder` tuples on which the first beats the second ("tie" when none does). */
+function decidingKey(x, y) {
   for (let i = 0; i < FIVE_AXIS_ORDER_KEYS.length; i++) if (x[i] !== y[i]) return FIVE_AXIS_ORDER_KEYS[i];
   return "tie";
+}
+
+/** The name of the first key of `fiveAxisOrder` on which `first` beats `second` ("tie" when none does). */
+export function fiveAxisDecidingKey(first, second) {
+  return decidingKey(fiveAxisOrder(first), fiveAxisOrder(second));
 }
 
 /** The ranking row for a bundle id: `<id>` is the row itself; a row built from a bundle entry also answers to its `base_id`. */
@@ -104,6 +121,7 @@ export function rank(taskIn, ctx) {
   const poolTask = {
     ...task,
     local_only: false,
+    needs_repo_files: false,
     outbound_ok: null,
     file_transfer: false,
     needs_visual: false,
@@ -134,9 +152,11 @@ export function rank(taskIn, ctx) {
     c.score = Number(1.0 + raw) - 1.0;
   }
   for (const c of eligible) c.components.harness_place = 0;
-  eligible.sort(compareOrder);
+  // Each candidate's tuple once, not once per comparison: the order is `compareOrder`'s.
+  const keys = new Map(eligible.map((c) => [c, fiveAxisOrder(c)]));
+  eligible.sort((a, b) => compareKeys(keys.get(a), keys.get(b)));
   eligible.forEach((c, i) => {
-    c.components.decided_by = i + 1 < eligible.length ? fiveAxisDecidingKey(c, eligible[i + 1]) : "only_candidate";
+    c.components.decided_by = i + 1 < eligible.length ? decidingKey(keys.get(c), keys.get(eligible[i + 1])) : "only_candidate";
   });
   const system = { weights: Object.fromEntries(Object.entries(weights).map(([k, v]) => [k, pyRound(v, 3)])), quota_windows: quotaWindows };
   return { candidates, eligible, system, task };

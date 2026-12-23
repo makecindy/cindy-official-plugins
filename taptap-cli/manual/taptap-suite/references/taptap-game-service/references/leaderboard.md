@@ -8,9 +8,16 @@ taptap-cli game-service leaderboard +publish --leaderboard-id <leaderboard-id> -
 ```
 
 - 默认：`period_type=always`、`score_type=numeric`、`score_order=desc`、`calc_type=best`、`display_limit=100`。
-- 非永久榜省略 `period_time` 时使用 08:00:00；永久榜必须省略。
+- **默认可见性（高频踩坑）**：新建榜单默认 `whitelist_only=true`，**普通玩家不可见，但客户端上报成绩仍会返回成功**。确认上线测试时务必加 `--publish`，或创建后立即执行 `+publish` 将 `whitelist_only` 设为 `false`。
+- **单 ID 契约**：`leaderboard_id` 为 18 位小写字母数字串（与客户端 SDK `SubmitLeaderboardScores` / `OpenLeaderboard` 使用的 `leaderboard_open_id` 相同）；过渡期 CLI 与服务端仍兼容旧版十进制 uint64 管理 ID，始终使用接口真实返回值。
+- **字段约束与上限**：
+  - `title`：1–10 个 Unicode 字符；
+  - `score_unit`：最多 3 个 Unicode 字符，仅 `score_type=numeric` 允许（`time` 榜单必须省略）；
+  - `display_limit`：1–1000（默认 100）；
+  - 非永久榜省略 `period_time` 时默认 `08:00:00`；永久榜（`period_type=always`）必须省略 `period_time`；
+  - 单应用最多创建 100 个榜单；单次批量上报最多 5 条；分数绝对值上限 `|score| <= 9007199254740991`（`2^53 - 1`）。
+- **`calc_type` 不可修改与重试幂等**：`calc_type` 建榜后锁定不可改。`best` 幂等、适合配合客户端网络重试/补交；`sum` 重试会重复累计、`latest` 重试会覆盖最新值，均不可配合盲目重试。
 - 创建与发布使用不同步骤幂等键；发布失败只重试发布。
-- `leaderboard_id` 是服务端十进制 uint64 字符串，必须使用真实返回值。
 
 ## 查询与更新
 
@@ -73,8 +80,9 @@ taptap-cli game-service leaderboard clear-score --dev-id <developerId> --app-id 
 ## 失败恢复
 
 - 创建结果未知：先 `leaderboard list` 读回，不把最新一条当作本次创建结果。
-- 发布失败：保留真实 `leaderboard_id` / `leaderboard_open_id`，用 `+publish --leaderboard-id --idempotency-key <publish-key>` 重试。
+- 发布失败：保留真实 `leaderboard_id`（18 位统一 ID），用 `+publish --leaderboard-id <leaderboard-id> --idempotency-key <publish-key> --yes` 重试。
+- 客户端错误码速查：`taptap-cli development docs --errno 500001`（支持 500000/500001/500002/500101/500102/500198/500199/500200/500201）。
 - 409 `stale_state`：重新读取当前状态，不强制覆盖。
-- 409 `idempotency_conflict`：同一 key 已用于不同正文；重试复用原正文/key，新意图才换 key。
+- 409 `conflict`（幂等键冲突）：同一 key 已用于不同正文；重试复用原正文/key，新意图才换 key。
 
 客户端接入与官方文档入口：`taptap-cli development docs --sources leaderboard`。

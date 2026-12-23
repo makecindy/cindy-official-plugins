@@ -37,6 +37,15 @@ taptap-cli development integrate iap --check --dev-id <developerId> --app-id <ap
   --runtime urhox --platform pc
 ```
 
+### ads / share
+
+- `ads --check`、`share --check` 与 `iap --check` 属于小游戏专属检查，先以 `get-available-package-types` / 主包体槽位校验应用形态（对齐 `app +ecosystem-status` 权威判据）：
+  - 纯原生 APK / Windows 应用（未开通小游戏）直接返回 `check_status=not_applicable`、`can_generate_code=false`，清空小游戏文档与 `template ad-manager` 引导，并在 `remediation` 明确区分原生 SDK（如 TapADN / TapPayment，当前 CLI 能力缺口）与小游戏能力。
+  - 若主包体为原生 APK 但服务端允许附加试玩小游戏槽（`available_package_types` 含 `mini_app`），默认仍返回 `not_applicable` 防止误向 APK 本体推荐 JS 模板；仅显式传 `--runtime instant` 时才按试玩小游戏放行检查。
+  - 包体声明冲突（`declared_not_applicable`）时返回 `not_applicable` 并路由到 `package-management diagnose-package-type`。
+- `ads --check` 对合法小游戏进一步区分 `ad_spaces_empty_reason`（`MINI_APP_NOT_ENABLED` / `NON_MAKER_MEDIA`）、`status_reason`（`INCENTIVE_AGREEMENT_REQUIRED` / `RISK_BLOCKED`）与屏幕方向缺失，不把未开容器错报为缺方向。
+- `leaderboard --check` 与 `achievement --check` 后台配置与原生 TapSDK 共用，对纯原生应用保持后台检查并在 `remediation.platform_note` 提示客户端应接对应平台 TapSDK 而非小游戏 `tap` JS API。
+
 ### achievement
 
 - 当前 Catalog 有 `listAchievements` 时执行真实读取，并用 `--page-all` 语义遍历所有页；结果 `config` 含 `total`、`published_count`、`display_ids`。
@@ -57,9 +66,21 @@ taptap-cli development integrate iap --check --dev-id <developerId> --app-id <ap
 | 字段 | 含义 |
 | --- | --- |
 | `check_supported` | 当前环境是否真的执行了线上检查 |
-| `check_status` | `completed` / `partial` / `reference_only` / `skipped_unsupported` |
+| `check_status` | `completed` / `partial` / `reference_only` / `skipped_unsupported` / `not_applicable` |
 | `config` | 脱敏后的真实现场摘要 |
 | `can_generate_code` | 是否具备生成客户端调用代码的最低条件 |
 | `runtime_matrix` | 所选运行时/平台的真实支持矩阵 |
 | `remediation.matrix_warning` | 与线上检查并存的门控/裁剪警告 |
 | `next_commands` / `remediation.next` | 下一步可执行命令或开发者中心动作 |
+
+## development template
+
+```bash
+taptap-cli development template leaderboard-manager --runtime instant --platform android
+taptap-cli development template achievement-manager --runtime urhox --platform android
+taptap-cli development template iap-manager --runtime instant --platform ios --region cn
+```
+
+- 除原有 `ad-manager` 与 `multiplayer-*` 外，内置 7 个生态模板：`leaderboard-manager`、`achievement-manager`、`iap-manager`、`cloud-save-manager`、`relation-manager`、`widget-manager`、`navigate-manager`。
+- 支持 `--runtime instant|h5|urhox`、`--platform android|ios|pc|macos`、`--region cn|intl`（默认 `cn`）：命中矩阵 `unsupported` 时拒绝生成；`--runtime urhox` 输出 Lua 5.4 模板（`iap-manager` 在 `h5`/`urhox`/`instant+pc`/`intl` 被拒绝）。
+- 模板不含硬编码假 ID，需搭配 `taptap-cli game-service +export-constants --lang ts|js|cs|lua` 导出的真实配置常量使用。

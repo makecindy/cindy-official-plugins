@@ -75,6 +75,7 @@
 | — | 评测工坊 | [`eval-lab`](./eval-lab) | 用真实项目题目、隔离 Orca Worker 与独立 Python 评分器横向评测本机模型（支持内置模型与本机 ACP 插件引擎），支持从选定任务片段出题、三组校准并导出脱敏单文件 HTML 成绩；自选安装 |
 | <img src="./model-probe/assets/icon.jpg" width="22" alt=""> | 模型测活 | [`model-probe`](./model-probe) | 从底部状态栏打开「测试连接」，可单测或确认后批量测试。每次通过独立隐藏任务发送一条短消息，可能消耗额度。自选安装。 |
 | <img src="./amap/assets/icon.png" width="22" alt=""> | 高德地图 | [`amap`](./amap) | 查询国内地点和周边、并行对比出行路线、多人公平选址、查实时与预报天气。自选安装，需自备高德 Web 服务密钥。 |
+| <img src="./harken-studio/assets/icon.png" width="22" alt=""> | Harken Studio | [`harken-studio`](./harken-studio) | Harken Studio 官方插件，支持在 Windows x64 的 Cindy 中通过对话与右侧工作台协同制作音频工程；自选安装。 |
 
 GitHub 的[可选 CI 恢复](docs/github-ci-retry.zh-CN.md)默认关闭，可在贡献者无权重跑
 Actions 时，为已确认的临时故障提供有限恢复途径。
@@ -361,8 +362,8 @@ unzip -Z1 /tmp/my-plugin-1.0.0.cindy
 宿主能力接入，不再作为常规更新的合并硬门禁。
 
 `taptap-maker/vendor/taptap-maker/` 固定随插件分发官方
-`@taptap/maker@0.0.46`。升级时应整体替换 npm 包发布内容并同步更新插件版本，
-在官方包包含等价修复前，保留以下经审查的 Cindy 兼容补丁。正式版 0.0.46 延续当前 tools/list 结构，正式配方继续保留 V4：
+`@taptap/maker@0.0.48`。升级时应整体替换 npm 包发布内容并同步更新插件版本，
+在官方包包含等价修复前，保留以下经审查的 Cindy 兼容补丁。正式版 0.0.48 延续当前 tools/list 结构，正式配方继续保留 V4：
 
 - `normalizeRemoteProxyExecutionState` 接受 `executed`，保留确定已执行状态
   （最初补丁：`ff54f59`）；新版状态汇总函数也保留该状态，冲突时返回 `unknown`。

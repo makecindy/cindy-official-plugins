@@ -1,4 +1,4 @@
-// Vendored from akiiwa-games/magpie-agentcompass-router src/plans.js at 7549882db0fb239ba346b5561ecdc5cbcad255ff (MIT), itself ported from AgentCompass.
+// Vendored from akiiwa-games/magpie-agentcompass-router src/plans.js at 123e529dc62c220c8ff7d9ab974fec02792bb651 (MIT), itself ported from AgentCompass.
 // Only the import paths differ from the source; regenerate with scripts/vendor_engine.mjs rather than edit.
 /**
  * Plan names and plan templates (`provider_inventory.configured_plan`, `plan_defaults`, `usage_magpie.window_name`): which plan a
@@ -31,6 +31,12 @@ export const planWords = (label) => (String(label ?? "").replace(/×/g, "x").toL
 export const planWithoutVendor = (label) => planWords(label).split(" ").filter((w) => w && !PLAN_VENDOR_WORDS.has(w)).join(" ");
 
 export const planTable = (family) => PLAN_TEMPLATES[family] || {};
+
+/**
+ * The plan whose windows a subscription of a plan no template names is read with (`provider_inventory.UNKNOWN_PLAN_PRICED_AS`):
+ * the family's smallest paid one. Its capacity stays unknown.
+ */
+export const UNKNOWN_PLAN_PRICED_AS = { claude: "pro", codex: "plus" };
 
 /** The template of a plan (`{alias}` resolved up to three hops), or null. */
 export function planDefaults(family, plan) {

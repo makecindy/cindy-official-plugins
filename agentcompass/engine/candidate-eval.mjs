@@ -1,4 +1,4 @@
-// Vendored from akiiwa-games/magpie-agentcompass-router src/candidate-eval.js at 7549882db0fb239ba346b5561ecdc5cbcad255ff (MIT), itself ported from AgentCompass.
+// Vendored from akiiwa-games/magpie-agentcompass-router src/candidate-eval.js at 123e529dc62c220c8ff7d9ab974fec02792bb651 (MIT), itself ported from AgentCompass.
 // Only the import paths differ from the source; regenerate with scripts/vendor_engine.mjs rather than edit.
 /**
  * Candidate evaluation (`candidate_eval.py`): one bundle against one task, its gates, exclusions (rule B) and breakdown.
@@ -31,7 +31,6 @@ import {
 import { CATEGORY_FACETS, appliedNote, appliedScores } from "./user-scores.mjs";
 import {
   bundleTaskUsd,
-  capacityUsd,
   durationAt,
   modelUsdPerHour,
   scoringEffort,
@@ -40,7 +39,9 @@ import {
 import {
   afterReset,
   applicableWindows,
+  capacityUsd,
   clamp,
+  hoursBefore,
   cycleObservation,
   meteredUsdUncapped,
   parseTime,
@@ -60,7 +61,6 @@ export const QUOTA_DATA_ERRORS = [QUOTA_READING_UNAVAILABLE, QUOTA_LONG_UNREAD, 
 export const MARKED_UNHEALTHY = "model is currently marked unhealthy";
 export const EXPLICIT_MODEL_CONSTRAINT = "explicit model constraint";
 export const EXPLICIT_EFFORT_CONSTRAINT = "explicit effort constraint";
-export const EXPLICIT_BUNDLE_CONSTRAINT = "explicit bundle constraint";
 export const MARKED_BY_PARENT = "marked unavailable by the parent";
 const INF = Number.POSITIVE_INFINITY;
 const HOUR_MS = 3600000;
@@ -194,12 +194,20 @@ function readPin(text, items, fleet) {
   if (items.length === 0 || isAutoId(text)) return [text, items.filter((b) => idsOf(b).includes(text)), null];
   const spelled = splitEffortSuffix(text).name;
   if (!spelled.includes("/")) return [text, items.filter((b) => pinMatchesIdentity(text, b, fleet)), null];
-  // The prefix is the longest leading part that is an id of a bundle in the pool: a seat's `<provider>/<seat>` before its provider.
+  // The prefix is the longest leading part that is an id of a bundle in the pool and names a bundle with the rest (a seat's
+  // `<provider>/<seat>` before its provider), then the shorter ones; a prefix that is an id but names no bundle with the rest is
+  // obeyed (named nothing) only when no shorter one names a bundle: `claude/work/custom-m` is the preset `claude`'s `work/custom-m`
+  // when the seat `claude/work` has no `custom-m`.
   const segments = spelled.split("/");
+  let unmatched = null;
   for (let k = segments.length - 1; k >= 1; k--) {
     const prefix = segments.slice(0, k).join("/").toLowerCase();
-    if (items.some((b) => bundleHasPrefix(b, prefix))) return [text, items.filter((b) => prefixedBundleMatches(text, spelled, prefix, b, fleet)), prefix];
+    if (!items.some((b) => bundleHasPrefix(b, prefix))) continue;
+    const named = items.filter((b) => prefixedBundleMatches(text, spelled, prefix, b, fleet));
+    if (named.length > 0) return [text, named, prefix];
+    if (unmatched === null) unmatched = [text, named, prefix];
   }
+  if (unmatched !== null) return unmatched;
   const named = items.filter((b) => prefixedBundleMatches(text, spelled, segments[0].toLowerCase(), b, fleet));
   if (named.length > 0) return [text, named, null];
   return unrecognizedPrefixMatches(text, items, fleet);
@@ -439,6 +447,56 @@ export const workerWorn = (worker, policy) => {
 const BUNDLE_FIELDS = ["provider", "harness", "account", "model", "effort", "modeId", "launch_model", "draws", "pin_carrier"];
 
 /** One bundle against one task: `{ id, bundle, excluded, notes, components, score, ... }` (the allocator's candidate row). */
+/**
+ * Why a window's full renewed capacity cannot cover the work (`work_hours`, default: the full post-reset demand) plus the window's
+ * safety margin, as `{ text, need_pct, full, margin_pct }`; null when it fits, or when there is no unit rate or no work to renew into.
+ */
+function renewalCapacityRefusal(wid, wspec, state, spec, policy, now, unit, contextBurn, econHours, econChainHours, coupling, workHours = null) {
+  if (unit === null || unit === undefined || (workHours !== null && workHours <= 0)) return null;
+  const full = state.full ?? 100.0;
+  let text;
+  let needPct;
+  let marginPct;
+  if (state.short) {
+    const wLen = Number(wspec.hours || 0) || econHours;
+    const hoursNeeded = workHours === null ? econHours : workHours;
+    needPct = Math.min(hoursNeeded, wLen) * unit * contextBurn;
+    marginPct = shortWindowLimits(spec, wid, policy, now)[2];
+    text = `${wid} full capacity (${Math.round(full)}%) is short of the ~${needPct.toFixed(1)}% the work needs plus ${marginPct}% margin`;
+  } else {
+    const wLen = wspec.hours;
+    if (wLen === undefined || wLen === null) return null;
+    const reqHours = coupling === "high" ? econChainHours : econHours;
+    const hoursNeeded = workHours === null ? reqHours : workHours;
+    needPct = Math.min(hoursNeeded, Number(wLen)) * unit * contextBurn;
+    marginPct = policy.safety_margin_pct;
+    text = `${wid} full capacity (${Math.round(full)}%) is short of the ~${needPct.toFixed(1)}% the work needs per period plus ${marginPct}% margin`;
+  }
+  if (full - needPct >= marginPct) return null;
+  return { text, need_pct: needPct, full, margin_pct: marginPct };
+}
+
+/** Hours of the work before a renewed window's next reset, counted from the renewal (a pool weights its members by their share). */
+function renewedHorizon(renewed, reqHours, amount = null) {
+  const at = Number(renewed.deferred_hours);
+  return hoursBefore(renewed, (s) => Math.min(Number(reqHours), Math.max(0.0, Number(s.reset_hours) - at)), amount);
+}
+
+/** For a pool, which members the wait renews (by position): its next partial refill; "" for one account. */
+function refillNote(renewed) {
+  if (!renewed.members || renewed.members.length === 0) return "";
+  const back = renewed.members.filter((m) => m.deferred_hours === renewed.deferred_hours).map((m) => String(m.position));
+  return `; the pool's next partial refill (member ${back.join(", ")} of ${renewed.members.length} renews)`;
+}
+
+/** The one warning a route the user named launches with past the full-capacity rule, in the rule's own numbers. */
+function fullCapacityWarning(account, model, shortfalls) {
+  const parts = Object.entries(shortfalls)
+    .map(([wid, s]) => `about ${Math.round(s.need_pct)}% of ${wid}'s full capacity`)
+    .join(", ");
+  return `${account}/${model}: the work is estimated at ${parts}, so it may stop at the limit before it finishes; launched because the user named it`;
+}
+
 export function evaluateBundle(bundle, task, ctx) {
   const { policy, fleet } = ctx;
   const spec = fleet.accounts[bundle.account];
@@ -464,6 +522,24 @@ export function evaluateBundle(bundle, task, ctx) {
   const taskExclude = (reason) => {
     if (!pool) result.excluded.push(reason);
   };
+  // Two kinds of exclusion a held session is judged by (`heldRouteBlock`), beside a wait: the gates of the task at hand, and
+  // what stops a launch on the account now (its state, a cooldown, its quota windows, the subscription's end).
+  const taskGates = [];
+  const launchHolds = [];
+  const gate = (reason) => {
+    taskExclude(reason);
+    if (!pool) taskGates.push(reason);
+  };
+  const hold = (reason) => {
+    exclude(reason);
+    launchHolds.push(reason);
+  };
+  // Missing data keeps a row out of automatic routing and stops no launch.
+  const dataOuts = new Set();
+  const dataOut = (reason) => {
+    exclude(reason);
+    dataOuts.add(reason);
+  };
   const shortExclude = (reason) => {
     if (pool) return;
     result.excluded.push(reason);
@@ -484,17 +560,17 @@ export function evaluateBundle(bundle, task, ctx) {
   if (bundle.discovery_unavailable) exclude(typeof bundle.discovery_unavailable === "string" ? bundle.discovery_unavailable : "model not detected by discovery for 7+ days");
   if (ctx.unavailable.has(bundle.id) || (bundle.source_id && ctx.unavailable.has(bundle.source_id))) exclude(MARKED_BY_PARENT);
   const cooling = coolingReason(bundle, ctx.launch_failures, now);
-  if (cooling) exclude(cooling);
+  if (cooling) hold(cooling);
   if (ctx.unhealthy.has(healthKey(bundle.model, fleet.models, fleet.aliases, fleet.families, fleet.providerNames)) || ctx.unhealthy.has(bundle.model)) exclude(MARKED_UNHEALTHY);
   if (task.min_context_tokens && Number(info.context_window || 128000) * 0.95 < task.min_context_tokens) {
     exclude(`context window ${info.context_window || 128000} outgrown by ${task.min_context_tokens} tokens`);
   }
   // The account's own state: signed out, plan lapsed, disabled or long-failing. Out by the account, never by this task.
   if (spec.state_excluded) {
-    exclude(spec.state_excluded);
+    hold(spec.state_excluded);
     result.account_unavailable = true;
   }
-  if (spec.prepaid_exhausted) exclude(spec.prepaid_exhausted);
+  if (spec.prepaid_exhausted) hold(spec.prepaid_exhausted);
   // Only subscription accounts join automatic routing. A checked metered (API) bundle is a last resort: explicit selection,
   // task.metered_ok, or the plan's fallback pass when no subscription can take the work. Unknown billing stays explicit only.
   const billing = (spec.billing || "unknown") === "subscription" ? null : spec.billing || "unknown";
@@ -507,15 +583,17 @@ export function evaluateBundle(bundle, task, ctx) {
   if (info.advisor_only && (!(info.advisor_for || []).includes(kind) || (task.profile || {}).access === "write")) exclude("advisor only; cannot execute");
   const accountOut = result.excluded.length > 0; // out by the account, the checkbox, a hold or billing: not by this task
   if (info.excluded_when === "local_only" && task.local_only) {
-    taskExclude("the parent marked this work local-only (it must run on this machine: in-place edits, local tools, secrets or live accounts); this worker runs remotely");
+    gate("the parent marked this work local-only (it must run on this machine: in-place edits, local tools, secrets or live accounts); this worker runs remotely");
   }
-  if (info.excluded_when === "local_only" && task.outbound_ok === false) taskExclude("the parent disallowed outbound work; this worker runs remotely");
-  if (info.text_only && task.file_transfer) taskExclude("this text-only runner cannot transfer or apply local files");
+  // The classifier's other fact (`profile.needs_repo_files`): a runner on a computer of its own has the repository's files only
+  // as files sent with the brief (`file_transfer`); without them it would get the brief alone (candidate_eval.py).
+  else if (info.excluded_when === "local_only" && task.needs_repo_files && !task.file_transfer) {
+    gate("the classifier judged this work needs the repository's files (its profile) and no files are sent with it: this worker runs remotely and would get the brief without the files");
+  }
+  if (info.excluded_when === "local_only" && task.outbound_ok === false) gate("the parent disallowed outbound work; this worker runs remotely");
+  if (info.text_only && task.file_transfer) gate("this text-only runner cannot transfer or apply local files");
   if ((task.constraint_model || task.constraint_bundle) && !pinHit) taskExclude(EXPLICIT_MODEL_CONSTRAINT);
   if (task.constraint_effort && String(scoringEffort(bundle, info) || "").toLowerCase() !== task.constraint_effort) taskExclude(EXPLICIT_EFFORT_CONSTRAINT);
-  // A named bundle (its id, the entry it was split from, or the row a named effort was cut from) is the only one that runs.
-  const namedBundle = task.pinned_bundle || task.constraint_bundle;
-  if (namedBundle && ![bundle.id, bundle.source_id, bundle.pin_carrier].includes(namedBundle)) taskExclude(EXPLICIT_BUNDLE_CONSTRAINT);
 
   // Rule B: a demanded category with no data at all, no cited usd on a metered account, or unknown image_input modality when
   // the task demands image input (needs_visual, or tool_operation 3), leaves automatic routing; naming the model still dispatches it, with the
@@ -529,7 +607,11 @@ export function evaluateBundle(bundle, task, ctx) {
   const needsImageInput = (Boolean(task.needs_visual) || (task.five_axis_demand.tool_operation || 0) >= IMAGE_INPUT_LEVEL) && !pool;
   const eff = scoringEffort(bundle, info);
   const values = fiveAxisValues(state, eff);
-  if (needsImageInput && imgInfo.status === "no") exclude(`model does not accept image input (${imgInfo.source || "public data"})`);
+  if (needsImageInput && imgInfo.status === "no") {
+    const reason = `model does not accept image input (${imgInfo.source || "public data"})`;
+    exclude(reason);
+    taskGates.push(reason);
+  }
 
   const missingTargets = (axis, level) => {
     if (level < five.demanded_level) return [];
@@ -611,6 +693,8 @@ export function evaluateBundle(bundle, task, ctx) {
     result.notes.push(`time at ${eff || "its single configuration"}: ${hours.toFixed(2)}h from ${(durBasis || {}).method} (${(durBasis || {}).source || "series"})`);
   }
   const expires = parseTime(spec.expires_at);
+  // From here on an exclusion that is not a data error is one of the launch: the subscription's end and the quota windows.
+  const beforeLaunch = result.excluded.length;
   if (expires !== null && (expires - now) / 1000 < hours * 3600) taskExclude("subscription ends before the work would finish");
 
   const worker = task.worker;
@@ -631,30 +715,73 @@ export function evaluateBundle(bundle, task, ctx) {
   const stepUsd = bundleTaskUsd(spec, model, econHours, info, contextBurn);
   const chainUsd = bundleTaskUsd(spec, model, econChainHours, info, contextBurn);
   let availableAt = null;
+  let waitingOn = null; // the window whose reset sets availableAt
+  const waits = {}; // every window that holds the candidate back
+  const waitReasons = {}; // window -> why it holds the candidate back, in words
   const windowStates = {};
+  const origWindowStates = {};
   let longApplicable = false; // the bundle draws at least one long reset-period window (read or not)
+  let capacityUnpriced = false; // a window with no capacity on this plan: its own data error, not an unread quota
   if (spec.unlimited) result.notes.push("unlimited usage");
-  // Purpose-limited unmetered channels have no quota to relieve: never another window's substitute.
-  result._five_unmetered = Boolean(spec.unmetered || spec.unlimited);
-  // A metered (API) account is a last resort: it has a ladder of its own but is never another window's substitute.
-  result._five_metered = billing === "metered";
+  // An account declared unmetered or unlimited (such as Dot) has no subscription quota window to relieve: it is first among equal
+  // net scores and waits (candidate-ranking fiveAxisOrder).
+  result.unmetered = Boolean(spec.unmetered || spec.unlimited);
+  // The full-capacity rule does not refuse a route the user named (task.pinned_bundle): it launches past the estimate with one
+  // warning in the rule's numbers. Facts (a window at its launch floor, a window at 0) still hold it as they hold any route.
+  const overrideNamed = !pool && task.pinned_bundle === bundle.id;
+  const pastFull = {}; // window -> the rule's estimate this named route launches past
+  const fullShort = {}; // window -> the rule's estimate, refused or launched past (structured, for readers and tests)
+  const excludeIfRenewalShort = (wid, wspec, st, unit, workHours = null) => {
+    const refusal = renewalCapacityRefusal(wid, wspec, st, spec, policy, now, unit, contextBurn, econHours, econChainHours, task.coupling, workHours);
+    if (refusal === null) return false;
+    if (!fullShort[wid]) fullShort[wid] = { text: refusal.text, need_pct: refusal.need_pct, full: refusal.full, margin_pct: refusal.margin_pct };
+    if (overrideNamed) {
+      if (!pastFull[wid]) pastFull[wid] = refusal;
+      return false;
+    }
+    (st.short ? shortExclude : taskExclude)(refusal.text);
+    return true;
+  };
+  // No renewal would hold this named route's work either, so it starts now rather than wait for one.
+  const launchesPastFull = (wid, wspec, st, unit) => {
+    if (!overrideNamed) return false;
+    excludeIfRenewalShort(wid, wspec, st, unit);
+    return wid in pastFull;
+  };
+  const bindingWait = (hoursToWait, window) => {
+    waits[window] = hoursToWait;
+    if (hoursToWait >= (availableAt || 0)) {
+      availableAt = hoursToWait;
+      waitingOn = window;
+    }
+  };
   if (!spec.unmetered) {
     const acctUsage = (ctx.usage.accounts || {})[bundle.account] || {};
     const acctStale = acctUsage.status === "stale" || acctUsage.stale === true;
     const named = !pool && (pinHit || task.pinned_bundle === bundle.id);
     for (const [wid, wspec, observed0] of applicableWindows(spec, model, acctUsage, bundle, bundle.model)) {
       (result._five_axis_windows ||= []).push(wid);
-      longApplicable = longApplicable || !windowIsShort(wspec, policy);
+      const isShort = windowIsShort(wspec, policy);
+      longApplicable = longApplicable || !isShort;
       const observed = cycleObservation(wspec, observed0, acctUsage, now, true);
-      const refusal = windowRefusal(wid, wspec, observed, acctUsage, now);
-      if (refusal) (windowIsShort(wspec, policy) ? shortExclude : exclude)(refusal);
+      const floorRefusal = windowRefusal(wid, wspec, observed, acctUsage, now);
+      const belowFloor = floorRefusal !== null;
+      const launchFloor = typeof wspec.launch_min_remaining_pct === "number" ? Number(wspec.launch_min_remaining_pct) : null;
       const wstate = windowState(wid, wspec, observed, spec, now, policy.short_window_hours, acctStale, null);
       const unit = unitRate(spec, wid, model, info);
       const capUsdW = capacityUsd(spec, wid);
+      if (overrideNamed && wstate.stale) {
+        // A stale reading is not "used up": it holds no route the user named.
+        if (capUsdW !== null && unit !== null) excludeIfRenewalShort(wid, wspec, wstate, unit);
+        continue;
+      }
       if (capUsdW === null) {
+        if (floorRefusal !== null) {
+          (isShort ? shortExclude : exclude)(floorRefusal);
+          continue;
+        }
         if (wstate.known && wstate.remaining <= policy.safety_margin_pct) {
           exclude(`${wid} has ${Math.round(wstate.remaining)}% left, inside the ${policy.safety_margin_pct}% reserve (capacity unknown, so the need cannot be priced)`);
-          result.wait_until_hours = Math.max(result.wait_until_hours || 0, wstate.reset_hours);
           continue;
         }
         const err = `${wid} capacity_unknown (quota unknown, spend unpriced)`;
@@ -663,20 +790,19 @@ export function evaluateBundle(bundle, task, ctx) {
           result.notes.push(`data error: ${err}; dispatched because it was named${planSuffix}`);
           (result.data_errors ||= []).push(`${err}${planSuffix}`);
         } else {
-          exclude(`data error: ${err}${planSuffix} (out of automatic routing; name the model to dispatch it)`);
+          dataOut(`data error: ${err}${planSuffix} (out of automatic routing; name the model to dispatch it)`);
         }
+        capacityUnpriced = true;
         continue;
       }
       if (!wstate.known) {
+        if (floorRefusal !== null) (wstate.short ? shortExclude : exclude)(floorRefusal);
         if (wstate.short) {
-          const wLen = Number(wspec.hours || 0) || econHours;
-          const step = unit === null ? null : Math.min(econHours, wLen) * unit * contextBurn;
-          const marginPct = shortWindowLimits(spec, wid, policy, now)[2];
-          if (step !== null && 100.0 - step < marginPct) {
-            shortExclude(`${wid} full capacity (100%) is short of the ~${step.toFixed(1)}% the work needs plus ${marginPct}% margin`);
-          } else {
-            const resetDt = observed ? parseTime(observed.resets_at) : null;
-            if (observed && resetDt !== null && resetDt > now && observed.reset_time_passed !== true) {
+          if (excludeIfRenewalShort(wid, wspec, wstate, unit)) {
+            // refused by the full-capacity rule
+          } else if (observed) {
+            const resetDt = parseTime(observed.resets_at);
+            if (resetDt !== null && resetDt > now && observed.reset_time_passed !== true) {
               const wait = (resetDt - now) / HOUR_MS;
               shortExclude(`${wid} has an active reset in ${wait.toFixed(1)}h with unknown remaining percentage`);
             }
@@ -684,73 +810,102 @@ export function evaluateBundle(bundle, task, ctx) {
         }
         continue;
       }
+      origWindowStates[wid] = wstate;
       let st = wstate;
       if (st.short) {
         const wLen = Number(wspec.hours || 0) || econHours;
-        const tau = st.reset_hours ?? wLen;
-        const hBefore = tau === null || tau === INF || st.unstarted ? Math.min(econHours, wLen) : Math.min(econHours, Math.max(0.0, Number(tau)));
+        const hBefore = hoursBefore(
+          st,
+          (s) => {
+            const tau = s.reset_hours ?? wLen;
+            return tau === null || tau === INF || s.unstarted ? Math.min(econHours, wLen) : Math.min(econHours, Math.max(0.0, Number(tau)));
+          },
+          unit === null ? null : econHours * unit * contextBurn,
+        );
         const step = unit === null ? null : hBefore * unit * contextBurn;
-        const stepPeriod = unit === null ? null : Math.min(Math.max(0.0, econHours - hBefore), wLen) * unit * contextBurn;
-        const [smallShort, floorPct, marginPct] = shortWindowLimits(spec, wid, policy, now);
-        const empty = st.remaining <= floorPct;
-        if (empty || (step !== null && st.remaining - step < marginPct)) {
+        const [, floorPct, marginPct] = shortWindowLimits(spec, wid, policy, now);
+        const effFloor = launchFloor !== null ? Math.max(floorPct, launchFloor) : floorPct;
+        const empty = belowFloor || st.remaining <= effFloor;
+        if (empty || (step !== null && st.remaining - step < marginPct && !launchesPastFull(wid, wspec, st, unit))) {
           const wait = st.reset_hours;
           const what = empty ? "is empty" : `has ${Math.round(st.remaining)}%, short of the ~${step.toFixed(1)}% the work needs,`;
-          const postPeriod = unit === null ? null : Math.min(econHours, wLen) * unit * contextBurn;
-          if (postPeriod !== null && 100.0 - postPeriod < marginPct) {
-            shortExclude(`${wid} full capacity (100%) is short of the ~${postPeriod.toFixed(1)}% the work needs plus ${marginPct}% margin`);
-          } else if (!smallShort && !st.stale && 0 < wait && wait <= policy.defer_if_reset_within_hours && wait >= (st.natural_reset_hours ?? wait)) {
-            availableAt = Math.max(availableAt || 0, wait);
-            result.notes.push(`${wid} ${what} for ${wait.toFixed(1)}h; start after its reset`);
-            const renewed = afterReset(st, wLen);
-            if (renewed !== null) {
-              renewed.unstarted = true;
-              windowStates[wid] = [wspec, renewed, capUsdW, unit];
-            }
-          } else {
-            shortExclude(`${wid} ${what} for ${wait.toFixed(1)}h`);
+          const full = st.full ?? 100.0;
+          const renewed = pool ? null : afterReset(st, wLen, {
+            holds: (r) => r.remaining > effFloor && (step === null || r.remaining - Math.min(econHours, wLen) * unit * contextBurn >= marginPct),
+          });
+          if (launchFloor !== null && full <= launchFloor) {
+            shortExclude(floorRefusal ?? `${wid}: launch floor (${launchFloor}%) reaches full capacity (${Math.round(full)}%)`);
+          } else if (excludeIfRenewalShort(wid, wspec, st, unit)) {
+            // refused by the full-capacity rule
+          } else if (!st.unstarted && !st.stale && 0 < wait && wait < INF && wait >= (st.natural_reset_hours ?? wait)
+              && expires !== null && (expires - now) / 1000 < (wait + hours) * 3600) {
+            taskExclude("subscription ends before the work would finish");
+          } else if (renewed !== null) {
+            bindingWait(renewed.deferred_hours, wid);
+            result.notes.push(`${wid} ${what} for ${renewed.deferred_hours.toFixed(1)}h; start after its reset${refillNote(renewed)}`);
+            waitReasons[wid] = result.notes[result.notes.length - 1];
+            renewed.unstarted = true;
+            windowStates[wid] = [wspec, renewed, capUsdW, unit];
+          } else if (!pool) {
+            shortExclude(floorRefusal ?? `${wid} ${what} for ${wait.toFixed(1)}h`);
           }
           continue;
         }
-        if (stepPeriod !== null && 100.0 - stepPeriod < marginPct) {
-          shortExclude(`${wid} full capacity (100%) is short of the ~${stepPeriod.toFixed(1)}% the work needs plus ${marginPct}% margin`);
-          continue;
-        }
+        if (excludeIfRenewalShort(wid, wspec, st, unit, econHours - hBefore)) continue;
         windowStates[wid] = [wspec, st, capUsdW, unit];
         continue;
       }
-      if (unit === null) continue;
-      const wLen = wspec.hours === undefined ? null : wspec.hours;
-      const tau = st.reset_hours;
-      const reqHours = task.coupling === "high" ? econChainHours : econHours;
-      const hBefore = tau === null || tau === undefined || tau === INF || wLen === null ? reqHours : Math.min(reqHours, Math.max(0.0, Number(tau)));
-      let need = hBefore * unit * contextBurn;
-      if (!pool && st.remaining - need < policy.safety_margin_pct && wLen !== null && st.reset_hours <= policy.defer_if_reset_within_hours) {
-        let renewed = afterReset(st, wLen);
-        if (renewed !== null && renewed.expiry_hours !== null && renewed.expiry_hours !== undefined && renewed.expiry_hours < hours) renewed = null;
-        if (renewed !== null && 100.0 - Math.min(reqHours, Number(wLen)) * unit * contextBurn >= policy.safety_margin_pct) {
-          st = renewed;
-          availableAt = Math.max(availableAt || 0, renewed.deferred_hours);
-          result._five_long_wait = true; // a long window must renew first: no absorber of other work now
-          need = Math.min(reqHours, Number(wLen)) * unit * contextBurn;
-          result.notes.push(`${wid} renews in ${renewed.deferred_hours.toFixed(1)}h; start then (assumes a full renewal)`);
-        }
+      if (unit === null) {
+        if (floorRefusal !== null) exclude(floorRefusal);
+        continue;
       }
-      if (st.remaining - need < policy.safety_margin_pct) {
-        if (st.reset_hours === INF) {
-          taskExclude(`${wid} has ${Math.round(st.remaining)}% left; the work needs ~${need.toFixed(1)}% plus a ${policy.safety_margin_pct}% margin (starter allowance does not reset)`);
+      const wLen = wspec.hours === undefined ? null : wspec.hours;
+      const reqHours = task.coupling === "high" ? econChainHours : econHours;
+      const hBefore = hoursBefore(
+        st,
+        (s) => {
+          const tau = s.reset_hours;
+          return tau === null || tau === undefined || tau === INF || wLen === null ? reqHours : Math.min(reqHours, Math.max(0.0, Number(tau)));
+        },
+        reqHours * unit * contextBurn,
+      );
+      let need = hBefore * unit * contextBurn;
+      const heldOnLong = belowFloor || (launchFloor !== null && st.remaining <= launchFloor) || st.remaining - need < policy.safety_margin_pct;
+      if (pool && (belowFloor || (launchFloor !== null && st.remaining <= launchFloor))) {
+        result._five_long_wait = true;
+      } else if (!pool && heldOnLong) {
+        const wait = st.reset_hours;
+        const full = st.full ?? 100.0;
+        const renewed = wLen !== null ? afterReset(st, Number(wLen), {
+          holds: (r) => r.remaining - renewedHorizon(r, reqHours, reqHours * unit * contextBurn) * unit * contextBurn >= policy.safety_margin_pct,
+        }) : null;
+        if (wait === INF) {
+          taskExclude(floorRefusal ?? `${wid} has ${Math.round(st.remaining)}% left; the work needs ~${need.toFixed(1)}% plus a ${policy.safety_margin_pct}% margin (starter allowance does not reset)`);
+        } else if (launchFloor !== null && full <= launchFloor) {
+          taskExclude(floorRefusal ?? `${wid}: launch floor (${launchFloor}%) reaches full capacity (${Math.round(full)}%)`);
+        } else if (excludeIfRenewalShort(wid, wspec, st, unit)) {
+          // refused by the full-capacity rule
+        } else if (!belowFloor && !(launchFloor !== null && st.remaining <= launchFloor) && launchesPastFull(wid, wspec, st, unit)) {
+          // launches now, past the full-capacity estimate, as the user named it
+        } else if (!st.unstarted && !st.stale && 0 < wait && wait < INF && wait >= (st.natural_reset_hours ?? wait)
+            && expires !== null && (expires - now) / 1000 < (wait + hours) * 3600) {
+          taskExclude("subscription ends before the work would finish");
+        } else if (renewed !== null) {
+          waitReasons[wid] = `${wid} has ${Math.round(st.remaining)}% left; the work needs ~${need.toFixed(1)}% plus a ${policy.safety_margin_pct}% margin; it renews in ${renewed.deferred_hours.toFixed(1)}h`;
+          st = renewed;
+          bindingWait(renewed.deferred_hours, wid);
+          result._five_long_wait = true; // a long window must renew first: no absorber of other work now
+          const horizon = renewedHorizon(renewed, reqHours, reqHours * unit * contextBurn);
+          need = horizon * unit * contextBurn;
+          result.notes.push(`${wid} renews in ${renewed.deferred_hours.toFixed(1)}h; start then ${renewed.members && renewed.members.length > 0 ? refillNote(renewed).replace(/^; /, "") : "(assumes a full renewal)"}`);
         } else {
-          taskExclude(`${wid} has ${Math.round(st.remaining)}% left; the work needs ~${need.toFixed(1)}% plus a ${policy.safety_margin_pct}% margin and it resets in ${(st.reset_hours / 24).toFixed(1)} days`);
-          result.wait_until_hours = Math.max(result.wait_until_hours || 0, st.reset_hours);
+          taskExclude(floorRefusal ?? `${wid} has ${Math.round(st.remaining)}% left; the work needs ~${need.toFixed(1)}% plus a ${policy.safety_margin_pct}% margin and it resets in ${(st.reset_hours / 24).toFixed(1)} days`);
         }
-      } else if (wLen !== null && reqHours > hBefore) {
-        const remNeed = Math.min(reqHours - hBefore, Number(wLen)) * unit * contextBurn;
-        if (100.0 - remNeed < policy.safety_margin_pct) {
-          taskExclude(`${wid} full capacity (100%) is short of the ~${remNeed.toFixed(1)}% the work needs per period plus ${policy.safety_margin_pct}% margin`);
-        }
+      } else if (!pool && excludeIfRenewalShort(wid, wspec, st, unit, reqHours - hBefore)) {
+        // refused by the full-capacity rule
       }
       windowStates[wid] = [wspec, st, capUsdW, unit];
-      const capEv = (((spec.capacity_source || {})[wid]) || {}).evidence;
+      const capEv = ((spec.capacity_source || {})[wid] || {}).evidence;
       if (capEv) {
         result.notes.push(`${wid} capacity: ${capEv}`);
         (result.components.capacity_evidence ||= {})[wid] = capEv;
@@ -769,16 +924,15 @@ export function evaluateBundle(bundle, task, ctx) {
         result.notes.push(`data error: ${err}; dispatched because it was named${planSuffix}`);
         (result.data_errors ||= []).push(`${err}${planSuffix}`);
       } else {
-        exclude(`data error: ${err}${planSuffix} (out of automatic routing; name the model to dispatch it)`);
+        dataOut(`data error: ${err}${planSuffix} (out of automatic routing; name the model to dispatch it)`);
       }
     }
     if (meteredUsdUncapped(spec)) {
       // no budget: not a window, not excluded for exhaustion, still a metered last resort
-    } else if (!spec.unlimited && !accountOut && !(result.data_errors || []).length && !Object.values(windowStates).some(([, s]) => !s.short)) {
-      // Priced on the weekly window or not at all: a candidate with no long reset-period window in its state cannot be priced
-      // and cannot stand in for another account's work, so it leaves automatic routing as a surfaced data error. Three causes,
-      // three messages: nothing of the account can be read; the weekly window is declared but not read while the 5-hour window
-      // is; no weekly window exists at all.
+    } else if (!spec.unlimited && !accountOut && !(result.data_errors || []).length && !capacityUnpriced && !Object.values(windowStates).some(([, s]) => !s.short)) {
+      // A long reset-period window or not at all for automatic routing: a candidate with no long window in its state leaves
+      // automatic routing as a surfaced data error, even though its 5-hour window prices (its pace still rewards or penalises it
+      // wherever it is evaluated; it does not qualify an account on its own). Three causes, three messages.
       let err;
       if (!(result._five_axis_windows || []).length || !longApplicable) err = !longApplicable ? QUOTA_NO_LONG_WINDOW : QUOTA_READING_UNAVAILABLE;
       else if (Object.keys(windowStates).length > 0) err = QUOTA_LONG_UNREAD;
@@ -787,16 +941,80 @@ export function evaluateBundle(bundle, task, ctx) {
         result.notes.push(`data error: ${err}; dispatched because it was named`);
         (result.data_errors ||= []).push(err);
       } else {
-        exclude(`data error: ${err} (out of automatic routing; name the model to dispatch it)`);
+        dataOut(`data error: ${err} (out of automatic routing; name the model to dispatch it)`);
       }
     }
     result._five_window_states = windowStates;
+    result._five_window_spend = stepUsd; // the spend before display rounding
     result._five_econ_hours = econHours;
     result._five_chain_hours = econChainHours;
     result._five_context_burn = contextBurn;
     if (Object.keys(windowStates).length === 0 && result.excluded.length === 0 && !(result.data_errors || []).length) {
       result.notes.push("no current capacity observation; unknown is not exhausted");
     }
+  }
+  // A wait is a promise: when a window renews before the wait ends, the windows that renew with it are re-anchored to the wait's end
+  // (a renewal the wait reaches past is priced from its start), and a subscription that ends before the work would finish is out.
+  if (!pool && availableAt) {
+    const excludeSubscriptionExpiry = () => {
+      if (!result.excluded.includes("subscription ends before the work would finish")) taskExclude("subscription ends before the work would finish");
+    };
+    if (expires !== null && (expires - now) / 1000 < (availableAt + hours) * 3600) excludeSubscriptionExpiry();
+    for (const [wid, [wspec, st, capUsdW, unit]] of Object.entries(windowStates)) {
+      const wLen = wspec.hours;
+      if (st.deferred_hours !== undefined && st.deferred_hours !== null) {
+        if (st.deferred_hours < availableAt && wLen !== undefined && wLen !== null && wid in origWindowStates) {
+          const reanchored = afterReset(origWindowStates[wid], Number(wLen), { startHours: availableAt });
+          if (reanchored === null) {
+            excludeSubscriptionExpiry();
+          } else {
+            if (st.unstarted) reanchored.unstarted = true;
+            windowStates[wid] = [wspec, reanchored, capUsdW, unit];
+          }
+        }
+        continue;
+      }
+      const origReset = st.reset_hours;
+      if (wLen === undefined || wLen === null || origReset === undefined || origReset === null || origReset === INF) continue;
+      if (origReset <= availableAt) {
+        if (st.stale || st.unstarted || (st.expected_reset_at && origReset < (st.natural_reset_hours ?? origReset))) continue;
+        const renewedOther = afterReset(st, Number(wLen), { startHours: availableAt });
+        if (renewedOther === null) {
+          excludeSubscriptionExpiry();
+          continue;
+        }
+        if (excludeIfRenewalShort(wid, wspec, st, unit)) continue;
+        if (st.short) {
+          renewedOther.unstarted = true;
+        } else if (unit !== null) {
+          result.notes.push(`${wid} also renews before the ${availableAt.toFixed(1)}h wait ends (in ${origReset.toFixed(1)}h; priced on a full renewal)`);
+        }
+        windowStates[wid] = [wspec, renewedOther, capUsdW, unit];
+      } else {
+        if (st.short) {
+          const wL = Number(wLen || 0) || econHours;
+          const hBef = hoursBefore(
+            st,
+            (s) => (s.unstarted ? Math.min(econHours, wL) : Math.min(econHours, Math.max(0.0, s.reset_hours - availableAt))),
+            unit === null ? null : econHours * unit * contextBurn,
+          );
+          if (excludeIfRenewalShort(wid, wspec, st, unit, econHours - hBef)) continue;
+        } else if (unit !== null) {
+          const reqH = task.coupling === "high" ? econChainHours : econHours;
+          const hBef = hoursBefore(st, (s) => Math.min(reqH, Math.max(0.0, s.reset_hours - availableAt)), reqH * unit * contextBurn);
+          if (excludeIfRenewalShort(wid, wspec, st, unit, reqH - hBef)) continue;
+        }
+        windowStates[wid] = [wspec, { ...st, start_offset_hours: availableAt }, capUsdW, unit];
+      }
+    }
+  }
+  launchHolds.push(...result.excluded.slice(beforeLaunch).filter((reason) => !dataOuts.has(reason)));
+  if (launchHolds.length > 0) result.launch_holds = launchHolds;
+  if (taskGates.length > 0) result.task_gates = taskGates;
+  if (Object.keys(fullShort).length > 0) result.full_capacity_short = fullShort;
+  if (Object.keys(pastFull).length > 0) {
+    result.capacity_warning = fullCapacityWarning(bundle.account, model, pastFull);
+    result.notes.push(result.capacity_warning);
   }
   result.capacity = null; // the economy sets the priced window (applyFiveAxisEconomy)
   result.expected_hours = pyRound(hours, 2);
@@ -806,13 +1024,15 @@ export function evaluateBundle(bundle, task, ctx) {
   result.expected_usd = billing === "unknown" ? null : pyRound(stepUsd, 2);
   result.chain_usd = billing === "unknown" ? null : pyRound(chainUsd, 2);
   result.available_in_hours = availableAt;
+  result.waiting_on = availableAt ? waitingOn : null;
+  if (Object.keys(waits).length > 0) result.waits = waits; // what a named route reaches past (its waits)
+  if (Object.keys(waitReasons).length > 0) result.wait_reasons = waitReasons; // each wait in words
   let action = "start";
   if (worker) action = worn ? "rotate" : resumes ? "resume" : "switch";
   result.action = action;
   // Quality is the continuous fit of the category scores at this effort to the demand, and nothing else (the effort's extra
   // burn is priced in its usd and its gain in the categories' effort shift). The economy decides.
   const [fit, axisRows] = fiveAxisFit(values, task.five_axis_demand, task.five_axis_targets);
-  result._five_values = values; // the economy re-reads this candidate's scores at its effort over the demand grid
   // The candidate's four category scores at this effort: what the radar and the explanation show (`aesthetics` and
   // `tool_operation`: the weaker of their facets that have a value).
   const shown = {};
@@ -838,7 +1058,7 @@ export function evaluateBundle(bundle, task, ctx) {
   Object.assign(result.components, { fit: pyRound(fit, 3), continuity: 0.0 });
   if (action === "resume" && ["medium", "high"].includes(task.coupling)) {
     // a related task continues its worker: one demand level's worth
-    result.components.continuity = pyRound(task.five_axis_continuity, 4);
+    result.components.continuity = task.five_axis_continuity;
   }
   return result;
 }

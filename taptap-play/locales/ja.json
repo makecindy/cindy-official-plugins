@@ -117,7 +117,7 @@
       }
     },
     "publish_game": {
-      "description": "CLI でコミュニティ版を公開します。ログイン、リクエストの確認、公開状況をカードで表示します。",
+      "description": "CLI でコミュニティ版を公開します。ログイン、リクエストの確認、公開状況をカードで表示します。公開だけでは審査対象の版は変わりません。",
       "parameters": {
         "/properties/dir": {
           "title": "ゲームフォルダ",
@@ -141,7 +141,7 @@
         },
         "/properties/submitForReview": {
           "title": "同時に審査を申請",
-          "description": "希望時のみ、おすすめや更新の審査を申請。"
+          "description": "作者がこの版の公開と審査または再審査の両方を明示的に依頼した場合は、同じ呼び出しで public: true と submitForReview: true を指定します。別の版の許可は引き継ぎません。"
         },
         "/properties/wishReply": {
           "title": "リクエストへの公開返信",
@@ -207,7 +207,7 @@
         },
         "/properties/autoFix": {
           "title": "自動修正",
-          "description": "ローカルで修正し公開前に作者へ提示。オフなら報告のみ。"
+          "description": "ローカルで修正し、作者にプレビューを提示します。公開や審査申請の許可にはなりません。オフの場合は報告のみです。"
         },
         "/properties/confirm": {
           "title": "確認",
@@ -271,7 +271,7 @@
         },
         "/properties/replace": {
           "title": "審査中の版",
-          "description": "作者が差し替えを依頼した場合のみ、審査中の版の完全なスナップショット ID を指定。"
+          "description": "公開済みの修正版への差し替えを作者が明示的に承認した場合、再公開せずに recommend_apply を一度だけ呼び出します。snapshot に新しいコミュニティ版、replace に元の審査対象の完全なスナップショット ID を指定します。"
         },
         "/properties/wishId": {
           "title": "リクエスト ID",

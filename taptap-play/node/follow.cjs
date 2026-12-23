@@ -184,11 +184,11 @@ function summarize(res) {
 
 const ACTIVE_APP = new Set(['queued', 'reviewing', 'changes_requested']);
 // 评审还在进行、需要继续跟进的阶段（summarize 的 stage 与旧版申请状态）。
-const ACTIVE_STAGE = new Set(['queued', 'reviewing', 'needs_changes', 'awaiting_decision', 'changes_requested']);
+const ACTIVE_STAGE = new Set(['queued', 'reviewing', 'needs_changes', 'needs_reply', 'awaiting_decision', 'changes_requested']);
 // 一旦看到申请，直到拿到结束状态前都要读评审结果，即使 status 已不再显示进行中的申请。
 function needsReview(st, previous, applicationId) {
   const g = st?.game || {};
-  const app = st?.application;
+  const app = st?.application || g.application;
   return ACTIVE_APP.has(app?.status) || (app && app.snapshot === st.latest?.id) ||
     !!previous?.review?.applicationId || !!previous?.watch || applicationId != null ||
     g.recommended === true || g.recommendationPaused === true || !!g.candidate;
@@ -200,8 +200,9 @@ function needsReview(st, previous, applicationId) {
  */
 function observe(st, rv, released, prevObs) {
   const game = st?.game || {};
-  // A selected historical build can go live while another test is the newest upload.
-  const latest = released && (released === game.community?.snapshot || released === game.live || released === game.candidate?.snapshot)
+  // A historical release takes priority over a private test, but not a new public community build.
+  const currentCommunity = st?.latest?.id && st.latest.id === game.community?.snapshot;
+  const latest = !currentCommunity && released && (released === game.community?.snapshot || released === game.live || released === game.candidate?.snapshot)
     ? { id: released, check: 'passed' } : st?.latest || null;
   const snap = latest?.id || null;
   const check = latest?.check || null;
@@ -211,10 +212,16 @@ function observe(st, rv, released, prevObs) {
   const community = snap && game.community?.snapshot === snap ? game.community : null;
   const trial = !community && !released && game.canRelease && snap && !live && snap !== game.candidate?.snapshot;
   const result = !trial && rv && !rv.error ? summarize(rv) : null;
-  const review = result && (!('community' in game) || result.snapshot === snap) ? result : null;
-  const active = ACTIVE_APP.has(st.application?.status) ? st.application : ACTIVE_STAGE.has(result?.stage) ? result : null;
+  const app = st.application || game.application;
+  const active = ACTIVE_APP.has(app?.status) ? app : ACTIVE_STAGE.has(result?.stage) ? result : null;
+  // A platform-optimized build may have a different id but still review this author upload.
+  const optimized = snap && (rv?.application?.optimization?.author === snap ||
+    (app?.optimization?.author === snap && app.snapshot === result?.snapshot));
+  const review = result && (!('community' in game) || result.snapshot === snap || optimized) ? result : null;
+  const replace = active && active.snapshot !== snap && !optimized && app?.optimization?.author !== snap ? active.snapshot : null;
   const base = {
-    title: str(game.title, 200), community, replace: active && active.snapshot !== snap ? active.snapshot : null, url: str(community?.url || game.url, 500), gameStatus: game.status || null,
+    title: str(game.title, 200), community, replace, applicationId: active?.id ?? active?.applicationId ?? null,
+    url: str(community?.url || game.url, 500), gameStatus: game.status || null,
     snapshot: snap, check, live, liveSnapshot: game.live || null,
     recommended: game.recommended === true, recommendationPaused: game.recommendationPaused === true,
     candidateUrl: snap && snap === game.candidate?.snapshot && !live ? str(community?.url || (!('community' in game) && game.latestUrl), 500) : null,
@@ -229,7 +236,7 @@ function observe(st, rv, released, prevObs) {
   // 社区版发布和原来那条还在进行的评审是两件事：发布新版不能结束对原评审的跟进。
   // 上一轮看到另一版在评审时记下它（watch），之后它通过、被驳回或撤回也要汇报一次，再结束跟进。
   const watched = prevObs?.watch || null;
-  const prior = community && result && result.snapshot !== snap && result.stage !== 'none' && result.stage !== 'unknown' &&
+  const prior = community && result && !review && result.stage !== 'none' && result.stage !== 'unknown' &&
     (ACTIVE_STAGE.has(result.stage) || (watched && result.snapshot === watched.snapshot)) ? result : null;
   // 终态也保留绑定：前置检查和 follow_status 会连续读同一结果，到跟进结束才清除。
   base.watch = prior ? { snapshot: prior.snapshot } : null;
@@ -252,6 +259,14 @@ function observe(st, rv, released, prevObs) {
     return at('unknown', extra);
   };
   if (review && review.stage !== 'none') return reviewPhase(review);
+  // Keep the old review visible, without treating its findings as a new fix round.
+  // The two reads can straddle an application change. Never offer a write on mixed data.
+  if (prior?.stage === 'needs_changes' && prior.actionReason !== 'new_version_checking') {
+    const ready = check === 'passed' && (!community.check || community.check === 'passed') &&
+      !(live && game.recommended) && !!base.replace && base.replace === prior.snapshot &&
+      (!app || (app.status === 'changes_requested' && (app.id == null || app.id === prior.applicationId)));
+    return reviewPhase(prior, { review: prior, reviewHandoff: ready ? 'ready' : 'refresh' });
+  }
   // 原评审要作者处理时照常叫醒；排队或评审中则继续跟进，社区版状态不变。
   if (prior && !['queued', 'reviewing', 'changes_requested'].includes(prior.stage)) return reviewPhase(prior, { review: prior });
   if (community && !(live && game.recommended)) return at('community');
@@ -292,7 +307,7 @@ function decide(obs, prev, rec, now = Date.now(), { observeOnly = false, ack = f
   if (observeOnly && !ack) {
     return { wake: null, gate: { ...gate, roundKey: p.roundKey || null, wakeCount: p.wakeCount || 0, autoFixCapped: p.autoFixCapped === true } };
   }
-  if (obs.phase === 'needs_changes' || obs.phase === 'check_failed') {
+  if (!obs.reviewHandoff && (obs.phase === 'needs_changes' || obs.phase === 'check_failed')) {
     key = obs.phase === 'check_failed'
       ? `check:${obs.snapshot}`
       : `${review.applicationId}:${review.round ?? `${review.snapshot}:${review.events}`}`;
@@ -306,8 +321,10 @@ function decide(obs, prev, rec, now = Date.now(), { observeOnly = false, ack = f
       gate.fixWake = wake;
       if (canFix) gate.wakeCount += 1;
     }
-  } else if (REPORT.has(obs.phase)) {
-    key = `${obs.phase}:${review?.applicationId ?? obs.snapshot}:${review?.round ?? ''}`;
+  } else if (obs.reviewHandoff || REPORT.has(obs.phase)) {
+    key = obs.reviewHandoff
+      ? `${obs.reviewHandoff}:${review.applicationId}:${review.round}:${review.snapshot}:${obs.snapshot}`
+      : `${obs.phase}:${review?.applicationId ?? obs.snapshot}:${review?.round ?? ''}`;
     if (!gate.reported.includes(key)) {
       gate.reported.push(key);
       wake = 'report';

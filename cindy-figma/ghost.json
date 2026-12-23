@@ -6,7 +6,7 @@
   "description": "Find Figma files, inspect designs, save complete node JSON and image assets, locate published components, and review comments. Cindy confirms each comment change.",
   "whenToUse": "Figma designs, FigJam and Slides: find files by name, inspect layouts, export raw node JSON, render PNG/JPG/SVG/PDF, download image fills by reference, locate library keys, check styles, variables, versions and Dev Mode links, or read and manage comments.",
   "version": "1.1.0",
-  "releaseNotes": "Search team folders, export complete node JSON, save selected renders and original image fills in batches, and locate published library assets by key. Inspect relative layer positions and filter comments by node.",
+  "releaseNotes": "The setup guide now separates the two permissions for verifying an account and reading designs from optional scopes for search, comments and libraries.",
   "author": "Cindy",
   "icon": "assets/icon.png",
   "entry": "main.js",
@@ -33,7 +33,7 @@
         "key": "figma_token",
         "label": "Figma Personal Access Token",
         "source": "user",
-        "hint": "Create a Personal Access Token in Figma Settings → Security → Personal access tokens (starts with figd_)",
+        "hint": "Figma Settings → Security → Personal access tokens → Generate new token. For design links and exports select current_user:read and file_content:read. Never send the token in chat.",
         "url": "https://www.figma.com/settings",
         "inject": {
           "header": "X-Figma-Token",

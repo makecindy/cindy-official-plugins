@@ -156,6 +156,8 @@ input { font: inherit; color: inherit; background: var(--c-card); border: 1px so
 .row-sub { display: flex; column-gap: 6px; color: var(--c-text-2); font-size: 12px; white-space: nowrap; overflow: hidden; }
 .row-sub > span { flex-shrink: 0; }
 .row-sub > .row-model { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.row-sub.row-android { flex-wrap: wrap; white-space: normal; }
+.row-sub.row-android > span { max-width: 100%; text-wrap: balance; }
 .row-heading .row-more { flex: 0 0 24px; width: 24px; height: 24px; border-radius: 6px; }
 .row-more { opacity: 0; }
 .row:hover .row-more, .row:focus-within .row-more, .row[aria-selected="true"] .row-more, .row-more[aria-expanded="true"] { opacity: 1; }

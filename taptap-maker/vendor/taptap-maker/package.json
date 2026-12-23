@@ -1,6 +1,6 @@
 {
   "name": "@taptap/maker",
-  "version": "0.0.46",
+  "version": "0.0.48",
   "type": "module",
   "description": "TapTap Maker local development CLI and MCP server",
   "main": "dist/maker.js",

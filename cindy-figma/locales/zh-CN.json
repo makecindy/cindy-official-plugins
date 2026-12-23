@@ -6,7 +6,7 @@
     "secrets": {
       "figma_token": {
         "label": "Figma Personal Access Token",
-        "hint": "在 Figma Settings → Security → Personal access tokens 创建访问令牌（以 figd_ 开头）"
+        "hint": "在 Figma Settings → Security → Personal access tokens 点「Generate new token」。用链接读稿和导出请勾选 current_user:read 和 file_content:read。请勿在聊天里发送令牌。"
       }
     }
   },

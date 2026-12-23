@@ -2,6 +2,8 @@
 
 本手册主要读取包体管理状态和自测入口。本地包体上传由 materials 手册执行,本手册不调用任何 upload shortcut。资料"选择/切换主包体"、提审、发布都归 app-edit 手册。命令行示例按 taptap-suite 手册的映射表转成 call_tool 调用。
 
+上传前先看[平台、包体类型、上传命令与绑定槽位对照表](taptap-suite/references/taptap-package-management/references/package-management-diagnostics.md)。APK 不能传到 Windows,H5 的 PC 入口复用 H5 包,Windows 上传后须另行绑定。
+
 **包体查询路径 — 没有单一总览接口。先调 `package-management get-available-package-types` 拿到该应用支持的包体类型,再按类型调对应的 `list-*`;不得臆造类型,也不得假设某个类型一定可见。**
 
 **CRITICAL — 自测二维码交付 — 直接调顶层 shortcut `test-qr-code`(`data` 传 `package_id`,TapTap 制造传 `version_code`;`args.output` 指定 .png 路径),它一次完成取地址与出图;仅当明确需要原始 `qr_code_url` 时才用动态 `package-management get-test-qr-code`。把返回的 `data.file_path` 作为图片附件交付给用户扫码。只输出 `qr_code_url`、只给文件路径或声称"已展示"都不算交付;工具输出里的图片预览只对 Agent 可见,不算用户收到二维码。协议细节与宿主差异见 [diagnostics](taptap-suite/references/taptap-package-management/references/package-management-diagnostics.md)「处理自测意图」。**

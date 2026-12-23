@@ -35,6 +35,10 @@
       detectFailed: function (text) { return '无法完成检测' + (text ? '：' + text : '。'); },
       foot: '模型、思考深度与工作模式来自 Antigravity。订阅额度用完时不会使用付费的 Google AI 积分。',
       accountsTitle: '账号',
+      gatewayLabel: '通过 Enterprise Gateway 使用 Cindy 的 Gemini 连接',
+      gatewayGuide: '需 agy 1.5.29 或更高版本。在模型供应商中为每个账号分别添加 Gemini 原生连接，填写地址和 API 密钥。新建任务时选对应供应商、型号和 Antigravity 引擎。关闭后使用 Gemini API 认证。此开关不改变本机 Google 登录。',
+      gatewayManaged: '检测到系统管理配置。独立网关连接会被阻止，请使用原有的受管账号。',
+      gatewayError: '认证模式未保存，请重新打开设置后重试。',
       accountsGuide: '账号在 Cindy 的「设置 → 模型供应商 → Antigravity」里添加和管理：可以登录多个 Google 账号，查看各自的用量，并设置任务怎样在账号之间分配。',
       accountsGuideSignedOut: '还没有已登录的账号。请到 Cindy 的「设置 → 模型供应商 → Antigravity」添加账号。',
       accountsOpen: '在模型供应商里管理',
@@ -78,6 +82,10 @@
       detectFailed: function (text) { return 'Couldn’t check' + (text ? ': ' + text : '.'); },
       foot: 'Models, reasoning levels and working modes come from Antigravity. Paid Google AI credits are never used when the subscription quota runs out.',
       accountsTitle: 'Accounts',
+      gatewayLabel: 'Use Enterprise Gateway for Cindy Gemini connections',
+      gatewayGuide: 'Requires agy 1.5.29 or later. Add a native Gemini connection with its URL and API key for each account in Model Providers. Select the provider, model and Antigravity engine for a new task. Turn off to use Gemini API authentication. This does not change Google sign-in.',
+      gatewayManaged: 'System settings are present. Independent gateway connections are blocked. Use the managed account.',
+      gatewayError: 'Could not save authentication mode. Reopen settings and try again.',
       accountsGuide: 'Add and manage accounts in Cindy under Settings → Model Providers → Antigravity: sign in to several Google accounts, see each one’s usage, and choose how tasks are shared between them.',
       accountsGuideSignedOut: 'No account is signed in yet. Add one in Cindy under Settings → Model Providers → Antigravity.',
       accountsOpen: 'Manage in Model Providers',
@@ -255,6 +263,17 @@
     if (!available) return;
     $('accounts-guide-title').textContent = t.accountsTitle;
     $('accounts-guide-text').textContent = signInRequired ? t.accountsGuideSignedOut : t.accountsGuide;
+    if ($('gateway-mode')) {
+      $('gateway-label').textContent = t.gatewayLabel;
+      $('gateway-guide').textContent = t.gatewayGuide;
+      if (!gatewayPending) {
+        $('gateway-mode').disabled = !channel;
+        $('gateway-mode').checked = snapshot.result.gatewayMode === 'gateway';
+        $('gateway-status').textContent = gatewayFailed ? t.gatewayError
+          : snapshot.result.systemSettings ? t.gatewayManaged : '';
+        show('gateway-status', Boolean($('gateway-status').textContent));
+      }
+    }
     $('accounts-guide-text').setAttribute('data-tone', signInRequired ? 'warning' : 'neutral');
     $('accounts-open').textContent = t.accountsOpen;
     show('accounts-open', canOpenProviders);
@@ -416,6 +435,19 @@
         }
         return;
       }
+      if (data.type === 'gateway-mode-ack' && gatewayPending && data.reqId === gatewayPending.id) {
+        clearInterval(gatewayPending.resend);
+        return;
+      }
+      if (data.type === 'gateway-mode-result' && gatewayPending && data.reqId === gatewayPending.id) {
+        clearInterval(gatewayPending.resend);
+        clearTimeout(gatewayPending.timer);
+        gatewayPending = null;
+        gatewayFailed = !data.ok;
+        if (data.ok && snapshot?.result) snapshot.result.gatewayMode = data.mode;
+        render();
+        return;
+      }
       if (data.type === 'custom-path-ack') {
         if (customPathPending && data.reqId === customPathPending.reqId) {
           customPathPending.acked = true;
@@ -462,6 +494,37 @@
     $('custom-path-input').value = '';
     customPathDirty = false;
     requestCustomPath('');
+  });
+
+  var gatewayPending = null;
+  var gatewayFailed = false;
+  if ($('gateway-mode')) $('gateway-mode').addEventListener('change', function () {
+    if (!channel || gatewayPending) return;
+    $('gateway-mode').disabled = true;
+    var id = crypto.randomUUID();
+    var mode = $('gateway-mode').checked ? 'gateway' : 'api';
+    var state = { id: id, sends: 0 };
+    gatewayPending = state;
+    function fail() {
+      if (gatewayPending !== state) return;
+      clearInterval(state.resend);
+      clearTimeout(state.timer);
+      gatewayPending = null;
+      gatewayFailed = true;
+      render();
+    }
+    function send() {
+      if (gatewayPending !== state) return;
+      if (state.sends++ >= MAX_SENDS) return fail();
+      channel.postMessage({ type: 'gateway-mode-request', reqId: id, mode: mode });
+    }
+    state.timer = setTimeout(fail, 12000);
+    wake().then(function (status) {
+      if (gatewayPending !== state) return;
+      if (status === 'off' || status === 'fused') return fail();
+      state.resend = setInterval(send, RESEND_INTERVAL_MS);
+      send();
+    }).catch(fail);
   });
 
   $('accounts-open').addEventListener('click', openProviders);

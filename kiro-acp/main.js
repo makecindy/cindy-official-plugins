@@ -14,6 +14,9 @@
  *   page -> { type: 'path-request', reqId, op: 'set' | 'clear', path? }
  *   main -> { type: 'path-ack', reqId }
  *   main -> { type: 'path-result', reqId, result, snapshot? }
+ *   page -> { type: 'diagnostics-request', reqId }
+ *   main -> { type: 'diagnostics-ack', reqId }
+ *   main -> { type: 'diagnostics-result', reqId, diagnostics }
  */
 (function () {
   'use strict';
@@ -22,6 +25,8 @@
   var HARNESS_ID = 'kiro';
   var DETECT_TIMEOUT_MS = 30000;
   var MODELS_TIMEOUT_MS = 70000;
+  var USAGE_DETAIL_TIMEOUT_MS = 55000;
+  var DIAGNOSTICS_TIMEOUT_MS = 20000;
   var MODELS_MIN_INTERVAL_MS = 60000;
   var MODELS_RETRY_MS = 4000;
   var MAX_REMEMBERED_REQUESTS = 32;
@@ -34,6 +39,13 @@
   var PATH_METHODS = { set: 'setKiroPath', clear: 'clearKiroPath' };
   var PATH_ERRORS = ['invalid-path', 'not-found', 'not-kiro', 'not-executable', 'not-runnable', 'store-failed'];
 
+  var ACCOUNT_METHOD_ID = 'kiro-cli';
+  var ACCOUNT_METHOD_LABELS = {
+    'zh-CN': 'Kiro CLI 登录',
+    en: 'Kiro CLI sign-in',
+    ja: 'Kiro CLI サインイン',
+    ko: 'Kiro CLI 로그인',
+  };
   var SIGN_IN_MESSAGES = {
     'zh-CN': 'kiro-cli 尚未登录。请先在终端运行 `kiro-cli login`（或 `kiro-cli login --use-device-flow`）完成登录后重新检测。',
     en: 'kiro-cli is not signed in. Run `kiro-cli login` (or `kiro-cli login --use-device-flow`) in a terminal, then check again.',
@@ -172,8 +184,12 @@
 
   /** Only safe metadata leaves the plugin via PUT /harnesses: never paths or credentials. */
   function harnessEntry(result) {
-    var entry = { id: HARNESS_ID, available: result.available === true };
-    if (!entry.available) {
+    // Keep the engine and its account pool available whenever kiro-cli is installed and runnable,
+    // even if the default login is signed out, so isolated accounts remain usable and can be added.
+    var defaultSignedOut = result.available !== true && result.installed === true && result.reason === 'not-signed-in';
+    var engineAvailable = result.available === true || defaultSignedOut;
+    var entry = { id: HARNESS_ID, available: engineAvailable };
+    if (!engineAvailable) {
       entry.reason = REASONS.indexOf(result.reason) !== -1 ? result.reason : 'not-installed';
       var messages = result.messages || {};
       var message = shortString(messages[locale], 200) || shortString(messages.en, 200) || shortString(result.message, 200);
@@ -181,12 +197,20 @@
     }
     var version = shortString(result.version, 64);
     if (version) entry.version = version;
-    if (entry.available) {
+    if (engineAvailable) {
       entry.reportsUsage = true;
       entry.remoteWorkspace = true;
+      entry.guestWorkspace = true;
+      entry.accounts = {
+        methods: [{
+          id: ACCOUNT_METHOD_ID,
+          label: ACCOUNT_METHOD_LABELS[locale] || ACCOUNT_METHOD_LABELS.en,
+          kind: 'browser',
+        }],
+      };
     }
-    if (entry.available && models && models.length) entry.models = models;
-    if (entry.available && modes && modes.length) {
+    if (result.available === true && models && models.length) entry.models = models;
+    if (result.available === true && modes && modes.length) {
       entry.modes = modes;
       if (defaultMode) entry.defaultMode = defaultMode;
     }
@@ -463,7 +487,7 @@
         return cindy.node.request({
           method: 'usageDetail',
           params: { force: force === true },
-          timeoutMs: 30000,
+          timeoutMs: USAGE_DETAIL_TIMEOUT_MS,
         });
       })
       .catch(function (error) {
@@ -483,6 +507,29 @@
           return rpcFail;
         }
         lastUsageDetail = response.result;
+        return response.result;
+      });
+  }
+
+  function runDiagnosticsRequest() {
+    return Promise.resolve()
+      .then(function () {
+        return cindy.node.request({
+          method: 'diagnostics',
+          params: { locale: locale },
+          timeoutMs: DIAGNOSTICS_TIMEOUT_MS,
+        });
+      })
+      .catch(function (error) {
+        return { ok: false, message: String((error && error.message) || error) };
+      })
+      .then(function (response) {
+        if (!response || response.ok !== true || !response.result || typeof response.result !== 'object') {
+          return {
+            ok: false,
+            error: shortString(response && (response.message || response.errorCode), 200) || 'worker-failed',
+          };
+        }
         return response.result;
       });
   }
@@ -527,6 +574,19 @@
             reqId: data.reqId,
             usageDetail: usageDetail,
             snapshot: snapshot(),
+          });
+        });
+        return;
+      }
+
+      if (data.type === 'diagnostics-request') {
+        channel.postMessage({ type: 'diagnostics-ack', reqId: data.reqId });
+        if (!remember(data.reqId)) return;
+        runDiagnosticsRequest().then(function (diagnostics) {
+          channel.postMessage({
+            type: 'diagnostics-result',
+            reqId: data.reqId,
+            diagnostics: diagnostics,
           });
         });
       }

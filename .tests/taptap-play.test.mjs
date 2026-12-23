@@ -2875,6 +2875,143 @@ test('community links, delayed submission and replacement stay bound to the exac
   }
 });
 
+test('community handoff reports each new snapshot once even after the same review round woke auto-fix', () => {
+  const observe = (snapshot, reviewed, round = 1) => {
+    const community = { snapshot, check: 'passed' };
+    const status = st('passed', { game: { community, live: snapshot } });
+    status.application = { id: 9, snapshot: reviewed, status: 'changes_requested' };
+    return F.observe(status, discuss('needs_changes', 'fix', round, { snapshot: reviewed }), snapshot);
+  };
+  const first = F.decide(observe('s1', 's1'), null, {});
+  assert.equal(first.wake, 'fix');
+  const revised = observe('s2', 's1');
+  const next = F.decide(revised, first.gate, {});
+  assert.equal(next.wake, 'report');
+  assert.equal(next.gate.wakeCount, 1);
+  assert.equal(F.decide(revised, next.gate, {}).wake, null);
+  assert.equal(F.decide(revised, null, {}).wake, 'report');
+  assert.equal(F.decide(observe('s3', 's1'), next.gate, {}).wake, 'report');
+  assert.equal(F.decide(observe('s2', 's2', 2), next.gate, {}).wake, 'fix');
+});
+
+test('replacement handoff identifies the older review and requires an exact request or a fresh card click', async () => {
+  for (const mode of ['ordinary', 'authorized', 'changed', 'conflict', 'reopened', 'ask']) {
+    const managed = [];
+    const h = followHarness({ managed });
+    try {
+      const community = { snapshot: 's2', check: 'passed', url: 'https://play.example.test/p/u-abcdefghjk' };
+      const reviewPending = { game: GID, snapshot: 's2', replace: mode === 'changed' ? 's0' : 's1' };
+      const application = { id: 9, status: 'changes_requested', snapshot: 's1' };
+      const pub = await h.publish('pub', { public: true, submitForReview: mode !== 'ordinary', reviewPending, game: { application } });
+      assert.equal(pub.result.recommendApply, undefined);
+      const status = st('passed', { live: true, game: { community } });
+      const id = mode === 'reopened' ? 10 : 9;
+      status.application = { ...application, id: mode === 'conflict' ? 10 : id };
+      h.setStatus(status, discuss('needs_changes', mode === 'ask' ? 'ask_author' : 'fix', 1, { snapshot: 's1', id }));
+      if (mode === 'authorized') {
+        const other = await h.call('manage_game', 'other', { action: 'follow_status' }, 'different-task');
+        assert.equal(other.result.todo, 'wait');
+        assert.equal(other.result.recommendApply, undefined);
+      }
+      const { result } = await h.call('manage_game', 'ready', { action: 'follow_status' });
+      assert.equal(result.todo, mode === 'authorized' ? 'recommend_apply' : 'report', mode);
+      assert.equal(result.autoFixRounds, 0);
+      assert.equal(result.status.snapshot, 's2');
+      assert.equal(result.status.review.snapshot, 's1');
+      assert.equal(result.status.review.applicationId, id);
+      if (mode === 'authorized') {
+        assert.equal(result.recommendApply.snapshot, 's2');
+        assert.equal(result.recommendApply.replace, 's1');
+        assert.equal(result.recommendApply.applicationId, undefined);
+        const again = await h.call('manage_game', 'again', { action: 'follow_status' });
+        assert.equal(again.result.recommendApply, undefined);
+      } else assert.equal(result.recommendApply, undefined);
+      assert.equal(managed.length, 0);
+      const html = h.card('pub').html;
+      assert.doesNotMatch(html, /gc:fix/);
+      if (mode === 'conflict') {
+        assert.doesNotMatch(html, /apply_recommend:/);
+        continue;
+      }
+      assert.match(html, /apply_recommend:s2:s1/);
+      if (mode === 'ordinary') {
+        assert.match(result.instructions, /替换送审版/);
+        await h.click('pub', 'apply_recommend:s2:s0');
+        assert.equal(managed.length, 0);
+        await h.click('pub', 'apply_recommend:s2:s1');
+        assert.deepEqual(managed.map(x => [x.action, x.snapshot, x.replace]), [['recommend_apply', 's2', 's1']]);
+      }
+    } finally { await h.close(); }
+  }
+});
+
+test('a review waiting for the author\'s replies asks for answers, not for a fix', async () => {
+  const h = followHarness();
+  try {
+    await h.publish('pub', { live: true, check: 'passed', game: { application: { id: 9, status: 'reviewing', snapshot: 's2' } } });
+    h.setStatus(st('passed', { live: true, app: 'reviewing' }),
+      discuss('needs_reply', 'ask_author', 1, { state: 'reviewing', actionReason: 'needs_reply', blocking: [] }));
+    const { result } = await h.call('manage_game', 'ready', { action: 'follow_status' });
+    assert.equal(result.phase, 'ask_author');
+    assert.equal(result.todo, 'report');
+    assert.match(result.instructions, /recommend_reply/);
+    const { html } = h.card('pub');
+    assert.match(html, /逐条答复建议/);
+    assert.doesNotMatch(html, /连续几轮没解决|gc:fix/);
+  } finally { await h.close(); }
+  // Publishing another community build does not end the follow-up of that review.
+  const other = st('passed', { game: { community: { snapshot: 's3', check: 'passed' } } });
+  other.latest.id = 's3';
+  other.application = { id: 9, status: 'reviewing', snapshot: 's2' };
+  const seen = F.observe(other, discuss('needs_reply', 'ask_author', 1, { state: 'reviewing', actionReason: 'needs_reply', blocking: [] }), 's3');
+  assert.equal(seen.phase, 'ask_author');
+  assert.equal(seen.final, false);
+});
+
+test('community handoff supersedes a previously followed live or candidate snapshot', async () => {
+  const community = { snapshot: 's2', check: 'passed' };
+  const status = st('passed', { recommended: true, game: { community, candidate: { snapshot: 'old' } } });
+  const rv = discuss('needs_changes', 'fix', 1, { snapshot: 'old' });
+  status.game.application = rv.application;
+  for (const releasedSnapshot of ['s1', 'old']) {
+    const h = gateHarness({ status: [status], review: [rv], rec: { releasedSnapshot } });
+    try {
+      const result = await h.run();
+      assert.equal(result.wake, 'report');
+      const summary = JSON.parse(result.lines[1]);
+      assert.equal(summary.snapshot, 's2');
+      assert.equal(summary.review.snapshot, 'old');
+      assert.equal(h.store.gate(GID).obs.final, false);
+      assert.equal((await h.run()).exit, 2);
+    } finally { h.cleanup(); }
+  }
+});
+
+test('community handoff is visible on publication even with following disabled', async () => {
+  const h = followHarness();
+  h.store.putSettings({ autoFollow: false });
+  try {
+    const community = { snapshot: 's2', check: 'passed' };
+    const application = { id: 9, snapshot: 's1', status: 'changes_requested' };
+    const res = await h.publish('pub', { public: true, live: true, check: 'passed', game: { community, application } });
+    assert.match(res.message, /原申请未换版/);
+    assert.equal(res.result.recommendApply, undefined);
+    assert.match(h.card('pub').html, /apply_recommend:s2:s1/);
+    assert.match(h.card('pub').html, /当前申请仍是 s1/);
+    assert.equal(h.sched.length, 0);
+  } finally { await h.close(); }
+});
+
+test('an optimized review of the current author snapshot is not a replacement handoff', () => {
+  const status = st('passed', { live: true, game: { community: { snapshot: 's2', check: 'passed' } } });
+  const rv = discuss('needs_changes', 'fix', 1, { snapshot: 'merged' });
+  rv.application.optimization = { author: 's2' };
+  status.application = rv.application;
+  const obs = F.observe(status, rv);
+  assert.equal(obs.replace, null);
+  assert.equal(F.decide(obs, null, {}).wake, 'fix');
+});
+
 test('publishing another community version never ends the follow-up of a review still in progress', () => {
   const community = { snapshot: 's3', channel: 'p', check: 'passed', url: 'https://play.example/p/u-abcdefghjk', played: true };
   const status = (app) => {
@@ -3185,6 +3322,42 @@ test('self-check reports progress, reuses only a matching completed run and resu
   assert.equal(partial.partial, true);
   assert.ok(!(await run({quick:false})).cached);
   assert.deepEqual((await run(partial.retry)).resumed, ['phone']);
+});
+
+test('a self-check that missed the heartbeat watch or the review rehearsal says why and is not reused', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'play-quality-missed-'));
+  const game = path.join(tmp, 'game');
+  fs.mkdirSync(game);
+  fs.writeFileSync(path.join(game, 'game.json'), '{}');
+  fs.writeFileSync(path.join(game, 'index.html'), 'one');
+  const missed = path.join(tmp, 'missed.json');
+  const cli = path.join(tmp, 'mock.cjs');
+  fs.writeFileSync(cli, `
+    const fs = require('fs');
+    const report = process.cwd()+'/.xd-quality/report.html';
+    fs.mkdirSync('.xd-quality', {recursive:true});
+    fs.writeFileSync(report, 'ok');
+    const unverified = JSON.parse(fs.readFileSync(${JSON.stringify(missed)}, 'utf8')).map(id => ({id,what:'what',why:'time ran out',how:'run again'}));
+    console.log(JSON.stringify({ok:true,browser:{used:true},files:{report},partial:false,remaining:[],sizes:[{name:'phone'}],unverified}));
+  `);
+  const worker = startWorker(tmp, cli);
+  t.after(async () => { await worker.close(); fs.rmSync(tmp, {recursive:true,force:true}); });
+  // The second identical request: was the first result reused?
+  const reused = async (ids, quick) => {
+    fs.writeFileSync(missed, JSON.stringify(ids));
+    const first = await worker.request('game/verify', {workdir:tmp,dir:'game',quick,fresh:true});
+    assert.deepEqual(first.unverified, ids.map(id => ({id,what:'what',why:'time ran out',how:'run again'})));
+    return !!(await worker.request('game/verify', {workdir:tmp,dir:'game',quick})).cached;
+  };
+  assert.equal(await reused(['feel', 'performance'], false), true);
+  assert.equal(await reused(['heartbeat'], false), false);
+  assert.equal(await reused(['review'], false), false);
+  // The CLI reports a rehearsal that started but did not finish under these ids, while the sizes are all complete.
+  for (const id of ['review.steps', 'review.low-end', 'review.weak-net']) assert.equal(await reused([id, 'review.machine'], false), false, id);
+  assert.equal(await reused(['review.machine'], false), true, 'the fixed note alone does not stop reuse');
+  // Quick mode always leaves the rehearsal out, but it does watch the heartbeat.
+  assert.equal(await reused(['review'], true), true);
+  assert.equal(await reused(['heartbeat', 'review'], true), false);
 });
 
 test('check progress is forwarded to Cindy only for the active verification', async () => {

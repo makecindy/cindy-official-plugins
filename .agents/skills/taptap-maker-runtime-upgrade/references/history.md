@@ -1,5 +1,16 @@
 # 历史提交与替代关系
 
+## 2026-12-22：0.0.48 增量核查
+
+从 origin/main 691052ff9903546c3e3c061960cd706eb65f116d 新建 fix/taptap-maker-runtime-0.0.48。官方 npm 包 @taptap/maker@0.0.48（commit 8756acc81811d4f05d07aa0a17de45de94f9dcb7，tarball SHA-256 c96b4584163ee867fe081638579e4143f9b577b8049be765ca7efe73a2229c13）与 0.0.46 的差异：
+
+- 新增切片项目判型 getMakerProjectKind / extractProjectSliceFlag / requireRegularMakerProject，在构建、二维码、白名单、广告位与 proxy preflight 前拦截；未知或请求失败 fail-open。
+- 新增 workbench-winter 冬景偏好与本地音频 canvas 功能（FFmpeg/ffprobe，无新增 npm 依赖或许可证文件变化）。
+- 新增 maker_local_preview(action="screenshot", tab=...) 及 Web 预览标签页管理；text_to_sound_effect schema 增加 reference_image；若干音频工具描述补充 canvas audio-characters 前置提示；22 个工具名未增删。
+- 陈旧 Web 会话退役改为严格匹配的 runtimeExitedWithSupervisor；PID 或路径不匹配时不误接管。
+- V1–V13 与三份工作流文件补丁全部保留；V12 锚点跟随 fs117 更新为 process.stdin 流读取。0.0.48 配方通过 vendorOnlyFiles 白名单和哈希校验保留 Cindy 自有的 docs/MAKER_SVG_EDITOR.md（官方 npm 包不含）。
+- 既有 0.0.46 配方记录的 docs/MAKER_SVG_EDITOR.md 哈希与仓库实际文件不一致，导致 0.0.46 --check 基线失败；本轮不修改旧配方，0.0.48 --check 通过。
+
 ## 2026-11-10：0.0.41 增量核查
 
 2026-11-11 用户要求此前回归结论全部作废、重新测试。旧结果只保留为历史诊断，

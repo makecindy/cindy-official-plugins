@@ -38,8 +38,9 @@ const {
   ensureAccountSubdirs,
   parseAccountDirArg,
 } = require('./agy-account-dir.js');
+const { gatewayLogReader } = require('./agy-probe-log.js');
 const { accountErrorRelay, isolationViolationLine } = require('./agy-account-errors.js');
-const { acpArgsFor, createIsolatedCwd, detectAgy, readCustomAgyConfig, resolveAgy, spawnAgy, killTree } = require('./resolve-agy.js');
+const { GATEWAY_DATA_DIR, acpArgsFor, createIsolatedCwd, detectAgy, readCustomAgyConfig, resolveAgy, spawnAgy, killTree } = require('./resolve-agy.js');
 const remoteWorkspace = require('./remote-workspace.js');
 
 /** agy normally exits right after stdin closes; force it if it lingers. */
@@ -101,11 +102,11 @@ function createHostRoutedTaskLog() {
   };
 }
 
-function hostRoutedAppDataDir() {
+function hostRoutedAppDataDir(route) {
   const home = process.platform === 'win32'
     ? (process.env.USERPROFILE || os.homedir())
     : (process.env.HOME || os.homedir());
-  return path.join(home, '.gemini', HOST_ROUTED_APP_DATA_DIR_NAME);
+  return path.join(home, '.gemini', route.gateway ? GATEWAY_DATA_DIR : HOST_ROUTED_APP_DATA_DIR_NAME);
 }
 
 function run(agyPath, options) {
@@ -201,9 +202,15 @@ function run(agyPath, options) {
     });
   });
 
-  const hostRoutingRelay = hostModelRoute ? createHostRoutingRelay(hostModelRoute) : null;
+  const readGateway = gatewayLogReader(taskLog);
+  const hostRoutingRelay = hostModelRoute
+    ? createHostRoutingRelay(hostModelRoute, () => {
+      const status = readGateway();
+      return status.authenticated && !status.blocked;
+    })
+    : null;
   const effectiveAppDataDir = hostModelRoute
-    ? hostRoutedAppDataDir()
+    ? hostRoutedAppDataDir(hostModelRoute)
     : remoteWorkspace.sourceAppDataDir(options && options.accountDir ? { accountDir: options.accountDir } : undefined);
   const { detach: detachSteering, relay: stdoutRelay } = attachSteering(
     process.stdin,
@@ -211,6 +218,7 @@ function run(agyPath, options) {
     child,
     () => stop('SIGTERM'),
     accountErrorRelay(Date.now, {
+      readGateway,
       ...(taskLog ? { taskLog } : {}),
       ...(hostModelRoute ? { hostRouted: true } : {}),
       ...(!hostModelRoute && options && options.accountDir ? {
@@ -353,28 +361,51 @@ function resolveAccountLaunchOptions() {
   return { accountDir: parsed.accountDir };
 }
 
-const hostModelRoute = parseHostModelRouteEnv(process.env);
-if (hostModelRoute.active) {
-  if (!hostModelRoute.ok) {
-    exitAfterStderr(`[agy-acp] ${hostModelRoute.error}`, HOST_ROUTING_EXIT_CODE);
-  } else if (parseAccountDirArg(process.argv).present) {
-    exitAfterStderr('[agy-acp] Host model routing cannot be combined with an Antigravity account directory.', HOST_ROUTING_EXIT_CODE);
-  } else if (remoteWorkspace.isRemoteWorkspaceLaunch(process.argv)) {
-    exitAfterStderr('[agy-acp] Host model routing is only supported for local Antigravity tasks.', HOST_ROUTING_EXIT_CODE);
-  } else {
-    const agyPath = resolveAgy();
-    if (agyPath) run(agyPath, { hostModelRoute });
-    else exitAfterStderr(missingAgyMessage(), NOT_FOUND_EXIT_CODE);
+const { managedGatewayPresent, gatewayMode } = require('./gateway-mode.js');
+
+function start() {
+  const hostModelRoute = parseHostModelRouteEnv(process.env);
+  const mode = hostModelRoute.active ? gatewayMode() : 'api';
+  if (mode !== 'api') {
+    if (mode !== 'gateway') {
+      exitAfterStderr('Cannot read the Antigravity authentication mode. Check the plugin settings.', HOST_ROUTING_EXIT_CODE);
+      return;
+    }
+    if (!hostModelRoute.ok || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$/.test(hostModelRoute.modelId || '') ||
+        hostModelRoute.modelId === 'default' || hostModelRoute.modelId.includes('..')) {
+      exitAfterStderr('Antigravity Gateway requires an explicit Cindy connection and model.', HOST_ROUTING_EXIT_CODE);
+      return;
+    }
+    if (managedGatewayPresent()) {
+      exitAfterStderr('Antigravity system settings take priority. Use the managed Antigravity account or contact your administrator.', HOST_ROUTING_EXIT_CODE);
+      return;
+    }
+    hostModelRoute.gateway = true;
   }
-} else {
-  const accountOptions = resolveAccountLaunchOptions();
-  if (accountOptions !== null) {
-    if (remoteWorkspace.isRemoteWorkspaceLaunch(process.argv)) {
-      runRemoteWorkspace(accountOptions);
+  if (hostModelRoute.active) {
+    if (!hostModelRoute.ok) {
+      exitAfterStderr(`[agy-acp] ${hostModelRoute.error}`, HOST_ROUTING_EXIT_CODE);
+    } else if (parseAccountDirArg(process.argv).present) {
+      exitAfterStderr('[agy-acp] Host model routing cannot be combined with an Antigravity account directory.', HOST_ROUTING_EXIT_CODE);
+    } else if (remoteWorkspace.isRemoteWorkspaceLaunch(process.argv)) {
+      exitAfterStderr('[agy-acp] Host model routing is only supported for local Antigravity tasks.', HOST_ROUTING_EXIT_CODE);
     } else {
       const agyPath = resolveAgy();
-      if (agyPath) run(agyPath, accountOptions);
+      if (agyPath) run(agyPath, { hostModelRoute });
       else exitAfterStderr(missingAgyMessage(), NOT_FOUND_EXIT_CODE);
+    }
+  } else {
+    const accountOptions = resolveAccountLaunchOptions();
+    if (accountOptions !== null) {
+      if (remoteWorkspace.isRemoteWorkspaceLaunch(process.argv)) {
+        runRemoteWorkspace(accountOptions);
+      } else {
+        const agyPath = resolveAgy();
+        if (agyPath) run(agyPath, accountOptions);
+        else exitAfterStderr(missingAgyMessage(), NOT_FOUND_EXIT_CODE);
+      }
     }
   }
 }
+
+start();
