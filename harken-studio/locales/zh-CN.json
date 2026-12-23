@@ -1,0 +1,167 @@
+{
+  "name": "Harken Studio",
+  "description": "Harken Studio 官方插件，支持在 Cindy 中通过对话与右侧工作台协同制作音频工程。",
+  "whenToUse": "Harken Hub 工程登记与版本选择、Harken Studio 工程查询、只读文件检查、音频对象编辑、撤销与重做、音频导入、转码、试听、本机输出监听、工程保存、Pack 导出与故障诊断。",
+  "mainView": {
+    "title": "Harken Studio"
+  },
+  "tools": {
+    "health_check": {
+      "description": "只读检查插件及其后台进程，返回就绪状态、版本和诊断能力。不访问 Harken Hub、Harken Studio 或工程。"
+    },
+    "diagnostics_query": {
+      "description": "只读查询当前插件实例的脱敏诊断记录。诊断编号和条数只能选填一项。若 diskUnavailable 为 true，表示仅查了浏览器缓存，未查磁盘日志。",
+      "parameters": {
+        "/properties/diagnosticId": {
+          "description": "完整的 HSP 诊断编号。查到后会附带此前最多 5 条事件。"
+        },
+        "/properties/limit": {
+          "description": "最近的记录条数，取值 1 到 20，默认 10 条。"
+        }
+      }
+    },
+    "project_list": {
+      "description": "列出 Hub 工程，按父目录和 key 区分同名工程。metadata.supportedBuilds 列出已安装且受支持的版本和 buildId。用 nextCursor 继续。",
+      "parameters": {
+        "/properties/cursor": {
+          "description": "上一页返回的 nextCursor。"
+        }
+      }
+    },
+    "project_session": {
+      "description": "用 project_list 的 key 连接工程，报告只读文件数。创建并连接、打开、修改或保存后保持连接，方便用户在右侧浏览和试听。只有用户明确要求断开或关闭工程时才调用 disconnect，禁止把断开作为任务收尾。断开插件连接不会关闭桌面 Studio。create 新建空白工程并在 Hub 登记和选择版本，add 登记已有工程，仅登记无需打开。remove 仅移除登记。多版本未绑定时，按用户选择用 selectVersion 传 key 或 path 和 metadata.supportedBuilds 中的 buildId，再按 key 连接，禁止猜测。用户也可在 Hub 选择版本或自行在桌面打开。自动模式仅免后台操作确认。仅按用户明确要求调用 openDesktop 启动桌面 Harken Studio 并更新 Hub，始终须用户弹窗确认。登记失败仅补办登记和版本选择。结果不明时禁止重发。Cindy 右侧工作台实时同步当前后台或桌面会话的资源树、未保存改动和监听表，没有撤销按钮。选中对象按空格即可试听，无需打开桌面 Studio。",
+      "parameters": {
+        "/properties/action": {
+          "description": "open 用 key，disconnect 用 session。create、add 必须用 path。selectVersion、remove、openDesktop 只传 key 或 path 其中一项。"
+        },
+        "/properties/key": {
+          "description": "project_list 返回的已登记工程键。"
+        },
+        "/properties/session": {
+          "description": "当前工程会话标识。"
+        },
+        "/properties/path": {
+          "description": "完整 .hsp 绝对路径。新建时使用尚不存在的同名工程目录。"
+        },
+        "/properties/buildId": {
+          "description": "selectVersion 必填，create 可选。按用户指定版本从 metadata.supportedBuilds 取准确 buildId，禁止 auto。"
+        }
+      }
+    },
+    "project_query": {
+      "description": "先用 catalog 查看可用查询及字段。用 readOnlyFiles 分批查只读相对路径。传查询键及参数，翻页只传会话和游标。不支持写入或操作界面。",
+      "parameters": {
+        "/properties/session": {
+          "description": "当前工程会话标识。"
+        },
+        "/properties/query": {
+          "description": "填 catalog、readOnlyFiles 或目录中的查询键。writeCatalog 查可用编辑操作，changes 查净变化及待核实状态，inspectWrite 用 fields 传原单步 {operation, fields} 复核未知结果。若撤销或重做结果未知，inspectWrite 的 fields 只传原 history 方向。另存为失联后分别打开源工程和新副本，两端各调用 inspectWrite（省略 fields），再用 project_write(review) 明确核实当前端，禁止重发另存为。"
+        },
+        "/properties/fields": {
+          "description": "按目录填写查询参数，文件使用工程相对路径。"
+        },
+        "/properties/cursor": {
+          "description": "上一页返回的 nextCursor。"
+        }
+      }
+    },
+    "project_audition": {
+      "description": "用 Studio 原生试听。停止时指定正数试听编号，只有明确要求全部停止时才传 all。排队不算活跃，活跃也不能证明实际出声。静音、独听仅临时生效。试听使用主平台，指定平台可能覆盖原有多选。试听转码音频可能生成缓存。上述操作均不调用 project_save。",
+      "parameters": {
+        "/properties/session": {
+          "description": "当前工程会话标识。"
+        },
+        "/properties/action": {
+          "description": "播放、停止、查状态、重置容器选择记忆、总线静音或独听、查询预览或通过 setPreview 保存预览偏好。"
+        },
+        "/properties/objectPath": {
+          "description": "播放或重置用的精确对象路径。Match 和 Blend 不支持重置。"
+        },
+        "/properties/gameObjectId": {
+          "description": "可选的游戏对象编号。"
+        },
+        "/properties/auditionId": {
+          "description": "播放返回的正数试听编号，禁止传零。"
+        },
+        "/properties/fadeMs": {
+          "description": "淡出毫秒数。"
+        },
+        "/properties/all": {
+          "description": "仅在明确要求全部停止时传 true，此时省略 auditionId。"
+        },
+        "/properties/busName": {
+          "description": "静音或独听的总线名称或 GUID。"
+        },
+        "/properties/enabled": {
+          "description": "开启或关闭静音或独听。"
+        },
+        "/properties/platformId": {
+          "description": "主预览平台的 UUID，可能覆盖当前平台多选。"
+        },
+        "/properties/allPlatforms": {
+          "description": "仅在支持时使用，控制编辑范围，试听仍用主平台。"
+        },
+        "/properties/language": {
+          "description": "预览用的工程语言。"
+        },
+        "/properties/mediaMode": {
+          "description": "试听原音或转码音频。"
+        }
+      }
+    },
+    "project_write": {
+      "description": "先查 writeCatalog，说明改动与硬盘风险。steps、review、history 三选一。仅按用户明确要求在后台单步撤销或重做，禁止自动回退。音频操作立即改动 AudioSources 下的文件。导入前列齐文件，重联或覆盖导入会替换原音频。容器没有 steps 属性。mode 仅限 0 随机、2 顺序、4 匹配、5 混合。匹配须在 selections 中配置 matchAxes 和 matchRows，空匹配无法播放。随机或顺序模式下，playType 设为 1 可按队列连播一轮子项，0 只播一项。单写字段用 setFieldGroupField，指定 scope 为 Shared 或传 platformIds：output 组字段为 outputBusRef 和 outputBusVolume；3D 用 spatialRating 组，将 spatial.is3DEnabled 设为 true，spatial.attenuationRef 填衰减对象 GUID，另两个字段为 spatial.attenuationDistanceScaling 和 spatial.panning。文件夹下的顶层对象不切 Local/Inherit、不重建。仅目标范围仍继承且确需改本地时才用 setFieldGroupMode 切到 Local；单平台请指定 platformIds，Shared 切模式会重置各平台模式。空间混合用 setItemProperty 设置 spatializationMix。出错即停，未知时禁止重发。后台完成工程删改（含源音频与空目录）后，除非用户明确暂不保存，否则必须立即核对 changes 全部分页并调用 project_save。保守模式弹窗询问是否保存，自动模式直接保存。桌面不调用 project_save，提醒用户在 Harken Studio 自行保存。",
+      "parameters": {
+        "/properties/session": {
+          "description": "当前工程会话标识。"
+        },
+        "/properties/steps": {
+          "description": "有序操作，每项含 operation 和 fields。文件拆分后从 1 开始计数。新建目录（须带 Layers/ 等分类前缀）或父对象须先单独执行，下一笔再在其中创建或编辑子项。restoreAudioResource 仅将同目录已有文件改名，修复另一条缺失引用。convert 仅写转码缓存，不为此保存工程。修改规则不会执行转码。默认语言用于导出回落，不改变试听语言。Sidechain 仅支持将 duckTarget 设为 true 的闪避。复制或剪切只更新剪贴板。清除绑定仅针对指定地址，清除字段覆盖仅限单平台。setModulatorBinding 替换整表，运行时会跳过无效目标、变量、运行 ID 或过短曲线。moveItem 用 folder 指定目录。事件 steps.targetObjectID 须用目标的 authoringHandle，不能填 objectId。后台 duplicateItems 会截断撤销。"
+        },
+        "/properties/review": {
+          "description": "仅在核对现状后传 inspectWrite 返回的 review，解除锁定，不执行操作。不可同时传 steps。"
+        },
+        "/properties/history": {
+          "description": "仅后台工程，传 undo 撤销一步或 redo 重做一步。Cindy 右侧工作台没有撤销按钮。只传 session 和 history，不得混批或连发。"
+        }
+      }
+    },
+    "project_save": {
+      "description": "仅保存已核实的改动。中断后先核实现状，使用 changes 末页的 review，不重做旧操作。后台完成本轮删改后，除非用户明确暂不保存，否则必须立即核对 changes 全部分页并调用 project_save。保守模式弹窗询问是否保存，自动模式直接保存。桌面不调用 project_save，提醒用户在 Harken Studio 自行保存。仅按用户明确要求使用 saveAs 另存为，禁止混用 review。新副本包含已核实的改动及已登记且存在的源音频，不覆盖原工程。完成后断开并在 Hub 登记并选择版本。结果不明时禁止重发。",
+      "parameters": {
+        "/properties/session": {
+          "description": "当前工程会话标识。"
+        },
+        "/properties/review": {
+          "description": "填入 changes 最后一页的 review 直接保存核实过的改动。如工程已无改动，只清除提示，不保存。"
+        },
+        "/properties/saveAs": {
+          "description": "源工程以外尚不存在的新目录中的完整 .hsp 文件绝对路径。"
+        }
+      }
+    },
+    "project_pack": {
+      "description": "仅为已保存工程导出小包。先体检，主输出目录必须为空或不存在，本次强制不清理。目录已有文件或需自动清理旧文件时，请引导用户打开 Harken Studio 打 Pack。请先告知用户无法查询独立波形设置，若另设波形目录须先自行核对。结果未知时核查目录与打包历史，禁止自动重试。新建或指定的事件须先逐个用 project_query 查询 getActionPackPlan，传 actionStableId，确认各目标平台均为 permitted: true 再导出。全量导出时若部分事件失败，已生成的平台包仍会留在输出目录。",
+      "parameters": {
+        "/properties/session": {
+          "description": "当前工程会话标识。"
+        },
+        "/properties/outputPath": {
+          "description": "空目录或新目录。省略时采用工程设置。"
+        },
+        "/properties/actionName": {
+          "description": "仅导出此动作。"
+        },
+        "/properties/platformIds": {
+          "description": "工程平台 UUID 列表。"
+        },
+        "/properties/language": {
+          "description": "语言。"
+        },
+        "/properties/all": {
+          "description": "导出全部 Pack。"
+        }
+      }
+    }
+  }
+}
