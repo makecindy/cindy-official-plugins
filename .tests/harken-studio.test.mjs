@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { Buffer, isUtf8 } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
-import { webcrypto } from 'node:crypto';
+import { createHash, webcrypto } from 'node:crypto';
 import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { PassThrough } from 'node:stream';
+import { setTimeout, clearTimeout, setInterval, clearInterval } from 'node:timers';
+import { basename, join, resolve, win32 } from 'node:path';
 import { execPath } from 'node:process';
 import test from 'node:test';
 import { TextDecoder, TextEncoder } from 'node:util';
@@ -263,3 +266,195 @@ test('Harken Studio sandbox calls its packaged worker and reads a diagnostic by 
   );
   assert.deepEqual(methods, ['health_check', 'health_check', 'diagnostics/query']);
 });
+
+const releases = [
+  {
+    version: '0.2.5',
+    file: 'release/hub/windows-x64/0.2.5/run68.708d41f2/HarkenHubSetup-0.2.5.exe',
+    integrity: {
+      algorithm: 'ed25519',
+      payloadBase64:
+        'ewogICJhcmNoaXRlY3R1cmUiOiAieDY0IiwKICAiYnVpbGRJZCI6ICJydW42OC43MDhkNDFmMiIsCiAgImNoYW5uZWwiOiAic3RhYmxlIiwKICAiZXhwaXJlc0F0IjogIjIwMjctMDItMTRUMTQ6NTY6MzdaIiwKICAicGFja2FnZVNpemUiOiAxOTMwMzg2NCwKICAicGxhdGZvcm0iOiAid2luZG93cyIsCiAgInByb2R1Y3QiOiAiSGFya2VuSHViIiwKICAicHVibGlzaGVkQXQiOiAiMjAyNi0xMi0xNlQxNDo1NjozN1oiLAogICJyZWxlYXNlU2VxdWVuY2UiOiAxNTMsCiAgInNoYTI1NiI6ICJmYmFiOTRiNzliMzc1NzhkYWE3MzdlYjFlZGE0NzBlZGM5NWYzYzgxNzE3M2FhMDZhMDI0OWM2N2Y5NTRhMDUxIiwKICAidmVyc2lvbiI6ICIwLjIuNSIKfQ==',
+      signatureBase64:
+        'tCKvTpDCMin0LEqqVNglVGeVmfo3Um28atqKQf6QoeCIGDQhQtDYIWDEhR9N52004ksSQpheTOwjhMlsuxG0CQ==',
+    },
+  },
+  {
+    version: '0.10.2',
+    file: 'release/harken/windows-x64/0.10.2/run71-a0a9db5c-20261222T045050Z/0.10.2-stable-windows-x64.zip',
+    integrity: {
+      algorithm: 'ed25519',
+      payloadBase64:
+        'ewogICJhcmNoaXRlY3R1cmUiOiAieDY0IiwKICAiYnVpbGRJZCI6ICJzdGFibGUtd2luZG93cy14NjQtcnVuNzEtYTBhOWRiNWMtMjAyNjEyMjJUMDQ1MDUwWiIsCiAgImNoYW5uZWwiOiAic3RhYmxlIiwKICAiZXhwaXJlc0F0IjogIjIwMjctMDItMjBUMDU6MTc6NTZaIiwKICAicGFja2FnZU1hbmlmZXN0IjogewogICAgImZpbGVOYW1lIjogIjAuMTAuMi1zdGFibGUtd2luZG93cy14NjQtcnVuNzEtYTBhOWRiNWMtMjAyNjEyMjJUMDQ1MDUwWi5maWxlcy5qc29uIiwKICAgICJzaGEyNTYiOiAiYzQzMDZhZDRkMGU5NjQzMTdkMTYzYTliZDQyY2I1OTJiMDhiZTQyMmMwNTdmOWViZWM1YjY2MWUzYTM2NDQyMyIsCiAgICAic2l6ZSI6IDc1NTkwCiAgfSwKICAicGFja2FnZVNpemUiOiAyNjkwOTQzNzYsCiAgInBsYXRmb3JtIjogIndpbmRvd3MiLAogICJwcm9kdWN0IjogIkhhcmtlblN0dWRpbyIsCiAgInB1Ymxpc2hlZEF0IjogIjIwMjYtMTItMjJUMDU6MTc6NTZaIiwKICAicmVsZWFzZVNlcXVlbmNlIjogOTcsCiAgInNoYTI1NiI6ICIwN2E4NTViODZlZjY1ODhhMDQ1OTE1MThmM2ZjZWIxMWFiYjk3MzY0YzQ4NjQ2ZDc1MmY1NmRhMWNmODRjN2U0IiwKICAidmVyc2lvbiI6ICIwLjEwLjIiCn0=',
+      signatureBase64:
+        'ADhtv11J3Sr16G6EEh/cJApUnPCJ3I2AN34VIGHDFuvK4OiysA8ky9IBVPkkCmMALWUYU4mH60G2E5PgrHEEDg==',
+    },
+  },
+];
+
+function workerRequest(t, installed, clock) {
+  const stdin = new PassThrough();
+  t.after(() => stdin.end());
+  const documents = ['terms', 'privacy'];
+  const sha256 = createHash('sha256').update(documents.join('\n\n')).digest('hex');
+  const terms = ['hub', 'studio'].map((product) => ({
+    product,
+    id: product + '-eula',
+    accepted: true,
+    version: '1',
+    sha256,
+    documents,
+  }));
+  function execFile(file, args, options, done) {
+    if (file.endsWith('powershell.exe')) return done(null, { stdout: '' });
+    const data =
+      args[0] === 'about'
+        ? {
+            product: 'HarkenHub',
+            version: '0.2.5',
+            buildId: 'stable-windows-x64-run68-708d41f2-20261216T145150Z',
+          }
+        : args[0] === 'versions'
+          ? { versions: [] }
+          : terms.find((row) => row.product === args.at(-1));
+    done(null, { stdout: JSON.stringify({ schemaVersion: 1, ok: true, data }) });
+  }
+  const fs = {
+    stat: async (path) => ({ isFile: () => installed && /HarkenHub(CLI)?\.exe$/.test(path) }),
+    readdir: async () => [],
+    readFile: async (path) =>
+      path.endsWith('consents.json')
+        ? JSON.stringify(
+            terms.map((row) => ({
+              documentId: row.id,
+              documentVersion: row.version,
+              documentSha256: row.sha256,
+            })),
+          )
+        : undefined,
+    mkdir: async () => {},
+    appendFile: async () => {},
+  };
+  const require = createRequire(import.meta.url);
+  const modules = {
+    'node:child_process': { execFile },
+    'node:fs/promises': fs,
+    'node:path': win32,
+  };
+  const base = win32.join('X:', 'Fixture');
+  const env = { SystemRoot: base, ProgramFiles: base, LOCALAPPDATA: base };
+  let respond;
+  const stdout = {
+    write(line, done) {
+      respond(JSON.parse(line));
+      done();
+    },
+  };
+  const source = read(manifest.node.entry);
+  assert.doesNotMatch(source, /\bcindy\b/);
+  runInNewContext(
+    source,
+    {
+      process: { env, stdin, stdout, stderr: { write() {} } },
+      require: (name) => modules[name] ?? require(name),
+      Buffer,
+      TextDecoder,
+      TextEncoder,
+      __dirname: base,
+      Date: clock,
+      setTimeout,
+      clearTimeout,
+    },
+    { timeout: 3000 },
+  );
+  return ({ method, params }) =>
+    new Promise((resolve) => {
+      respond = (reply) => resolve({ ok: !reply.error, result: reply.result });
+      stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) + '\n');
+    });
+}
+
+for (const [state, entry] of [
+  ['missing', releases[0]],
+  ['empty', releases[1]],
+]) {
+  test(
+    'Harken Studio sandbox fetches a signed release for ' + state + ' without worker host APIs',
+    { timeout: 6000 },
+    async (t) => {
+      const clock = class extends Date {
+        static now() {
+          return Date.parse('2026-12-23T00:00:00Z');
+        }
+      };
+      const studio = state === 'empty';
+      const origin = 'https://' + manifest.network.hosts[0] + '/';
+      const requests = [];
+      const downloads = [];
+      const cindy = {
+        onHostMessage() {},
+        node: { request: workerRequest(t, studio, clock) },
+        fetch: async ({ url }) => {
+          requests.push(url);
+          return {
+            ok: true,
+            status: 200,
+            body: JSON.stringify({ schema_version: 1, channels: { 'windows-x64': [entry] } }),
+          };
+        },
+        downloads: {
+          start: async (plan) => {
+            downloads.push({ ...plan });
+            return { ok: false };
+          },
+        },
+      };
+      let settings;
+      let result;
+      runInNewContext(
+        read(manifest.entry),
+        {
+          cindy,
+          crypto: webcrypto,
+          TextEncoder,
+          Date: clock,
+          setTimeout,
+          clearTimeout,
+          setInterval,
+          clearInterval,
+          BroadcastChannel: class {
+            constructor(name) {
+              if (name === 'pilot-settings') settings = this;
+            }
+            postMessage(reply) {
+              if (!reply.pending) result = reply;
+            }
+          },
+        },
+        { timeout: 3000 },
+      );
+      await settings.onmessage({ data: { reqId: 'detect', action: 'detect', params: {} } });
+      assert.equal(result.value?.state, state);
+      const {
+        hubPath,
+        defaultPath,
+        legal: { hash, version },
+      } = result.value;
+      const params = { state, hubPath, path: defaultPath, accepted: true, hash, version };
+      await settings.onmessage({ data: { reqId: 'install', action: 'install', params } });
+      assert.deepEqual(requests, [
+        origin + 'release/' + (studio ? 'harken' : 'hub') + '/manifest.json',
+      ]);
+      const info = JSON.parse(Buffer.from(entry.integrity.payloadBase64, 'base64').toString());
+      assert.deepEqual(downloads, [
+        {
+          id: studio ? 'install-studio' : 'install',
+          url: origin + entry.file,
+          bytes: info.packageSize,
+          sha256: info.sha256,
+        },
+      ]);
+      assert.equal(result.failure?.code, studio ? 'STUDIO_INSTALL_FAILED' : 'HUB_INSTALL_FAILED');
+    },
+  );
+}
