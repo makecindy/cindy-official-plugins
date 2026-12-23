@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 
 const require = createRequire(import.meta.url);
 const {
@@ -20,6 +21,57 @@ const { cindyStoreDirOf, kiroAuthDataDirForEnv } = require('../../kiro-acp/kiro-
 const { usageCacheFile } = require('../../kiro-acp/resolve-kiro.js');
 
 const entryPath = path.resolve(import.meta.dirname, '..', '..', 'kiro-acp', 'kiro-acp.js');
+
+function createSourceKiroStore(authDir, authValue, conversationValue) {
+  fs.mkdirSync(authDir, { recursive: true });
+  const dbPath = path.join(authDir, 'data.sqlite3');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT);
+      CREATE TABLE conversations (key TEXT PRIMARY KEY, value TEXT);
+      CREATE TABLE conversations_v2 (
+        key TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        value TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (key, conversation_id)
+      );
+      CREATE TABLE history (id INTEGER PRIMARY KEY, command TEXT, shell TEXT, session_id TEXT, cwd TEXT);
+      CREATE TABLE migrations (id INTEGER PRIMARY KEY, version INTEGER NOT NULL, migration_time INTEGER NOT NULL);
+      CREATE TABLE state (key TEXT PRIMARY KEY, value BLOB);
+    `);
+    db.prepare('INSERT INTO auth_kv (key, value) VALUES (?, ?)').run('kirocli:social:token', authValue);
+    db.prepare('INSERT INTO conversations (key, value) VALUES (?, ?)').run('sharer-conversation', conversationValue);
+    db.prepare('INSERT INTO conversations_v2 (key, conversation_id, value, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run('sharer-conversation', 'sharer-conv', conversationValue, 1, 2);
+    db.prepare('INSERT INTO history (command, shell, session_id, cwd) VALUES (?, ?, ?, ?)')
+      .run('secret-sharer-command', 'zsh', 'sharer-session', '/sharer/secret');
+    db.prepare('INSERT INTO migrations (id, version, migration_time) VALUES (?, ?, ?)').run(1, 10, 123);
+    db.prepare('INSERT INTO state (key, value) VALUES (?, ?)').run('sharer-state', 'state-secret');
+  } finally {
+    db.close();
+  }
+  return dbPath;
+}
+
+function readStoreSummary(dbPath) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    return {
+      auth: db.prepare("SELECT value FROM auth_kv WHERE key = 'kirocli:social:token'").get()?.value,
+      authKeys: db.prepare('SELECT key FROM auth_kv ORDER BY key').all().map((row) => row.key),
+      conversations: db.prepare('SELECT key FROM conversations ORDER BY key').all().map((row) => row.key),
+      conversationsV2: db.prepare('SELECT conversation_id FROM conversations_v2 ORDER BY conversation_id').all().map((row) => row.conversation_id),
+      historyCommands: db.prepare('SELECT command FROM history ORDER BY id').all().map((row) => row.command),
+      stateKeys: db.prepare('SELECT key FROM state ORDER BY key').all().map((row) => row.key),
+      migrationsCount: db.prepare('SELECT count(*) AS count FROM migrations').get().count,
+    };
+  } finally {
+    db.close();
+  }
+}
 
 function spawnGuestEntry(args, env) {
   return spawn(process.execPath, [entryPath, ...args], {
@@ -189,16 +241,19 @@ test('kiro-acp.js isolates guest HOME/XDG/auth store, denies sharer history/tool
   };
   const sharerAuthDir = kiroAuthDataDirForEnv(sharerEnv);
   const acctAuthDir = kiroAuthDataDirForEnv(acctEnv);
-  for (const [authDir, marker] of [[sharerAuthDir, 'sharer-auth'], [acctAuthDir, 'acct-auth']]) {
-    fs.mkdirSync(authDir, { recursive: true });
-    fs.writeFileSync(path.join(authDir, 'auth.mock'), marker);
-  }
+  const sharerStorePath = createSourceKiroStore(sharerAuthDir, 'sharer-auth', 'sharer-history');
+  const acctStorePath = createSourceKiroStore(acctAuthDir, 'acct-auth', 'acct-history');
+  const beforeSharer = readStoreSummary(sharerStorePath);
+  const beforeAcct = readStoreSummary(acctStorePath);
+  fs.mkdirSync(path.join(sharerAuthDir, 'runtime'), { recursive: true });
+  fs.writeFileSync(path.join(sharerAuthDir, 'runtime', 'runtime-marker'), 'shared-runtime');
 
   const mockScript = path.join(dir, 'mock-kiro.cjs');
   fs.writeFileSync(mockScript, `
     const fs = require('node:fs');
     const path = require('node:path');
     const readline = require('node:readline');
+    const { DatabaseSync } = require('node:sqlite');
     const rl = readline.createInterface({ input: process.stdin });
     function authDirOf(env) {
       if (process.platform === 'darwin') return path.join(env.HOME, 'Library', 'Application Support', 'kiro-cli');
@@ -210,8 +265,33 @@ test('kiro-acp.js isolates guest HOME/XDG/auth store, denies sharer history/tool
       if (req.method === 'initialize') {
         const agentFile = path.join(process.cwd(), '.kiro', 'agents', 'cindy-guest.json');
         const agent = JSON.parse(fs.readFileSync(agentFile, 'utf8'));
+        const dataDir = authDirOf(process.env);
+        const dbPath = path.join(dataDir, 'data.sqlite3');
         let authMarker = null;
-        try { authMarker = fs.readFileSync(path.join(authDirOf(process.env), 'auth.mock'), 'utf8').trim(); } catch {}
+        let visibleConversations = [];
+        let dbIsSymlink = false;
+        let runtimeMarker = null;
+        try {
+          dbIsSymlink = fs.lstatSync(dbPath).isSymbolicLink();
+          const db = new DatabaseSync(dbPath);
+          try {
+            const auth = db.prepare("SELECT value FROM auth_kv WHERE key = 'kirocli:social:token'").get();
+            authMarker = auth ? auth.value : null;
+            visibleConversations = db.prepare('SELECT key FROM conversations').all().map((row) => row.key);
+            // Simulate the guest CLI writing its own conversation/history and refreshing auth.
+            db.prepare('INSERT INTO conversations (key, value) VALUES (?, ?)').run('guest-conversation', 'guest-history');
+            db.prepare('INSERT INTO conversations_v2 (key, conversation_id, value, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+              .run('guest-conversation', 'guest-conv', 'guest-v2', Date.now(), Date.now());
+            db.prepare('INSERT INTO history (command, shell, session_id, cwd) VALUES (?, ?, ?, ?)')
+              .run('guest-command', 'sh', 'guest-session', '/guest/work');
+            db.prepare('UPDATE auth_kv SET value = ? WHERE key = ?').run('guest-refreshed', 'kirocli:social:token');
+          } finally {
+            db.close();
+          }
+        } catch (error) {
+          authMarker = 'ERROR:' + (error && error.message ? error.message : error);
+        }
+        try { runtimeMarker = fs.readFileSync(path.join(dataDir, 'runtime', 'runtime-marker'), 'utf8').trim(); } catch {}
         process.stdout.write(JSON.stringify({
           jsonrpc: '2.0',
           id: req.id,
@@ -229,6 +309,10 @@ test('kiro-acp.js isolates guest HOME/XDG/auth store, denies sharer history/tool
             daemonDir: process.env.KIRO_DAEMON_DIR,
             kiroApiKey: process.env.KIRO_API_KEY || null,
             authMarker,
+            visibleConversations,
+            dbPath,
+            dbIsSymlink,
+            runtimeMarker,
             agent,
           },
         }) + '\\n');
@@ -280,7 +364,11 @@ test('kiro-acp.js isolates guest HOME/XDG/auth store, denies sharer history/tool
   assert.deepEqual(r1.agent.resources, []);
   assert.deepEqual(r1.agent.hooks, {});
   assert.equal(r1.kiroApiKey, null);
-  assert.equal(r1.authMarker, 'sharer-auth', 'guest links only the sharer auth store into its sandbox');
+  assert.equal(r1.authMarker, 'sharer-auth', 'guest seeds only auth rows from the sharer store');
+  assert.equal(r1.dbIsSymlink, false, 'guest data.sqlite3 must be an isolated file, not a symlink to the source store');
+  assert.deepEqual(r1.visibleConversations, [], 'guest must not see the sharer conversation history');
+  assert.notEqual(r1.dbPath, sharerStorePath);
+  assert.equal(r1.runtimeMarker, 'shared-runtime', 'guest may reuse the static CLI runtime directory');
   assert.notEqual(r1.home, sharerHome, 'guest HOME is isolated from sharer HOME');
   assert.notEqual(r1.kiroHome, path.join(sharerHome, '.kiro'));
   assert.notEqual(r1.kiroDataDir, path.join(sharerHome, 'scoped-data'), 'guest ignores ambient KIRO_DATA_DIR');
@@ -292,7 +380,10 @@ test('kiro-acp.js isolates guest HOME/XDG/auth store, denies sharer history/tool
   assert.notEqual(r1.home, r2.home);
   assert.notEqual(r1.kiroHome, r2.kiroHome);
   assert.notEqual(r1.daemonDir, r2.daemonDir);
-  assert.equal(r2.authMarker, 'acct-auth', 'guest combined with accountDir links that account auth store only');
+  assert.equal(r2.authMarker, 'acct-auth', 'guest combined with accountDir seeds only that account auth rows');
+  assert.equal(r2.dbIsSymlink, false, 'combined guest data.sqlite3 must be an isolated file');
+  assert.deepEqual(r2.visibleConversations, [], 'guest must not see the account conversation history');
+  assert.notEqual(r2.dbPath, acctStorePath);
   assert.notEqual(r2.home, acctDir, 'guest mode combined with --cindy-account-dir does not reuse its HOME');
   assert.notEqual(r2.kiroDataDir, path.join(acctDir, 'kiro-data'), 'guest mode keeps ephemeral KIRO_DATA_DIR');
   assert.notEqual(r2.xdgDataHome, path.join(acctDir, 'xdg-data'), 'guest mode keeps ephemeral XDG_DATA_HOME');
@@ -308,15 +399,18 @@ test('kiro-acp.js isolates guest HOME/XDG/auth store, denies sharer history/tool
   assert.equal(unverified.code, 77);
   assert.match(unverified.stderr, /Refusing to fall back/i);
 
-  // Ephemeral guest directories are cleaned up after exit without removing source auth stores.
+  // Ephemeral guest directories are cleaned up after exit without changing source stores.
   assert.equal(fs.existsSync(r1.cwd), false);
   assert.equal(fs.existsSync(r1.home), false);
   assert.equal(fs.existsSync(r1.kiroHome), false);
+  assert.equal(fs.existsSync(r1.dbPath), false, 'guest auth database is removed with the sandbox');
   assert.equal(fs.existsSync(r2.cwd), false);
   assert.equal(fs.existsSync(r2.home), false);
   assert.equal(fs.existsSync(r2.kiroHome), false);
-  assert.equal(fs.readFileSync(path.join(sharerAuthDir, 'auth.mock'), 'utf8'), 'sharer-auth');
-  assert.equal(fs.readFileSync(path.join(acctAuthDir, 'auth.mock'), 'utf8'), 'acct-auth');
+  assert.equal(fs.existsSync(r2.dbPath), false, 'combined guest auth database is removed with the sandbox');
+  assert.deepEqual(readStoreSummary(sharerStorePath), beforeSharer, 'guest conversation and auth writes must never reach the sharer database');
+  assert.deepEqual(readStoreSummary(acctStorePath), beforeAcct, 'guest conversation and auth writes must never reach the account database');
+  assert.equal(fs.readFileSync(path.join(sharerAuthDir, 'runtime', 'runtime-marker'), 'utf8'), 'shared-runtime');
 
   // Invalid --cindy-account-dir fails closed with exit 77 even in guest mode.
   const bad = await runOnce(['--cindy-account-dir', path.join(dir, 'missing')]);

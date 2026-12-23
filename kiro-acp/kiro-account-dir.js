@@ -135,7 +135,7 @@ function envValueOf(env, name, options) {
 
 /**
  * Resolves kiro-cli's per-user auth/data store directory from an environment shape.
- * Used by guest workspaces to link only the credential store into an isolated HOME.
+ * Used by guest workspaces to locate and seed an auth-only credential store into an isolated HOME.
  */
 function kiroAuthDataDirForEnv(env, options) {
   const source = env && typeof env === 'object' ? env : process.env;

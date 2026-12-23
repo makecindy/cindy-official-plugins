@@ -114,6 +114,118 @@ function listenForStop(stop) {
   };
 }
 
+function sqliteQuoteIdentifier(name) {
+  return '"' + String(name).replace(/"/g, '""') + '"';
+}
+
+function copySqliteTableRows(sourceDb, targetDb, tableName) {
+  const existsIn = (db) => Boolean(
+    db.prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName),
+  );
+  if (!existsIn(sourceDb) || !existsIn(targetDb)) return;
+  const columns = sourceDb.prepare(`PRAGMA table_info(${sqliteQuoteIdentifier(tableName)})`).all()
+    .map((column) => column.name)
+    .filter((name) => typeof name === 'string' && name.length > 0);
+  if (columns.length === 0) return;
+  const columnList = columns.map(sqliteQuoteIdentifier).join(', ');
+  const rows = sourceDb.prepare(`SELECT ${columnList} FROM ${sqliteQuoteIdentifier(tableName)}`).all();
+  if (rows.length === 0) return;
+  const placeholders = columns.map(() => '?').join(', ');
+  const insert = targetDb.prepare(
+    `INSERT INTO ${sqliteQuoteIdentifier(tableName)} (${columnList}) VALUES (${placeholders})`,
+  );
+  for (const row of rows) {
+    insert.run(...columns.map((column) => row[column]));
+  }
+}
+
+/**
+ * Creates a per-guest data.sqlite3 containing only the credential rows
+ * (`auth_kv`) and schema/migration metadata. Conversations, conversation
+ * history, state, and other personal rows are never copied or linked, so
+ * guest tasks cannot read or write the sharer's conversation store.
+ */
+function seedGuestAuthStore(sourceAuthDir, targetAuthDir) {
+  const sourceDbPath = path.join(sourceAuthDir, 'data.sqlite3');
+  let sourceStat;
+  try {
+    sourceStat = fs.statSync(sourceDbPath);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return false;
+    throw error;
+  }
+  if (!sourceStat.isFile()) return false;
+
+  fs.mkdirSync(targetAuthDir, { recursive: true, mode: 0o700 });
+  const targetDbPath = path.join(targetAuthDir, 'data.sqlite3');
+  const { DatabaseSync } = require('node:sqlite');
+  let sourceDb = null;
+  let targetDb = null;
+  let inTransaction = false;
+  try {
+    sourceDb = new DatabaseSync(sourceDbPath, { readOnly: true });
+    targetDb = new DatabaseSync(targetDbPath);
+    const schemaRows = sourceDb.prepare(
+      `SELECT sql FROM sqlite_master
+       WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+         AND type IN ('table', 'index', 'view', 'trigger')
+       ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END`,
+    ).all();
+    targetDb.exec('BEGIN IMMEDIATE');
+    inTransaction = true;
+    for (const row of schemaRows) {
+      targetDb.exec(row.sql);
+    }
+    copySqliteTableRows(sourceDb, targetDb, 'migrations');
+    copySqliteTableRows(sourceDb, targetDb, 'auth_kv');
+    targetDb.exec('COMMIT');
+    inTransaction = false;
+    try {
+      fs.chmodSync(targetDbPath, 0o600);
+    } catch {
+      // Best effort on filesystems without POSIX modes.
+    }
+    return true;
+  } catch (error) {
+    if (targetDb && inTransaction) {
+      try {
+        targetDb.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback errors; the sandbox cleanup removes the partial file.
+      }
+    }
+    throw error;
+  } finally {
+    try {
+      if (targetDb) targetDb.close();
+    } catch {
+      // Ignore close errors during cleanup.
+    }
+    try {
+      if (sourceDb) sourceDb.close();
+    } catch {
+      // Ignore close errors; the source database stays untouched.
+    }
+  }
+}
+
+function linkSharedGuestRuntime(sourceAuthDir, targetAuthDir, sandbox) {
+  const sourceRuntime = path.join(sourceAuthDir, 'runtime');
+  try {
+    if (!fs.statSync(sourceRuntime).isDirectory()) return;
+  } catch {
+    return;
+  }
+  const targetRuntime = path.join(targetAuthDir, 'runtime');
+  if (fs.existsSync(targetRuntime)) return;
+  try {
+    fs.symlinkSync(sourceRuntime, targetRuntime, process.platform === 'win32' ? 'junction' : 'dir');
+    if (Array.isArray(sandbox.linkedPaths)) sandbox.linkedPaths.push(targetRuntime);
+  } catch {
+    // The runtime cache is optional; the CLI can rebuild its own runtime in the sandbox.
+  }
+}
+
 function buildGuestEnv(sandbox, baseEnv) {
   const sourceEnv = baseEnv || process.env;
   const sourceAuthDir = kiroAuthDataDirForEnv(sourceEnv);
@@ -145,20 +257,20 @@ function buildGuestEnv(sandbox, baseEnv) {
   env.KIRO_DATA_DIR = sandbox.guestData;
   env.KIRO_DAEMON_DIR = sandbox.daemonDir;
 
-  // Expose only the credential/auth store inside the isolated guest home; the
-  // guest's personal files, config, caches, and session data stay in the sandbox.
+  // Seed only auth rows into an isolated per-guest database. Never link or
+  // copy conversations, history, or app state from the sharer/account store.
   const targetAuthDir = kiroAuthDataDirForEnv(env);
   if (sourceAuthDir && targetAuthDir && sourceAuthDir !== targetAuthDir) {
     let sourceExists = false;
     try {
       sourceExists = fs.statSync(sourceAuthDir).isDirectory();
     } catch {
-      // Signed-out or absent default/account store: nothing to link.
+      // Signed-out or absent default/account store: nothing to seed.
     }
     if (sourceExists) {
-      fs.mkdirSync(path.dirname(targetAuthDir), { recursive: true, mode: 0o700 });
-      fs.symlinkSync(sourceAuthDir, targetAuthDir, process.platform === 'win32' ? 'junction' : 'dir');
-      if (Array.isArray(sandbox.linkedPaths)) sandbox.linkedPaths.push(targetAuthDir);
+      fs.mkdirSync(targetAuthDir, { recursive: true, mode: 0o700 });
+      seedGuestAuthStore(sourceAuthDir, targetAuthDir);
+      linkSharedGuestRuntime(sourceAuthDir, targetAuthDir, sandbox);
     }
   }
   return env;
