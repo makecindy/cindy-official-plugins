@@ -36,7 +36,7 @@ const {
   writeEngineMode,
   writeUsageCache,
 } = require('./resolve-kiro.js');
-const { listModels } = require('./kiro-models.js');
+const { listModels, verifyExistingSession } = require('./kiro-models.js');
 const {
   accountDirProblem,
   buildAccountEnv,
@@ -481,24 +481,47 @@ const handlers = {
     const choice = resolveKiroLaunchChoice({ onSpawn: trackChild });
     if (!choice.path) return { ok: false, error: 'not-installed' };
 
-    let beforeSnapshot = null;
-    if (accountDir) {
-      try {
-        ensureAccountSubdirs(accountDir);
-        // Mark unverified BEFORE running login so any interrupted, failed, or
-        // non-isolated login keeps this directory locked out of status/usage/tasks.
-        markIsolationUnverified(accountDir);
-        beforeSnapshot = snapshotIsolatedStoreFiles(accountDir);
-      } catch (error) {
-        return { ok: false, error: 'failed', message: cleanLoginMessage(error && error.message) || 'Could not prepare account directory.' };
-      }
-    }
-
     const loginState = { key, child: null, probeChild: null, progressTimer: null, cancelled: false, timedOut: false };
     activeLogin = loginState;
     observeUsageScope(key, null, null);
 
     try {
+      const onSpawn = (probeChild) => {
+        loginState.probeChild = probeChild;
+        trackChild(probeChild);
+      };
+      // Kiro refuses login when already signed in. Verify that session before
+      // starting a new login, never using a probe to unlock an unverified store.
+      if (!accountDir || hasVerifiedIsolatedSignIn(accountDir)) {
+        const existing = await probeAuthStatus(choice.path, { env, onSpawn });
+        if (loginState.cancelled) return { ok: false, error: 'cancelled' };
+        if (accountDir && existing.state === 'unknown') {
+          return { ok: false, error: 'failed', message: 'Could not check the isolated Kiro account.' };
+        }
+        if (existing.state === 'signed-in') {
+          const verified = await verifyExistingSession(choice.path, { env, onSpawn }).catch(() => false);
+          if (loginState.cancelled) return { ok: false, error: 'cancelled' };
+          if (!verified || (accountDir && !hasVerifiedIsolatedSignIn(accountDir))) {
+            return { ok: false, error: 'failed', message: 'Could not verify the existing Kiro session.' };
+          }
+          observeUsageScope(key, choice.path, existing);
+          return { ok: true };
+        }
+      }
+
+      let beforeSnapshot = null;
+      if (accountDir) {
+        try {
+          ensureAccountSubdirs(accountDir);
+          // Mark unverified BEFORE running login so any interrupted, failed, or
+          // non-isolated login keeps this directory locked out of status/usage/tasks.
+          markIsolationUnverified(accountDir);
+          beforeSnapshot = snapshotIsolatedStoreFiles(accountDir);
+        } catch (error) {
+          return { ok: false, error: 'failed', message: cleanLoginMessage(error && error.message) || 'Could not prepare account directory.' };
+        }
+      }
+
       let child;
       try {
         child = spawnKiro(choice.path, ['login'], {
@@ -558,13 +581,7 @@ const handlers = {
         }
       }
 
-      const auth = await probeAuthStatus(choice.path, {
-        env,
-        onSpawn: (probeChild) => {
-          loginState.probeChild = probeChild;
-          trackChild(probeChild);
-        },
-      });
+      const auth = await probeAuthStatus(choice.path, { env, onSpawn });
       if (loginState.cancelled) return { ok: false, error: 'cancelled' };
       if (!auth || auth.state !== 'signed-in') {
         return {

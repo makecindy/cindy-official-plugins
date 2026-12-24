@@ -42,6 +42,7 @@ Cancelling a streaming reply produced the ACP result `stopReason: cancelled`, co
 
 - **Session creation timed out** — If you see `LAZY_CREATE_FAILED`, check `kiro-cli whoami` on the Mac running the task, then refresh detection in plugin settings. When reporting a failure, include the Cindy and Kiro CLI versions, the stage that failed, and any exit code or signal from the plugin log.
 - **The model picker only shows Default** — the model catalog is still being read, or the read failed; open the plugin settings to see which, then press **Check again**.
+- **Rate limit or throttling** — Wait before trying again. If Cindy still asks you to sign in, use **Re-login** to verify the existing Kiro session. The plugin will not log you out automatically.
 - **Sign-in required** — run `kiro-cli login` (or `kiro-cli login --use-device-flow`) in a terminal, then press **Check again**.
 - **Need a report for support** — open plugin settings and press **Run diagnostics**. The sanitized report checks the CLI version, sign-in state, cached credit status, runtime, and proxy settings without including emails, paths, or proxy credentials; press **Copy report** to share it.
 - **Remote or guest task refused after choosing v2** — those isolated workspaces require the v3 engine. Switch Engine mode in plugin settings back to Auto or v3, then start a new task.
