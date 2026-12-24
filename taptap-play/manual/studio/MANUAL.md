@@ -9,6 +9,8 @@ Use the CLI's checks and `next` steps. No separate CLI installation is needed.
 - `init` → `init_game`. For existing projects, use `manage_game` with `overview` and a workspace-relative `dir`. Use `brief` for the project brief.
 - `wishes` → `manage_game` with `wishes_list`, `wishes_show`, `wishes_save`, `wishes_check`, `wishes_link` or `wishes_comment`. Pass the original post ID as `wishId`.
 - `dev` → `preview_game`. Edits reload automatically. Use `view: "wall"` to compare sizes or tap Play on the card to test on a phone.
+  The device is the real App interface: the demo first, a tap or **Play** to take over, ✕ at the top left to exit, then **Continue** or **Watch demo**. Walk through all four after a change, upright and sideways. The App's buttons cover the top, bottom and right, so keep controls and text inside the `safe` values the game receives. **What the App shows** in the guide lists what each state sends.
+  If Studio says **Simplified view**, it could not reach TapTap Play. Go online and reload before judging the layout.
 - `quality` → `verify_game` for screenshots and retests. `check` → `check_game`. Send an attachment or local image to `set_cover` to see it in Studio.
 - `publish` → `publish_game`. Cindy shows sign-in, wish and publication cards. Use `wishReply` for a custom `--message` preview. Leave choices on these cards to the author.
 - `recommend apply` → `manage_game` with `recommend_apply`. For other commands, use the corresponding `manage_game` action.

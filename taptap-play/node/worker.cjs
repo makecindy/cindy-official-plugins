@@ -43,7 +43,8 @@ const path = require('node:path');
 const readline = require('node:readline');
 const zlib = require('node:zlib');
 const { renderQrPng } = require('./qr.cjs');
-const { renderFeedHostHtml } = require('./mock-sdk.cjs');
+const { renderFeedHostHtml, renderFirstPartySdk } = require('./mock-sdk.cjs');
+const { createAppShell, renderAppFeed, appFeedHeaders } = require('./app-shell.cjs');
 const { renderStudioWorkbenchHtml } = require('./studio-html.cjs');
 const { renderRemoteWallHtml } = require('./remote-wall.cjs');
 const { listGameFiles } = require('./first-screen.cjs');
@@ -104,6 +105,9 @@ const ERROR_PROBE = `<script data-tp-probe>(function(){if(window.__tpProbed)retu
 
 // 同源试玩时额外注入：帧间隔、长任务、WebGL 上下文丢失（对应 dev/check-game.cjs 的探针）
 const PERF_PROBE = `<script data-tp-perf>(function(){if(window.__xdProbe)return;var P={webglLost:0,rafFrames:0,maxRafGap:0,longTasks:0,maxLongTask:0},last=0;function tick(t){if(last&&document.visibilityState==='visible'){var g=t-last;if(g>P.maxRafGap)P.maxRafGap=Math.round(g)}last=t;P.rafFrames++;requestAnimationFrame(tick)}requestAnimationFrame(tick);try{new PerformanceObserver(function(l){l.getEntries().forEach(function(e){P.longTasks++;if(e.duration>P.maxLongTask)P.maxLongTask=Math.round(e.duration)})}).observe({type:'longtask',buffered:true})}catch(e){}var lost=function(){P.webglLost++};addEventListener('webglcontextlost',lost,true);window.__xdProbe={get:function(){return Object.assign({},P)},reset:function(){P.maxRafGap=0;P.rafFrames=0;P.longTasks=0;P.maxLongTask=0;last=0}}})();</script>`;
+
+// 电脑上模拟手机：游戏按触屏判断该不该显示屏幕按键，和在 App 里一样。真正的点按仍来自鼠标。
+const TOUCH_PROBE = `<script data-tp-touch>(function(){var fix=function(q){return String(q).replace(/\\((?:any-)?pointer:\\s*(coarse|fine)\\)|\\((?:any-)?hover:\\s*hover\\)/g,function(_,k){return k==='coarse'?'(min-width:0px)':'(max-width:0px)'})};var mm=window.matchMedia.bind(window);window.matchMedia=function(q){return mm(fix(q))};try{Object.defineProperty(navigator,'maxTouchPoints',{configurable:true,get:function(){return 5}})}catch(e){}addEventListener('DOMContentLoaded',function(){var walk=function(rules){for(var i=0;i<rules.length;i++){var r=rules[i];if(r.media&&/pointer|hover/.test(r.media.mediaText))r.media.mediaText=fix(r.media.mediaText);if(r.cssRules)walk(r.cssRules)}};for(var i=0;i<document.styleSheets.length;i++){try{walk(document.styleSheets[i].cssRules)}catch(e){}}})})();</script>`;
 
 function injectProbe(buf, extra = '') {
   const html = buf.toString('utf8');
@@ -544,6 +548,12 @@ async function ensureStudioServer(gameDir) {
   }
 }
 
+// 语言文件里的 _meta 是玩家看到的名字和介绍。
+function localizedMeta(gameDir, lang) {
+  const meta = readJsonSafe(path.join(gameDir, 'locales', `${lang}.json`))?._meta;
+  return meta && typeof meta === 'object' && !Array.isArray(meta) ? meta : {};
+}
+
 async function startStudioServer(key) {
   const gameKey = rememberGameDir(key);
   const { makeIgnore, readProject, DEFAULT_IGNORE } = await loadPlayHost();
@@ -559,6 +569,15 @@ async function startStudioServer(key) {
     } catch {
       return null;
     }
+  }
+
+  // 加载页的封面：按 game.json 的 cover 取（未配置时用 cover.webp），沿用预览的忽略规则和 300 KB 上限，返回实际相对路径
+  function previewCoverPath(cfg) {
+    const rel = typeof cfg.cover === 'string' && cfg.cover ? cfg.cover : 'cover.webp';
+    if (!cover.IMAGE_EXT_RE.test(rel)) return undefined;
+    const found = previewFile(rel);
+    const size = found && fs.statSync(found.filePath, { throwIfNoEntry: false })?.size;
+    return size > 0 && size <= 300 * 1024 ? found.rel : undefined;
   }
 
   const sseClients = new Set();
@@ -598,22 +617,38 @@ async function startStudioServer(key) {
     };
   };
 
+  // 预览界面是真实的 App（app-shell.cjs）。连不上且没存过时才用 mock-sdk.cjs 的简化外壳。
   async function serveFeed(req, res, url, runtimeMode, entryUrl) {
+    const q = url.searchParams;
     const meta = readGameMeta();
+    const firstParty = runtimeMode === 'mock-sdk';
+    const lang = q.get('lang') || 'zh-CN';
+    const viewport = q.get('vp') || 'main';
+    const guides = q.get('safe') === '1', rail = q.get('rail') !== '0';
+    const initialAchievements = loadOptionalAchievements(key);
+    const local = firstParty ? '' : await playHostScript(key, meta.id);
+    const feed = await appShell.load();
+    if (feed) {
+      const device = Object.hasOwn(policy.STUDIO_DEVICES, q.get('device')) ? policy.STUDIO_DEVICES[q.get('device')] : {};
+      const coverPath = previewCoverPath(meta.raw);
+      const contentOrigin = `http://127.0.0.1:${contentPort}`;
+      const config = {
+        entry: new URL(entryUrl + (device.touch === false ? '' : '?_touch=1'), contentOrigin).href,
+        meta: { ...meta.raw, ...localizedMeta(key, lang), title: localizedMeta(key, lang).title || meta.title },
+        lang, labels: {}, ...(coverPath ? { cover: contentOrigin + sandboxPath + coverPath.split('/').map(encodeURIComponent).join('/') } : {}),
+        workbench: { id: `studio-${gameKey}`, viewport, device, lang, guides, rail, sameOrigin: firstParty, saveMaxBytes: firstParty ? 1024 * 1024 : policy.SAVE_MAX_BYTES },
+      };
+      const extra = firstParty ? renderFirstPartySdk({ game: meta, lang, initialAchievements }) : local;
+      res.writeHead(200, appFeedHeaders({ contentOrigin, studioOrigin: `http://localhost:${shellPort}` }));
+      res.end(req.method === 'HEAD' ? undefined : renderAppFeed(feed, config, extra));
+      return;
+    }
     const html = renderFeedHostHtml({
-      game: meta,
-      entryUrl,
-      runtimeMode,
-      viewportId: url.searchParams.get('vp') || 'main',
-      lang: url.searchParams.get('lang') || 'zh-CN',
-      showSafe: url.searchParams.get('safe') === '1',
-      showRail: url.searchParams.get('rail') !== '0',
-      keepRail: !!meta.raw.keepRail,
-      initialAchievements: loadOptionalAchievements(key),
+      game: meta, entryUrl, runtimeMode, viewportId: viewport, lang,
+      showSafe: guides, showRail: rail, keepRail: !!meta.raw.keepRail, initialAchievements,
     });
-    const extra = runtimeMode === 'sandbox' ? await playHostScript(key, meta.id) : '';
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(req.method === 'HEAD' ? undefined : extra ? html.replace(/<\/body>/i, () => extra + '</body>') : html);
+    res.end(req.method === 'HEAD' ? undefined : html.replace(/<\/body>/i, () => local + '</body>'));
   }
 
   const shellSrv = http.createServer(async (req, res) => {
@@ -860,6 +895,7 @@ async function startStudioServer(key) {
     }
     let url;
     try { url = new URL(req.url, `http://${contentHost}`); } catch { res.writeHead(400).end(); return; }
+    const touchProbe = url.searchParams.get('_touch') === '1' ? TOUCH_PROBE : '';
     // SDK v2 的游戏和模拟外壳需要同源，但这里是内容端口，与工作台管理页面隔离。
     const mockFeed = url.pathname === '/_studio/feed' && url.searchParams.get('mode') === 'mock-sdk';
     const mockGame = url.pathname.startsWith(mockPath);
@@ -879,7 +915,7 @@ async function startStudioServer(key) {
       const done = trackRequest('same', res, found ? found.rel : rel, req);
       if (!found) { res.writeHead(404); res.end('Not found'); done(404); return; }
       const raw = fs.readFileSync(found.filePath);
-      const body = found.rel === 'index.html' ? injectProbe(raw, PERF_PROBE) : raw;
+      const body = found.rel === 'index.html' ? injectProbe(raw, PERF_PROBE + touchProbe) : raw;
       res.writeHead(200, { 'Content-Type': contentTypeFor(found.rel), 'Cache-Control': 'no-store' });
       res.end(body);
       done(200, raw.length, TEXT_RE.test(found.rel) ? zlib.gzipSync(raw).length : raw.length);
@@ -901,7 +937,7 @@ async function startStudioServer(key) {
       return;
     }
     const rawBuf = fs.readFileSync(found.filePath);
-    const body = found.rel === 'index.html' ? injectProbe(rawBuf) : rawBuf;
+    const body = found.rel === 'index.html' ? injectProbe(rawBuf, touchProbe) : rawBuf;
     const transferBytes = TEXT_RE.test(found.rel) ? zlib.gzipSync(rawBuf).length : rawBuf.length;
     done(200, rawBuf.length, transferBytes);
     res.writeHead(200, {
@@ -937,15 +973,7 @@ async function startStudioServer(key) {
     shellOrigin: `http://localhost:${shellPort}`,
     contentOrigin: `http://127.0.0.1:${contentPort}`,
     readGameMeta,
-    // 手机加载页的封面：按 game.json 的 cover 取（未配置时用 cover.webp），沿用预览的忽略规则和 300 KB 上限，返回实际相对路径
-    mobileCoverPath() {
-      const cfgCover = readGameMeta().raw.cover;
-      const rel = typeof cfgCover === 'string' && cfgCover ? cfgCover : 'cover.webp';
-      if (!cover.IMAGE_EXT_RE.test(rel)) return undefined;
-      const found = previewFile(rel);
-      const size = found && fs.statSync(found.filePath, { throwIfNoEntry: false })?.size;
-      return size > 0 && size <= 300 * 1024 ? found.rel : undefined;
-    },
+    mobileCoverPath: () => previewCoverPath(readGameMeta().raw),
     sse,
     onContentTraffic(fn) {
       trafficListeners.add(fn);
@@ -1095,7 +1123,7 @@ async function playHostScript(gameDir, gameId) {
     const ignore = proj.ignore || DEFAULT_IGNORE; // 和 CLI 一样
     const cfg = readJsonSafe(path.join(gameDir, 'game.json')) || {};
     const { features } = normalizeOpenPlay(cfg, collectFiles(gameDir, { ignore, hash: false }).files);
-    return devPlayHostScript(features, gameId);
+    return devPlayHostScript(features, gameId, cfg.inputs, cfg.gamepadKeys);
   } catch (err) {
     process.stderr.write(`[taptap-play] play host: ${err?.message || err}\n`);
     return '';
@@ -1203,6 +1231,7 @@ const STATE_FILE = process.env.TAPTAP_PLAY_STATE_FILE || path.join(os.homedir(),
 function readPluginState() {
   try { return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) || {}; } catch { return {}; }
 }
+const appShell = createAppShell(path.join(path.dirname(STATE_FILE), 'app-preview-v1.json'));
 function writePluginState(patch) {
   try {
     const cur = readPluginState();

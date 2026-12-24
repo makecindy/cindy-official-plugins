@@ -21,6 +21,14 @@ const ICON_PATHS = {
   copy: '<rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v9A1.5 1.5 0 0 0 5 15.5h3.5"/>',
   expand: '<path d="M14.5 3.5h6v6M9.5 20.5h-6v-6M20.5 3.5l-6.5 6.5M3.5 20.5l6.5-6.5"/>',
   x: '<path d="M17 7 7 17M7 7l10 10"/>',
+  back: '<path d="m14.5 5-7 7 7 7"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/>',
+  me: '<circle cx="12" cy="8.5" r="4"/><path d="M4.5 20c.8-4 3.8-6 7.5-6s6.7 2 7.5 6"/>',
+  follow: '<circle cx="10" cy="8.5" r="4"/><path d="M3 20c.7-4 3.5-6 7-6 1.5 0 2.8.3 4 1M18.5 14v6M15.5 17h6"/>',
+  heart: '<path d="M12 20 4.6 12.6a4.7 4.7 0 0 1 6.7-6.6l.7.7.7-.7a4.7 4.7 0 0 1 6.7 6.6z"/>',
+  comment: '<path d="M20.5 11.5a8 8 0 0 1-11.8 7L4 20l1.5-4.5A8 8 0 1 1 20.5 11.5z"/>',
+  bookmark: '<path d="M6.5 4h11v16L12 16l-5.5 4z"/>',
+  share: '<path d="M12 15V3.5M7.5 7.5 12 3.5l4.5 4M5.5 12v8h13v-8"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
 };
 
@@ -30,17 +38,17 @@ function icon(name, size = 15) {
 
 const { translateStudio } = require('./studio-i18n.cjs');
 const { REMOTE_WALL_VIEWPORTS } = require('./remote-wall.cjs');
-const { WIDE_SIZE, SAVE_MAX_BYTES } = require('./policy.cjs');
+const { STUDIO_DEVICES, SAVE_MAX_BYTES } = require('./policy.cjs');
 
-// Device labels and layout belong to Studio. Local and remote previews share the same sizes.
-const wall = REMOTE_WALL_VIEWPORTS.map(({ zh, en, ...v }) => ({ ...v, label: zh }));
-const devices = Object.fromEntries(wall.map(v => [v.preset, v]));
-const presets = [
-  { ...devices.iphone, label: 'iPhone' }, devices.se, devices['pro-max'], devices['duo-open'], devices['duo-land'],
-  { preset: 'ipad-p', label: 'iPad 竖', w: 768, h: 1024 },
-  { preset: 'ipad-l', label: 'iPad 横', w: 1024, h: 768 },
-  { preset: 'desktop', label: '桌面', w: WIDE_SIZE[0], h: WIDE_SIZE[1] },
-];
+// Device labels and layout belong to Studio. Local and remote previews share the same review sizes.
+// A Duo also has the system bar beside the page, which holds the App's buttons.
+const strip = preset => STUDIO_DEVICES[preset]?.strip || 0;
+const wall = REMOTE_WALL_VIEWPORTS.map(({ zh, en, ...v }) => ({ ...v, label: zh, strip: strip(v.preset) }));
+const named = { iphone: 'iPhone', 'iphone-land': '手机横放', ...Object.fromEntries(wall.filter(v => v.preset !== 'iphone').map(v => [v.preset, v.label])),
+  'duo-closed': 'iPhone Duo 合上', 'duo-open': 'iPhone Duo 展开', 'duo-land': 'iPhone Duo 横放', 'ipad-p': 'iPad 竖', 'ipad-l': 'iPad 横', desktop: '桌面' };
+const presets = Object.entries(STUDIO_DEVICES).map(([preset, { size: [w, h] }]) => ({ preset, label: named[preset] || preset, w, h, strip: strip(preset) }));
+// The game asks for sound and full screen through the App's page.
+const FRAME_ALLOW = 'autoplay; fullscreen; gamepad; clipboard-write; accelerometer; gyroscope';
 const dimensions = v => `${v.w}×${v.h}`;
 
 function renderStudioWorkbenchHtml({ ui, gameKey = '', studioToken = '', feedOrigin = '', mockOrigin = '' } = {}) {
@@ -49,7 +57,7 @@ function renderStudioWorkbenchHtml({ ui, gameKey = '', studioToken = '', feedOri
 }
 
 function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
-  const clientIcons = JSON.stringify({ vol: icon('vol'), mute: icon('mute'), copy: icon('copy'), check: icon('check'), expand: icon('expand', 13), x: icon('x', 13) }).replace(/</g, '\\u003c');
+  const clientIcons = JSON.stringify({ vol: icon('vol'), mute: icon('mute'), copy: icon('copy'), check: icon('check'), expand: icon('expand', 13), x: icon('x', 13), ...Object.fromEntries(['back', 'x', 'grid', 'clock', 'vol', 'mute', 'me', 'follow', 'heart', 'comment', 'bookmark', 'share', 'chevron'].map(name => ['bar-' + name, icon(name, 20)])) }).replace(/</g, '\\u003c');
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -138,6 +146,7 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
   .stage-head{flex:none;height:32px;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 12px;font-size:11.5px;color:var(--fg3);}
   .env{display:flex;align-items:center;gap:7px;flex:1;min-width:0;white-space:nowrap;}
   .env-t{min-width:0;overflow:hidden;text-overflow:ellipsis;}
+  .env .vdot.warn{background:var(--warn);}
   .env b,.env .link,.env .vdot{flex:none;}
   .env b{font-weight:500;color:var(--fg2);}
   .env .vdot.sbx{background:var(--accent);}
@@ -151,6 +160,19 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
   .device-frame{position:absolute;left:50%;top:50%;flex:none;background:#000;border-radius:16px;overflow:hidden;box-shadow:var(--shadow);outline:1px solid var(--line2);outline-offset:-1px;transform-origin:center center;transform:translate(-50%,-50%);}
   .device-frame.fit{position:relative;left:auto;top:auto;transform:none;width:100%;height:100%;border-radius:10px;}
   .device-frame iframe{width:100%;height:100%;border:0;display:block;}
+  :is(.device-frame,.wall-scaler).strip{display:flex;}
+  :is(.device-frame,.wall-scaler).strip iframe{flex:1;min-width:0;}
+  .duo-bar{flex:none;width:84px;height:100%;padding:16px 0 14px;display:flex;flex-direction:column;align-items:center;gap:6px;background:#000;color:#fff;font-size:12px;}
+  .duo-bar time{font-weight:600;margin-bottom:6px;}
+  .duo-bar div{display:flex;flex-direction:column;gap:2px;padding:4px;border-radius:26px;background:#1c1c1f;}
+  .duo-bar div + div{margin-top:auto;}
+  .duo-bar button{position:relative;width:44px;height:44px;padding:0;border:0;border-radius:22px;background:none;color:inherit;display:grid;place-items:center;cursor:pointer;}
+  .duo-bar button:hover{background:#ffffff1a;}
+  .duo-bar button:focus-visible{outline:2px solid #fff;outline-offset:-2px;}
+  .duo-bar button.on{color:#ff4fa3;}
+  .duo-bar button.saved{color:var(--accent);}
+  .duo-bar button.on svg,.duo-bar button.saved svg{fill:currentColor;}
+  .duo-bar b{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:#14776f;font-size:12px;}
 
   /* ── 多分辨率对比墙 ─────────────────────── */
   .wall-grid{width:100%;height:100%;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));gap:14px 18px;}
@@ -397,7 +419,7 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
     </div>
     <span class="vsep"></span>
     <button id="safeBtn" class="ibtn" type="button" title="安全区参考线">${icon('safe')}</button>
-    <button id="railBtn" class="ibtn on" type="button" title="信息流右侧浮栏">${icon('rail')}</button>
+    <button id="railBtn" class="ibtn on" type="button" title="显示或隐藏平台按钮">${icon('rail')}</button>
     <button id="langBtn" class="ibtn txt" type="button" title="切换中 / 英文态">中</button>
     <button id="phoneBtn" class="ibtn" type="button" title="在手机上试玩">${icon('phone')}</button>
     <span class="vsep"></span>
@@ -408,15 +430,16 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
 <main class="main">
   <section class="stage-col">
     <div class="stage-head">
-      <span class="env" id="sbxNote"><i class="vdot sbx"></i><b>开放发布</b><span class="env-t">和 games.tap.dev 一样的隔离沙盒 · 平台安全区 · 存档经 window.name</span></span>
+      <span class="env" id="sbxNote"><i class="vdot sbx"></i><b>App 实际界面</b><span class="env-t">先看演示，点画面或「开玩」接手，左上角 ✕ 退出后可以接着玩</span></span>
+      <span class="env" id="shellNote" hidden><i class="vdot warn"></i><b>简化界面</b><span class="env-t">没连上 TapTap Play，按钮位置和 App 不完全一样。联网后点「重载」。</span></span>
       <span class="env" id="sdkBanner" hidden><i class="vdot sdk"></i><b>第一方 SDK 预览</b><span class="env-t">平台自有作品用的 SDK v2，开放作品不用它；开放作品的榜单、成就和联机在「开放发布」模式里预览</span><button class="link" id="bannerHubBtn" type="button">打开 Hub</button></span>
-      <span class="dim" id="dimBadge">${dimensions(devices.iphone)}</span>
+      <span class="dim" id="dimBadge">${dimensions(presets[0])}</span>
     </div>
 
     <div class="stage-body" id="stageBody">
       <div class="single-wrap" id="singleWrap">
         <div class="device-frame" id="deviceFrame">
-          <iframe id="mainFrame" title="TapTap Play Preview"></iframe>
+          <iframe id="mainFrame" title="TapTap Play Preview" allow="${FRAME_ALLOW}"></iframe>
         </div>
       </div>
       <div class="wall-grid" id="wallGrid" hidden></div>
@@ -424,8 +447,8 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
 
     <div class="dock-wrap">
       <div class="dock">
-        <button class="qbtn primary" id="takeBtn" type="button" title="接手试玩">${icon('play', 13)}<span class="lbl">我来玩</span></button>
-        <button class="qbtn" id="aiBtn" type="button" title="交还 AI 演示">${icon('bot', 14)}<span class="lbl">AI 演示</span></button>
+        <button class="qbtn primary" id="takeBtn" type="button" title="接手，和点画面一样">${icon('play', 13)}<span class="lbl">开玩</span></button>
+        <button class="qbtn" id="aiBtn" type="button" title="结束这一局，回到演示">${icon('bot', 14)}<span class="lbl">看演示</span></button>
         <button class="qbtn" id="restartBtn" type="button" title="重开本局">${icon('restart', 14)}<span class="lbl">重开</span></button>
         <span class="vsep"></span>
         <button class="qbtn" id="reloadBtn" type="button" title="刷新重载">${icon('reload', 14)}<span class="lbl">重载</span></button>
@@ -631,7 +654,7 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
           <div class="haptic-orb"></div>
           <div>
             <strong id="hapticLast">等待触感事件</strong>
-            <div class="hint" id="hapticMeta">真人模式经 postMessage / SDK 触发</div>
+            <div class="hint" id="hapticMeta">开玩后经 postMessage / SDK 触发</div>
           </div>
         </div>
         <div id="hapticList" class="stack" style="max-height:200px;overflow:auto;"></div>
@@ -690,7 +713,7 @@ const ICONS = ${clientIcons};
 const UI_LANG = 'zh';
 const PRESETS = ${JSON.stringify({
   fit: { w: 0, h: 0 },
-  ...Object.fromEntries(presets.map(({ preset, w, h }) => [preset, { w, h }])),
+  ...Object.fromEntries(presets.map(({ preset, w, h, strip }) => [preset, { w, h, strip }])),
 })};
 const WALL_VIEWPORTS = ${JSON.stringify(wall)};
 
@@ -709,9 +732,11 @@ const state = {
   logFilter: 'all',
   haptics: [],
   mock: null,
+  levels: [],
   readyMs: null,
   maxBeatGap: 0,
   lastMode: 'ai',
+  paused: false,
   lastScore: '--',
 };
 
@@ -728,11 +753,12 @@ const singleWrap = el('singleWrap');
 const wallGrid = el('wallGrid');
 const presetSelect = el('presetSelect');
 
-function hostUrlFor(vpId) {
+function hostUrlFor(vpId, preset) {
   const p = new URLSearchParams({
     game: GAME_KEY,
     mode: state.runtimeMode,
     vp: vpId,
+    device: preset,
     lang: state.lang,
     safe: state.showSafe ? '1' : '0',
     rail: state.showRail ? '1' : '0',
@@ -747,11 +773,44 @@ function activeFrames() {
   return [...wallGrid.querySelectorAll('iframe')];
 }
 
-function sendCtrl(msg) {
-  for (const f of activeFrames()) {
+function sendCtrl(msg, only) {
+  for (const f of only ? [only] : activeFrames()) {
     if (!f.hasAttribute('src')) continue;
     try { f.contentWindow?.postMessage({ __tpCtrl: 1, ...msg }, new URL(f.src).origin); } catch {}
   }
+}
+
+// iPhone Duo keeps the App's buttons in a system bar beside the page. The App reports what each one shows.
+const BAR = {
+  back: '返回', exit: '退出', discover: '发现', history: '最近玩过', mute: '声音', me: '我的', creator: '作者', follow: '关注',
+  like: '喜欢', comments: '评论', bookmark: '收藏', share: '分享', next: '下一个',
+};
+const BAR_ICONS = { back: 'back', exit: 'x', discover: 'grid', history: 'clock', me: 'me', follow: 'follow', like: 'heart', comments: 'comment', bookmark: 'bookmark', share: 'share', next: 'chevron' };
+function mountBar(box, preset) {
+  box.querySelector('.duo-bar')?.remove();
+  box.classList.toggle('strip', !!preset?.strip);
+  if (!preset?.strip) return;
+  const bar = document.createElement('nav');
+  bar.className = 'duo-bar';
+  bar.setAttribute('aria-label', 'iPhone Duo');
+  bar.dataset.short = preset.h < 700 ? '1' : '';
+  bar.onclick = e => {
+    const name = e.target.closest('[data-act]')?.dataset.act;
+    if (name) sendCtrl({ cmd: 'act', name }, box.querySelector('iframe'));
+  };
+  box.append(bar);
+}
+function renderBar(frame, s) {
+  const bar = frame.parentElement.querySelector('.duo-bar');
+  if (!bar) return;
+  const short = !!bar.dataset.short, open = s.overlay > 0;
+  const top = [open ? 'back' : s.playing && 'exit', !(short && s.playing) && 'discover', !short && 'history', 'mute', 'me'];
+  const acts = s.rail && !open ? [!(short && s.playing) && 'creator', !short && s.canFollow && !s.followed && 'follow', 'like', 'comments', 'bookmark', 'share', s.playing && 'next'] : [];
+  const group = names => '<div>' + names.filter(Boolean).map(name => '<button type="button" data-act="' + name + '" title="' + BAR[name] + '" aria-label="' + BAR[name] + '"' +
+    (name === 'like' && s.liked ? ' class="on"' : name === 'bookmark' && s.bookmarked ? ' class="saved"' : '') + '>' +
+    (name === 'creator' ? '<b>' + esc(s.creator?.short || '') + '</b>' : ICONS['bar-' + (name === 'mute' ? (s.muted ? 'mute' : 'vol') : BAR_ICONS[name])]) + '</button>').join('') + '</div>';
+  const html = '<time>9:41</time>' + group(top) + (acts.length ? group(acts) : '');
+  if (bar.dataset.html !== html) { bar.dataset.html = html; bar.innerHTML = html; }
 }
 
 function layoutSingle() {
@@ -764,12 +823,12 @@ function layoutSingle() {
     el('dimBadge').textContent = '自适应 · ' + singleWrap.clientWidth + '×' + singleWrap.clientHeight;
     return;
   }
-  deviceFrame.className = 'device-frame';
-  deviceFrame.style.width = p.w + 'px';
+  deviceFrame.className = 'device-frame' + (p.strip ? ' strip' : '');
+  deviceFrame.style.width = p.w + p.strip + 'px';
   deviceFrame.style.height = p.h + 'px';
   const availW = Math.max(160, singleWrap.clientWidth - 8);
   const availH = Math.max(160, singleWrap.clientHeight - 8);
-  const scale = Math.min(1, availW / p.w, availH / p.h);
+  const scale = Math.min(1, availW / (p.w + p.strip), availH / p.h);
   deviceFrame.style.transform = 'translate(-50%,-50%) scale(' + scale.toFixed(4) + ')';
   el('dimBadge').textContent = p.w + '×' + p.h + ' · ' + Math.round(scale * 100) + '%';
 }
@@ -802,6 +861,7 @@ function mountStage() {
   el('rtMockBtn').classList.toggle('sdk', isMock);
   el('sdkBanner').hidden = !isMock;
   el('sbxNote').hidden = isMock;
+  el('shellNote').hidden = true;
   document.body.classList.toggle('open-mode', !isMock);
   const activeTab = el('tabBar').querySelector('.tab.on');
   if (!isMock && activeTab && activeTab.classList.contains('fp-only')) el('tabBar').querySelector('[data-tab="audit"]').click();
@@ -812,6 +872,7 @@ function mountStage() {
 
   state.readyMs = null;
   state.maxBeatGap = 0;
+  state.levels = [];
   el('readyBadge').textContent = 'ready --';
   el('readyBadge').className = 'badge';
   el('beatBadge').textContent = '心跳 --';
@@ -819,18 +880,21 @@ function mountStage() {
 
   if (!isWall) {
     wallGrid.innerHTML = '';
-    mainFrame.src = hostUrlFor('main');
+    mountBar(deviceFrame, PRESETS[state.preset]);
+    mainFrame.src = hostUrlFor('main', state.preset);
     requestAnimationFrame(layoutSingle);
   } else {
     mainFrame.src = 'about:blank';
-    wallGrid.innerHTML = WALL_VIEWPORTS.map(v =>
+    // Only the first device plays sound with the dock. The others start once you tap inside them.
+    wallGrid.innerHTML = WALL_VIEWPORTS.map((v, i) =>
       '<div class="wall-card s' + v.span + '">' +
       '<div class="wall-head"><span><b>' + v.label + '</b><small>' + v.w + '×' + v.h + ' · <span data-pct></span></small></span>' +
       '<button class="mini icon zoom" data-zoom="' + v.preset + '" type="button" title="放大到单屏">' + ICONS.expand + '</button></div>' +
-      '<div class="wall-vp"><div class="wall-scaler" data-w="' + v.w + '" data-h="' + v.h + '">' +
-      '<iframe src="' + hostUrlFor(v.id) + '" title="' + v.label + '"></iframe>' +
+      '<div class="wall-vp"><div class="wall-scaler" data-w="' + (v.w + v.strip) + '" data-h="' + v.h + '">' +
+      '<iframe src="' + hostUrlFor(v.id, v.preset) + '" title="' + v.label + '" allow="' + (i ? '${FRAME_ALLOW.replace('autoplay; ', '')}' : '${FRAME_ALLOW}') + '"></iframe>' +
       '</div></div></div>'
     ).join('');
+    wallGrid.querySelectorAll('.wall-scaler').forEach((box, i) => mountBar(box, WALL_VIEWPORTS[i]));
     el('dimBadge').textContent = '评审 5 尺寸';
     requestAnimationFrame(layoutWall);
   }
@@ -882,20 +946,35 @@ function renderMockPanels() {
 
   el('subList').innerHTML = (m.submissions || []).slice().reverse().map(s => {
     const cls = s.status === 'accepted' ? 'ok' : (s.status === 'blocked_ai' ? 'bad' : 'warn');
-    const txt = s.status === 'accepted' ? '已入虚拟榜' : (s.status === 'blocked_ai' ? 'AI 态拦截' : '游客态未记榜');
+    const txt = s.status === 'accepted' ? '已入虚拟榜' : (s.status === 'blocked_ai' ? '演示时不计' : '游客态未记榜');
     return '<div class="row ' + cls + '"><div><strong>' + esc(s.board) + '</strong><small>' + txt + '</small></div><span class="num">' + esc(s.score) + '</span></div>';
   }).join('') || '<div class="empty">暂无提交记录</div>';
 
-  el('levelsList').innerHTML = (m.levels || []).slice().reverse().map(l =>
+  renderLevels();
+}
+
+// First-party SDK runs, then the level messages open games send.
+function renderLevels() {
+  el('levelsList').innerHTML = [...(state.mock?.levels || []), ...state.levels.map(l => ({ ...l, outcome: l.outcome || l.event }))].reverse().map(l =>
     '<div class="row"><div><strong>关卡 ' + esc(l.level) + ' · 第 ' + esc(l.attempt) + ' 次</strong>' +
-    '<small>' + (l.human ? '真人' : 'AI') + ' · ' + Math.round((l.durationMs || 0) / 100) / 10 + 's · 提示 ' + esc(l.hints || 0) + '</small></div>' +
+    '<small>' + (l.human ? '开玩' : '演示') + ' · ' + Math.round((l.durationMs || 0) / 100) / 10 + 's · 提示 ' + esc(l.hints || 0) + '</small></div>' +
     '<span class="num">' + esc(l.outcome) + '</span></div>'
   ).join('') || '<div class="empty">暂无关卡记录</div>';
 }
 
+const modeText = () => state.paused ? '已退出' : state.lastMode === 'human' ? '开玩' : '演示';
+// The App's page reports codes. Their wording belongs to Studio.
+function errorText(e) {
+  if (e.code === 'demo-save') return '演示时写了存档：演示不能覆盖玩家的进度';
+  if (e.code === 'demo-vibrate') return '演示时直接调用了 navigator.vibrate，评审会打回；改用 haptic 消息并只在开玩后触发';
+  if (e.code === 'save-too-big') return '存档 ' + e.bytes + ' 字节，超过 ' + e.limit + ' 字节上限，没有保存';
+  if (e.code === 'silent') return '超过 3 秒没有收到 state，App 会重载游戏（' + (e.mode === 'human' ? '开玩' : '演示') + '）';
+  return e.message || JSON.stringify(e);
+}
+
 function renderHaptics() {
   el('hapticList').innerHTML = state.haptics.slice(0, 20).map(h =>
-    '<div class="row ' + (h.human ? '' : 'warn') + '"><div><strong>' + esc(h.label) + '</strong><small>' + h.ts + ' · ' + (h.human ? '真人' : 'AI 态 · 线上不应震动') + '</small></div><span class="num">' + esc(h.via) + '</span></div>'
+    '<div class="row ' + (h.human ? '' : 'warn') + '"><div><strong>' + esc(h.label) + '</strong><small>' + h.ts + ' · ' + (h.human ? '开玩' : '演示 · 线上不应震动') + '</small></div><span class="num">' + esc(h.via) + '</span></div>'
   ).join('');
 }
 
@@ -926,10 +1005,18 @@ window.addEventListener('message', e => {
     el('beatBadge').className = 'badge ' + (okBeat ? 'ok' : 'bad');
     el('mBeat').textContent = state.maxBeatGap + ' ms';
     el('mBeat').className = 'v ' + (okBeat ? 'ok' : 'bad');
-    el('mMode').textContent = (state.lastMode === 'human' ? '真人' : 'AI') + ' / ' + state.lastScore;
-  } else if (kind === 'chrome' && isMain) {
+    el('mMode').textContent = modeText() + ' / ' + state.lastScore;
+  } else if (kind === 'chrome') {
+    if (data.shell) renderBar(frame, data.shell);
+    if (!isMain) return;
     state.lastMode = data.mode;
-    el('mMode').textContent = (data.mode === 'human' ? '真人' : 'AI') + ' / ' + state.lastScore;
+    state.paused = !!data.paused;
+    el('takeBtn').lastElementChild.textContent = state.paused ? '继续玩' : '开玩';
+    if (state.muted !== !!data.muted) { state.muted = !!data.muted; renderMute(); }
+    el('shellNote').hidden = !!data.shell || state.runtimeMode === 'mock-sdk';
+    el('sbxNote').hidden = !data.shell || state.runtimeMode === 'mock-sdk';
+    el('takeBtn').classList.toggle('primary', data.mode !== 'human' || state.paused);
+    el('mMode').textContent = modeText() + ' / ' + state.lastScore;
     if (data.safe) el('mSafe').textContent = data.safe.top + ' / ' + data.safe.bottom + ' / ' + data.safe.right;
   } else if (kind === 'error') {
     state.errors.push(data);
@@ -937,7 +1024,7 @@ window.addEventListener('message', e => {
     el('errBadge').className = 'badge bad';
     el('mErr').textContent = String(state.errors.length);
     el('mErr').className = 'v bad';
-    pushLog('err', '[' + viewportId + '] ' + (data.message || JSON.stringify(data)));
+    pushLog('err', '[' + viewportId + '] ' + errorText(data));
   } else if (kind === 'haptic') {
     const p = data.payload || {};
     const label = p.preset || p.kind || (p.ms ? p.ms + 'ms' : 'haptic');
@@ -945,7 +1032,7 @@ window.addEventListener('message', e => {
     state.haptics.unshift({ label, human: data.human, via: data.via || 'msg', ts });
     if (state.haptics.length > 30) state.haptics.length = 30;
     el('hapticLast').textContent = label;
-    el('hapticMeta').textContent = ts + ' · ' + (data.human ? '真人模式' : 'AI 演示态，建议屏蔽');
+    el('hapticMeta').textContent = ts + ' · ' + (data.human ? '开玩' : '演示时不应震动');
     const box = el('hapticPulse');
     box.classList.add('lit');
     setTimeout(() => box.classList.remove('lit'), 220);
@@ -964,6 +1051,7 @@ window.addEventListener('message', e => {
   } else if (kind === 'sdk') {
     pushLog('sdk', data.api + ' ' + JSON.stringify(data));
   } else if (kind === 'level') {
+    if (isMain) { state.levels.push(data); if (state.levels.length > 30) state.levels.shift(); renderLevels(); }
     pushLog('proto', 'level: ' + JSON.stringify(data));
   }
 });
@@ -1011,7 +1099,7 @@ function renderMute() {
 el('viewSingleBtn').onclick = () => { state.view = 'single'; mountStage(); };
 el('viewWallBtn').onclick = () => { state.view = 'wall'; mountStage(); };
 presetSelect.value = state.preset;
-presetSelect.onchange = () => { state.preset = presetSelect.value; layoutSingle(); };
+presetSelect.onchange = () => { state.preset = presetSelect.value; mountStage(); };
 el('rtSandboxBtn').onclick = () => { state.runtimeMode = 'sandbox'; mountStage(); };
 el('rtMockBtn').onclick = () => { state.runtimeMode = 'mock-sdk'; mountStage(); };
 el('safeBtn').onclick = () => { state.showSafe = !state.showSafe; el('safeBtn').classList.toggle('on', state.showSafe); sendCtrl({ cmd: 'setSafe', on: state.showSafe }); };
