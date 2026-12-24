@@ -6,7 +6,15 @@
 
 ## 小游戏域材料边界
 
-H5、Spark、Tap 小游戏及包含这些包体的组合，其适用的隐私合规与 ICP 使用小游戏域流程；防沉迷仅在包含 Tap 小游戏时使用该域。纯 H5 / Spark 的防沉迷可属于应用资质审核域，不因包体是轻量类型就转后台。逐项读取 assessment 的 domains、write_domain 与 submit_blockers，分别判断材料所属域、办理渠道和提审条件；可选材料不列为必交，可保存也不等于已满足提审条件。办理这些包体适用的独立隐私声明及备案时，先按 [全类型交接接续](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md) 查询当前 schema：支持时接续后台草稿的隐私提审/撤回、查询备案进度及办理适用的 H5_GAME；敏感正文与通用 ICP 仍交接用户直接填写。首次办理独立隐私声明时，按[是否处理个人信息](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md#隐私声明办理流程)分流。用户明确选“否”可用专用命令保存，选“是”时由本人在后台填写。不能用应用资料中的资质草稿代替小游戏材料完成，也不能改类型绕过 `failed_precondition`。仅保存 `app_features` 的事实确认使用对应接口；AI、版号、授权等其它材料按当前工具契约处理。
+按 `assessment.requirements[]` 核对每项的 `domains[]`、`write_domain` 和操作阻塞。混合游戏同一项可能同时含 `app_audit` 和 `mini_app`。通用保存、提审只办理当前适用的 `app_audit`，不额外传域参数。撤回按[原在审字段](taptap-suite/references/taptap-qualification/references/qualification-lifecycle.md#提交与撤回)核对。小游戏部分用[专用流程](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md)。一个域的阻塞或保存结果不能套用到另一域。
+
+| 材料 | 应用资质 | 小游戏 |
+| --- | --- | --- |
+| 隐私 | APK 和 Windows 共用一份[客户端政策](taptap-suite/references/taptap-qualification/references/qualification-materials.md#客户端隐私政策) | H5、Spark 和 Tap 小游戏按[独立声明](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md#隐私声明办理流程)另查草稿、提审和撤回条件 |
+| ICP | 仅办理适用的 APK 核准信息，Windows 无此项 | 单独查备案、主体核验和所选版本。可办理的 H5_GAME 使用专用命令 |
+| 防沉迷 | APK 的 TapPlay 豁免、强制审核要求和 Windows 的要求分别以评估为准。纯 H5 或 Spark 也可能适用应用资质流程 | Tap 小游戏有内购或评估要求时单独办理，缺少对应命令时交接后台 |
+
+按域核对 `has_saved_material`、`status`、`review_status` 和 `effective_status`，缺失或读取失败时保留未知。专用命令的操作条件取自对应进度。只有应用资质与小游戏的独立结果都已核对，才能报告整项完成。
 
 ## 创建类型声明与恢复
 
@@ -17,6 +25,10 @@ H5、Spark、Tap 小游戏及包含这些包体的组合，其适用的隐私合
 APK + Windows 的已确认附加用途单独处理：先读取已有 `declared_package_types`，仅允许保留原 APK/Windows 类型并增量保存 `{"app_features":{"package_types":["apk","windows"]}}`；不能删除原类型、从 H5/Tap 小游戏转入，或把它用于其它类型组合。保存后重新读回两项声明，并确认原有平台、槽位和权限门禁均满足，再处理附加包体。仅有 `["apk"]` 或 `["windows"]` 的声明不能自动扩展为两类。
 
 ## 保存非敏感材料
+
+保存前核对审核范围，含 AI 和适龄。增量审核期间不要改动在审的 `submitted_fields`。整单审核期间保留全部在审材料。范围不清时先核实，无关材料按各自条件编辑。
+
+可合并的草稿一起展示各项变更、适用范围和删除影响，只确认一次。`save-draft` 一次只传一种 `qualification`，可同时携带 `app_features`。办理 AI 声明时把判断依据和声明放在同一请求。不同材料或独立隐私等专用草稿，先逐项预览，再按已确认范围顺序执行，每项使用自己的幂等键和最新快照。混合隐私先核对双方状态，保存客户端政策后再保存独立声明。每步都读回，刷新下一步的快照并复核预览。仅快照随已确认的写入变化时不重复询问，范围、值或影响改变时重新确认。中途失败或结果未知时先核实，保留已办结果，不整批重放。保存授权不包含提审或撤回。
 
 1. 先确定 `qualification_type`，再读取当前 schema：
 
@@ -42,17 +54,19 @@ APK + Windows 的已确认附加用途单独处理：先读取已有 `declared_p
 ## 结果分流
 
 - 保存后调用 `qualification get-assessment`，按本次材料类型用 `assessment.material_summary` 核对所填内容及适用的 `proof_files`，用 `requirements` 核对审核进度和剩余必需项。按[面向用户的回复](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#面向用户的回复)说明实际查到的内容。读取不完整时，明确哪些内容尚无法确认。
-- 命中敏感资质时停止 CLI 写入，按下方页面规则交接。
+- 敏感材料停止该项写入，按下方页面规则交接。其他已获授权且相互独立的材料可继续办理。
+
 - `blocked=true`：展示 `next_action`，不自动重试写操作。
 - 顶层 `ok=false`：按 `error.type` / `error.subtype` / `error.hint` 解释修复方向；业务结果按当前 operation 的声明字段（`save-draft` 为 `qualification_type`）解释。当前资质 output schema 没有通用的 `data.result.ok`。两者都不自动重试写操作。
 
 ## 敏感资质页面交接
 
-涉及实名主体、证件、营业执照、联系人等敏感信息时，不把这些信息放入 CLI 请求，也不在日志或回复中回显敏感值。CLI 不承诺返回资质页面 URL；使用当前开发者后台资质页面入口完成人工填写。
+实名主体、证件、营业执照、联系人、隐私正文等由用户在开发者后台填写。不把敏感值放入 CLI 请求，不在日志或回复中回显。
 
-正式环境使用 CLI 给出的公开资质页面链接。没有公开链接时，告诉用户在开发者后台选择该游戏，进入“资质认证”并找到对应材料。回复中省略内部环境名称和地址，不根据接口地址拼链接。
+正式环境使用 CLI 给出的公开入口，缺少链接时提供菜单路径。普通游戏在“资质认证”找到对应材料。关卡日常维护隐私进“游戏包体”，保存可能直接送审，操作前先说明。身份未知时说明两条路径，无需为生成链接再查一次。回复中省略内部环境名称和地址，不根据接口地址拼链接。
 
-目前只有 ICP 支持追加 `?qualification=icp-filing` 自动打开对应模块；其他资质进入总页后，由用户按工具结果指出的资质项填写。用户填写并保存后，CLI 调用 `get-assessment`，分别核对材料是否保存、审核进度和生效状态。满足条件且用户要求提审时，再按审核流程预览、确认并提交；材料未完成或查询失败时，说明尚未确认的事项，不自动补写。
+仅 ICP 可追加 `?qualification=icp-filing` 打开对应模块。用户操作后，独立声明查 `qualification get-privacy-progress`，普通资质查 `qualification get-assessment`。分别核对是否保存、审核进度和生效状态。仍需提审且用户要求时，再预览、确认并提交。材料未完成或查询失败时不自动补写。
+
 
 自动化调用只使用 CLI 支持的接口，不调用网页专用的 `present-qualification-input-card`。提供页面链接不代表已打开填写窗口、已代填或已保存；用户在页面完成操作后，由 CLI 查询确认。
 

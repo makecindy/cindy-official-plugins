@@ -31,6 +31,12 @@
 
   var CHANNEL_NAME = 'dsh-acp';
   var HARNESS_ID = 'dsh';
+  var HOST_MODEL_ROUTING_PROTOCOLS = [
+    'openai-responses',
+    'openai-chat',
+    'anthropic-messages',
+    'google-generative-ai',
+  ];
   var DETECT_TIMEOUT_MS = 30000;
   var MAX_REMEMBERED_REQUESTS = 32;
   // Listing starts dsh (about 10 s the first time); Cindy asks at most every 10 minutes per plugin.
@@ -176,6 +182,7 @@
     if (entry.available) {
       entry.remoteWorkspace = true;
       entry.guestWorkspace = true;
+      entry.hostModelRouting = { protocols: HOST_MODEL_ROUTING_PROTOCOLS.slice() };
     }
 
     if (!entry.available) {

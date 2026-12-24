@@ -4,7 +4,7 @@
  * Node worker (json-rpc-stdio) for Kiro Harness.
  *
  * Methods:
- *   detect({ locale? })      -> { available, installed, path?, version?, source, auth?, reason?, message?, messages?, detail? }
+ *   detect({ locale? })      -> { available, installed, path?, version?, source, auth?, engineMode, reason?, message?, messages?, detail? }
  *   listModels({ sessionId? }) -> { supported: true, models, modes?, defaultMode?, sessionId? } | { supported: false, reason }
  *   usage(params, request)   -> { updatedAt, windows } | null
  *   usageDetail(params)      -> { ok, cached?, usage, detail, error?, message?, stale? }
@@ -14,6 +14,8 @@
  *   accountLoginCancel(params) -> { ok: true }
  *   setKiroPath({ path })    -> { ok: true, path, version? } | { ok: false, error, path?, detail? }
  *   clearKiroPath()          -> { ok: true } | { ok: false, error, detail? }
+ *   setEngineMode({ mode })  -> { ok: true, mode } | { ok: false, error, detail? }
+ *   diagnostics(params)      -> { ok: true, generatedAt, checks, summaryText }
  */
 
 const os = require('node:os');
@@ -26,13 +28,15 @@ const {
   makeFingerprint,
   parseUsageOutput,
   probeAuthStatus,
+  readEngineMode,
   readUsageCache,
   resolveKiroLaunchChoice,
   runKiroCommand,
   spawnKiro,
+  writeEngineMode,
   writeUsageCache,
 } = require('./resolve-kiro.js');
-const { listModels } = require('./kiro-models.js');
+const { listModels, verifyExistingSession } = require('./kiro-models.js');
 const {
   accountDirProblem,
   buildAccountEnv,
@@ -52,11 +56,18 @@ const ACCOUNT_LOGIN_TIMEOUT_MS = 5 * 60_000;
 const ACCOUNT_LOGIN_CANCEL_GRACE_MS = 2_000;
 const DEFAULT_LOGIN_PROGRESS_INTERVAL_MS = 10_000;
 const MAX_LOGIN_MESSAGE = 200;
-const USAGE_PROBE_TIMEOUT_MS = 15_000;
+const USAGE_PROBE_TIMEOUT_MS = 45_000;
 const USAGE_AUTH_TIMEOUT_MS = 3_000;
 const USAGE_ACTIVE_WINDOW_MS = 30 * 60 * 1000;
 const USAGE_ACTIVE_TTL_MS = 5 * 60 * 1000;
 const USAGE_IDLE_TTL_MS = 60 * 60 * 1000;
+
+var PLUGIN_VERSION = 'unknown';
+try {
+  PLUGIN_VERSION = require('./ghost.json').version || PLUGIN_VERSION;
+} catch {
+  // Keep diagnostics usable when the manifest is unavailable in a test fixture.
+}
 
 const activeChildren = new Set();
 let inflightModels = null;
@@ -291,12 +302,98 @@ function cleanLoginMessage(value) {
   return value.trim().slice(0, MAX_LOGIN_MESSAGE);
 }
 
+function sanitizedProxyUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (!parsed.protocol || !parsed.hostname) return 'configured';
+    return `${parsed.protocol}//${parsed.hostname}${parsed.port ? ':' + parsed.port : ''}`;
+  } catch {
+    return 'configured';
+  }
+}
+
+/**
+ * Summarizes proxy-related environment variables without credentials, paths,
+ * query strings, or other proxy details. Returns "none" when none are set.
+ */
+function proxyDiagnosticsSummary(env) {
+  const source = env || process.env;
+  const names = ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY'];
+  const seen = new Set();
+  const parts = [];
+  for (const key of names) {
+    if (seen.has(key)) continue;
+    const raw = source[key] || source[key.toLowerCase()];
+    if (!raw) continue;
+    seen.add(key);
+    const sanitized = sanitizedProxyUrl(raw);
+    if (sanitized) parts.push(`${key}=${sanitized}`);
+  }
+  return parts.length > 0 ? parts.join(',') : 'none';
+}
+
+async function handleDiagnostics(params) {
+  const generatedAt = Date.now();
+  const locale = params && typeof params.locale === 'string' ? params.locale : undefined;
+  const det = await detectKiro({
+    locale,
+    authTimeoutMs: USAGE_AUTH_TIMEOUT_MS,
+    onSpawn: trackChild,
+  });
+
+  const cliOk = Boolean(det && (det.available === true || det.reason === 'not-signed-in'));
+  const cliSummary = cliOk
+    ? `kiro-cli ${det.version || 'unknown'} (${det.source || 'auto'})`
+    : `unavailable (${(det && det.reason) || 'not-installed'})`;
+
+  const authState = det && det.auth && typeof det.auth.state === 'string'
+    ? det.auth.state
+    : 'unknown';
+  const authOk = authState === 'signed-in';
+
+  const cached = readUsageCache();
+  const cacheAgeSec = cached && typeof cached.updatedAt === 'number'
+    ? Math.max(0, Math.round((generatedAt - cached.updatedAt) / 1000))
+    : null;
+  const windowCount = cached && cached.usage && Array.isArray(cached.usage.windows)
+    ? cached.usage.windows.length
+    : 0;
+
+  const checks = [
+    { id: 'cli', ok: cliOk, summary: cliSummary },
+    { id: 'auth', ok: authOk, summary: `state=${authState}` },
+    {
+      id: 'usage',
+      ok: true,
+      summary: `cacheAge=${cacheAgeSec === null ? 'none' : cacheAgeSec + 's'}, windows=${windowCount}`,
+    },
+    {
+      id: 'env',
+      ok: true,
+      summary: `plugin=${PLUGIN_VERSION}, os=${process.platform}/${process.arch}, node=${process.version}, proxy=${proxyDiagnosticsSummary()}`,
+    },
+  ];
+
+  const summaryLines = [
+    `[Kiro Harness Diagnostics · ${new Date(generatedAt).toISOString()}]`,
+    ...checks.map((check) => `- ${check.ok ? 'OK' : 'WARN'} [${check.id}] ${check.summary}`),
+  ];
+
+  return {
+    ok: true,
+    generatedAt,
+    checks,
+    summaryText: summaryLines.join('\n'),
+  };
+}
+
 const handlers = {
   async detect(params) {
     const locale = params && typeof params.locale === 'string' ? params.locale : undefined;
     const status = await detectKiro({ locale, onSpawn: trackChild });
     observeUsageScope('default', status && status.available ? status.path : null, status && status.auth);
-    return status;
+    return { ...status, engineMode: readEngineMode() };
   },
   async listModels(params) {
     if (inflightModels) return inflightModels;
@@ -384,24 +481,47 @@ const handlers = {
     const choice = resolveKiroLaunchChoice({ onSpawn: trackChild });
     if (!choice.path) return { ok: false, error: 'not-installed' };
 
-    let beforeSnapshot = null;
-    if (accountDir) {
-      try {
-        ensureAccountSubdirs(accountDir);
-        // Mark unverified BEFORE running login so any interrupted, failed, or
-        // non-isolated login keeps this directory locked out of status/usage/tasks.
-        markIsolationUnverified(accountDir);
-        beforeSnapshot = snapshotIsolatedStoreFiles(accountDir);
-      } catch (error) {
-        return { ok: false, error: 'failed', message: cleanLoginMessage(error && error.message) || 'Could not prepare account directory.' };
-      }
-    }
-
     const loginState = { key, child: null, probeChild: null, progressTimer: null, cancelled: false, timedOut: false };
     activeLogin = loginState;
     observeUsageScope(key, null, null);
 
     try {
+      const onSpawn = (probeChild) => {
+        loginState.probeChild = probeChild;
+        trackChild(probeChild);
+      };
+      // Kiro refuses login when already signed in. Verify that session before
+      // starting a new login, never using a probe to unlock an unverified store.
+      if (!accountDir || hasVerifiedIsolatedSignIn(accountDir)) {
+        const existing = await probeAuthStatus(choice.path, { env, onSpawn });
+        if (loginState.cancelled) return { ok: false, error: 'cancelled' };
+        if (accountDir && existing.state === 'unknown') {
+          return { ok: false, error: 'failed', message: 'Could not check the isolated Kiro account.' };
+        }
+        if (existing.state === 'signed-in') {
+          const verified = await verifyExistingSession(choice.path, { env, onSpawn }).catch(() => false);
+          if (loginState.cancelled) return { ok: false, error: 'cancelled' };
+          if (!verified || (accountDir && !hasVerifiedIsolatedSignIn(accountDir))) {
+            return { ok: false, error: 'failed', message: 'Could not verify the existing Kiro session.' };
+          }
+          observeUsageScope(key, choice.path, existing);
+          return { ok: true };
+        }
+      }
+
+      let beforeSnapshot = null;
+      if (accountDir) {
+        try {
+          ensureAccountSubdirs(accountDir);
+          // Mark unverified BEFORE running login so any interrupted, failed, or
+          // non-isolated login keeps this directory locked out of status/usage/tasks.
+          markIsolationUnverified(accountDir);
+          beforeSnapshot = snapshotIsolatedStoreFiles(accountDir);
+        } catch (error) {
+          return { ok: false, error: 'failed', message: cleanLoginMessage(error && error.message) || 'Could not prepare account directory.' };
+        }
+      }
+
       let child;
       try {
         child = spawnKiro(choice.path, ['login'], {
@@ -461,13 +581,7 @@ const handlers = {
         }
       }
 
-      const auth = await probeAuthStatus(choice.path, {
-        env,
-        onSpawn: (probeChild) => {
-          loginState.probeChild = probeChild;
-          trackChild(probeChild);
-        },
-      });
+      const auth = await probeAuthStatus(choice.path, { env, onSpawn });
       if (loginState.cancelled) return { ok: false, error: 'cancelled' };
       if (!auth || auth.state !== 'signed-in') {
         return {
@@ -507,6 +621,12 @@ const handlers = {
     const result = clearChosenKiro();
     if (result.ok) resetAllUsageScopes();
     return result;
+  },
+  async setEngineMode(params) {
+    return writeEngineMode(params && typeof params.mode === 'string' ? params.mode : '');
+  },
+  async diagnostics(params) {
+    return handleDiagnostics(params);
   },
 };
 

@@ -1,4 +1,5 @@
 import { parseWorkflow } from '../cindy-github/node/actions-workflow.cjs';
+import followWorker from '../cindy-github/node/follow.cjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -4292,9 +4293,15 @@ function followScheduler(options = {}) {
       } else throw new Error('unexpected ' + tool);
       return { content: [{ type: 'text', text: JSON.stringify({ ok: true, data }) }] };
     } },
-    node: { async request({ method }) {
+    node: { async request({ method, params }) {
       if (method === 'prRuleViewer') return { ok: true, result: { login: options.viewer ?? 'reviewer' } };
       if (method === 'readPrRuleIssue') return { ok: true, result: options.ruleIssue ? { issue: options.ruleIssue } : null };
+      if (method === 'resolveDedicatedFollowTarget') {
+        const resolved = options.resolveDedicatedTarget
+          ? await options.resolveDedicatedTarget(params)
+          : followWorker.resolveDedicatedFollowTarget(params);
+        return { ok: true, result: resolved };
+      }
       assert.equal(method, 'followSkillDir');
       if (options.beforeDir) options.beforeDir(rows);
       if (typeof options.failDir === 'function' ? options.failDir() : options.failDir) throw new Error('skill directory temporarily unavailable');
@@ -7313,7 +7320,10 @@ test('legacy hook stays active without repair banner only after an actual post-u
     const rt = createPrRuntime({ github: prGraphql(), hostApi });
     const opened = await rt.tool({ repo: 'octo/repo', pr: 42, following: true });
     rows.set('old', { id: 'old', targetSessionId: 's1', status: 'active', recurring: true, updatedAt: 1000, lastFiredAt: 2000, preRunHook: oldFollowHook(url) });
-    runs.set('old', [verifiedNodeRun('old', { firedAt: 2000, status: 'success', hookStatus: 'passed', exitCode: 0 })]);
+    runs.set('old', [verifiedNodeRun('old', {
+      firedAt: 2000, status: 'success', hookStatus: 'passed', exitCode: 0,
+      stdout: '[pr-heartbeat-gate] PASS octo/repo#42 reason=changed (events=[remarks])\nCINDY_RECHECK_PENDING=run-2000\n- 1 new comment\nCINDY_PRECHECK_OK\nCINDY_PR_NODE=22\n',
+    })]);
     const refreshed = await rt.tool({ card_id: opened.callId });
     assert.equal(refreshed.reply.result.follow_state, 'active');
     assert.equal(refreshed.reply.result.legacy_hook_repair, undefined);
@@ -11966,6 +11976,7 @@ process.stdout.write('HTTP/2 200 OK\\r\\ncontent-type: application/json\\r\\n\\r
     });
     assert.equal(out.status, expect, out.stderr + out.stdout);
     assert.match(out.stdout, reason);
+    return out.stdout;
   };
   invoke(2, /idle/);
   jobs = [job, ...[124,125,126,127].map(id => ({ id, status: 'queued', steps: [] }))];
@@ -11980,9 +11991,12 @@ process.stdout.write('HTTP/2 200 OK\\r\\ncontent-type: application/json\\r\\n\\r
   job.status = 'completed'; job.conclusion = 'failure'; job.name = 'release';
   run.conclusion = 'failure';
   invoke(1, /identity unavailable/, [], {...tick,scheduleId:'other'});
-  invoke(0, /allowed/, [], {event:'schedule-pre-run',scheduleId:'test',runId:'test'});
+  for (const id of ['test', 'self-test']) {
+    assert.doesNotMatch(invoke(0, /allowed/, [], { ...tick, scheduleId: id, runId: id, recheckPendingSupported: true }),
+      /CINDY_RECHECK_PENDING=/);
+  }
   assert.equal(read(), null, 'test mode never consumes candidates');
-  invoke(0, /allowed/, [], tick);
+  assert.doesNotMatch(invoke(0, /allowed/, [], tick), /CINDY_RECHECK_PENDING=/);
   assert.deepEqual(read().allowed.map(e => e.id), ['2:final:failure']);
   assert.deepEqual(read().filtered, [], 'final-only run did not request job events');
   invoke(2, /awaiting receipt/, [], tick);
@@ -12021,9 +12035,11 @@ process.stdout.write('HTTP/2 200 OK\\r\\ncontent-type: application/json\\r\\n\\r
   run.status = 'completed'; run.conclusion = 'success';
   const id = '5:final:success';
   for (let count=1; count<=3;count++) {
-    invoke(0,/allowed/);
+    const payload = { ...tick, runId: `scheduler-run-${count}`, recheckPendingSupported: true };
+    const pendingLine = count < 3 ? `CINDY_RECHECK_PENDING=${payload.runId}\n` : '';
+    assert.equal(invoke(0, /allowed/, [], payload), `Actions check: allowed\n${pendingLine}CINDY_PRECHECK_OK\n`);
     assert.equal(read().attempts[id].count,count);
-    invoke(2,/awaiting receipt/);
+    assert.doesNotMatch(invoke(2, /awaiting receipt/, [], payload), /CINDY_RECHECK_PENDING=/);
     const record = read();
     record.attempts[id].after = 0;
     state.saveDecision(dir,'test-card',record);
@@ -12050,6 +12066,17 @@ process.stdout.write('HTTP/2 200 OK\\r\\ncontent-type: application/json\\r\\n\\r
   run.run_attempt = 6; run.conclusion = 'failure';
   invoke(0, /allowed/, [], push(sha));
   invoke(2, /awaiting receipt/, [], push(other));
+
+  // A new event does not make an older event's final attempt safe to defer.
+  cfg.scheduleId = tick.scheduleId = 'mixed-attempts';
+  const older = { id: '4:final:failure', kind: 'run_final', final: true, attempt: 4 };
+  state.saveDecision(dir, 'test-card', {
+    scheduleId: cfg.scheduleId, allowed: [older], filtered: [], attempts: { [older.id]: { count: 2, after: 0 } },
+  });
+  const negotiated = { ...tick, recheckPendingSupported: true };
+  assert.doesNotMatch(invoke(0, /allowed/, [], negotiated), /CINDY_RECHECK_PENDING=/);
+  assert.equal(read().attempts[older.id].count, 3);
+  assert.equal(read().attempts['6:final:failure'].count, 1);
 });
 
 test('Actions precheck bounds the whole serial read so a hanging request still saves backoff', async t => {
@@ -15716,5 +15743,564 @@ test('same-session published PR follow-up carries publishFixAuth in prompt and p
     assert.equal(card.publishFixAuth, undefined);
     assert.doesNotMatch(rows.get(card.scheduleId).prompt, /已有对该 PR 分支常规修复与推送的授权/);
     assert.ok(card.scheduleDefaults, 'plain prFollowPrompt still preserves card provenance');
+  }
+});
+
+test('dedicated follow-up resolves aggregate subrepo workingDir, linked worktrees, same-repo/fork baseRef, Host §4.13 guards, and fallbacks', async () => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'cindy-gh-subrepo-')));
+  try {
+    const initFakeRepo = (dir, remotes, { looseBranches = [], looseRemotes = [], packedRefs = [] } = {}) => {
+      mkdirSync(join(dir, '.git', 'refs', 'heads'), { recursive: true });
+      mkdirSync(join(dir, '.git', 'refs', 'remotes'), { recursive: true });
+      const lines = ['[core]', '\trepositoryformatversion = 0', '\tbare = false'];
+      for (const [name, url] of Object.entries(remotes)) {
+        lines.push(`[remote "${name}"]`, `\turl = ${url}`, `\tfetch = +refs/heads/*:refs/remotes/${name}/*`);
+      }
+      writeFileSync(join(dir, '.git', 'config'), `${lines.join('\n')}\n`, 'utf8');
+      for (const br of looseBranches) {
+        const target = join(dir, '.git', 'refs', 'heads', ...br.split('/'));
+        mkdirSync(join(target, '..'), { recursive: true });
+        writeFileSync(target, `${'a'.repeat(40)}\n`, 'utf8');
+      }
+      for (const remRef of looseRemotes) {
+        const target = join(dir, '.git', 'refs', 'remotes', ...remRef.split('/'));
+        mkdirSync(join(target, '..'), { recursive: true });
+        writeFileSync(target, `${'b'.repeat(40)}\n`, 'utf8');
+      }
+      if (packedRefs.length) {
+        writeFileSync(
+          join(dir, '.git', 'packed-refs'),
+          `# pack-refs with: peeled fully-peeled sorted\n${packedRefs.map((r) => `${'c'.repeat(40)} ${r}`).join('\n')}\n`,
+          'utf8',
+        );
+      }
+      return realpathSync(dir);
+    };
+
+    const initLinkedWorktree = (primaryDir, wtName, wtDir) => {
+      const adminDir = join(primaryDir, '.git', 'worktrees', wtName);
+      mkdirSync(adminDir, { recursive: true });
+      mkdirSync(wtDir, { recursive: true });
+      writeFileSync(join(adminDir, 'commondir'), '../..\n', 'utf8');
+      writeFileSync(join(adminDir, 'gitdir'), `${join(wtDir, '.git')}\n`, 'utf8');
+      writeFileSync(join(wtDir, '.git'), `gitdir: ${adminDir}\n`, 'utf8');
+      return realpathSync(wtDir);
+    };
+
+    // Build a CPS-like aggregate workspace:
+    // - aggregate root repo: taptap/cps-workspace
+    // - repos/design -> taptap/design (name matches)
+    // - repos/web -> taptap/cupid (directory basename differs from GitHub repo name)
+    // - repos/plugins -> makecindy/cindy-official-plugins (+ fork remote wangbax/cindy-official-plugins)
+    // - repos/nofork -> makecindy/no-fork-remote (only upstream origin, plus local branch fix/local-fork)
+    // - .agents/worktree/design-sdui -> external linked git worktree pointing to repos/design
+    const aggRoot = initFakeRepo(join(scratch, 'cps'), {
+      origin: 'git@github.com:taptap/cps-workspace.git',
+    });
+    const designRepo = initFakeRepo(join(aggRoot, 'repos', 'design'), {
+      origin: 'https://github.com/taptap/design.git',
+    });
+    const webRepo = initFakeRepo(join(aggRoot, 'repos', 'web'), {
+      origin: 'ssh://git@github.com/taptap/cupid.git',
+    });
+    const pluginsRepo = initFakeRepo(join(aggRoot, 'repos', 'plugins'), {
+      origin: 'https://github.com/makecindy/cindy-official-plugins.git',
+      'pr-head': 'https://github.com/wangbax/cindy-official-plugins.git',
+    });
+    const noForkRepo = initFakeRepo(
+      join(aggRoot, 'repos', 'nofork'),
+      { origin: 'https://github.com/makecindy/no-fork-remote.git' },
+      { looseBranches: ['main', 'fix/local-fork'], packedRefs: ['refs/heads/fix/packed-fork'] },
+    );
+    initFakeRepo(join(aggRoot, 'repos', 'spoofed'), {
+      origin: 'https://evil.example.test/github.com/taptap/spoof.git',
+    });
+    const designWorktree = initLinkedWorktree(
+      designRepo,
+      'design-sdui',
+      join(aggRoot, '.agents', 'worktree', 'design-sdui'),
+    );
+    mkdirSync(join(designWorktree, 'packages', 'sub'), { recursive: true });
+
+    // 1) Direct worker unit assertions: URL spoofing rejection, custom dir basename scan, linked worktree normalization, and cross-fork baseRef rules.
+    assert.equal(followWorker.extractGitHubSlugFromRemoteUrl('https://evil.example.test/github.com/octo/repo.git'), null);
+    assert.equal(followWorker.extractGitHubSlugFromRemoteUrl('ssh://git@ssh.github.com:443/TapTap/Design.git'), 'taptap/design');
+    assert.deepEqual(
+      followWorker.resolveDedicatedFollowTarget({
+        repo: 'taptap/spoof',
+        crossRepo: false,
+        headRef: 'feat/x',
+        sourceWorkdir: aggRoot,
+      }),
+      { workingDir: null, baseRef: null },
+    );
+    assert.deepEqual(
+      followWorker.resolveDedicatedFollowTarget({
+        repo: 'taptap/cupid',
+        crossRepo: false,
+        headRef: 'feat/web-card',
+        sourceWorkdir: aggRoot,
+      }),
+      { workingDir: webRepo, baseRef: 'refs/remotes/origin/feat/web-card' },
+    );
+    assert.deepEqual(
+      followWorker.resolveDedicatedFollowTarget({
+        repo: 'taptap/design',
+        crossRepo: false,
+        headRef: 'feat/sdui',
+        workingDir: join(designWorktree, 'packages', 'sub'),
+      }),
+      { workingDir: designRepo, baseRef: 'refs/remotes/origin/feat/sdui' },
+    );
+    // Cross-fork with configured fork remote uses refs/remotes/<forkRemote>/<branch>.
+    assert.deepEqual(
+      followWorker.resolveDedicatedFollowTarget({
+        repo: 'makecindy/cindy-official-plugins',
+        headRepo: 'wangbax/cindy-official-plugins',
+        crossRepo: true,
+        headRef: 'fix/issue-555',
+        sourceWorkdir: aggRoot,
+      }),
+      { workingDir: pluginsRepo, baseRef: 'refs/remotes/pr-head/fix/issue-555' },
+    );
+    // Cross-fork without fork remote: viewing contributor's fork PR (even from their 'main') never mistakes target repo's 'main' as baseRef.
+    assert.deepEqual(
+      followWorker.resolveDedicatedFollowTarget({
+        repo: 'makecindy/no-fork-remote',
+        headRepo: 'contributor/no-fork-remote',
+        crossRepo: true,
+        headRef: 'main',
+        baseRef: 'main',
+        publishedHere: false,
+        sourceWorkdir: aggRoot,
+      }),
+      { workingDir: noForkRepo, baseRef: null },
+    );
+    // Cross-fork without fork remote: own published PR with local loose or packed branch uses refs/heads/<branch>.
+    assert.deepEqual(
+      followWorker.resolveDedicatedFollowTarget({
+        repo: 'makecindy/no-fork-remote',
+        headRepo: 'wangbax/no-fork-remote',
+        crossRepo: true,
+        headRef: 'fix/packed-fork',
+        baseRef: 'main',
+        publishedHere: true,
+        sourceWorkdir: aggRoot,
+      }),
+      { workingDir: noForkRepo, baseRef: 'refs/heads/fix/packed-fork' },
+    );
+
+    const richPrGraphql = ({
+      owner,
+      repo,
+      number,
+      headRefName = 'feat/subrepo',
+      baseRefName = 'main',
+      isCrossRepository = false,
+      headRepo = isCrossRepository ? `forker/${repo}` : `${owner}/${repo}`,
+      draft = false,
+    }) => (request) => {
+      const vars = JSON.parse(request.body).variables;
+      assert.deepEqual(vars, { owner, name: repo, number });
+      return jsonResponse({
+        data: {
+          repository: {
+            pullRequest: {
+              number,
+              title: `PR ${number}`,
+              url: `https://github.com/${owner}/${repo}/pull/${number}`,
+              state: 'OPEN',
+              author: { login: 'wangbax' },
+              isDraft: draft,
+              merged: false,
+              mergeStateStatus: 'CLEAN',
+              reviewDecision: null,
+              baseRefName,
+              headRefName,
+              isCrossRepository,
+              headRepository: headRepo ? { nameWithOwner: headRepo } : null,
+              commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
+              reviewThreads: { nodes: [] },
+            },
+          },
+        },
+      });
+    };
+
+    const localCtx = {
+      session_id: 's1',
+      workdir: aggRoot,
+      workdir_is_local: true,
+      workdir_is_read_only: false,
+    };
+
+    // 2) End-to-end pr_card from aggregate workspace root auto-discovers non-matching folder subrepo (taptap/cupid -> repos/web)
+    //    and passes workingDir + baseRef into schedule_create.dedicatedSession; pr:follow click also preserves working_dir normalization.
+    {
+      const { hostApi, createAttempts, rows } = followScheduler({ supportsDedicatedSession: true });
+      const rt = createPrRuntime({
+        hostApi,
+        kv: { prCard: { autoFollow: true, independentFollow: true } },
+        github(req) {
+          const vars = JSON.parse(req.body).variables;
+          if (vars.name === 'cupid') {
+            return richPrGraphql({ owner: 'taptap', repo: 'cupid', number: 301, headRefName: 'feat/cupid-ui' })(req);
+          }
+          if (vars.name === 'design') {
+            return richPrGraphql({ owner: 'taptap', repo: 'design', number: 302, headRefName: 'feat/design-token' })(req);
+          }
+          return richPrGraphql({
+            owner: 'makecindy',
+            repo: 'no-fork-remote',
+            number: 303,
+            headRefName: 'feat/external-fork',
+            isCrossRepository: true,
+            headRepo: 'external-user/no-fork-remote',
+          })(req);
+        },
+      });
+
+      const prCupid = await rt.tool({
+        repo: 'taptap/cupid',
+        pr: 301,
+        published: true,
+        session_context: localCtx,
+      });
+      assert.equal(prCupid.reply.result.follow_state, 'active');
+      assert.deepEqual(createAttempts[0].dedicatedSession, {
+        sourceSessionId: 's1',
+        title: '#301 PR 301',
+        useWorktree: 'auto',
+        workingDir: webRepo,
+        baseRef: 'refs/remotes/origin/feat/cupid-ui',
+      });
+
+      // Explicit working_dir pointing at a CPS linked worktree normalizes back to primary checkout on manual Follow click too.
+      rt.kv.prCard.autoFollow = false;
+      const prDesign = await rt.tool({
+        repo: 'taptap/design',
+        pr: 302,
+        published: true,
+        working_dir: designWorktree,
+        session_context: localCtx,
+      });
+      assert.equal(rows.size, 1);
+      await rt.click(prDesign.callId, 'pr:follow');
+      assert.equal(rows.size, 2);
+      assert.deepEqual(createAttempts[1].dedicatedSession, {
+        sourceSessionId: 's1',
+        title: '#302 PR 302',
+        useWorktree: 'auto',
+        workingDir: designRepo,
+        baseRef: 'refs/remotes/origin/feat/design-token',
+      });
+
+      // Viewing an external contributor's cross-fork PR and selecting per-PR independent follow passes subrepo workingDir without an unresolvable baseRef.
+      rt.kv.prCard.independentFollow = false;
+      const prFork = await rt.tool({
+        repo: 'makecindy/no-fork-remote',
+        pr: 303,
+        session_context: localCtx,
+      });
+      await rt.click(prFork.callId, 'prui:settings');
+      await rt.click(prFork.callId, 'prset:followMode:independent');
+      await rt.click(prFork.callId, 'pr:follow');
+      assert.equal(rows.size, 3);
+      assert.deepEqual(createAttempts[2].dedicatedSession, {
+        sourceSessionId: 's1',
+        title: '#303 PR 303',
+        useWorktree: 'auto',
+        workingDir: noForkRepo,
+      });
+    }
+
+    // 3) Host §4.13 guards & validation: relative working_dir fails cleanly; remote SSH (workdir_is_local=false)
+    //    and read-only (workdir_is_read_only=true) sessions never touch the local Node worker for directory probing.
+    {
+      let workerProbes = 0;
+      const { hostApi, createAttempts } = followScheduler({
+        supportsDedicatedSession: true,
+        resolveDedicatedTarget(params) {
+          workerProbes += 1;
+          return followWorker.resolveDedicatedFollowTarget(params);
+        },
+      });
+      const rt = createPrRuntime({
+        hostApi,
+        kv: { prCard: { autoFollow: true, independentFollow: true } },
+        github: richPrGraphql({ owner: 'taptap', repo: 'design', number: 304, headRefName: 'feat/guard' }),
+      });
+
+      const badDir = await rt.tool({
+        repo: 'taptap/design',
+        pr: 304,
+        working_dir: 'repos/design',
+        session_context: localCtx,
+      });
+      assert.equal(badDir.reply.ok, false);
+      assert.match(badDir.reply.message, /working_dir/);
+
+      for (const [idx, unsafeCtx] of [
+        { session_id: 's-ssh', workdir: aggRoot, workdir_is_local: false, workdir_is_read_only: false },
+        { session_id: 's-ro', workdir: aggRoot, workdir_is_local: true, workdir_is_read_only: true },
+      ].entries()) {
+        const res = await rt.tool({
+          repo: 'taptap/design',
+          pr: 304,
+          published: true,
+          working_dir: designRepo,
+          session_context: idx === 0 ? unsafeCtx : { ...unsafeCtx, session_id: 's-ro' },
+        });
+        // First opens active follow-up in dedicated-s-1; second sees existing_task, and neither probed local filesystem.
+        if (idx === 0) {
+          assert.equal(res.reply.result.follow_state, 'active');
+          assert.deepEqual(createAttempts[0].dedicatedSession, {
+            sourceSessionId: 's-ssh',
+            title: '#304 PR 304',
+            useWorktree: 'auto',
+          });
+        }
+      }
+      assert.equal(workerProbes, 0);
+
+      // 3b) Same card transitions from writable local mode to read-only (plan), unconfirmed-local, or existing_task refresh:
+      //     cached workingDir and sourceWorkdir must be cleared so subsequent dedicated follow-up never leaks stale paths.
+      for (const [idx, transitionCtx] of [
+        { session_id: 's-ro-transition', workdir: aggRoot, workdir_is_local: true, workdir_is_read_only: true },
+        { session_id: 's-unconfirmed-transition' },
+        { session_id: 's-remote-transition', workdir: aggRoot, workdir_is_local: false, workdir_is_read_only: false },
+      ].entries()) {
+        const prNum = 310 + idx;
+        let transitionProbes = 0;
+        const { hostApi: trHostApi, createAttempts: trAttempts } = followScheduler({
+          supportsDedicatedSession: true,
+          resolveDedicatedTarget(params) {
+            transitionProbes += 1;
+            return followWorker.resolveDedicatedFollowTarget(params);
+          },
+        });
+        const trRt = createPrRuntime({
+          hostApi: trHostApi,
+          kv: { prCard: { autoFollow: false, independentFollow: true } },
+          github: richPrGraphql({ owner: 'taptap', repo: 'design', number: prNum, headRefName: `feat/tr-${prNum}` }),
+        });
+        const writableSessionCtx = {
+          session_id: transitionCtx.session_id,
+          workdir: aggRoot,
+          workdir_is_local: true,
+          workdir_is_read_only: false,
+        };
+        const openedWritable = await trRt.tool({
+          repo: 'taptap/design',
+          pr: prNum,
+          published: true,
+          working_dir: designWorktree,
+          session_context: writableSessionCtx,
+        });
+        const cardId = openedWritable.reply.result.card_id;
+
+        // Refresh the same card after switching to read-only / unconfirmed / remote context, then click Follow.
+        await trRt.tool({
+          card_id: cardId,
+          session_context: transitionCtx,
+        });
+        await trRt.click(openedWritable.callId, 'pr:follow', { sessionId: transitionCtx.session_id });
+        assert.equal(transitionProbes, 0, `transition idx=${idx} must not probe local filesystem after unsafe refresh`);
+        assert.deepEqual(trAttempts[0].dedicatedSession, {
+          sourceSessionId: transitionCtx.session_id,
+          title: `#${prNum} PR ${prNum}`,
+          useWorktree: 'auto',
+        });
+      }
+
+      // 3c) Writable ask card -> read-only publish refresh (autoFollow=true) and existing_task read-only refresh -> stop -> follow:
+      {
+        let askToRoProbes = 0;
+        const { hostApi: askHostApi, createAttempts: askAttempts, rows: askRows } = followScheduler({
+          supportsDedicatedSession: true,
+          resolveDedicatedTarget(params) {
+            askToRoProbes += 1;
+            return followWorker.resolveDedicatedFollowTarget(params);
+          },
+        });
+        const askRt = createPrRuntime({
+          hostApi: askHostApi,
+          kv: { prCard: { autoFollow: true, independentFollow: true } },
+          github: richPrGraphql({ owner: 'taptap', repo: 'design', number: 315, headRefName: 'feat/ask-ro' }),
+        });
+        const askRes = await askRt.tool({
+          repo: 'taptap/design',
+          head: 'feat/ask-ro',
+          base: 'main',
+          working_dir: designWorktree,
+          session_context: localCtx,
+        });
+        const publishedInRo = await askRt.tool({
+          card_id: askRes.reply.result.card_id,
+          pr: 315,
+          published: true,
+          session_context: { session_id: 's1', workdir: aggRoot, workdir_is_local: true, workdir_is_read_only: true },
+        });
+        assert.equal(publishedInRo.reply.result.follow_state, 'active');
+        assert.equal(askToRoProbes, 0);
+        assert.deepEqual(askAttempts[0].dedicatedSession, {
+          sourceSessionId: 's1',
+          title: '#315 PR 315',
+          useWorktree: 'auto',
+        });
+
+        // Session s-peer caches paths in writable mode (per-PR independent follow enabled on a viewed PR),
+        // then refreshes in read-only mode while s-owner's dedicated task owns follow-up;
+        // once the active schedule ends, clicking Follow directly on s-peer's card (without another pr_card call) still must not leak cached paths.
+        askRt.kv.prCard.autoFollow = false;
+        askRt.setGithub(richPrGraphql({ owner: 'taptap', repo: 'design', number: 316, headRefName: 'feat/peer-ro' }));
+        const peerWritable = await askRt.tool({
+          repo: 'taptap/design',
+          pr: 316,
+          published: true,
+          working_dir: designWorktree,
+          session_context: { session_id: 's-peer', workdir: aggRoot, workdir_is_local: true, workdir_is_read_only: false },
+        });
+        // Start follow-up from s-owner while s-peer holds an idle card with cached paths.
+        const ownerCard = await askRt.tool({
+          repo: 'taptap/design',
+          pr: 316,
+          published: true,
+          session_context: { session_id: 's-owner' },
+        });
+        await askRt.click(ownerCard.callId, 'pr:follow', { sessionId: 's-owner' });
+        assert.equal(askRows.size, 2);
+        // s-peer refreshes in read-only mode while existing_task is active (hits prOtherTask path).
+        const peerRo = await askRt.tool({
+          card_id: peerWritable.reply.result.card_id,
+          session_context: { session_id: 's-peer', workdir: aggRoot, workdir_is_local: true, workdir_is_read_only: true },
+        });
+        assert.equal(peerRo.reply.result.disposition, 'existing_task');
+        // Remove s-owner's schedule and click Follow directly on s-peer's card without another tool call.
+        for (const [id, row] of askRows.entries()) {
+          if (String(row.name).includes('316')) askRows.delete(id);
+        }
+        await askRt.click(peerWritable.callId, 'pr:follow', { sessionId: 's-peer' });
+        assert.equal(askToRoProbes, 0);
+        assert.deepEqual(askAttempts.at(-1).dedicatedSession, {
+          sourceSessionId: 's-peer',
+          title: '#316 PR 316',
+          useWorktree: 'auto',
+        });
+
+        // Direct click carrying read-only session_context without an intervening pr_card refresh also strips cached paths.
+        askRt.setGithub(richPrGraphql({ owner: 'taptap', repo: 'design', number: 317, headRefName: 'feat/click-ro' }));
+        const clickCard = await askRt.tool({
+          repo: 'taptap/design',
+          pr: 317,
+          published: true,
+          working_dir: designWorktree,
+          session_context: { session_id: 's-click-ro', workdir: aggRoot, workdir_is_local: true, workdir_is_read_only: false },
+        });
+        await askRt.click(clickCard.callId, 'pr:follow', {
+          sessionId: 's-click-ro',
+          session_context: { session_id: 's-click-ro', workdir: aggRoot, workdir_is_local: true, workdir_is_read_only: true },
+        });
+        assert.equal(askToRoProbes, 0);
+        assert.deepEqual(askAttempts.at(-1).dedicatedSession, {
+          sourceSessionId: 's-click-ro',
+          title: '#317 PR 317',
+          useWorktree: 'auto',
+        });
+      }
+    }
+
+    // 4) Progressive schedule_create fallback:
+    //    4a) baseRef failure (deleted/missing remote branch) drops baseRef while preserving subrepo workingDir;
+    //    4b) deleted/invalid workingDir drops workingDir too and still creates dedicated follow-up;
+    //    4c) genuine repo-level WORKTREE_UNAVAILABLE that still fails without baseRef surfaces follow_state='failed'.
+    {
+      const { hostApi, createAttempts, rows } = followScheduler({
+        supportsDedicatedSession: true,
+        onCreate(args) {
+          if (args.dedicatedSession?.baseRef) {
+            return {
+              ok: false,
+              code: 'WORKTREE_UNAVAILABLE',
+              message: `Could not create the worktree from base_ref "${args.dedicatedSession.baseRef}": The remote has no such branch.`,
+            };
+          }
+          return null;
+        },
+      });
+      const rt = createPrRuntime({
+        hostApi,
+        kv: { prCard: { autoFollow: true, independentFollow: true } },
+        github: richPrGraphql({ owner: 'taptap', repo: 'design', number: 305, headRefName: 'feat/deleted-branch' }),
+      });
+      const opened = await rt.tool({ repo: 'taptap/design', pr: 305, published: true, session_context: localCtx });
+      assert.equal(opened.reply.result.follow_state, 'active');
+      assert.equal(createAttempts.length, 2);
+      assert.equal(createAttempts[0].dedicatedSession.workingDir, designRepo);
+      assert.equal(createAttempts[0].dedicatedSession.baseRef, 'refs/remotes/origin/feat/deleted-branch');
+      assert.deepEqual(createAttempts[1].dedicatedSession, {
+        sourceSessionId: 's1',
+        title: '#305 PR 305',
+        useWorktree: 'auto',
+        workingDir: designRepo,
+      });
+      assert.equal(rows.size, 1);
+    }
+
+    {
+      const { hostApi, createAttempts, rows } = followScheduler({
+        supportsDedicatedSession: true,
+        onCreate(args) {
+          if (args.dedicatedSession?.workingDir) {
+            return {
+              ok: false,
+              errorCode: 'INVALID_PARAMS',
+              message: `working_dir 不存在或不可访问:${args.dedicatedSession.workingDir}`,
+            };
+          }
+          return null;
+        },
+      });
+      const rt = createPrRuntime({
+        hostApi,
+        kv: { prCard: { autoFollow: true, independentFollow: true } },
+        github: richPrGraphql({ owner: 'taptap', repo: 'design', number: 306, headRefName: 'feat/moved-dir' }),
+      });
+      const opened = await rt.tool({ repo: 'taptap/design', pr: 306, published: true, session_context: localCtx });
+      assert.equal(opened.reply.result.follow_state, 'active');
+      assert.equal(createAttempts.length, 2);
+      assert.equal(createAttempts[0].dedicatedSession.workingDir, designRepo);
+      assert.deepEqual(createAttempts[1].dedicatedSession, {
+        sourceSessionId: 's1',
+        title: '#306 PR 306',
+        useWorktree: 'auto',
+      });
+      assert.equal(rows.size, 1);
+    }
+
+    {
+      const { hostApi, createAttempts, rows } = followScheduler({
+        supportsDedicatedSession: true,
+        onCreate(args) {
+          if (args.dedicatedSession) {
+            return { ok: false, code: 'WORKTREE_UNAVAILABLE', message: 'git worktree lock held' };
+          }
+          return null;
+        },
+      });
+      const rt = createPrRuntime({
+        hostApi,
+        kv: { prCard: { autoFollow: true, independentFollow: true } },
+        github: richPrGraphql({ owner: 'taptap', repo: 'design', number: 307, headRefName: 'feat/locked' }),
+      });
+      const opened = await rt.tool({ repo: 'taptap/design', pr: 307, published: true, session_context: localCtx });
+      assert.equal(opened.reply.result.follow_state, 'failed');
+      assert.equal(opened.reply.result.follow_handoff, undefined);
+      assert.match(opened.reply.result.note, /WORKTREE_UNAVAILABLE/);
+      assert.equal(createAttempts.length, 2);
+      assert.equal(rows.size, 0);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 });

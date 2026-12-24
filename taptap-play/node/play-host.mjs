@@ -3,15 +3,61 @@ import * as __node_fs from 'node:fs';
 import * as __node_path from 'node:path';
 import * as __node_crypto from 'node:crypto';
 
+// ---- server/shared/online-games.js
+const __mod5_online_games_js = (() => {
+
+/* 原来在仓库里、已经改到线上维护的游戏。它们在 open_games 里沿用原来的编号和短码，
+ * 存档、成绩、成就、评论和点赞都按编号对应，不用搬数据。
+ * 切换开关统一存数据库（open_games.online_at），用 open.admin.switch / unswitch 批量切换或回滚，
+ * 部署时自动同步进目录，免逐款改代码和发 PR；步骤见 docs/online-first.md。
+ * 服务端、目录构建、命令行和执行器共用，只含常量、轻量运行态和纯函数。 */
+const listed = [];
+
+// 测试与本机演练用环境变量临时加名单，线上不设。
+const extra = globalThis.process?.env?.XD_ONLINE_GAMES;
+const ONLINE_NAME_RE = /^(?!u-|gh-)[a-z0-9][a-z0-9-]{1,31}$/;
+const ONLINE_GAMES = Object.freeze([...new Set([...listed, ...(extra ? extra.split(',') : [])])].filter(id => ONLINE_NAME_RE.test(id)));
+
+const NEW_ID = 'u-[23456789abcdefghjkmnpqrstuvwxyz]{10}';
+const NEW_ID_RE = new RegExp(`^${NEW_ID}$`);
+let dynamic = new Set();
+let online = new Set(ONLINE_GAMES);
+
+function setOnlineGames(ids){
+  dynamic = new Set((Array.isArray(ids) ? ids : []).filter(id => typeof id === 'string' && ONLINE_NAME_RE.test(id)));
+  online = new Set([...ONLINE_GAMES, ...dynamic]);
+  return [...online];
+}
+const currentOnlineGames = () => [...online];
+const isOnlineGame = id => typeof id === 'string' && online.has(id);
+const isOpenGameId = id => typeof id === 'string' && (NEW_ID_RE.test(id) || online.has(id));
+// 开放通道的总开关停不停这款：名单里的游戏原来就在平台上，照常能玩。要停它们用逐款的隐藏或下架。
+const stoppedByPause = (paused, id, listedFlag = false) => paused === true && listedFlag !== true && !online.has(id);
+
+// 静态正则（含 u- 编号和环境变量测试名单）；运行期对数据库切换作品的判断统一走 isOpenGameId。
+const ONLINE_ID_RE = new RegExp('^(?:' + NEW_ID + ONLINE_GAMES.map(id => '|' + id).join('') + ')$');
+// 发布、检查、评审和播放服务只看格式，作品是否存在由数据库决定。老编号没切换之前也能提交和测试。
+const OPEN_WORK_ID_RE = new RegExp('^(?:' + NEW_ID + '|(?!u-|gh-)[a-z0-9][a-z0-9-]{1,31})$');
+
+// 同一判断的 SQL 写法：直查 open_games.online_at，多实例间零缓存漂移。
+const staticClause = col => (ONLINE_GAMES.length ? ` OR ${col} IN (${ONLINE_GAMES.map(id => `'${id}'`).join(',')})` : '');
+const onlineIdSql = col =>
+  `(${col} LIKE 'u-%'${staticClause(col)} OR EXISTS (SELECT 1 FROM open_games _og WHERE _og.id = ${col} AND _og.online_at IS NOT NULL))`;
+
+return { ONLINE_NAME_RE, ONLINE_GAMES, setOnlineGames, currentOnlineGames, isOnlineGame, isOpenGameId, stoppedByPause, ONLINE_ID_RE, OPEN_WORK_ID_RE, onlineIdSql };
+})();
+
 // ---- server/shared/game-rules.js
 const __mod4_game_rules_js = (() => {
-
+const { isOpenGameId } = __mod5_online_games_js;
 /* 全平台唯一的游戏规则参数与基础配置校验：
  * GitHub PR 目录/试玩检查（dev/）、开放发布服务端（server/open/）、对外命令行（tools/cli/）
  * 与推荐评审执行器（tools/open-runner/）全部从这里读取同一份参数和纯函数，避免两边各自维护导致漂移。
  *
  * 约束：零外部依赖、零 Node 内置模块依赖，兼容 Node ESM、Node CJS（Node 22 require）、
  * Cloudflare Worker、tools/cli/pack.mjs 单文件打包与 tools/open-runner/deploy/pack.mjs。 */
+
+
 
 const MiB = 1048576;
 
@@ -27,19 +73,16 @@ function validGamepadKeys(keys, inputs) {
     (code === null || (typeof code === 'string' && /^(?:Arrow(?:Up|Down|Left|Right)|Space|Enter|ShiftLeft|Key[A-Z]|Digit[0-9])$/.test(code))));
 }
 
-const GAME_FIRST_PARTY_INPUTS = Object.freeze(['mic', 'camera']);
-const GAME_OPEN_INPUTS = Object.freeze([
-  'tap', 'drag', 'drag-x', 'swap', 'swipe', 'tilt', 'gyro', 'shake', 'keyboard', 'mouse', 'gamepad',
-]);
+const GAME_PAUSE_MODES = Object.freeze(['auto', 'tap', 'live']);
 const GAME_INPUTS = Object.freeze([
   'tap', 'drag', 'drag-x', 'swap', 'swipe', 'tilt', 'gyro', 'shake', 'mic', 'camera', 'keyboard', 'mouse', 'gamepad',
-]);
-const GAME_OPEN_MOBILE_INPUTS = Object.freeze([
-  'tap', 'drag', 'drag-x', 'swap', 'swipe', 'tilt', 'gyro', 'shake',
 ]);
 const GAME_MOBILE_INPUTS = Object.freeze([
   'tap', 'drag', 'drag-x', 'swap', 'swipe', 'tilt', 'gyro', 'shake', 'mic', 'camera',
 ]);
+// All hosted games declare the same controls. The host chooses the transport.
+const GAME_OPEN_INPUTS = GAME_INPUTS;
+const GAME_OPEN_MOBILE_INPUTS = GAME_MOBILE_INPUTS;
 const GAME_DESKTOP_INPUTS = Object.freeze([
   'tap', 'drag', 'drag-x', 'swap', 'swipe', 'keyboard', 'mouse',
 ]);
@@ -47,7 +90,7 @@ const GAME_PLATFORMS = Object.freeze(['mobile', 'desktop']);
 // 推荐版和最新版都可由 App 打开。旧目录缺省推荐，开放作品必须明确给出推荐状态。
 function gameChannel(game){
   if (game?.channel === 'p') return 'p';
-  const open = game?.open || game?.id?.startsWith('u-');
+  const open = game?.open || isOpenGameId(game?.id);
   return (open ? game.recommended === true : game?.recommended !== false) ? 'g' : 'p';
 }
 const GAME_ORIENTATIONS = Object.freeze(['portrait', 'landscape', 'any']);
@@ -118,9 +161,9 @@ const GAME_COVER_TYPES = Object.freeze(['image/webp', 'image/png', 'image/jpeg']
 const GAME_COVER_PATH_RE = /^(?:[a-z0-9_.-]+\/)*[a-z0-9_.-]+\.(webp|png|jpe?g)$/i;
 const GAME_CONFIG_MAX_BYTES = 64 * 1024;
 
+// 排行榜各玩法的演示时长范围（leaderboards[].demo.maxMs）。
 const GAME_DEMO_MIN_MS = 3000;
 const GAME_DEMO_MAX_MS = 60000;
-const GAME_DEMO_ENDS = Object.freeze(['fail', 'restart', 'loop']);
 // 接手方式：continue 接着演示这一局玩（默认），fresh 接手时当场开真人的新一局，外壳不转发接手那一下。
 const GAME_TAKEOVERS = Object.freeze(['continue', 'fresh']);
 const GAME_DEFAULT_TAKEOVER = 'continue';
@@ -155,8 +198,12 @@ const GAME_RUNTIME_LIMITS = Object.freeze({
   readyTimeoutMs: 9000,
   lazyStartTimeoutMs: 30000,
   initialTransferDrainMs: 10000,
+  demoMotionMinPct: 1,      // 演示 20 秒里变过的画面不到这么多，当作没动
+  demoIdleMotionMinPct: 5,  // 上报的分数和状态也一直没变时，按这个要求
+  demoStillMaxMs: 10000,    // 演示里画面连续停这么久，当作停住了
   heartbeatMinCount: 2,
   heartbeatMaxGapMs: 2000,
+  demoAudioMinMs: 18000, // 20 秒演示允许开声和首轮消息占用 2 秒，短样本不判
   hapticsPeakPerSecWarn: 12,
   rafMaxGapMsWarn: 250,
   longTaskCountWarn: 5,
@@ -172,6 +219,14 @@ const GAME_PERF_TIERS = Object.freeze(['smooth', 'ok', 'heavy']);
 // 普通开放发布基础红线阶段保持宽松，不启用下列门禁）。
 const GAME_RECOMMEND_LIMITS = Object.freeze({
   startup: Object.freeze({ coldMs: 1000, warmMs: 100, gapMs: 250, takeoverMs: 200, inputMs: 200 }),
+  // 冷启动分级策略：超过 startup.coldMs（1000 ms）只提醒并归入 heavy 档（不排首卡，照常进入推荐与 AI 品质评分）；
+  // 连续两次超过 coldBlockMs（2000 ms）才硬阻断。无 GPU 审核机上 WebGL 软件编译着色器偏慢，阻断判定额外给予上限 500 ms 扣除余量。
+  startupPolicy: Object.freeze({
+    coldBlockMs: 2000,
+    coldSoftwareShaderAllowanceMs: 500,
+    tierSmoothColdMs: 500,
+    tierHeavyColdMs: 1000,
+  }),
   weakNet: Object.freeze({
     // Fast 3G / 弱 4G：下行 1.6 Mbps、上行 750 Kbps、RTT 150ms
     downloadBps: Math.round(1.6 * 1000 * 1000 / 8),
@@ -217,20 +272,23 @@ const GAME_RECOMMEND_LIMITS = Object.freeze({
 
 function classifyGamePerfTier({
   initialBytes,
+  coldStartMs,
   weakNetReadyMs,
   lowEndFps,
   p95FrameMs,
   maxRafGapMs,
   ai = true,
 } = {}){
-  const { weakNet, lowEnd } = GAME_RECOMMEND_LIMITS;
+  const { weakNet, lowEnd, startupPolicy } = GAME_RECOMMEND_LIMITS;
   const isLazy = ai === false;
   const wnWarn = isLazy ? weakNet.lazyReadyWarnMs : weakNet.aiReadyWarnMs;
   const wnSmooth = isLazy ? lowEnd.tierSmoothLazyWeakNetMs : lowEnd.tierSmoothAiWeakNetMs;
-  const hasAny = [initialBytes, weakNetReadyMs, lowEndFps, p95FrameMs, maxRafGapMs].some(v => typeof v === 'number' && Number.isFinite(v));
+  const hasAny = [initialBytes, coldStartMs, weakNetReadyMs, lowEndFps, p95FrameMs, maxRafGapMs]
+    .some(v => typeof v === 'number' && Number.isFinite(v));
   if (!hasAny) return 'ok';
   if (
     (typeof initialBytes === 'number' && Number.isFinite(initialBytes) && initialBytes > lowEnd.tierHeavyMinBytes) ||
+    (!isLazy && typeof coldStartMs === 'number' && Number.isFinite(coldStartMs) && coldStartMs > startupPolicy.tierHeavyColdMs) ||
     (typeof weakNetReadyMs === 'number' && Number.isFinite(weakNetReadyMs) && weakNetReadyMs > wnWarn) ||
     (typeof lowEndFps === 'number' && Number.isFinite(lowEndFps) && lowEndFps < lowEnd.tierHeavyFps) ||
     (typeof p95FrameMs === 'number' && Number.isFinite(p95FrameMs) && p95FrameMs > lowEnd.tierHeavyP95Ms) ||
@@ -239,15 +297,61 @@ function classifyGamePerfTier({
     return 'heavy';
   }
   const smoothBytes = !(typeof initialBytes === 'number' && Number.isFinite(initialBytes)) || initialBytes <= lowEnd.tierSmoothMaxBytes;
+  const smoothCold = isLazy || !(typeof coldStartMs === 'number' && Number.isFinite(coldStartMs)) || coldStartMs <= startupPolicy.tierSmoothColdMs;
   const smoothWeak = !(typeof weakNetReadyMs === 'number' && Number.isFinite(weakNetReadyMs)) || weakNetReadyMs <= wnSmooth;
   const smoothFps = !(typeof lowEndFps === 'number' && Number.isFinite(lowEndFps)) || lowEndFps >= lowEnd.tierSmoothMinFps;
   const smoothP95 = !(typeof p95FrameMs === 'number' && Number.isFinite(p95FrameMs)) || p95FrameMs <= lowEnd.tierSmoothMaxP95Ms;
   const smoothGap = !(typeof maxRafGapMs === 'number' && Number.isFinite(maxRafGapMs)) || maxRafGapMs <= lowEnd.tierSmoothMaxRafGapMs;
-  return (smoothBytes && smoothWeak && smoothFps && smoothP95 && smoothGap) ? 'smooth' : 'ok';
+  return (smoothBytes && smoothCold && smoothWeak && smoothFps && smoothP95 && smoothGap) ? 'smooth' : 'ok';
 }
 
 const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const finiteIn = (v, min, max) => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+
+// 启动某一项的硬阻断上限：冷开走分级阻断上限，其余四项保持原上限。
+function startupBlockLimit(key){
+  if (key === 'coldMs') return GAME_RECOMMEND_LIMITS.startupPolicy.coldBlockMs;
+  return GAME_RECOMMEND_LIMITS.startup[key];
+}
+
+// 无显卡审核机上 WebGL 软件着色器编译耗时给予封顶扣除余量，避免惩罚正常 3D 光影，也防止滥用绕过。
+function softwareShaderAllowanceMs(sample){
+  if (!sample || (!sample.softwareWebgl && !sample.drawsSkipped)) return 0;
+  if (!finiteIn(sample.shaderMs, 0, 120_000)) return 0;
+  return Math.min(Math.round(sample.shaderMs), GAME_RECOMMEND_LIMITS.startupPolicy.coldSoftwareShaderAllowanceMs);
+}
+
+// 阻断判定用的冷开有效耗时：无 GPU 软渲染时扣除封顶的着色器编译余量，其余指标取原值。
+function effectiveStartupMs(sample, key){
+  if (!sample) return undefined;
+  const raw = sample[key];
+  if (key !== 'coldMs' || !finiteIn(raw, 0, 120_000)) return raw;
+  return Math.max(0, Math.round(raw) - softwareShaderAllowanceMs(sample));
+}
+
+// 启动采样是否超限：block=false 看推荐目标/提醒线，block=true 看硬阻断线（含无显卡着色器编译余量）。
+function startupSampleExceeded(sample, key, { block = false } = {}){
+  if (!sample) return false;
+  if (key === 'inputMs' && sample[key] === null) return true;
+  const limit = block ? startupBlockLimit(key) : GAME_RECOMMEND_LIMITS.startup[key];
+  if (!Number.isFinite(limit)) return false;
+  const ms = block ? effectiveStartupMs(sample, key) : sample[key];
+  return typeof ms === 'number' && Number.isFinite(ms) && ms > limit;
+}
+
+// 首屏阻塞传输字节：区分真正阻塞 ready 的已完成请求与发出 ready 时仍在后台下载的预拉请求。
+// 仅当 ready 前至少完成了一部分首屏文件（blockingTransferBytes > 0）时，才将未阻塞 ready 的后台预拉剔除出性能分档口径。
+function effectiveInitialTransferBytes(initialLoad){
+  if (!isObj(initialLoad)) return undefined;
+  const total = initialLoad.transferBytes;
+  if (!finiteIn(total, 0, 256 * MiB)) return undefined;
+  const blocking = initialLoad.blockingTransferBytes;
+  const background = initialLoad.backgroundTransferBytes;
+  if (finiteIn(blocking, 1, total) && finiteIn(background, 1, total)) {
+    return Math.round(blocking);
+  }
+  return Math.round(total);
+}
 
 function sanitizeGameFit(raw){
   if (!isObj(raw)) return null;
@@ -287,6 +391,16 @@ function feedPerf(raw, fallback){
   const coldStartMs = perf?.coldStartMs ?? site?.coldStartMs;
   if (!tier && coldStartMs === undefined) return undefined;
   return { ...(tier ? { tier } : {}), ...(coldStartMs !== undefined ? { coldStartMs } : {}) };
+}
+
+// 改到线上维护的游戏排序要用的几项，和仓库游戏在站点数据里的写法一致。title 和各语言标题给热门搜索词用。
+function siteOnline(g, i18n = {}){
+  const perf = feedPerf(g.perf), titles = Object.entries(i18n).filter(([, packs]) => packs[g.id]?.title).map(([lang, packs]) => [lang, { title: packs[g.id].title }]);
+  return Object.fromEntries(Object.entries({ id: g.id, open: true, snapshot: g.snapshot, title: g.title, category: g.category, added: g.added, creatorId: g.creator,
+    tags: [...new Set([...(g.tags || []), ...(g.autoTags || [])])].slice(0, 16), platforms: g.platforms, inputs: g.inputs, orientation: g.orientation, i18n: g.i18n,
+    qt: g.qt, recommended: g.recommended, majorUpdate: g.updateTier === 'major' || undefined, ai: g.ai === false ? false : undefined, starter: g.starter, mechanics: g.mechanics,
+    deferRenderer: g.bundle?.deferRenderer, initialBytes: g.bundle?.initial, fit: g.fit, perf: perf || undefined, i18nMeta: titles.length ? Object.fromEntries(titles) : undefined })
+    .filter(([, v]) => v !== undefined && v !== null && !(Array.isArray(v) && !v.length)));
 }
 
 // 严格白名单重建评审画像（fit / perf），供评审单元传输、服务端报告入库与推荐流召回共用，防止不可信 JSON 注入。
@@ -338,41 +452,14 @@ function checkGameDisplayText(config, { mode = 'width' } = {}){
   return issues;
 }
 
-const DEMO_KEYS = Object.freeze(['maxMs', 'end', 'maxScore', 'maxLevel', 'maxProgress']);
-const positiveInt = n => Number.isSafeInteger(n) && n > 0;
-
-function validGameDemo(demo){
-  if (!demo || typeof demo !== 'object' || Array.isArray(demo)) return false;
-  if (Object.keys(demo).some(k => !DEMO_KEYS.includes(k))) return false;
-  if (!positiveInt(demo.maxMs) || demo.maxMs < GAME_DEMO_MIN_MS || demo.maxMs > GAME_DEMO_MAX_MS) return false;
-  if (!GAME_DEMO_ENDS.includes(demo.end)) return false;
-  if (demo.maxScore !== undefined && !positiveInt(demo.maxScore)) return false;
-  if (demo.maxLevel !== undefined && !positiveInt(demo.maxLevel)) return false;
-  if (demo.maxProgress !== undefined && !(typeof demo.maxProgress === 'number' && Number.isFinite(demo.maxProgress) && demo.maxProgress > 0 && demo.maxProgress < 1)) return false;
-  return true;
-}
-
-function normalizeGameDemo(demo){
-  if (!validGameDemo(demo)) return null;
-  return {
-    maxMs: demo.maxMs,
-    end: demo.end,
-    ...(demo.maxScore !== undefined ? { maxScore: demo.maxScore } : {}),
-    ...(demo.maxLevel !== undefined ? { maxLevel: demo.maxLevel } : {}),
-    ...(demo.maxProgress !== undefined ? { maxProgress: demo.maxProgress } : {}),
-  };
-}
-
 // 检查 inputs 与 platforms 声明及其设备兼容性。
-function checkGameInputsAndPlatforms(rawInputs, rawPlatforms, { allowFirstParty = false } = {}){
-  const allowedInputs = allowFirstParty ? GAME_INPUTS : GAME_OPEN_INPUTS;
-  const mobileInputs = allowFirstParty ? GAME_MOBILE_INPUTS : GAME_OPEN_MOBILE_INPUTS;
+function checkGameInputsAndPlatforms(rawInputs, rawPlatforms){
+  const allowedInputs = GAME_INPUTS, mobileInputs = GAME_MOBILE_INPUTS;
   const issues = [];
   const inputs = Array.isArray(rawInputs) && rawInputs.every(x => typeof x === 'string') ? [...new Set(rawInputs)] : null;
-  const hasRestricted = !allowFirstParty && !!inputs?.some(x => GAME_FIRST_PARTY_INPUTS.includes(x));
   const inputsOk = !!inputs?.length && inputs.every(x => allowedInputs.includes(x));
   if (!inputsOk) {
-    issues.push({ code: hasRestricted ? 'restricted_inputs' : 'bad_inputs', field: 'inputs', allowed: allowedInputs });
+    issues.push({ code: 'bad_inputs', field: 'inputs', allowed: allowedInputs });
   }
   const platforms = Array.isArray(rawPlatforms) && rawPlatforms.every(x => typeof x === 'string') ? [...new Set(rawPlatforms)] : null;
   const platformsOk = !!platforms?.length && platforms.every(x => GAME_PLATFORMS.includes(x));
@@ -389,18 +476,19 @@ function checkGameInputsAndPlatforms(rawInputs, rawPlatforms, { allowFirstParty 
   return { ok: !issues.length, issues, inputs: inputsOk ? inputs : null, platforms: platformsOk ? platforms : null };
 }
 
-return { MiB, validGamepadKeys, GAME_FIRST_PARTY_INPUTS, GAME_OPEN_INPUTS, GAME_INPUTS, GAME_OPEN_MOBILE_INPUTS, GAME_MOBILE_INPUTS, GAME_DESKTOP_INPUTS, GAME_PLATFORMS, gameChannel, GAME_ORIENTATIONS, GAME_DEFAULT_ORIENTATION, GAME_POSTER_RE, GAME_MARK_MAX_CHARS, GAME_TEXT_FORBIDDEN_RE, GAME_WIDE_CHAR_RE, validGameSlug, gameTitleSlug, textLocale, GAME_TEXT_WIDTH_SCALE, GAME_TEXT_CHAR_LIMITS, GAME_TEXT_WIDTH_LIMITS, GAME_COVER_MAX_BYTES, GAME_COVER_EXTS, GAME_COVER_TYPES, GAME_COVER_PATH_RE, GAME_CONFIG_MAX_BYTES, GAME_DEMO_MIN_MS, GAME_DEMO_MAX_MS, GAME_DEMO_ENDS, GAME_TAKEOVERS, GAME_DEFAULT_TAKEOVER, validGameTakeover, GAME_SIZE_LIMITS, GAME_RUNTIME_LIMITS, GAME_FIT_CLASSES, GAME_PERF_TIERS, GAME_RECOMMEND_LIMITS, classifyGamePerfTier, sanitizeGameFit, measuredColdStart, sanitizeGamePerf, feedPerf, sanitizeGameProfile, GAME_COMPRESSIBLE_PATH_RE, GAME_COMPRESSIBLE_MIME_RE, gameTextWidth, checkGameTextField, checkGameDisplayText, validGameDemo, normalizeGameDemo, checkGameInputsAndPlatforms };
+return { MiB, validGamepadKeys, GAME_PAUSE_MODES, GAME_INPUTS, GAME_MOBILE_INPUTS, GAME_OPEN_INPUTS, GAME_OPEN_MOBILE_INPUTS, GAME_DESKTOP_INPUTS, GAME_PLATFORMS, gameChannel, GAME_ORIENTATIONS, GAME_DEFAULT_ORIENTATION, GAME_POSTER_RE, GAME_MARK_MAX_CHARS, GAME_TEXT_FORBIDDEN_RE, GAME_WIDE_CHAR_RE, validGameSlug, gameTitleSlug, textLocale, GAME_TEXT_WIDTH_SCALE, GAME_TEXT_CHAR_LIMITS, GAME_TEXT_WIDTH_LIMITS, GAME_COVER_MAX_BYTES, GAME_COVER_EXTS, GAME_COVER_TYPES, GAME_COVER_PATH_RE, GAME_CONFIG_MAX_BYTES, GAME_DEMO_MIN_MS, GAME_DEMO_MAX_MS, GAME_TAKEOVERS, GAME_DEFAULT_TAKEOVER, validGameTakeover, GAME_SIZE_LIMITS, GAME_RUNTIME_LIMITS, GAME_FIT_CLASSES, GAME_PERF_TIERS, GAME_RECOMMEND_LIMITS, classifyGamePerfTier, startupBlockLimit, softwareShaderAllowanceMs, effectiveStartupMs, startupSampleExceeded, effectiveInitialTransferBytes, sanitizeGameFit, measuredColdStart, sanitizeGamePerf, feedPerf, siteOnline, sanitizeGameProfile, GAME_COMPRESSIBLE_PATH_RE, GAME_COMPRESSIBLE_MIME_RE, gameTextWidth, checkGameTextField, checkGameDisplayText, checkGameInputsAndPlatforms };
 })();
 
 // ---- server/shared/open-play.js
 const __mod3_open_play_js = (() => {
 const { GAME_TEXT_WIDTH_SCALE, checkGameTextField } = __mod4_game_rules_js;
-/* 开放作品的平台能力声明：game.json 里可选的 leaderboards、achievements、multiplayer（兼容 realtime: true）和 nearby。
+/* 开放作品的平台能力声明：game.json 里可选的 leaderboards、achievements（可配 achievementPlatinum 白金清单）、multiplayer（兼容 realtime: true）和 nearby。
  * 约定见 .github/plans/open-publishing.md「平台能力与推荐独立」和 open-publishing-interfaces.md「平台能力」。
  * 命令行的本地检查和服务端发布共用这一份规则（命令行打包时原样带进去，只能用相对路径导入和 export function / const）。
  *
  * normalizeOpenPlay(config, files) → { features, issues, referee }
- *   features：{ leaderboards: [], achievements: [], multiplayer: null | { maxPlayers, tickRate, matchmaking }, nearby: boolean }。
+ *   features：{ leaderboards: [], achievements: [], multiplayer: null | { maxPlayers, tickRate, matchmaking }, nearby: boolean }，
+ *     有白金时另有 achievementPlatinum: [成就 ID]。
  *   issues：[{ code, path, level, message, fix }]。level 为 block 时这一组能力整组不开（榜单、成就、联机、附近各自独立），
  *     为 warn 时只是提醒（忽略的字段、不认识的图标）。声明有问题不拦普通发布，也不影响其他组。
  *   referee：开了联机时是包里裁判文件 { path: 'dev/referee.mjs', sha256, bytes }，否则为 null。只给服务端和联机服务核对版本，不公开。
@@ -408,12 +496,12 @@ const { GAME_TEXT_WIDTH_SCALE, checkGameTextField } = __mod4_game_rules_js;
  * 开放作品永远不能声明成第一方（firstParty），也拿不到同源权限。 */
 
 
-const OPEN_PLAY_FIELDS = Object.freeze(['leaderboards', 'achievements', 'multiplayer', 'realtime', 'nearby']);
+const OPEN_PLAY_FIELDS = Object.freeze(['leaderboards', 'achievements', 'achievementPlatinum', 'multiplayer', 'realtime', 'nearby']);
 // 联机裁判在包里的固定位置，和发布前好友联测（realtime/cloud）一致。
 const OPEN_PLAY_REFEREE = 'dev/referee.mjs';
 const OPEN_PLAY_PERIODS = Object.freeze(['day', 'week', 'month', 'all']);
 const OPEN_PLAY_BOARD_UNITS = Object.freeze(['points', 'count', 'durationMs']);
-const OPEN_PLAY_ACHIEVEMENT_KINDS = Object.freeze(['event', 'best', 'count']);
+const OPEN_PLAY_ACHIEVEMENT_KINDS = Object.freeze(['event', 'best', 'count', 'milestone']);
 // 数量和范围。联机的人数、帧率和裁判大小与联机沙盒（realtime/sandbox.mjs 的 specification）一致。
 const OPEN_PLAY_LIMITS = Object.freeze({
   leaderboards: 16,
@@ -423,17 +511,20 @@ const OPEN_PLAY_LIMITS = Object.freeze({
   maxPlayers: Object.freeze({ min: 2, max: 32, fallback: 2 }),
   tickRate: Object.freeze({ min: 1, max: 30, fallback: 20 }),
   refereeBytes: 65536,
+  emblemPath: 2048,        // 一枚自绘徽章的路径字符数
+  emblemPaths: 16384,      // 一款作品全部自绘徽章合计，随目录和卡片下发
 });
 // 玩家看得到的文字按显示宽度计（汉字、假名、谚文算 GAME_TEXT_WIDTH_SCALE 个单位），和标题、简介同一套规则。
 const OPEN_PLAY_TEXT_LIMITS = Object.freeze({
   boardName: Object.freeze({ min: 1, max: 8 * GAME_TEXT_WIDTH_SCALE }),
   unitLabel: Object.freeze({ min: 1, max: 4 * GAME_TEXT_WIDTH_SCALE }),
   achievementName: Object.freeze({ min: 1, max: 8 * GAME_TEXT_WIDTH_SCALE }),
-  goal: Object.freeze({ min: 2, max: 20 * GAME_TEXT_WIDTH_SCALE }),
-  hint: Object.freeze({ min: 2, max: 30 * GAME_TEXT_WIDTH_SCALE }),
+  goal: Object.freeze({ min: 2, max: 24 * GAME_TEXT_WIDTH_SCALE }),
+  hint: Object.freeze({ min: 2, max: 40 * GAME_TEXT_WIDTH_SCALE }),
   unit: Object.freeze({ min: 1, max: 4 * GAME_TEXT_WIDTH_SCALE }),
 });
-// 成就图标只能用平台预置的名字（平台自己绘制，见 achievements.js 的 emblems），不写就是默认图标。不接受作者的图片、HTML、脚本或路径。
+// 成就图标用平台预置的名字（见 achievements.js 的 emblems），或自绘徽章 [亮色, 底色, 路径]（validEmblem）。不写就是默认图标。
+// 只收两个色值和一条路径，外框和光泽由平台画。不接受图片、HTML 或 SVG 标记。
 const OPEN_PLAY_ICONS = Object.freeze([
   'ambermark', 'balance', 'blink', 'bloom', 'bullion', 'canyon', 'chimes', 'clover',
   'crescent', 'encore', 'ferry', 'firefly', 'footbridge', 'gate', 'goblets', 'highrise',
@@ -444,10 +535,17 @@ const OPEN_PLAY_ICONS = Object.freeze([
   'unison', 'vault',
 ]);
 
+const EMBLEM_COLOR_RE = /^#[\da-fA-F]{6}$/;
+const EMBLEM_PATH_RE = /^M[ ]*[-.\d][MmLlHhVvCcSsQqTtAaZz\d., -]+[Zz]$/;
+function validEmblem(icon){
+  return Array.isArray(icon) && icon.length === 3 && [icon[0], icon[1]].every(c => typeof c === 'string' && EMBLEM_COLOR_RE.test(c))
+    && typeof icon[2] === 'string' && icon[2].length <= OPEN_PLAY_LIMITS.emblemPath && EMBLEM_PATH_RE.test(icon[2]);
+}
+
 const BOARD_ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const ACHIEVEMENT_ID_RE = /^[a-z][a-z0-9-]{1,23}$/;
 const BOARD_KEYS = ['id', 'name', 'unit', 'unitLabel', 'order', 'rulesVersion', 'periods', 'defaultPeriod', 'min', 'max', 'seed', 'strategy'];
-const ACHIEVEMENT_KEYS = ['id', 'name', 'goal', 'kind', 'target', 'unit', 'hint', 'icon'];
+const ACHIEVEMENT_KEYS = ['id', 'name', 'goal', 'kind', 'target', 'unit', 'hint', 'icon', 'gold'];
 const MULTIPLAYER_KEYS = ['maxPlayers', 'tickRate', 'matchmaking'];
 const isRecord = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const positiveInt = (n, max) => Number.isSafeInteger(n) && n > 0 && n <= max;
@@ -476,6 +574,7 @@ function publicOpenPlay(features){
   if (!isRecord(features) || !hasOpenPlay(features)) return undefined;
   const boards = Array.isArray(features.leaderboards) ? features.leaderboards : [];
   const items = Array.isArray(features.achievements) ? features.achievements : [];
+  const platinum = platinumOf(features.achievementPlatinum, items);
   const mp = isRecord(features.multiplayer) ? features.multiplayer : null;
   return {
     leaderboards: boards.map(b => ({
@@ -485,8 +584,9 @@ function publicOpenPlay(features){
     })),
     achievements: items.map(a => ({
       id: a.id, name: a.name, goal: a.goal, kind: a.kind, target: a.target,
-      ...(a.unit ? { unit: a.unit } : {}), ...(a.hint ? { hint: a.hint } : {}), ...(a.icon ? { icon: a.icon } : {}),
+      ...(a.unit ? { unit: a.unit } : {}), ...(a.hint ? { hint: a.hint } : {}), ...(a.icon ? { icon: a.icon } : {}), ...(a.gold === true ? { gold: true } : {}),
     })),
+    ...(platinum ? { achievementPlatinum: [...platinum] } : {}),
     multiplayer: mp ? { maxPlayers: mp.maxPlayers, tickRate: mp.tickRate, matchmaking: mp.matchmaking } : null,
     nearby: features.nearby === true,
   };
@@ -540,6 +640,13 @@ function normalizeBoards(list, add){
   return ok ? out : [];
 }
 
+// 白金：做完清单里的全部成就。清单至少两项、不重复、都已声明，且含本作唯一的金章；清单外的成就算扩展挑战。不合规时返回 null。
+function platinumOf(list, items){
+  if (!Array.isArray(list) || list.length < 2 || new Set(list).size !== list.length || !Array.isArray(items)) return null;
+  const gold = items.filter(a => a?.gold === true);
+  return gold.length === 1 && list.includes(gold[0].id) && list.every(id => items.some(a => a?.id === id)) ? list : null;
+}
+
 function normalizeAchievements(list, add){
   const where = 'achievements';
   if (!Array.isArray(list) || !list.length || list.length > OPEN_PLAY_LIMITS.achievements) {
@@ -548,7 +655,7 @@ function normalizeAchievements(list, add){
     return [];
   }
   const ids = new Set();
-  let ok = true;
+  let ok = true, paths = 0;
   const out = list.map((a, i) => {
     const at = `${where}[${i}]`;
     const bad = (code, field, message, fix) => { ok = false; add(code, `${at}${field ? '.' + field : ''}`, 'block', message, fix); };
@@ -562,21 +669,33 @@ function normalizeAchievements(list, add){
     if (textIssue(a.goal, OPEN_PLAY_TEXT_LIMITS.goal)) bad('bad_achievement_goal', 'goal', `"goal" must be plain text of 2–${OPEN_PLAY_TEXT_LIMITS.goal.max} width units that says what to do.`, 'For example "Win one match".');
     if (a.hint !== undefined && textIssue(a.hint, OPEN_PLAY_TEXT_LIMITS.hint)) bad('bad_achievement_hint', 'hint', `"hint" must be plain text of 2–${OPEN_PLAY_TEXT_LIMITS.hint.max} width units.`, 'Shorten it, or remove "hint".');
     if (a.unit !== undefined && textIssue(a.unit, OPEN_PLAY_TEXT_LIMITS.unit)) bad('bad_achievement_unit', 'unit', `"unit" must be short plain text (at most ${OPEN_PLAY_TEXT_LIMITS.unit.max} width units).`, 'Use a label such as "pts", or remove it.');
-    if (!OPEN_PLAY_ACHIEVEMENT_KINDS.includes(a.kind)) bad('bad_achievement_kind', 'kind', `"kind" must be one of ${OPEN_PLAY_ACHIEVEMENT_KINDS.join(', ')}.`, '"event" happens once, "best" is a single-run best, "count" adds up across runs.');
+    if (!OPEN_PLAY_ACHIEVEMENT_KINDS.includes(a.kind)) bad('bad_achievement_kind', 'kind', `"kind" must be one of ${OPEN_PLAY_ACHIEVEMENT_KINDS.join(', ')}.`, '"event" happens once, "best" is a single-run best, "count" adds up across runs, "milestone" is a lasting total such as levels cleared.');
     const target = a.target === undefined && a.kind === 'event' ? 1 : a.target;
     if (!positiveInt(target, OPEN_PLAY_LIMITS.target) || (a.kind === 'event' && target !== 1)) bad('bad_achievement_target', 'target', '"target" must be a positive whole number ("event" achievements use 1).', 'Set the value the player has to reach.');
     let icon;
     if (a.icon !== undefined) {
       if (typeof a.icon === 'string' && OPEN_PLAY_ICONS.includes(a.icon)) icon = a.icon;
-      else add('unknown_achievement_icon', `${at}.icon`, 'warn', '"icon" must name a platform icon; the default icon is shown instead.', `Use one of: ${OPEN_PLAY_ICONS.join(', ')}, or remove "icon".`);
+      else if (validEmblem(a.icon)) {
+        paths += a.icon[2].length;
+        if (paths <= OPEN_PLAY_LIMITS.emblemPaths) icon = [...a.icon];
+        else add('achievement_icons_too_big', `${at}.icon`, 'warn', `Drawn icons may use ${OPEN_PLAY_LIMITS.emblemPaths} path characters per game; the default icon is shown instead.`, 'Simplify the paths.');
+      } else add('unknown_achievement_icon', `${at}.icon`, 'warn', '"icon" must name a platform icon or be a drawn one ["#rrggbb", "#rrggbb", "M…Z"]; the default icon is shown instead.', `Use one of: ${OPEN_PLAY_ICONS.join(', ')}. Or draw one SVG path on a 96×96 canvas, up to ${OPEN_PLAY_LIMITS.emblemPath} characters.`);
     }
+    if (a.gold !== undefined && typeof a.gold !== 'boolean') add('bad_gold', `${at}.gold`, 'warn', '"gold" must be true or left out; no gold medal is shown.', 'Use "gold": true on one achievement.');
     if (!ok) return null;
     return {
       id: a.id, name: a.name.trim(), goal: a.goal.trim(), kind: a.kind, target,
       ...(a.unit !== undefined ? { unit: a.unit.trim() } : {}), ...(a.hint !== undefined ? { hint: a.hint.trim() } : {}), ...(icon ? { icon } : {}),
+      ...(a.gold === true ? { gold: true } : {}),
     };
   });
-  return ok ? out : [];
+  if (!ok) return [];
+  // 金章写多了只收回金章，成就照常。
+  if (out.filter(a => a.gold).length > 1) {
+    add('too_many_gold', where, 'warn', 'Only one achievement can be gold, so none is shown as gold.', 'Keep "gold": true on the one that takes the most skill.');
+    for (const a of out) delete a.gold;
+  }
+  return out;
 }
 
 function normalizeMultiplayer(config, files, add){
@@ -627,6 +746,11 @@ function normalizeOpenPlay(config, files){
   }
   if (config.leaderboards !== undefined) features.leaderboards = normalizeBoards(config.leaderboards, add);
   if (config.achievements !== undefined) features.achievements = normalizeAchievements(config.achievements, add);
+  if (config.achievementPlatinum !== undefined && features.achievements.length) {
+    const platinum = platinumOf(config.achievementPlatinum, features.achievements);
+    if (platinum) features.achievementPlatinum = [...platinum];
+    else add('bad_platinum', 'achievementPlatinum', 'warn', '"achievementPlatinum" must list at least two different achievement ids, including the only gold one; no platinum is shown.', 'For example ["first-win", "no-miss"], with "gold": true on "no-miss".');
+  }
   let referee = null;
   if (config.multiplayer !== undefined || config.realtime !== undefined) {
     const mp = normalizeMultiplayer(config, files, add);
@@ -645,11 +769,12 @@ function storedOpenPlay(meta){
   if (!isRecord(f)) return null;
   const boards = Array.isArray(f.leaderboards) ? f.leaderboards.filter(b => isRecord(b) && BOARD_ID_RE.test(b.id) && positiveInt(b.rulesVersion, OPEN_PLAY_LIMITS.rulesVersion)) : [];
   const items = Array.isArray(f.achievements) ? f.achievements.filter(a => isRecord(a) && ACHIEVEMENT_ID_RE.test(a.id) && OPEN_PLAY_ACHIEVEMENT_KINDS.includes(a.kind)) : [];
+  const platinum = platinumOf(f.achievementPlatinum, items);
   const mp = isRecord(f.multiplayer) && Number.isInteger(f.multiplayer.maxPlayers) && Number.isInteger(f.multiplayer.tickRate) && typeof f.multiplayer.matchmaking === 'boolean'
     ? { maxPlayers: f.multiplayer.maxPlayers, tickRate: f.multiplayer.tickRate, matchmaking: f.multiplayer.matchmaking } : null;
   const ref = isRecord(meta.playReferee) && meta.playReferee.path === OPEN_PLAY_REFEREE && /^[0-9a-f]{64}$/.test(meta.playReferee.sha256 || '') ? meta.playReferee : null;
   return {
-    features: { leaderboards: boards, achievements: items, multiplayer: mp && ref ? mp : null, nearby: f.nearby === true },
+    features: { leaderboards: boards, achievements: items, ...(platinum ? { achievementPlatinum: platinum } : {}), multiplayer: mp && ref ? mp : null, nearby: f.nearby === true },
     referee: mp && ref ? { path: ref.path, sha256: ref.sha256, bytes: ref.bytes } : null,
   };
 }
@@ -664,7 +789,7 @@ function checkedOpenPlay(meta){
   return play;
 }
 
-return { OPEN_PLAY_FIELDS, OPEN_PLAY_REFEREE, OPEN_PLAY_PERIODS, OPEN_PLAY_BOARD_UNITS, OPEN_PLAY_ACHIEVEMENT_KINDS, OPEN_PLAY_LIMITS, OPEN_PLAY_TEXT_LIMITS, OPEN_PLAY_ICONS, emptyOpenPlay, hasOpenPlay, openPlayTexts, publicOpenPlay, normalizeOpenPlay, storedOpenPlay, checkedOpenPlay };
+return { OPEN_PLAY_FIELDS, OPEN_PLAY_REFEREE, OPEN_PLAY_PERIODS, OPEN_PLAY_BOARD_UNITS, OPEN_PLAY_ACHIEVEMENT_KINDS, OPEN_PLAY_LIMITS, OPEN_PLAY_TEXT_LIMITS, OPEN_PLAY_ICONS, validEmblem, emptyOpenPlay, hasOpenPlay, openPlayTexts, publicOpenPlay, platinumOf, normalizeOpenPlay, storedOpenPlay, checkedOpenPlay };
 })();
 
 // ---- tools/cli/lib/play-features.mjs
@@ -676,7 +801,7 @@ const { hasOpenPlay } = __mod3_open_play_js;
 
 // 宿主 hello 里的能力位，本地预览按同样规则给出。nearby 只在真正支持的原生设备上为 true，网页预览一律 false。
 function capabilitiesFor(f, { native = false } = {}){
-  return { boards: f.leaderboards.length > 0, achievements: f.achievements.length > 0, rivals: f.leaderboards.length > 0, realtime: !!f.multiplayer, nearby: native && f.nearby === true };
+  return { boards: f.leaderboards.length > 0, achievements: f.achievements.length > 0, rivals: f.leaderboards.length > 0, friendBoard: f.leaderboards.length > 0, globalBoard: f.leaderboards.length > 0, rank: f.leaderboards.length > 0, realtime: !!f.multiplayer, players: !!f.multiplayer, friends: f.leaderboards.length > 0 || !!f.multiplayer, invites: !!f.multiplayer, nearby: native && f.nearby === true };
 }
 
 // 「1 leaderboard (sprint), 3 achievements, live rooms for up to 2 players」；没有声明时 null。
@@ -713,7 +838,7 @@ return { capabilitiesFor, describePlay, PLAY_ELIGIBILITY, playReport };
 })();
 
 // ---- sdk/gamepad.js
-const __mod5_gamepad_js = (() => {
+const __mod6_gamepad_js = (() => {
 
 // The player and local preview use the same sampler. Keep it self-contained so the
 // single-file CLI can embed it in the preview page. No device ID leaves this function.
@@ -965,11 +1090,13 @@ return { watchGamepad, gamepadKeyMap, mappedGamepadKeys, gamepadKeyboard, keyboa
 // ---- tools/cli/lib/play-dev-host.mjs
 const __mod1_play_dev_host_mjs = (() => {
 const { capabilitiesFor } = __mod2_play_features_mjs;
-const { watchGamepad, gamepadKeyMap, mappedGamepadKeys } = __mod5_gamepad_js;
-/* taptap-play dev 的本地平台能力模拟：注入预览外壳，按 sdk/xd-play.js 的消息格式回答游戏。
- * 只在本机预览里有，不进游戏包、不连服务端。成绩和成就存在预览外壳来源的 localStorage 里，好友目标是示例数值，
+const { watchGamepad, gamepadKeyMap, mappedGamepadKeys } = __mod6_gamepad_js;
+/* taptap-play dev 和 Cindy 工作台的本地平台能力模拟：注入预览外壳（工作台里是真实的 App 界面，经 window.xdWorkbench 接入），按 sdk/xd-play.js 的消息格式回答游戏。
+ * 只在本机预览里有，不进游戏包、不连服务端。成绩和成就存在预览外壳来源的 localStorage 里，好友榜、名次和好友目标是示例，
  * 联机是同一台电脑上几个预览窗口之间的转发（BroadcastChannel，没有裁判），附近联机在网页里一律不可用（和线上网页一致）。
- * 界面上明确标着「本地预览」，避免把它当成平台的真实结果。 */
+ * 界面上明确标着「本地预览」，避免把它当成平台的真实结果。
+ * 什么时候答应、什么时候拒绝，和真实平台 sdk/open-host.js 一样：推荐评审也用它看作品接得对不对
+ *（tools/open-runner/play-pass.mjs）。两边不一样，tools/cli/test/play-dev-host.test.mjs 会报。 */
 
 
 
@@ -1045,12 +1172,16 @@ function previewController(keys, native) {
 function devPlayHostScript(features, gameId, inputs, gamepadKeys){
   const cfg = JSON.stringify({ features, keys: gamepadKeyMap({ inputs, gamepadKeys }), caps: capabilitiesFor(features, { native: false }), game: String(gameId) }).replace(/</g, '\\u003c');
   return `<script>(function(){'use strict';
-var C=${cfg},F=C.features,CAPS=C.caps,KEY='xdPlayDev:'+C.game;
-var fr=document.getElementById('fr');if(!fr)return;
+var C=${cfg},F=C.features,ALL=C.caps,CAPS={},KEY='xdPlayDev:'+C.game; // CAPS stays empty until hello, as on the platform
+const W = window.xdWorkbench, fr = W ? null : document.getElementById('fr');
+if (!W && !fr) return;
+const frame = () => W ? W.frame() : fr;
+if (W) Object.defineProperties(window, { mode: { get: () => W.human() ? 'human' : 'ai' }, running: { get: W.running } });
 const nativePad = ${Array.isArray(inputs) && inputs.includes('gamepad')};
-const tester = new URLSearchParams(location.search).get('gamepad') === '1' ? (${previewController})(C.keys,nativePad) : null;
-if (tester || typeof navigator.getGamepads === 'function') {
-  if (nativePad) CAPS.gamepad = true;
+if (W && nativePad) ALL.gamepad = true; // the App reads the controller itself
+const tester = !W && new URLSearchParams(location.search).get('gamepad') === '1' ? (${previewController})(C.keys,nativePad) : null;
+if (!W && (tester || typeof navigator.getGamepads === 'function')) {
+  if (nativePad) ALL.gamepad = true;
   const keys = C.keys && (${mappedGamepadKeys})(C.keys, codes => to({__h:1,type:'gamepadKeys',codes}));
   const refresh = (${watchGamepad})(() => {
     if (document.getElementById('xdPlayDevPanel')) return null;
@@ -1061,72 +1192,174 @@ if (tester || typeof navigator.getGamepads === 'function') {
     if (owner === takeBtn) {
       if ((pad?.a && !before?.a) || (pad?.start && !before?.start)) setMode('human');
     } else if (pad?.select) setMode('ai');
-    else if (CAPS.gamepad) ev('gamepad', pad);
+    else if (ALL.gamepad) ev('gamepad', pad);
     else if (keys) keys(pad);
   }, undefined, tester?.pad);
   tester?.bind(refresh);
 }
-var st;try{st=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){st={}}st.best=st.best||{};st.ach=st.ach||{};st.marks=st.marks||{};
+var st;try{st=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){st={}}st.best=st.best||{};st.ach=st.ach||{};
 function save(){try{localStorage.setItem(KEY,JSON.stringify(st))}catch(e){}}
-var runs=new Map(),chans=new Map(),peer=Math.random().toString(36).slice(2,10);
-function to(m){try{fr.contentWindow.postMessage(m,'*')}catch(e){}}
-function ok(id,data){to({__h:1,type:'platform',v:1,id:id,ok:true,data:data===undefined?null:data})}
-function no(id,error){to({__h:1,type:'platform',v:1,id:id,ok:false,error:error})}
+// holder: the round each board belongs to. Starting another round on the same board replaces it.
+var runs=new Map(),holder={},chans=new Map(),peer=Math.random().toString(36).slice(2,10);
+function to(m){try{frame().contentWindow.postMessage(m,'*')}catch(e){}}
+function ok(id,data){note(id,brief(data===undefined?null:data));to({__h:1,type:'platform',v:1,id:id,ok:true,data:data===undefined?null:data})}
+function no(id,error){note(id,'error: '+error);to({__h:1,type:'platform',v:1,id:id,ok:false,error:error})}
+// What the game asked and what it was told, for taptap-play quality and the recommendation review. Calls that differ only in their numbers share one line.
+var LOG=window.__xdPlayLog=[],asked=new Map();
+function brief(v){var s=JSON.stringify(v,function(k,x){return typeof x!=='string'?x:x.slice(0,5)==='data:'?'data:…':x.length>60?x.slice(0,60)+'…':x})||'';return s.length>300?s.slice(0,300)+'…':s}
+function note(id,out){var q=asked.get(id);if(!q)return;asked.delete(id);var key=[q.mode,q.op,q.data,out].join(' ').replace(/-?\\d+(\\.\\d+)?/g,'#'),e=LOG.find(function(x){return x.key===key});
+ if(e){e.n++;e.last=q.data;e.lastReply=out}else if(LOG.length<60)LOG.push({key:key,mode:q.mode,op:q.op,n:1,first:q.data,reply:out})}
 function ev(name,value){to({__h:1,type:'platform',v:1,op:'event',data:{name:name,value:value}})}
 function board(id){return F.leaderboards.find(function(b){return b.id===id})}
+// Sample players around this computer's best score. ?social=signed_out|off|syncing|unavailable|unranked shows the other states.
+var social=/^(signed_out|off|syncing|unavailable|unranked)$/.test(new URLSearchParams(location.search).get('social'))?new URLSearchParams(location.search).get('social'):'';
+function sample(id,name,hue,score,isMe){var c=document.createElement('canvas'),x=c.getContext('2d');c.width=c.height=96;x.fillStyle='hsl('+hue+' 52% 44%)';x.fillRect(0,0,96,96);x.fillStyle='#fff';x.font='600 44px system-ui,sans-serif';x.textAlign='center';x.textBaseline='middle';x.fillText(Array.from(name)[0],48,51);
+ return{id:'p_sample-'+id,name:name,avatar:c.toDataURL('image/jpeg',.86),rank:null,score:score,isMe:!!isMe}}
+// pub: the public board, with 36 more sample players ahead of the friends.
+function standings(b,pub){var best=st.best[b.id],up=b.order==='desc',base=best===undefined?(up?100:60000):best;
+ var cast=[['mika','Mika',330,1.5],['aqing','阿青',150,1.15],['noor','Noor',35,.8],['long','Alexandria Montgomery',265,.4]];
+ if(pub)for(var i=1;i<=36;i++)cast.push(['public-'+i,'Player '+i,i*47%360,1.5+i*.05]);
+ var rows=cast.map(function(p){
+  var v=Math.round(up?base*p[3]:base/p[3]);return sample(p[0],p[1],p[2],Math.min(b.max===undefined?v:b.max,Math.max(b.min===undefined?v:b.min,v)))});
+ if(best!==undefined)rows.push(sample('you','You',210,best,true));
+ rows.sort(function(a,z){return up?z.score-a.score:a.score-z.score});
+ rows.forEach(function(p,i){p.rank=i&&rows[i-1].score===p.score?rows[i-1].rank:i+1});return rows}
 function ach(id){return F.achievements.find(function(a){return a.id===id})}
 var box=document.createElement('div');box.style.cssText='position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:2147483646;display:flex;flex-direction:column;gap:6px;align-items:center;pointer-events:none;font:13px system-ui,sans-serif';document.body.appendChild(box);
 function toast(t){var d=document.createElement('div');d.textContent=t;d.style.cssText='background:#1b1f2a;color:#fff;padding:8px 12px;border-radius:10px;box-shadow:0 4px 16px #0006';box.appendChild(d);setTimeout(function(){d.remove()},3200)}
-function progress(id,kind,val,item){var a=ach(id);if(!a)return;var cur=st.ach[id]||0;if(cur>=a.target)return;
- if(item!==undefined){var m=st.marks[id]=st.marks[id]||[];if(m.indexOf(item)>=0)return;m.push(item);if(m.length>200)m.shift();cur=m.length}
- else if(a.kind==='count')cur+=Math.max(0,val);else if(a.kind==='best')cur=Math.max(cur,val);else cur=val>=1?1:cur;
- st.ach[id]=Math.min(cur,a.target);save();if(st.ach[id]>=a.target)toast('Local preview · achievement unlocked: '+a.name)}
+// false: the platform did not take it (an ID that is not declared, or a value below 1).
+function progress(id,val,item){var a=ach(id);if(!a||!CAPS.achievements)return false;var marked=item!==undefined;
+ if(marked?a.kind!=='milestone'||typeof item!=='string'||!item:!Number.isSafeInteger(val)||val<=0)return false;var cur=st.ach[id]||0;if(cur>=a.target)return true;
+ if(marked){var m=(st.marks=st.marks||{})[id]=st.marks[id]||[];if(m.indexOf(item)>=0)return true;m.push(item);if(m.length>a.target)m.shift();cur=Math.max(cur,m.length)}
+ else cur=a.kind==='count'?cur+val:a.kind==='best'||a.kind==='milestone'?Math.max(cur,val):1;
+ st.ach[id]=Math.min(cur,a.target);save();to({__h:1,type:'achievements.changed'});if(st.ach[id]>=a.target)toast('Local preview · achievement unlocked: '+a.name);return true}
+// Same rule as the platform: a person is playing this game and it is not paused.
+function playing(){return mode==='human'&&running}
+function idle(){return mode==='human'?'paused':'practice'}
+var tokens=40,refilled=performance.now(),opened=-Infinity;
+function take(){var now=performance.now();tokens=Math.min(40,tokens+(now-refilled)/50);refilled=now;if(tokens<1)return false;tokens--;return true}
 function panel(tab,boardId){var o=document.getElementById('xdPlayDevPanel');if(o)o.remove();o=document.createElement('div');o.id='xdPlayDevPanel';
  o.style.cssText='position:fixed;inset:10% 8%;z-index:2147483647;background:#fff;color:#111;border-radius:14px;padding:16px;overflow:auto;font:14px system-ui,sans-serif;box-shadow:0 8px 40px #0008';
  var h='<b>Local preview — not the platform</b><p style="color:#666;margin:4px 0 12px">On TapTap Play this panel is drawn by the platform with real players, friends and periods. Here it lists this computer only.</p>';
  if(tab==='boards'){F.leaderboards.forEach(function(b){if(boardId&&b.id!==boardId)return;var v=st.best[b.id];h+='<div><b>'+esc(b.name)+'</b> ('+b.order+'): your best '+(v===undefined?'—':v)+'</div>'})}
+ else if(tab==='friends')h+='<div>Friends playing this game and their scores appear here.</div>';
  else{F.achievements.forEach(function(a){var p=st.ach[a.id]||0;h+='<div>'+(p>=a.target?'✓ ':'· ')+'<b>'+esc(a.name)+'</b> — '+esc(a.goal)+' ('+p+'/'+a.target+')</div>'})}
  h+='<p><button id="xdPlayDevClose">Close</button> <button id="xdPlayDevReset">Reset local data</button></p>';o.innerHTML=h;document.body.appendChild(o);
- o.querySelector('#xdPlayDevClose').onclick=function(){o.remove()};o.querySelector('#xdPlayDevReset').onclick=function(){st={best:{},ach:{},marks:{}};save();o.remove()}}
+ o.querySelector('#xdPlayDevClose').onclick=function(){o.remove()};o.querySelector('#xdPlayDevReset').onclick=function(){st={best:{},ach:{}};save();o.remove()}}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 var bc=null;try{bc=new BroadcastChannel(KEY+':rt')}catch(e){}
 function roster(c){return 1+c.peers.size}
+// Studio shows the App's invite button when the game has none, and keeps the round live while a room is open.
+function room(c){if(W)W.room(c.id,chans.get(c.id)===c,c.first&&!c.direct&&c.invitable?c.code:null)}
+function leave(c){if(!chans.delete(c.id))return;endAsks(c);room(c);if(bc)bc.postMessage({t:'leave',code:c.code,from:peer})}
 function status(c,s){ev('realtime.status',{channel:c.id,status:s})}
+// Seats like the live rooms: the creator takes 0, everyone else the lowest free one. Sample names, no accounts.
+var CAST=[['you','You',210],['mika','Mika',330],['aqing','阿青',150],['noor','Noor',35],['long','Alexandria Montgomery',265]];
+// Sample friends for view.friends and room.invite: the first joins, the second declines, the third never answers (6 s here, 90 s on the platform), the last one takes no invites.
+// With { all: true } the third one is away and is told by a push. That invite waits ten minutes on the platform.
+var REPLY=[null,[['accepted',1500],['joined',2500]],[['declined',2000]],[['timeout',6000]],[['not_accepting',0]]];
+function palOf(to){return REPLY.findIndex(function(x,i){return x&&'p_sample-'+CAST[i][0]===to})}
+function endAsks(c,to){Object.keys(c.asks).forEach(function(k){if(to!==undefined&&k!==to)return;c.asks[k].forEach(clearTimeout);delete c.asks[k]})}
+function answer(c,to,i,st){if(chans.get(c.id)!==c)return;
+ if(st==='joined'){if(roster(c)>=c.max)st='full';else{var used=[c.seat];c.peers.forEach(function(p){used.push(p.seat)});var n=0;while(used.indexOf(n)>=0)n++;c.peers.set('sample-'+CAST[i][0],{watch:false,seat:n,first:false,cast:i})}}
+ if(st!=='accepted')endAsks(c,to);ev('realtime.invite',{channel:c.id,to:to,status:st});if(st==='joined'){announce(c);tellPeople(c)}}
+function takeSeat(c){if(c.watch)return;var used=[];c.peers.forEach(function(p,k){if(p.seat!==null&&(p.first||k<peer||c.seat===null))used.push(p.seat)});if(c.seat===null||(used.indexOf(c.seat)>=0&&!c.first)){var n=0;while(used.indexOf(n)>=0)n++;c.seat=n;bc.postMessage({t:'seat',code:c.code,from:peer,seat:n})}}
+function people(c){if(social==='signed_out'||social==='unavailable'||social==='syncing')return{status:social,players:[]};var list=[];
+ function add(seat,mine,cast){var x=CAST[mine?0:cast||1+seat%(CAST.length-1)],p=sample(x[0]+(mine?'':'-'+seat),x[1],x[2],null,mine);list.push({seat:seat,id:p.id,name:p.name,avatar:p.avatar,isMe:p.isMe})}
+ if(c.seat!==null)add(c.seat,true);if(social!=='off')c.peers.forEach(function(p){if(!p.watch&&p.seat!==null)add(p.seat,false,p.cast)});
+ list.sort(function(a,b){return a.seat-b.seat});return{status:'ok',players:list,sample:true}}
+function tellPeople(c){if(!c.watch)ev('realtime.players',Object.assign({channel:c.id},people(c)))}
 function announce(c){var n=roster(c);status(c,{state:n>=2?'open':'waiting',code:c.code,players:n,local:true})}
 if(bc)bc.onmessage=function(e){var m=e.data;if(!m||m.from===peer)return;chans.forEach(function(c){if(c.code!==m.code)return;
- if(m.t==='join'||m.t==='here'){if(!c.peers.has(m.from)){if(roster(c)>=c.max&&!m.watch){if(m.t==='join')bc.postMessage({t:'full',code:c.code,from:peer,to:m.from});return}c.peers.set(m.from,m.watch);announce(c)}if(m.t==='join')bc.postMessage({t:'here',code:c.code,from:peer,watch:c.watch})}
- else if(m.t==='full'&&m.to===peer){status(c,{state:'error',code:'room_full',message:'The local room is full.'});chans.delete(c.id)}
- else if(m.t==='leave'){if(c.peers.delete(m.from))announce(c)}
- else if(m.t==='frame'&&c.peers.has(m.from))ev('realtime.frame',{channel:c.id,frame:m.value,meta:{from:m.seat,local:true}})})};
+ if(m.t==='join'||m.t==='here'){if(!c.peers.has(m.from)){if(roster(c)>=c.max&&!m.watch){if(m.t==='join')bc.postMessage({t:'full',code:c.code,from:peer,to:m.from});return}c.peers.set(m.from,{watch:m.watch,seat:Number.isInteger(m.seat)?m.seat:null,first:!!m.first});if(m.t==='here')takeSeat(c);announce(c);tellPeople(c)}if(m.t==='join')bc.postMessage({t:'here',code:c.code,from:peer,watch:c.watch,seat:c.seat,first:c.first})}
+ else if(m.t==='seat'&&c.peers.has(m.from)){c.peers.get(m.from).seat=m.seat;takeSeat(c);tellPeople(c)}
+ else if(m.t==='full'&&m.to===peer){status(c,{state:'error',code:'room_full',message:'The local room is full.'});chans.delete(c.id);room(c)}
+ else if(m.t==='leave'){if(c.peers.delete(m.from)){announce(c);tellPeople(c)}}
+ else if(m.t==='frame'&&c.peers.has(m.from))ev('realtime.frame',{channel:c.id,frame:m.value,meta:{from:m.from,seat:c.seat,local:true}})})};
 function code4(){var a='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',s='';for(var i=0;i<4;i++)s+=a[Math.floor(Math.random()*a.length)];return s}
-addEventListener('message',function(e){if(e.source!==fr.contentWindow)return;var m=e.data;if(!m||m.__g!==1||m.type!=='platform'||m.v!==1)return;
+addEventListener('message',function(e){if(!frame()||e.source!==frame().contentWindow)return;var m=e.data;if(!m||m.__g!==1||m.type!=='platform'||m.v!==1)return;
  var id=m.id,op=m.op,d=m.data||{};if(!Number.isSafeInteger(id)||id<=0)return;
+ if(asked.size<200)asked.set(id,{mode:mode,op:String(op).slice(0,40),data:brief(d)});
+ if(!/^(realtime|nearby)\\.send$|^device\\.(stop|frame)$/.test(op)&&!take())return no(id,'rate_limited');if(JSON.stringify(d).length>16384)return no(id,'too_large');
  try{switch(op){
- case'hello':return ok(id,{capabilities:CAPS,leaderboards:F.leaderboards,achievements:F.achievements.map(function(a){return{id:a.id,name:a.name,goal:a.goal,kind:a.kind,target:a.target,unit:a.unit,hint:a.hint,icon:a.icon}}),local:true});
- case'session.begin':{if(!(CAPS.boards||CAPS.achievements))return no(id,'not_supported');var o=d.options||{},bs=[];
-  if(Array.isArray(o.boards))bs=o.boards.filter(board);else if(typeof o.board==='string'){if(board(o.board))bs=[o.board]}else if(o.board!==false&&F.leaderboards[0])bs=[F.leaderboards[0].id];
-  if(!Number.isSafeInteger(d.run))return no(id,'bad_run');runs.set(d.run,{boards:bs,ended:false});return ok(id,{run:d.run,boards:bs})}
- case'session.metric':case'session.event':case'session.mark':case'session.hint':case'session.pause':case'session.resume':case'session.cancel':case'session.end':{
-  var r=runs.get(d.run);if(!r||r.ended)return no(id,'no_run');var a=Array.isArray(d.args)?d.args:[];
-  if(op==='session.metric'&&typeof a[0]==='string'&&Number.isFinite(+a[1]))progress(a[0],'metric',Math.trunc(+a[1]));
-  if(op==='session.event'&&typeof a[0]==='string')progress(a[0],'event',1);
-  if(op==='session.mark'&&typeof a[0]==='string'&&a[1]!=null)progress(a[0],'mark',0,String(a[1]).slice(0,64));
-  if(op==='session.cancel'){r.ended=true;return ok(id,{cancelled:true})}
-  if(op!=='session.end')return ok(id,{});
-  r.ended=true;var res=a[0]||{},sc={};if(res.scores&&typeof res.scores==='object')Object.keys(res.scores).forEach(function(k){sc[k]=res.scores[k]});if(Number.isSafeInteger(res.score)&&r.boards[0]&&!(r.boards[0] in sc))sc[r.boards[0]]=res.score;
-  var out={};r.boards.forEach(function(k){var b=board(k),v=sc[k];if(!Number.isSafeInteger(v)||v<b.min||v>b.max){out[k]={status:'skipped'};return}var p=st.best[k],better=p===undefined||(b.order==='desc'?v>p:v<p);if(better)st.best[k]=v;out[k]={status:'submitted',best:st.best[k],personalBest:better,local:true}});
-  save();if(Object.keys(out).some(function(k){return out[k].personalBest}))toast('Local preview · new personal best');return ok(id,{boards:out,local:true})}
- case'view.rivals':{var b=board(d.board);if(!CAPS.rivals||!b)return ok(id,{targets:[]});var best=st.best[b.id],base=best===undefined?(b.order==='desc'?100:60000):best;
+ case'shell.requestColor':return ok(id,running&&['srgb','p3','hdr'].includes(d.color));
+ case'shell.setPauseMode':return ok(id,W?W.setPauseMode(d.mode):playing()&&['auto','tap','live'].includes(d.mode));
+ case'hello':CAPS=ALL;return ok(id,{capabilities:d.local?Object.assign({},CAPS,{pause:true,display:true},d.device===true?{mic:false,camera:false}:{}):CAPS,display:d.local?{quality:'full',targetFps:60,powerSave:null,thermal:'unknown',hdr:false,p3:false}:undefined,leaderboards:F.leaderboards,achievements:F.achievements.map(function(a){return{id:a.id,name:a.name,goal:a.goal,kind:a.kind,target:a.target,unit:a.unit,hint:a.hint,icon:a.icon,gold:a.gold}}),local:true});
+ case'session.begin':{if(!Number.isSafeInteger(d.run)||d.run<=0||runs.has(d.run))return no(id,'bad_run');if(!(CAPS.boards||CAPS.achievements))return no(id,'unavailable');if(!playing())return no(id,idle());var o=d.options||{},bs=[];
+  if(Array.isArray(o.boards))bs=o.boards.filter(function(b,i,all){return board(b)&&all.indexOf(b)===i});else if(typeof o.board==='string'){if(board(o.board))bs=[o.board]}else if(o.board!==false&&F.leaderboards[0])bs=[F.leaderboards[0].id];
+  var alone=o.independent===true;
+  if(!alone)runs.forEach(function(r){if(!r.independent)r.ended=true});runs.set(d.run,{boards:bs,ended:false,independent:alone});bs.forEach(function(k){holder[k]=d.run});return ok(id,{boards:bs,achievements:CAPS.achievements&&!alone})}
+ case'session.status':case'session.metric':case'session.event':case'session.mark':case'session.hint':case'session.pause':case'session.resume':case'session.cancel':case'session.end':{
+  var r=runs.get(d.run),a=Array.isArray(d.args)?d.args:[];
+  if(op==='session.end'&&r&&r.result)return ok(id,r.result);
+  if(op==='session.status'){var so={};if(r)r.boards.forEach(function(k){so[k]={eligible:true,local:true}});return ok(id,so)}
+  if(op==='session.cancel'){if(!r||r.ended)return ok(id,false);r.ended=true;return ok(id,true)}
+  if(!r)return no(id,'bad_run');if(r.ended)return no(id,'ended');if(mode!=='human'){r.ended=true;return no(id,'stale')}
+  if(op==='session.pause'||op==='session.resume')return ok(id,true);
+  if(op!=='session.end'&&!playing())return no(id,'paused');
+  if(op!=='session.end'&&r.independent)return ok(id,false);
+  if(op==='session.metric')return ok(id,progress(a[0],Math.trunc(Number(a[1]))));
+  if(op==='session.event')return ok(id,progress(a[0],1));
+  if(op==='session.mark')return ok(id,progress(a[0],0,a[1]===undefined?null:a[1]));
+  if(op!=='session.end')return ok(id,false);
+  r.ended=true;var res=a[0]||{},sc={};if(res.scores&&typeof res.scores==='object')Object.keys(res.scores).forEach(function(k){sc[k]=res.scores[k]});if(Number.isSafeInteger(res.score)&&r.boards[0]&&!Number.isSafeInteger(sc[r.boards[0]]))sc[r.boards[0]]=res.score;
+  var out={};r.boards.forEach(function(k){var b=board(k),v=sc[k],total;if(!Number.isSafeInteger(v))return;if(holder[k]!==d.run){out[k]={status:'practice',periods:{}};return}
+   if(r.independent&&typeof res.part==='string'&&v>=0){var pk=k+(typeof res.series==='string'?'~'+res.series:''),ps=(st.parts=st.parts||{})[pk]=st.parts[pk]||{};ps[res.part]=Math.max(v,ps[res.part]||0);v=total=Object.keys(ps).reduce(function(n,x){return n+ps[x]},0)}
+   if(v<b.min||v>b.max){out[k]={status:'bad_score',periods:{}};return}var p=st.best[k],better=p===undefined||(b.order==='desc'?v>p:v<p);if(better)st.best[k]=v;out[k]={status:'ranked',best:st.best[k],periods:{},change:p===undefined?'first':better?'improved':'kept',personalBest:better,local:true};(b.periods||[b.defaultPeriod]).forEach(function(q){out[k].periods[q]={best:st.best[k],change:out[k].change}});
+   if(total!==undefined)out[k].total=total;if(res.reveal===true)out[k].entry={label:'Your best '+st.best[k]+' (preview)',scope:'global',period:b.defaultPeriod}});
+  save();if(Object.keys(out).some(function(k){return out[k].personalBest}))toast('Local preview · new personal best');
+  return ok(id,r.result={outcome:typeof res.outcome==='string'&&/^[a-z]{1,16}$/.test(res.outcome)?res.outcome:'complete',boards:out,local:true})}
+ case'view.progress':{if(!playing()||!CAPS.achievements)return ok(id,{status:'unavailable'});var pi=F.achievements.map(function(a){var v=st.ach[a.id]||0;return{id:a.id,value:v,unlocked:v>=a.target}}),pn=pi.filter(function(x){return x.unlocked}).length;return ok(id,{status:'ok',completed:pn,total:pi.length,platinum:Array.isArray(F.achievementPlatinum)&&F.achievementPlatinum.every(function(k){return pi.some(function(x){return x.id===k&&x.unlocked})}),items:pi})}
+ case'view.rivals':{var b=board(d.board);if(!CAPS.rivals||!b||!playing())return ok(id,{targets:[]});var best=st.best[b.id],base=best===undefined?(b.order==='desc'?100:60000):best;
   var t=b.order==='desc'?[Math.ceil(base*1.1)+1,Math.ceil(base*1.5)+2]:[Math.max(b.min,Math.floor(base*0.9)-1),Math.max(b.min,Math.floor(base*0.7)-2)];return ok(id,{targets:t.map(function(v){return{value:v}}),sample:true})}
- case'shell.open':{if(d.tab!=='boards'&&d.tab!=='achievements')return no(id,'bad_tab');if(!(d.tab==='boards'?CAPS.boards:CAPS.achievements))return no(id,'not_supported');panel(d.tab,typeof d.board==='string'?d.board:null);return ok(id,{})}
- case'realtime.open':{if(!CAPS.realtime||!bc)return no(id,'not_supported');var opt=d.options||{},act=opt.action,cd=typeof opt.code==='string'?opt.code.toUpperCase():null;
-  if(!Number.isSafeInteger(d.channel)||chans.has(d.channel))return no(id,'bad_channel');if(act==='join'&&!cd)return no(id,'code_required');if(act==='match'&&!F.multiplayer.matchmaking)return no(id,'matchmaking_off');
-  var c={id:d.channel,code:act==='create'?code4():act==='match'?'MATCH':cd,peers:new Map(),max:F.multiplayer.maxPlayers,watch:act==='watch',seat:peer};if(!c.code)return no(id,'code_required');
-  chans.set(c.id,c);ok(id,{status:{state:'waiting',code:c.code,players:1,local:true}});bc.postMessage({t:'join',code:c.code,from:peer,watch:c.watch});return}
- case'realtime.send':{var c2=chans.get(d.channel);if(!c2)return no(id,'no_channel');if(c2.watch)return no(id,'watching');bc.postMessage({t:'frame',code:c2.code,from:peer,seat:peer,value:d.value});return ok(id,{})}
- case'realtime.close':{var c3=chans.get(d.channel);if(c3){chans.delete(c3.id);bc.postMessage({t:'leave',code:c3.code,from:peer})}return ok(id,{})}
- case'nearby.open':case'nearby.send':case'nearby.close':return no(id,'not_supported');
+ case'view.friendBoard':case'view.globalBoard':{var pub=op==='view.globalBoard',fb=(pub?CAPS.globalBoard:CAPS.friendBoard)&&board(d.board),fp=d.period===undefined&&fb?fb.defaultPeriod:d.period,fo={board:d.board||null,period:null,me:null,players:[],total:0,next:null};
+  if(!fb)return ok(id,Object.assign(fo,{status:'unavailable',reason:'no_board'}));if(fb.periods&&fb.periods.indexOf(fp)<0)return ok(id,Object.assign(fo,{status:'unavailable',reason:'bad_period'}));
+  if(mode!=='human')return ok(id,Object.assign(fo,{status:'unavailable',reason:'practice'}));fo.period=fp;
+  if(social&&social!=='unranked'&&!(pub&&(social==='signed_out'||social==='off')))return ok(id,Object.assign(fo,{status:social},social==='unavailable'?{reason:'failed'}:{}));
+  var all=standings(fb,pub),at=Number.isSafeInteger(d.cursor)&&d.cursor>0?d.cursor:0,n=Number.isInteger(d.limit)?Math.min(50,Math.max(1,d.limit)):50;
+  return ok(id,Object.assign(fo,{status:'ok',me:all.filter(function(p){return p.isMe})[0]||sample('you','You',210,null,true),players:all.slice(at,at+n),total:all.length,next:all.length>at+n?at+n:null,sample:true}))}
+ case'view.rank':{var rb=CAPS.rank&&board(d.board),rp=d.period===undefined&&rb?rb.defaultPeriod:d.period,rs=d.scope==='friends'?'friends':'global',ro={board:d.board||null,period:null,scope:'global',rank:null,score:null,best:null,total:null};
+  if(!rb)return ok(id,Object.assign(ro,{status:'unavailable',reason:'no_board'}));if(rb.periods&&rb.periods.indexOf(rp)<0)return ok(id,Object.assign(ro,{status:'unavailable',reason:'bad_period'}));
+  if(mode!=='human')return ok(id,Object.assign(ro,{status:'unavailable',reason:'practice'}));ro.period=rp;ro.scope=rs;
+  if(social==='signed_out'||social==='unavailable'||(social==='off'&&rs==='friends'))return ok(id,Object.assign(ro,{status:'unavailable',reason:social==='unavailable'?'failed':social}));
+  if(social==='syncing')return ok(id,Object.assign(ro,{status:'syncing',reason:'score'}));
+  var rows=standings(rb,rs==='global'),me=social==='unranked'?null:rows.filter(function(p){return p.isMe})[0];
+  if(!me)return ok(id,Object.assign(ro,{status:'unranked',reason:'no_score',total:rows.length,sample:true}));
+  return ok(id,Object.assign(ro,{status:'ranked',rank:me.rank,score:me.score,best:me.score,total:rows.length,sample:true}))}
+ case'view.player':return ok(id,{nickname:mode==='human'&&(CAPS.boards||CAPS.realtime)&&social!=='signed_out'?'You':''});
+ case'shell.copyText':{if(!playing()||typeof d.text!=='string'||!d.text.trim()||d.text.length>10000||!navigator.clipboard)return ok(id,false);
+  return void navigator.clipboard.writeText(d.text).then(function(){toast('Local preview · copied.');ok(id,true)},function(){ok(id,false)})}
+ case'shell.share':{if(!playing())return ok(id,false);var line=function(v){return typeof v==='string'?v.trim():''},words=[line(d.text),/^https?:/.test(line(d.url))?line(d.url):''].filter(Boolean).join('\\n');
+  if(m.file===undefined){if(!words||!navigator.clipboard)return ok(id,false);return void navigator.clipboard.writeText(words).then(function(){toast('Local preview · copied. In TapTap Play the system share sheet opens.');ok(id,true)},function(){ok(id,false)})}
+  var ext={'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/gif':'gif','video/mp4':'mp4','video/webm':'webm'}[d.type];if(!ext||!(m.file instanceof ArrayBuffer)||!m.file.byteLength||m.file.byteLength>33554432)return ok(id,false);
+  var link=document.createElement('a');link.href=URL.createObjectURL(new Blob([m.file],{type:d.type}));link.download=(line(d.name).replace(/\\.[a-z0-9]{1,5}$/i,'')||'share')+'.'+ext;link.click();toast('Local preview · saved. In TapTap Play the player sees it first, then shares or saves it.');return ok(id,true)}
+ case'view.friends':{if(mode!=='human')return ok(id,{status:'unavailable',reason:'practice',friends:[]});if(!CAPS.friends)return ok(id,{status:'unavailable',reason:'not_supported',friends:[]});
+  if(social&&social!=='unranked')return ok(id,Object.assign({status:social,friends:[]},social==='unavailable'?{reason:'failed'}:{}));
+  return ok(id,{status:'ok',friends:CAST.slice(1).map(function(x,i){var p=sample(x[0],x[1],x[2],null);return{id:p.id,name:p.name,avatar:p.avatar,state:i?'online':'playing',canInvite:CAPS.invites&&i<3}}).map(function(f,i){return d.all===true&&i===2?Object.assign(f,{state:'offline'}):f}).sort(function(a,b){return(a.state==='offline')-(b.state==='offline')}),sample:true})}
+ case'shell.open':{if(document.getElementById('xdPlayDevPanel'))return ok(id,false);if(performance.now()-opened<1500)return no(id,'rate_limited');if(!(d.tab==='friends'||(d.tab==='boards'?CAPS.boards:d.tab==='achievements'&&CAPS.achievements)))return ok(id,false);opened=performance.now();panel(d.tab,typeof d.board==='string'?d.board:null);return ok(id,true)}
+ case'realtime.open':{if(!Number.isSafeInteger(d.channel)||d.channel<=0||chans.has(d.channel))return no(id,'bad_channel');if(!CAPS.realtime||!bc)return no(id,'not_supported');if(!playing())return no(id,idle());
+  var opt=d.options||{},cd=typeof opt.code==='string'?opt.code.toUpperCase():null,act=['create','join','match','watch'].includes(opt.action)?opt.action:cd?'join':'create';
+  if((act==='join'||act==='watch')&&!cd)return no(id,'bad_code');if(act==='match'&&!F.multiplayer.matchmaking)return no(id,'not_supported');
+  var c={id:d.channel,code:act==='create'?code4():act==='match'?'MATCH':cd,peers:new Map(),max:F.multiplayer.maxPlayers,watch:act==='watch',seat:act==='create'?0:null,first:act==='create',direct:opt.directInvite===true,invitable:opt.invitable!==false,asks:{}};
+  chans.set(c.id,c);ok(id,{status:{state:'waiting',code:c.code,players:1,local:true}});room(c);bc.postMessage({t:'join',code:c.code,from:peer,watch:c.watch});tellPeople(c);if(c.seat===null)setTimeout(function(){if(chans.get(c.id)===c&&c.seat===null){takeSeat(c);tellPeople(c)}},400);return}
+ case'realtime.send':{var c2=chans.get(d.channel);if(!c2)return no(id,'closed');if(c2.watch)return no(id,'watching');bc.postMessage({t:'frame',code:c2.code,from:peer,value:d.value});return ok(id,{})}
+ case'realtime.players':{var c4=chans.get(d.channel);if(!c4)return no(id,'closed');return ok(id,c4.watch?{status:'unavailable',reason:'watching',players:[]}:people(c4))}
+ case'realtime.setInvitable':{var c7=chans.get(d.channel);if(!c7||typeof d.value!=='boolean')return ok(id,false);c7.invitable=d.value;room(c7);if(!d.value)Object.keys(c7.asks).forEach(function(to){answer(c7,to,palOf(to),'cancelled')});return ok(id,true)}
+ case'realtime.invite':{var c5=chans.get(d.channel),pal=palOf(d.to);if(!CAPS.invites)return no(id,'not_supported');if(!c5)return no(id,'closed');if(!c5.direct)return no(id,'needs_direct_invite');if(pal<0)return no(id,'bad_friend');if(!c5.invitable)return no(id,'not_invitable');if(social==='signed_out')return no(id,'signed_out');
+  if(!c5.asks[d.to])c5.asks[d.to]=REPLY[pal].map(function(x){return setTimeout(function(){answer(c5,d.to,pal,x[0])},x[1])});return ok(id,{status:REPLY[pal][0][1]?'sent':'waiting'})}
+ case'realtime.cancelInvite':{var c6=chans.get(d.channel);if(!c6||!c6.asks[d.to])return ok(id,false);answer(c6,d.to,palOf(d.to),'cancelled');return ok(id,true)}
+ case'realtime.close':{var c3=chans.get(d.channel);if(c3)leave(c3);return ok(id,true)}
+ case'realtime.hasMatch':case'realtime.activateInvite':case'realtime.copyInvite':return ok(id,false);
+ case'realtime.takeInvite':return ok(id,'');
+ case'nearby.open':return no(id,'not_supported');
+ case'nearby.send':return no(id,'closed');
+ case'nearby.close':return ok(id,true);
+ case'device.start':return ok(id,{ok:false,permission:'denied',reason:'not_allowed'});
+ case'device.stop':case'device.color':case'device.preview':case'device.frame':return ok(id,false);
  default:return no(id,'unknown_op')}}catch(err){no(id,'failed')}});
+// The shell loads the game into a fresh frame (reload, or play again after leaving): its run and channel numbers start over, so drop what the old page left. Saved records stay. The platform does the same when a frame goes.
+addEventListener('xdFrameReset',function(){runs.clear();chans.forEach(leave)});
+addEventListener('studio:leave',function(){runs.clear();chans.forEach(function(c){leave(c);status(c,{state:'closed',code:'exit'})})});
 addEventListener('pagehide',function(){if(bc)chans.forEach(function(c){bc.postMessage({t:'leave',code:c.code,from:peer})})});
 })();</script>`;
 }
@@ -1135,7 +1368,7 @@ return { devPlayHostScript };
 })();
 
 // ---- tools/cli/lib/brief.mjs
-const __mod7_brief_mjs = (() => {
+const __mod8_brief_mjs = (() => {
 const fs = __node_fs.default;
 const path = __node_path.default;
 /* 设计简报：写代码之前先回答的几个问题。init 把它放进游戏目录的 DESIGN.md，taptap-play brief 给老项目补上并列出还没回答的。
@@ -1147,7 +1380,7 @@ const BRIEF_FILE = 'DESIGN.md';
 // 各家编程 AI 默认读的项目说明文件名不一样，都指向同一份 AGENTS.md，规则只写一处。
 const POINTER = `# TapTap Play game
 
-The working guide for this game is AGENTS.md in this folder. Read all of it before designing or writing code, then answer ${BRIEF_FILE}.
+Start with the design goals in AGENTS.md and answer ${BRIEF_FILE}. Refer to the relevant SDK, testing and publishing sections as you work.
 
 @AGENTS.md
 `;
@@ -1157,25 +1390,25 @@ const LOCAL_ONLY_FILES = new Set(['AGENTS.md', BRIEF_FILE, ...Object.keys(GUIDE_
 
 const BRIEF_QUESTIONS = Object.freeze([
   { id: 'demo', title: 'The demo',
-    ask: 'A stranger scrolls to the game and the demo is playing. What moves in the first second, what do they understand within three seconds, and which one moment makes them want to play?' },
+    ask: 'What will someone scrolling past notice in the first few seconds? What makes them want to play?' },
   { id: 'takeover', title: 'Taking over',
     ask: 'Does the player continue the round the demo was playing ("takeover": "continue", the default) or start a new round at once ("takeover": "fresh" in game.json)? Why does that suit this game?' },
   { id: 'first-second', title: 'The first second of play',
-    ask: 'Right after the tap: what is on screen, what is the first thing the player does, and how does the game answer it? Nothing should need reading first.' },
+    ask: 'How will players know what to try first and see the result without an explanation?' },
   { id: 'mastery', title: 'What skill changes',
-    ask: 'With the same controls, what does a practiced player notice, plan or risk that a newcomer does not? Name two situations where the best choice differs.' },
-  { id: 'arc', title: 'Minute 5, minute 20, minute 60',
-    ask: 'What is new at each point: a rule, a situation or a goal, not only bigger numbers? Say which of these the first version includes.' },
+    ask: 'What new possibilities does practice reveal with the same controls?' },
+  { id: 'arc', title: 'How play evolves',
+    ask: 'How do decisions change as play unfolds? What can players experience in this version?' },
   { id: 'return', title: 'Coming back',
-    ask: 'Why open it again tomorrow, and what is waiting from the last visit (progress, an unfinished goal, a personal best)?' },
+    ask: 'What will players want to return to?' },
   { id: 'look', title: 'Subject and camera',
-    ask: 'What is the one thing the eye rests on, from which camera, and what makes a screenshot recognisable with the title hidden? Real-time 3D with procedural models is the default; say so if 2D serves this idea better.' },
+    ask: 'Where should players look during play? What makes this game recognizable in motion?' },
 ]);
 
 function briefTemplate(){
   return `# Design brief
 
-Answer every question before writing code, in the creator's language; two or three sentences each. If the creator gave no idea yet, offer three directions first, each with one line on what the demo shows and how the player takes over, and let them choose. Update this file when the design changes. It stays on this computer and is never published.
+Answer briefly in the creator's language before coding. Update the answers as the game evolves. This file stays local.
 
 ${BRIEF_QUESTIONS.map((q, i) => `## ${i + 1}. ${q.title}
 
@@ -1212,11 +1445,11 @@ return { BRIEF_FILE, GUIDE_POINTERS, LOCAL_ONLY_FILES, BRIEF_QUESTIONS, briefTem
 })();
 
 // ---- tools/cli/lib/files.mjs
-const __mod6_files_mjs = (() => {
+const __mod7_files_mjs = (() => {
 const fs = __node_fs.default;
 const path = __node_path.default;
 const { createHash } = __node_crypto;
-const { LOCAL_ONLY_FILES } = __mod7_brief_mjs;
+const { LOCAL_ONLY_FILES } = __mod8_brief_mjs;
 /* 列出要推送的文件：跳过以点开头的文件和目录（含 .xd-games.json、.git）、node_modules 以及 .xd-games.json 里 ignore 匹配的路径。
  * 最外层给 AI 看的说明和设计简报（AGENTS.md、CLAUDE.md、GEMINI.md、DESIGN.md）只留在本机，不管 ignore 怎么写都不发布。
  * 其余文件全部算进清单，类型、路径和大小是否合规由 checkOpenManifest 判断，不在这里悄悄丢掉。 */
@@ -1306,7 +1539,7 @@ return { wouldPublishOutput, globToRegExp, makeIgnore, sha256, collectFiles, man
 })();
 
 // ---- tools/cli/lib/project.mjs
-const __mod8_project_mjs = (() => {
+const __mod9_project_mjs = (() => {
 const fs = __node_fs.default;
 const path = __node_path.default;
 /* 游戏目录里的 .taptap-play.json（兼容旧版 .xd-games.json）：记录游戏 ID、短码、所基于的线上快照和还在检查中的快照。推送、回退、取回成功后更新。 */
@@ -1362,8 +1595,8 @@ return { PROJECT_FILE, LEGACY_PROJECT_FILE, DEFAULT_IGNORE, projectPath, readPro
 // ---- tools/cli/.taptap-play-plugin-host.mjs
 const { devPlayHostScript } = __mod1_play_dev_host_mjs;
 const { normalizeOpenPlay } = __mod3_open_play_js;
-const { collectFiles, makeIgnore } = __mod6_files_mjs;
-const { readProject, DEFAULT_IGNORE } = __mod8_project_mjs;
+const { collectFiles, makeIgnore } = __mod7_files_mjs;
+const { readProject, DEFAULT_IGNORE } = __mod9_project_mjs;
 
 
 

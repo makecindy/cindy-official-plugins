@@ -60,7 +60,7 @@ call_tool(name:"schema", args:{_positional:["package-management","get-test-qr-co
 
 ## H5 目录与方向
 
-`upload-h5-package` 也接受构建目录;目录上传必须显式指定真实方向,CLI 会生成确定性 ZIP。排除项、方向和版本细则见 [H5 目录上传](taptap-suite/references/taptap-package-management/references/h5-directory-upload.md)。
+`upload-h5-package` 也接受构建目录;目录上传必须显式指定真实方向,CLI 会生成确定性 ZIP。排除项、方向、版本细则及 H5 发版生效与重启验收步骤见 [H5 目录上传](taptap-suite/references/taptap-package-management/references/h5-directory-upload.md)。
 
 ## 执行规则
 

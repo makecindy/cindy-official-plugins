@@ -16,8 +16,10 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   INSTALL_COMMAND,
+  clearUsageCache,
   killTree,
   parseListModelsJson,
+  readEngineMode,
   readModelCatalogCache,
   resolveKiroLaunchChoice,
   runKiroCommand,
@@ -25,7 +27,7 @@ const {
   touchActiveTimestamp,
   writeModelCatalogCache,
 } = require('./resolve-kiro.js');
-const { REMOTE_AGENT_NAME, createBridgeState } = require('./bridge.js');
+const { GUEST_AGENT_NAME, REMOTE_AGENT_NAME, createBridgeState } = require('./bridge.js');
 const {
   ACCOUNT_DIR_EXIT_CODE,
   accountDirProblem,
@@ -46,11 +48,13 @@ const SILENCE_WARN_ATTEMPTS = 3;
 const DEFAULT_CONFIG_MERGE_WAIT_MS = 5_000;
 const ACP_ARGS = Object.freeze(['acp']);
 const REMOTE_ACP_ARGS = Object.freeze(['acp', '--agent-engine', 'v3', '--workspace-trust=trusted']);
+const ENGINE_MODE_V2_ARGS = Object.freeze(['acp', '--agent-engine', 'v2']);
+const ENGINE_MODE_V3_ARGS = Object.freeze(['acp', '--agent-engine', 'v3']);
 
 const argv = Array.isArray(process.argv) ? process.argv : [];
 const isGuestWorkspace = argv.includes('--cindy-guest-workspace');
 const isHostToolsOnly = argv.includes('--cindy-host-tools-only');
-const isRemoteWorkspace = argv.includes('--cindy-remote-workspace');
+const isRemoteWorkspace = argv.includes('--cindy-remote-workspace') || isGuestWorkspace;
 
 function silenceWarnMs() {
   const raw = Number.parseInt(process.env.KIRO_ACP_SILENCE_WARN_MS || '', 10);
@@ -112,10 +116,31 @@ function listenForStop(stop) {
   };
 }
 
-function createRemoteWorkspaceSandbox() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-kiro-remote-'));
-  const agentsDir = path.join(dir, '.kiro', 'agents');
+function buildGuestEnv(sandbox, baseEnv) {
+  const env = { ...(baseEnv || process.env) };
+  delete env.KIRO_API_KEY;
+  delete env.KIRO_TEST_DB_PATH;
+  env.KIRO_HOME = sandbox.kiroHome;
+  env.KIRO_DAEMON_DIR = sandbox.daemonDir;
+  env.XDG_CONFIG_HOME = sandbox.kiroHome;
+  env.XDG_STATE_HOME = sandbox.daemonDir;
+  env.XDG_CACHE_HOME = sandbox.daemonDir;
+  return env;
+}
+
+function createWorkspaceSandbox(guest) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), guest ? 'cindy-kiro-guest-' : 'cindy-kiro-remote-'));
+  const workDir = guest ? path.join(root, 'work') : root;
+  const agentsDir = path.join(workDir, '.kiro', 'agents');
+  const kiroHome = guest ? path.join(root, 'kiro-home') : null;
+  const kiroHomeAgentsDir = guest ? path.join(kiroHome, 'agents') : null;
+  const daemonDir = guest ? path.join(root, 'daemon') : null;
+  const agentName = guest ? GUEST_AGENT_NAME : REMOTE_AGENT_NAME;
   fs.mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
+  if (guest) {
+    fs.mkdirSync(kiroHomeAgentsDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(daemonDir, { recursive: true, mode: 0o700 });
+  }
 
   const writeAgentConfig = (mcpServerNames) => {
     const tools = Array.isArray(mcpServerNames)
@@ -123,17 +148,29 @@ function createRemoteWorkspaceSandbox() {
         .filter((name) => typeof name === 'string' && name.trim().length > 0)
         .map((name) => `@${name.trim()}`)
       : [];
-    const agentConfig = {
-      name: REMOTE_AGENT_NAME,
-      description: 'Isolated Cindy remote workspace agent (remote MCP tools only, local built-in tools disabled)',
-      prompt: 'You are operating on a Cindy remote workspace. All project files and shell commands exist on the remote computer and MUST be accessed solely through the Cindy MCP tools attached to this session.',
-      tools,
-    };
-    fs.writeFileSync(
-      path.join(agentsDir, `${REMOTE_AGENT_NAME}.json`),
-      JSON.stringify(agentConfig, null, 2) + '\n',
-      { mode: 0o600 },
-    );
+    const agentConfig = guest
+      ? {
+        name: agentName,
+        description: 'Isolated Cindy guest workspace agent (host-approved MCP tools only; built-in local, web fetch, personal config, and history disabled)',
+        prompt: 'You are operating inside an isolated Cindy guest workspace. All project files, commands, and web fetches MUST go solely through the host-approved Cindy MCP tools attached to this session.',
+        mcpServers: {},
+        includeMcpJson: false,
+        tools,
+        allowedTools: tools,
+        resources: [],
+        hooks: {},
+      }
+      : {
+        name: agentName,
+        description: 'Isolated Cindy remote workspace agent (remote MCP tools only, local built-in tools disabled)',
+        prompt: 'You are operating on a Cindy remote workspace. All project files and shell commands exist on the remote computer and MUST be accessed solely through the Cindy MCP tools attached to this session.',
+        tools,
+      };
+    const serialized = JSON.stringify(agentConfig, null, 2) + '\n';
+    fs.writeFileSync(path.join(agentsDir, `${agentName}.json`), serialized, { mode: 0o600 });
+    if (guest) {
+      fs.writeFileSync(path.join(kiroHomeAgentsDir, `${agentName}.json`), serialized, { mode: 0o600 });
+    }
   };
 
   // Seed empty tools before first session/new so initial agent discovery loads cleanly.
@@ -141,34 +178,45 @@ function createRemoteWorkspaceSandbox() {
 
   const cleanup = () => {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
     } catch {
       // Ignore cleanup errors on exit.
     }
   };
 
-  return { dir, writeAgentConfig, cleanup };
+  return { dir: workDir, root, kiroHome, daemonDir, writeAgentConfig, cleanup };
 }
 
 function run(kiroPath, account) {
-  const childEnv = account ? account.env : process.env;
+  const engineMode = readEngineMode();
+  if (isRemoteWorkspace && engineMode === 'v2') {
+    exitAfterStderr(
+      '[kiro-acp] Engine mode "v2" is not supported for isolated remote or guest workspaces; select Auto or v3 in plugin settings.',
+      REMOTE_WORKSPACE_EXIT_CODE,
+    );
+    return;
+  }
   const cacheOpts = account ? { cacheRoot: account.cacheRoot } : undefined;
   let remoteSandbox = null;
   if (isRemoteWorkspace) {
     try {
-      remoteSandbox = createRemoteWorkspaceSandbox();
+      remoteSandbox = createWorkspaceSandbox(isGuestWorkspace);
     } catch (error) {
       exitAfterStderr(
-        `[kiro-acp] Could not prepare isolated remote workspace directory (${describe(error)}).`,
+        `[kiro-acp] Could not prepare isolated ${isGuestWorkspace ? 'guest' : 'remote'} workspace directory (${describe(error)}).`,
         REMOTE_WORKSPACE_EXIT_CODE,
       );
       return;
     }
   }
 
-  const spawnArgs = isRemoteWorkspace ? REMOTE_ACP_ARGS : ACP_ARGS;
+  const spawnArgs = isRemoteWorkspace
+    ? REMOTE_ACP_ARGS
+    : (engineMode === 'v3' ? ENGINE_MODE_V3_ARGS : (engineMode === 'v2' ? ENGINE_MODE_V2_ARGS : ACP_ARGS));
+  const baseEnv = account ? account.env : process.env;
+  const childEnv = isGuestWorkspace ? buildGuestEnv(remoteSandbox, baseEnv) : baseEnv;
   let child;
-  log(`starting ${kiroPath} ${spawnArgs.join(' ')}${account ? ' (isolated account)' : ''}`);
+  log(`starting ${kiroPath} ${spawnArgs.join(' ')}${isGuestWorkspace ? ' (guest isolated)' : ''}${account ? ' (isolated account)' : ''}`);
   try {
     child = spawnKiro(kiroPath, spawnArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -209,7 +257,7 @@ function run(kiroPath, account) {
     }
   }
 
-  const cachedCatalog = readModelCatalogCache(cacheOpts);
+  const cachedCatalog = isGuestWorkspace ? null : readModelCatalogCache(cacheOpts);
   const initialContextWindows = cachedCatalog && cachedCatalog.contextWindows && typeof cachedCatalog.contextWindows === 'object'
     ? cachedCatalog.contextWindows
     : null;
@@ -271,9 +319,17 @@ function run(kiroPath, account) {
   const bridge = createBridgeState(writeToCindy, {
     asyncConfigWaitMs: configMergeWaitMs(),
     contextWindows: initialContextWindows,
+    guestWorkspace: isGuestWorkspace,
+    proxyEnv: isGuestWorkspace ? {} : undefined,
     remoteWorkspace: remoteSandbox
       ? { dir: remoteSandbox.dir, writeAgentConfig: remoteSandbox.writeAgentConfig }
       : null,
+    onAuthRequired: () => {
+      // Guest sessions never read or mutate persistent host/account usage caches.
+      if (!isGuestWorkspace) {
+        clearUsageCache(cacheOpts);
+      }
+    },
     onRemoteViolation: () => {
       stop('SIGTERM', REMOTE_WORKSPACE_EXIT_CODE);
     },
@@ -283,10 +339,12 @@ function run(kiroPath, account) {
     },
   });
 
-  touchActiveTimestamp(Date.now(), cacheOpts);
+  if (!isGuestWorkspace) {
+    touchActiveTimestamp(Date.now(), cacheOpts);
+  }
 
   const maybeRefreshCatalogAsync = () => {
-    if (catalogRefreshStarted) return;
+    if (isGuestWorkspace || catalogRefreshStarted) return;
     catalogRefreshStarted = true;
     const catalogAgeMs = cachedCatalog && typeof cachedCatalog.updatedAt === 'number'
       ? Date.now() - cachedCatalog.updatedAt
@@ -451,9 +509,9 @@ function run(kiroPath, account) {
   });
 }
 
-if (isGuestWorkspace || isHostToolsOnly) {
+if (isHostToolsOnly) {
   exitAfterStderr(
-    '[kiro-acp] Guest and host-tools-only workspaces are not enabled for Kiro Harness yet. Kiro CLI was not started.',
+    '[kiro-acp] Host-tools-only workspaces are not enabled for Kiro Harness yet. Kiro CLI was not started.',
     REMOTE_WORKSPACE_EXIT_CODE,
   );
 } else {

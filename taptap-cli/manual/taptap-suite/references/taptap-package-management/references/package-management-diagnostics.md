@@ -23,10 +23,14 @@
 1. 先调 `package-management get-available-package-types`，拿本次实际返回的 `available_package_types`。
 2. `available_package_types` 为空时不要重试同一个命令；按响应的 `empty_reason` 分流（`declared_package_types` 只是创建声明的核对值，不代表可上传类型）：
    - `package_type_undeclared`：还没保存创建时的包体类型，也没有已绑定的 APK/PC 包体。先与用户确认方向，再用 `call_tool(name:"qualification save-draft", args:{developer_id:"<developerId>", app_id:"<appId>", data:{app_features:{package_types:["<类型>"]}}, idempotency_key:"<package-type-key>", dry_run:true})` 预览；用户确认后复用同一参数与 key 加 `yes:true` 执行，补存创建时的同一类型，读回后重调本接口；不要猜类型、不要新建游戏、不要改用其它类型试探。跨域恢复口径见 [前置条件与账号状态恢复](taptap-suite/references/prerequisite-recovery.md)。
-   - `declared_not_applicable`：已保存声明与当前形态或包体状态冲突（例如声明 `spark` 但应用仍是 H5、仍有 H5 包体）。不要尝试切换或清空类型。先调 `call_tool(name:"package-management diagnose-package-type", args:{developer_id:"<developerId>", app_id:"<appId>"})`，按返回的 `suggestedAction` 分流：
-     - `recover_declaration`：把 `nextCommand`（`recover-package-type-declaration`，受控恢复命令）交给用户，说明这是平台受控的声明修正（evidence-bound），不是自行切换类型；需人工确认后执行。若命令不存在，先让用户在本机终端运行 `taptap-cli update` 刷新能力目录再试。
-     - `contact_support`：没有可自动判定的修复目标，只说明冲突并请平台协助，不要重试切换或重建游戏。
-     - H5 上传在冲突时会于任何写请求之前直接失败并给出同一恢复提示；不要重复上传、换类型或重建游戏来绕过。
+   - `declared_not_applicable`：已保存声明与当前形态、小游戏主体或包体状态冲突（例如声明 `h5` 但小游戏主体未开通，或声明 `spark` 但应用仍是 H5）。不要尝试切换或清空类型。先调 `call_tool(name:"package-management diagnose-package-type", args:{developer_id:"<developerId>", app_id:"<appId>"})`，按返回的 `suggestedAction` 与 `diagnosticCode` 分流（优先映射服务端 `empty_detail`：`mini_app_uninitialized` → `mini_app_uninitialized`、`native_binding_conflict` → `native_package_bound`、`category_conflict` → `category_conflict`、`form_conflict` → `declaration_form_conflict`，同时保留原始 `emptyDetail`；旧服务端未下发时自动回退只读交叉探测）：
+     - `suggestedAction=recover_declaration`：把 `nextCommand`（`recover-package-type-declaration`，受控恢复命令）交给用户，说明这是平台受控的声明修正（evidence-bound），不是自行切换类型；需人工确认后执行。若命令不存在，先让用户在本机终端运行 `taptap-cli update` 刷新能力目录再试。
+     - `suggestedAction=contact_support`：没有可自动判定的修复目标，按 `diagnosticCode` 给出对应恢复路径，并直接引用输出里的 `webUrl`、`recoverySteps` 与 `verifyCommand`：
+       - `mini_app_uninitialized`：小游戏主体未开通或新建 H5 自动开通未完成。确认原包体类型仍为 `h5`/`mini_app` 后，把 `nextCommand`（`package-management get-or-create-mini-app` 的 `dry_run:true` 预览）展示给用户确认，明确告知该入口与 Web 共用相同的 `KEY_TAP_MINI_APP` 开通权限/白名单限制且不代签协议；用户确认后以相同参数加 `yes:true` 执行。若遇 403/权限或协议阻断，引导用户打开 `webUrl` 核对开通状态或联系平台支持；开通完成后**无需在网页手动上传首包**，直接执行 `verifyCommand`（重跑 `diagnose-package-type`）确认 `availablePackageTypes` 非空后再回 CLI 上传。
+       - `native_package_bound`：主槽位已绑定 APK/Windows 原生主包体，不能通过 H5 声明上传 H5 首包，也不能靠网页补证据或 recovery 覆盖原生绑定；引导用户打开 `webUrl` 核对主包体绑定与声明，确需调整声明时联系平台支持，处理后再跑 `verifyCommand`。
+       - `category_conflict`：小游戏容器已生效类目与已保存声明不一致且无自动修复目标；引导用户打开 `webUrl` 核对应用形态并联系平台支持确认修正，处理后再跑 `verifyCommand`。
+       - `declaration_form_conflict`：已保存声明与当前应用形态/平台设置冲突；引导用户打开 `webUrl` 核对声明、应用形态与主包体绑定（Web 不能直接改 exclusive 声明），核对完成后重跑 `verifyCommand`，仍无修复目标或形态本身冲突时联系平台支持。
+     - H5 上传在冲突时会于任何写请求之前直接失败并按同一 `diagnosticCode` 口径给出可执行提示（命中 `mini_app_uninitialized` 时直接指向 `get-or-create-mini-app` 预览与 `verifyCommand`）；不要重复上传、换类型或重建游戏来绕过。
    - `form_has_no_upload_target`：当前形态（Tap 制造 / UrhoX 小游戏 / 关卡分发）不承载可上传包体，补声明也不会产生可用类型。只说明结论，不要引导补声明或换类型。
    - `launcher_only`：纯启动器分发，本来就不承载包体，不需要上传。
    - 字段缺省：矩阵非空时属正常（没有需要解释的成因）；矩阵为空而字段缺省时可能是旧服务，刷新能力信息后重读一次，仍缺省就只说明“包体矩阵为空且原因未下发”，不得据此放宽上传或绑定。
@@ -50,7 +54,7 @@
 
 ### B. 小游戏能力未开通
 
-1. 开通状态只看 `package-management list-mini-app-packages`：明确报「小游戏功能尚未开通」= 未开通；返回列表（含空列表）就是已开通；权限、网络等其它失败只说明本次无法确认，按实际错误处理，不据此改口说未开通。`available_package_types` 不含 `mini_app` 不能当未开通的证据——它同时叠加了创建声明与附加用途，APK 主包体但 main 未绑 APK、或声明与形态冲突时都会缺 `mini_app`（缺数组时先按 A.2 的 `empty_reason` 分流）。
+1. 开通状态只看 `package-management list-mini-app-packages`：明确报「未开启小游戏」（如 HTTP 400 `请求参数无效（未开启小游戏）`）或「小游戏功能尚未开通」= 未开通；返回列表（含空列表）就是已开通；权限、网络等其它失败只说明本次无法确认，按实际错误处理，不据此改口说未开通。`available_package_types` 不含 `mini_app` 不能当未开通的证据——它同时叠加了创建声明与附加用途，APK 主包体但 main 未绑 APK、或声明与形态冲突时都会缺 `mini_app`（缺数组时先按 A.2 的 `empty_reason` 分流）。
 2. 只有已确认原类型及附加用途允许 Tap 小游戏，且用户明确要求开通时，才展示开通影响并等待确认，之后调用 `package-management get-or-create-mini-app`。
 3. 开通成功后用 `package-management list-mini-app-packages` 能返回列表验证即可，不要再用 `get-available-package-types` 验证。APK 主包体游戏要等 main 槽位绑好 APK 后（服务端已放行该附加用途），`mini_app` 才会重新出现在类型列表里。
 4. 用户取消或未确认时，不继续查小游戏列表或二维码。

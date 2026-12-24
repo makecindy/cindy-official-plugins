@@ -39,23 +39,22 @@
 
 ## 5. 资质（编辑资料时收集判断事实）
 
-先读 `get-assessment` 和当前包体绑定。`assessment.declared_app_features` 回显已保存的判断依据，字段缺失时保留为待确认。旧版接口只回显 `declared_internet_required` 时，用它核对联网声明。开预约时先核对开发者实名认证或豁免，玩家测试和正式上线时再核对适用的材料。
+先读 `get-assessment`，按需核对当前包体绑定。沿用本次明确的目标和事实，缺少时再看已保存值。只补问当前确实需要的未知或冲突项。关卡不补普通资质，预约等场景不问不适用项，读取失败不当作未填写。独立资质页的游戏情况只有联网、内购、IP 或代理发行。编辑资料办理 AI 声明时沿用同一答复。`assessment.declared_app_features` 回显已保存的判断依据，字段缺失时保留为待确认。旧版接口只回显 `declared_internet_required` 时，用它核对联网声明。开预约时先核对开发者实名认证或豁免，玩家测试和正式上线时再核对适用的材料。
 
 | 判断依据 | 草稿字段 | 怎样确认 |
 | --- | --- | --- |
-| 发布目标 | `release_intent` | 用户准备开放预约（`pre_registration`）、玩家测试（`testing`，小范围邀请测试 / 公开测试）还是正式上线（`launch`）？仅咨询按本次目标分析。明确要求保存时，按[发布目标](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#发布目标)核对接口并保存。 |
+| 发布目标 | `release_intent` | 先区分当前版本已选分发状态、历史计划与本轮目标。目标影响本次判断且仍未明确时，才问预约（`pre_registration`）、玩家测试（`testing`）或正式上线（`launch`）。只读试算不改变目标。明确要求保存时，按[发布目标](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#发布目标)核对接口并保存。 |
 | 运行形式 | `package_types` | 核对包体绑定和已保存的声明。支持 Android APK（`apk`）、Windows（`windows`）、TapTap 小游戏（`mini_app`）、H5（`h5`）、TapTap 制造（`spark`）。纠正其他事实时省略此字段。漏存包体声明时见[资质草稿](taptap-suite/references/taptap-qualification/references/qualification-draft.md)。 |
 | 需要联网服务 | `is_internet_required` | 游戏是否需要登录、联机、服务端配置等联网服务？包含排行榜、云存档等弱联网功能也算联网。按[包体联网检测](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#包体联网检测)核对扫描结果与声明。 |
 | 有应用内付费 | `has_in_app_purchase` | 游戏是否有充值、内购、订阅等应用内付费？ |
 | 使用 IP 或代理发行 | `has_ip_authorization` | 游戏是否涉及改编授权、独代、联合发行等？自行发行且涉及第三方授权内容时，建议上传相关授权证明。 |
-| 含 AI 生成内容 | `has_ai_content` | 请开发者确认游戏是否使用了 AI 生成的内容，例如图片、文本、代码。开发者不确定时保留为待确认。 |
-| 文字剧情模拟 | `has_text_story_simulation` | 请开发者确认“游戏是否含文字剧情模拟？”仅描述了玩法或提到有主线对白时，保留为待确认。 |
+| 接入生成式 AI 服务 | `has_ai_content` | 仅当前需要办理声明且无明确答复时问一次“游戏内是否接入生成式 AI 服务？”例如在游戏中调用 DeepSeek、豆包。开发者不确定时保留为待确认。 |
 
-- 办理 AI 接入声明时，单独询问“游戏内是否接入 DeepSeek、豆包等生成式 AI 服务？”按答复填写 `aigc_qualification.provide_aigc_service`，确认未接入时填 `false`。两种情况都要声明适用包体。见[资质材料](taptap-suite/references/taptap-qualification/references/qualification-materials.md)。
-- 用户问文字剧情模拟在后台哪里勾选时，说明「资质认证 → 判断依据」没有单独的文字剧情模拟选项。已保存的文字剧情模拟或内购为 `true` 时均可能触发版号要求。纠正误填或核对 Windows 发布条件见[资质分析](taptap-suite/references/taptap-qualification/references/qualification-analysis.md)。
+- 仅在开发时用 AI 制作素材或编写代码不算游戏内接入，不追问素材来源，也不用它推翻已有答复。转交资质流程时沿用同一答复，将[AI 接入声明](taptap-suite/references/taptap-qualification/references/qualification-materials.md#ai-接入声明)与本次要保存的判断依据合并预览，只确认一次，不先单独保存判断依据。
+- 「资质认证 → 判断依据」没有文字剧情模拟选项，当前版号规则不以此为判断条件，不主动追问。只在用户明确要求纠正历史值时修改 `has_text_story_simulation`。版号要求按[资质分析](taptap-suite/references/taptap-qualification/references/qualification-analysis.md)中的实际原因说明。
 - 缺失项保留为未确认（`unknown_facts` / `QUALIFICATION_FACTS_UNCONFIRMED`）。只读分析不写事实。用户确认变更后，转 `taptap-qualification` 通过 `save-draft` 的 `app_features` 保存并重新读取 assessment。
-- **ICP 与防沉迷**。Tap 小游戏始终需要 ICP。联网 APK 需要 ICP，联网 H5 / Spark 还取决于服务端开关。APK 的资料页防沉迷字段用 `apk_anti_addiction_status`，未接入时先询问是否授权 TapPlay，得到确认后再写 `apk_sandbox_authorized=true`。Windows 用 `pc_game_anti_addiction_status`。仅有 H5、Spark 或 Tap 小游戏包体时，跳过这两个客户端字段。含内购的 Tap 小游戏仍需按[小游戏专用材料流程](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md)办理防沉迷。
-- 提审前结合 `analyze-app-status` 和 assessment 逐项说明当前发布目标的待办、完整适用清单（含适龄、认证或豁免）、未知与冲突，再执行正式预检。`QUALIFICATION_INCOMPLETE` 仅反映部分材料缺口，仍需以实际预检确定提审阻塞项。
+- **ICP 与防沉迷**。按当前清单核对 Tap 小游戏、联网 APK 和联网 H5 / Spark 的 ICP 要求。H5 / Spark 还取决于服务端开关。APK 的资料页防沉迷字段用 `apk_anti_addiction_status`，未接入时先询问是否授权 TapPlay，得到确认后再写 `apk_sandbox_authorized=true`。Windows 用 `pc_game_anti_addiction_status`。仅有 H5、Spark 或 Tap 小游戏包体时，跳过这两个客户端字段。TapPlay 豁免只按实际评估用于 APK，不覆盖 Windows 或含内购的 Tap 小游戏。小游戏材料按[小游戏专用材料流程](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md)办理防沉迷。
+- 核对已存预约的完整清单时按[发布目标](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#发布目标)只读试算正式上线清单，不能写回目标或套用到预约预检。提审前结合 `analyze-app-status` 和 assessment 逐项说明当前发布目标的待办、完整适用清单（含适龄、认证或豁免）、未知与冲突，再执行正式预检。`QUALIFICATION_INCOMPLETE` 仅反映部分材料缺口，仍需以实际预检确定提审阻塞项。
 
 ## 6. 提审
 

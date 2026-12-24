@@ -564,6 +564,11 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
   }
 
   // ---- waiting ----
+  async function pollDelay(interval, deadline) {
+    const remaining = deadline - now();
+    if (remaining > 0) await sleep(Math.min(interval, remaining));
+  }
+
   // A small PNG of the whole screen in native orientation (about 270 px wide on iPad).
   async function frame(device, deadline) {
     try {
@@ -607,7 +612,7 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
         if (now() - content >= 6000) return {settled: false, animated: true, waitedMs: now() - started};
         prev = f;
       } else { prev = null; content = null; }
-      await sleep(Math.min(200, Math.max(0, deadline - now())));
+      await pollDelay(200, deadline);
     }
     return {settled: false, waitedMs: now() - started, ...(content ? {} : {blank: true})};
   }
@@ -621,8 +626,13 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
     // conservative fallback. Images must not consume an already obtained result.
     const finish = async (result, look = p.screenshot === true) => {
       if (!look) return result;
-      try { const {_modelImages, ...shot} = await screenshot(device, {_inline: p._inline, _deadline: callDeadline}); return {...result, screenshot: shot, ...(_modelImages ? {_modelImages} : {})}; }
-      catch (error) { return {...result, screenshot: {error: error.message}}; }
+      const shotStarted = now();
+      let image;
+      try {
+        const {_modelImages, ...shot} = await screenshot(device, {_inline: p._inline, _deadline: callDeadline});
+        image = {screenshot: shot, ...(_modelImages ? {_modelImages} : {})};
+      } catch (error) { image = {screenshot: {error: error.message}}; }
+      return {...result, ...image, timing: {screenshotMs: now() - shotStarted}};
     };
     const unmet = (reason, extra = {}) => finish({udid: device.udid, met: false, waitedMs: now() - started, reason, ...extra}, true);
     if (typeof p.log === 'string') {
@@ -645,7 +655,7 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
           else if (now() - since >= quiet) return finish(done({stableMs: now() - since, ...(f.image && pixels.isBlank(f.image, rect) ? {blank: true, note: 'The screen is a single colour (blank, or still loading).'} : {})}));
           prev = f;
         }
-        await sleep(150);
+        await pollDelay(150, deadline);
       }
       const typical = changes.length ? [...changes].sort((a, b) => a - b)[Math.floor(changes.length / 2)] * 100 : null;
       const ambient = typical !== null && typical < 15;
@@ -669,7 +679,7 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
         }
         if (gone ? !element : element) return finish(done(element ? {element: {label: element.label, id: element.id, role: element.role, frame: element.frame, center: element.center}, ...(source === 'ocr' ? {source} : {})} : {}));
       } catch {}
-      await sleep(400);
+      await pollDelay(400, deadline);
     }
     return unmet(`${gone ? 'Still visible' : 'Not visible'} after ${Math.round(timeout / 1000)} s: ${JSON.stringify(p.text ?? p.id)}. On screen${source === 'ocr' ? ' (text read from the image)' : ''}: ${JSON.stringify(seenText)}.`);
   }

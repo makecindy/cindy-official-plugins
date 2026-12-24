@@ -6,6 +6,9 @@
   var ACK_RETRY_MS = 400;
   var ACK_MAX_ATTEMPTS = 8;
   var RESULT_TIMEOUT_MS = 32000;
+  var USAGE_RESULT_TIMEOUT_MS = 60000;
+  var ENGINE_MODE_TIMEOUT_MS = 10000;
+  var ENGINE_MODES = ['auto', 'v3', 'v2'];
 
   var COPY = {
     en: {
@@ -39,6 +42,16 @@
       usageStale: 'Showing cached balance (latest refresh failed).',
       usageReset: function (date) { return 'Resets on ' + date; },
       usageRemaining: function (rem, total, pct) { return rem + ' / ' + total + ' credits left (' + pct + '%)'; },
+      engineTitle: 'Engine mode',
+      engineStatus: 'New tasks only',
+      engineAuto: 'Auto (prefer v3)',
+      engineV3: 'v3 engine',
+      engineV2: 'v2 engine',
+      engineHelp: 'Applies to new tasks only. Remote and guest workspaces require v3 and will not start in v2 mode.',
+      engineSaving: 'Saving…',
+      engineSaved: 'Saved. New tasks will use this mode.',
+      engineError: 'Could not save engine mode.',
+      engineInvalid: 'Unsupported engine mode.',
       pathTitle: 'Kiro CLI location',
       pathPlaceholder: 'Paste the full path from `which kiro-cli` or `where kiro-cli`',
       pathSave: 'Use this path',
@@ -55,6 +68,15 @@
       errNotRunnable: 'Found the file, but `kiro-cli --version` failed.',
       errStoreFailed: 'Could not save the setting.',
       errTimeout: 'Timed out waiting for the plugin worker.',
+      diagTitle: 'Health diagnostics',
+      diagDesc: 'Checks the local kiro-cli version, sign-in state, cached credit status, runtime, and proxy settings. The report is sanitized (no email addresses, paths, or credentials) and can be copied for support.',
+      diagRun: 'Run diagnostics',
+      diagRunning: 'Running diagnostics…',
+      diagCopy: 'Copy report',
+      diagCopied: 'Sanitized diagnostic report copied.',
+      diagCopyFailed: 'Could not copy automatically. Select the report text below to copy it.',
+      diagDone: function (passed, total) { return 'Diagnostics complete (' + passed + '/' + total + ' checks passed).'; },
+      diagFailed: function (detail) { return detail ? 'Diagnostics failed: ' + detail : 'Diagnostics failed.'; },
       foot: 'Kiro Harness uses your local kiro-cli login session. No credentials are stored in this plugin.',
     },
     'zh-CN': {
@@ -88,6 +110,16 @@
       usageStale: '当前显示缓存结果（最新刷新失败）。',
       usageReset: function (date) { return '重置日期：' + date; },
       usageRemaining: function (rem, total, pct) { return '剩余 ' + rem + ' / ' + total + ' 额度（' + pct + '%）'; },
+      engineTitle: '引擎模式',
+      engineStatus: '仅新任务生效',
+      engineAuto: '自动（优先 v3）',
+      engineV3: 'v3 引擎',
+      engineV2: 'v2 引擎',
+      engineHelp: '仅影响新任务。远程与访客工作区需要 v3，选择 v2 时会被拒绝启动。',
+      engineSaving: '正在保存…',
+      engineSaved: '已保存，新任务将使用该模式。',
+      engineError: '保存引擎模式失败。',
+      engineInvalid: '不支持该引擎模式。',
       pathTitle: 'Kiro CLI 路径',
       pathPlaceholder: '粘贴终端 `which kiro-cli`（Windows 为 `where kiro-cli`）输出的完整路径',
       pathSave: '使用此路径',
@@ -104,6 +136,15 @@
       errNotRunnable: '找到了该文件，但运行 `kiro-cli --version` 失败。',
       errStoreFailed: '保存设置失败。',
       errTimeout: '等待插件后台响应超时。',
+      diagTitle: '健康诊断',
+      diagDesc: '检查本机 kiro-cli 版本、登录状态、额度缓存、运行环境与代理设置。报告已自动脱敏（不含邮箱、路径或凭据），可直接复制用于报障。',
+      diagRun: '运行诊断',
+      diagRunning: '正在诊断…',
+      diagCopy: '复制报告',
+      diagCopied: '已复制脱敏诊断报告。',
+      diagCopyFailed: '无法自动复制，请手动选中下方报告文本复制。',
+      diagDone: function (passed, total) { return '诊断完成（' + passed + '/' + total + ' 项通过）。'; },
+      diagFailed: function (detail) { return detail ? '诊断失败：' + detail : '诊断失败。'; },
       foot: 'Kiro Harness 直接使用本机 `kiro-cli login` 登录会话，插件本身不保存任何凭证。',
     },
     ja: {
@@ -137,6 +178,16 @@
       usageStale: 'キャッシュ済み残高を表示中（最新の更新に失敗しました）。',
       usageReset: function (date) { return 'リセット日: ' + date; },
       usageRemaining: function (rem, total, pct) { return '残り ' + rem + ' / ' + total + ' クレジット (' + pct + '%)'; },
+      engineTitle: 'エンジンモード',
+      engineStatus: '新規タスクのみ',
+      engineAuto: '自動（v3 を優先）',
+      engineV3: 'v3 エンジン',
+      engineV2: 'v2 エンジン',
+      engineHelp: '新規タスクにのみ適用されます。リモート/ゲストワークスペースは v3 が必要で、v2 では起動を拒否します。',
+      engineSaving: '保存中…',
+      engineSaved: '保存しました。新しいタスクはこのモードを使用します。',
+      engineError: 'エンジンモードを保存できませんでした。',
+      engineInvalid: 'サポートされていないエンジンモードです。',
       pathTitle: 'Kiro CLI の場所',
       pathPlaceholder: '`which kiro-cli` または `where kiro-cli` のフルパスを入力',
       pathSave: 'このパスを使用',
@@ -153,6 +204,15 @@
       errNotRunnable: 'ファイルは見つかりましたが `kiro-cli --version` が失敗しました。',
       errStoreFailed: '設定を保存できませんでした。',
       errTimeout: 'プラグインワーカーの応答がタイムアウトしました。',
+      diagTitle: 'ヘルス診断',
+      diagDesc: 'ローカルの kiro-cli バージョン、サインイン状態、クレジットキャッシュ、実行環境、プロキシ設定を確認します。レポートは自動でマスクされ（メール、パス、認証情報を含みません）、サポート用にコピーできます。',
+      diagRun: '診断を実行',
+      diagRunning: '診断中…',
+      diagCopy: 'レポートをコピー',
+      diagCopied: 'マスク済みの診断レポートをコピーしました。',
+      diagCopyFailed: '自動でコピーできませんでした。下のレポートテキストを選択してコピーしてください。',
+      diagDone: function (passed, total) { return '診断完了（' + passed + '/' + total + ' 項目が正常）。'; },
+      diagFailed: function (detail) { return detail ? '診断に失敗しました: ' + detail : '診断に失敗しました。'; },
       foot: 'Kiro Harness はローカルの `kiro-cli login` セッションを使用します。このプラグインには認証情報を保存しません。',
     },
     ko: {
@@ -186,6 +246,16 @@
       usageStale: '캐시된 잔액을 표시 중입니다(최근 새로고침 실패).',
       usageReset: function (date) { return '초기화 날짜: ' + date; },
       usageRemaining: function (rem, total, pct) { return '남은 크레딧 ' + rem + ' / ' + total + ' (' + pct + '%)'; },
+      engineTitle: '엔진 모드',
+      engineStatus: '새 작업에만 적용',
+      engineAuto: '자동(v3 우선)',
+      engineV3: 'v3 엔진',
+      engineV2: 'v2 엔진',
+      engineHelp: '새 작업에만 적용됩니다. 원격/게스트 작업 공간은 v3가 필요하며 v2에서는 시작을 거부합니다.',
+      engineSaving: '저장 중…',
+      engineSaved: '저장했습니다. 새 작업은 이 모드를 사용합니다.',
+      engineError: '엔진 모드를 저장하지 못했습니다.',
+      engineInvalid: '지원되지 않는 엔진 모드입니다.',
       pathTitle: 'Kiro CLI 위치',
       pathPlaceholder: '`which kiro-cli` 또는 `where kiro-cli`의 전체 경로를 붙여넣으세요',
       pathSave: '이 경로 사용',
@@ -202,6 +272,15 @@
       errNotRunnable: '파일을 찾았지만 `kiro-cli --version` 실행에 실패했습니다.',
       errStoreFailed: '설정을 저장할 수 없습니다.',
       errTimeout: '플러그인 워커 응답 시간이 초과되었습니다.',
+      diagTitle: '상태 진단',
+      diagDesc: '로컬 kiro-cli 버전, 로그인 상태, 크레딧 캐시, 실행 환경 및 프록시 설정을 확인합니다. 보고서는 자동으로 마스킹되어(이메일, 경로, 자격 증명 미포함) 지원 요청용으로 복사할 수 있습니다.',
+      diagRun: '진단 실행',
+      diagRunning: '진단 중…',
+      diagCopy: '보고서 복사',
+      diagCopied: '마스킹된 진단 보고서를 복사했습니다.',
+      diagCopyFailed: '자동으로 복사하지 못했습니다. 아래 보고서 텍스트를 선택하여 복사하세요.',
+      diagDone: function (passed, total) { return '진단 완료 (' + passed + '/' + total + '개 통과).'; },
+      diagFailed: function (detail) { return detail ? '진단 실패: ' + detail : '진단 실패.'; },
       foot: 'Kiro Harness는 로컬 `kiro-cli login` 세션을 사용합니다. 이 플러그인에는 별도의 자격 증명이 저장되지 않습니다.',
     },
   };
@@ -212,6 +291,9 @@
   var usageBusy = false;
   var autoUsageRequested = false;
   var busy = false;
+  var diagBusy = false;
+  var engineBusy = false;
+  var lastDiagnostics = null;
   var channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(CHANNEL_NAME) : null;
   var pending = {};
 
@@ -246,6 +328,22 @@
     pathClear: document.getElementById('path-clear'),
     pathHelp: document.getElementById('path-help'),
     pathFeedback: document.getElementById('path-feedback'),
+    diagTitle: document.getElementById('diag-title'),
+    diagDesc: document.getElementById('diag-desc'),
+    diagStatus: document.getElementById('diag-status'),
+    diagRun: document.getElementById('diag-run'),
+    diagOutput: document.getElementById('diag-output'),
+    diagCopyRow: document.getElementById('diag-copy-row'),
+    diagCopy: document.getElementById('diag-copy'),
+    diagNote: document.getElementById('diag-note'),
+    engineTitle: document.getElementById('engine-title'),
+    engineStatus: document.getElementById('engine-status'),
+    engineSelect: document.getElementById('engine-select'),
+    engineOptionAuto: document.getElementById('engine-option-auto'),
+    engineOptionV3: document.getElementById('engine-option-v3'),
+    engineOptionV2: document.getElementById('engine-option-v2'),
+    engineHelp: document.getElementById('engine-help'),
+    engineFeedback: document.getElementById('engine-feedback'),
     foot: document.getElementById('foot'),
   };
 
@@ -279,8 +377,23 @@
     el.pathSave.textContent = c.pathSave;
     el.pathClear.textContent = c.pathClear;
     el.pathHelp.textContent = c.pathHelp;
-    el.foot.textContent = c.foot;
+    if (el.diagTitle) el.diagTitle.textContent = c.diagTitle;
+    if (el.diagDesc) el.diagDesc.textContent = c.diagDesc;
+    if (el.diagRun) {
+      el.diagRun.textContent = diagBusy ? c.diagRunning : c.diagRun;
+      el.diagRun.disabled = diagBusy;
+    }
+    if (el.diagCopy) el.diagCopy.textContent = c.diagCopy;
+    if (el.engineTitle) el.engineTitle.textContent = c.engineTitle;
+    if (el.engineStatus && !engineBusy) el.engineStatus.textContent = c.engineStatus;
+    if (el.engineOptionAuto) el.engineOptionAuto.textContent = c.engineAuto;
+    if (el.engineOptionV3) el.engineOptionV3.textContent = c.engineV3;
+    if (el.engineOptionV2) el.engineOptionV2.textContent = c.engineV2;
+    if (el.engineHelp) el.engineHelp.textContent = c.engineHelp;
+    if (el.engineSelect) el.engineSelect.setAttribute('aria-label', c.engineTitle);
+    if (el.foot) el.foot.textContent = c.foot;
     renderSnapshot(lastSnapshot);
+    if (lastDiagnostics) renderDiagnostics(lastDiagnostics);
   }
 
   function setControlsDisabled(disabled) {
@@ -289,6 +402,7 @@
     el.pathSave.disabled = disabled;
     el.pathClear.disabled = disabled;
     if (el.usageRefresh) el.usageRefresh.disabled = disabled || usageBusy;
+    if (el.engineSelect) el.engineSelect.disabled = disabled || engineBusy;
   }
 
   function formatCompactCount(val) {
@@ -412,6 +526,76 @@
     else el.pathFeedback.removeAttribute('data-tone');
   }
 
+  function showEngineFeedback(text, isError) {
+    if (!el.engineFeedback) return;
+    if (!text) {
+      el.engineFeedback.hidden = true;
+      el.engineFeedback.textContent = '';
+      el.engineFeedback.removeAttribute('data-tone');
+      return;
+    }
+    el.engineFeedback.hidden = false;
+    el.engineFeedback.textContent = text;
+    if (isError) el.engineFeedback.setAttribute('data-tone', 'error');
+    else el.engineFeedback.removeAttribute('data-tone');
+  }
+
+  function engineErrorMessage(code, detail) {
+    var c = t();
+    var base = code === 'invalid-mode' ? c.engineInvalid
+      : code === 'timeout' ? c.errTimeout
+      : code === 'worker-failed' ? c.engineError
+      : code === 'store-failed' ? c.engineError
+      : c.engineError;
+    return detail ? base + ' (' + detail + ')' : base;
+  }
+
+  function submitEngineMode() {
+    if (engineBusy || !el.engineSelect) return;
+    var mode = el.engineSelect.value;
+    if (ENGINE_MODES.indexOf(mode) === -1) {
+      showEngineFeedback(t().engineInvalid, true);
+      return;
+    }
+    var previousMode = lastSnapshot && (lastSnapshot.engineMode || (lastSnapshot.result && lastSnapshot.result.engineMode));
+    if (ENGINE_MODES.indexOf(previousMode) === -1) previousMode = 'auto';
+    engineBusy = true;
+    el.engineSelect.disabled = true;
+    el.engineStatus.textContent = t().engineSaving;
+    showEngineFeedback('', false);
+    sendChannelRequest(
+      { type: 'engine-mode-request', mode: mode },
+      'engine-mode-ack',
+      'engine-mode-result',
+      ENGINE_MODE_TIMEOUT_MS,
+    ).then(function (data) {
+      engineBusy = false;
+      el.engineSelect.disabled = busy;
+      el.engineStatus.textContent = t().engineStatus;
+      if (data && !data.timeout && data.result && data.result.ok && ENGINE_MODES.indexOf(data.result.mode) !== -1) {
+        var saved = data.result.mode;
+        if (data.snapshot) {
+          lastSnapshot = data.snapshot;
+        } else if (lastSnapshot && typeof lastSnapshot === 'object') {
+          lastSnapshot = Object.assign({}, lastSnapshot, {
+            engineMode: saved,
+            result: lastSnapshot.result ? Object.assign({}, lastSnapshot.result, { engineMode: saved }) : lastSnapshot.result,
+          });
+        } else {
+          lastSnapshot = { engineMode: saved };
+        }
+        el.engineSelect.value = saved;
+        showEngineFeedback(t().engineSaved, false);
+        return;
+      }
+      var result = data && data.result;
+      var code = result ? result.error : (data && data.timeout ? 'timeout' : 'worker-failed');
+      var detail = result && (result.message || result.detail);
+      el.engineSelect.value = previousMode;
+      showEngineFeedback(engineErrorMessage(code, detail), true);
+    });
+  }
+
   function formatAuth(res, c) {
     if (!res || !res.installed) return c.unknown;
     var auth = res.auth;
@@ -438,11 +622,17 @@
       el.note.hidden = true;
       el.detail.hidden = true;
       el.guide.hidden = true;
+      if (el.engineSelect && !engineBusy) el.engineSelect.value = 'auto';
       renderUsage(null);
       return;
     }
 
     var res = snap.result;
+    var mode = snap.engineMode || (res && res.engineMode);
+    if (ENGINE_MODES.indexOf(mode) === -1) mode = 'auto';
+    if (el.engineSelect && !engineBusy && document.activeElement !== el.engineSelect) {
+      el.engineSelect.value = mode;
+    }
     el.version.textContent = (res && res.version) ? 'v' + res.version : c.unknown;
     el.path.textContent = (res && res.path) || c.unknown;
     el.auth.textContent = formatAuth(res, c);
@@ -531,7 +721,92 @@
     }
   }
 
-  function sendChannelRequest(payload, ackType, resultType) {
+  function showDiagNote(text, isError) {
+    if (!el.diagNote) return;
+    if (!text) {
+      el.diagNote.hidden = true;
+      el.diagNote.textContent = '';
+      el.diagNote.removeAttribute('data-tone');
+      return;
+    }
+    el.diagNote.hidden = false;
+    el.diagNote.textContent = text;
+    if (isError) el.diagNote.setAttribute('data-tone', 'error');
+    else el.diagNote.removeAttribute('data-tone');
+  }
+
+  function renderDiagnostics(diagnostics) {
+    if (!el.diagOutput || !el.diagStatus || !el.diagCopyRow) return;
+    lastDiagnostics = diagnostics || null;
+    var c = t();
+    var report = diagnostics && diagnostics.ok === true && typeof diagnostics.summaryText === 'string'
+      ? diagnostics.summaryText
+      : '';
+    if (!report) {
+      el.diagStatus.textContent = '';
+      el.diagOutput.hidden = true;
+      el.diagOutput.textContent = '';
+      el.diagCopyRow.hidden = true;
+      var detail = diagnostics && (diagnostics.error || diagnostics.message);
+      showDiagNote(c.diagFailed(detail ? String(detail).slice(0, 200) : ''), true);
+      return;
+    }
+    var checks = Array.isArray(diagnostics.checks) ? diagnostics.checks : [];
+    var passed = checks.filter(function (check) { return check && check.ok === true; }).length;
+    el.diagStatus.textContent = c.diagDone(passed, checks.length);
+    el.diagOutput.textContent = report;
+    el.diagOutput.hidden = false;
+    el.diagCopyRow.hidden = false;
+    showDiagNote('', false);
+  }
+
+  function requestDiagnostics() {
+    if (diagBusy) return;
+    diagBusy = true;
+    lastDiagnostics = null;
+    el.diagRun.disabled = true;
+    el.diagRun.textContent = t().diagRunning;
+    el.diagStatus.textContent = '';
+    el.diagOutput.hidden = true;
+    el.diagOutput.textContent = '';
+    el.diagCopyRow.hidden = true;
+    showDiagNote('', false);
+    sendChannelRequest(
+      { type: 'diagnostics-request' },
+      'diagnostics-ack',
+      'diagnostics-result',
+    ).then(function (data) {
+      diagBusy = false;
+      el.diagRun.disabled = false;
+      el.diagRun.textContent = t().diagRun;
+      if (data && !data.timeout && data.diagnostics) {
+        renderDiagnostics(data.diagnostics);
+      } else {
+        renderDiagnostics({
+          ok: false,
+          error: data && data.timeout ? t().errTimeout : 'worker-failed',
+        });
+      }
+    });
+  }
+
+  function copyDiagnostics() {
+    var report = lastDiagnostics && lastDiagnostics.ok === true
+      ? lastDiagnostics.summaryText
+      : '';
+    if (!report) return;
+    if (typeof navigator !== 'undefined' && navigator.clipboard
+      && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(report).then(
+        function () { showDiagNote(t().diagCopied, false); },
+        function () { showDiagNote(t().diagCopyFailed, true); },
+      );
+    } else {
+      showDiagNote(t().diagCopyFailed, true);
+    }
+  }
+
+  function sendChannelRequest(payload, ackType, resultType, timeoutMs) {
     return new Promise(function (resolve) {
       if (!channel) {
         resolve({ timeout: true });
@@ -543,11 +818,12 @@
       var attempts = 0;
       var acked = false;
       var retryTimer = null;
+      var waitMs = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : RESULT_TIMEOUT_MS;
       var timeoutTimer = setTimeout(function () {
         clearInterval(retryTimer);
         delete pending[reqId];
         resolve({ timeout: true });
-      }, RESULT_TIMEOUT_MS);
+      }, waitMs);
 
       pending[reqId] = {
         ackType: ackType,
@@ -641,6 +917,7 @@
       { type: 'usage-request', force: force === true },
       'usage-ack',
       'usage-result',
+      USAGE_RESULT_TIMEOUT_MS,
     ).then(function (data) {
       usageBusy = false;
       if (el.usageRefresh) {
@@ -722,6 +999,12 @@
   if (el.usageRefresh) {
     el.usageRefresh.addEventListener('click', function () { refreshUsage(true); });
   }
+  if (el.diagRun) {
+    el.diagRun.addEventListener('click', function () { requestDiagnostics(); });
+  }
+  if (el.diagCopy) {
+    el.diagCopy.addEventListener('click', function () { copyDiagnostics(); });
+  }
   el.openProviders.addEventListener('click', function () {
     fetch('/harnesses/open-settings', {
       method: 'POST',
@@ -735,6 +1018,11 @@
   el.pathClear.addEventListener('click', function () {
     submitPath('clear', '');
   });
+  if (el.engineSelect) {
+    el.engineSelect.addEventListener('change', function () {
+      submitEngineMode();
+    });
+  }
 
   if (typeof cindy !== 'undefined' && typeof cindy.onHostMessage === 'function') {
     cindy.onHostMessage(function (message) {

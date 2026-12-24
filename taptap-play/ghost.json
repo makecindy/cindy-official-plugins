@@ -6,9 +6,9 @@
   "description": "The graphical interface to the official taptap-play CLI. Preview games, inspect reports, publish and follow reviews inside Cindy.",
   "icon": "assets/icon.png",
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "author": "zqchris",
-  "releaseNotes": "Read the creator terms and select Agree & publish on the card, including in remote sessions. Tools without separate permission still link to My community games.",
+  "releaseNotes": "The preview now runs inside the real TapTap Play App interface. Games open with their demo, a tap takes over, ✕ at the top left exits, and you can continue or watch the demo again. It shows the App's buttons, notch and safe area on phones, iPhone Duo, iPad and desktop, and follows the App as it changes. The bundled guide tells AI what players see in each state.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
@@ -97,7 +97,7 @@
     },
     {
       "name": "preview_game",
-      "description": "Open the live preview in Cindy. Compare review sizes with wall or use the Play card to test on a phone.",
+      "description": "Open the live preview in Cindy, inside the real TapTap Play App interface. A game starts as a demo, the player taps to take over, exits with ✕ and can continue. Follow what the App shows in the CLI guide. Compare review sizes with wall or use the Play card to test on a phone.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -121,15 +121,17 @@
             "enum": [
               "fit",
               "iphone",
+              "iphone-land",
               "se",
               "pro-max",
+              "duo-closed",
               "duo-open",
               "duo-land",
               "ipad-p",
               "ipad-l",
               "desktop"
             ],
-            "description": "Initial device viewport preset when view='single'."
+            "description": "Initial device when view='single'. Includes a phone held sideways (iphone-land) and iPhone Duo closed, open and sideways."
           },
           "runtimeMode": {
             "type": "string",

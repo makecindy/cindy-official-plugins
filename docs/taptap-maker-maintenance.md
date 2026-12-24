@@ -4,6 +4,10 @@
 
 ## Read first
 
+### 2.1.37: Runtime 0.0.48
+
+The independent recipe pins the official `@taptap/maker@0.0.48` npm archive (commit `8756acc81811d4f05d07aa0a17de45de94f9dcb7`) and the complete 59-file vendor inventory. It retains V1–V13 and the three workflow-file patches; V12 follows the upstream module renumbering while preserving the virtual stdin PAT stream. The 0.0.48 bundle adds slice-project guards before irreversible actions, the workbench winter preference, and `maker_local_preview(action="screenshot", tab=...)`. Cindy keeps `screenshot` under the existing writable-session gate and does not classify it as paid image generation; all 22 dynamic tools remain governed by the existing media switches and account/execution-state protections. The vendor-only `docs/MAKER_SVG_EDITOR.md` guide is retained through an explicit recipe allowlist and hash check.
+
 ### 2.1.33: Runtime 0.0.43
 
 The independent recipe pins the official npm archive and vendor inventory. It retains V1–V13 and the three workflow-file patches. Bundle anchors follow the new compact release format. Recognition recovery keeps the original pending request and checks the stop state before either submission path. The preview installer continues verifying SHA-256 before opening the downloaded ZIP.

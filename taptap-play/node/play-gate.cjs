@@ -47,7 +47,7 @@ function spawnCli(args, { cwd, server, timeoutMs = 60000 } = {}) {
 const failed = r => !r || (r.ok === false && !r.game && !r.state) || (!!r.error && !r.game && !r.state);
 
 async function runGate({ gameId, store = F.createStore(), runCli = spawnCli, now = Date.now(), observeOnly = false, ack = false } = {}) {
-  if (!F.GAME_ID_RE.test(String(gameId || ''))) return { exit: 1, lines: [`用法：node play-gate.cjs <游戏 ID>（收到「${gameId || ''}」）`] };
+  if (!F.isWorkId(gameId)) return { exit: 1, lines: [`用法：node play-gate.cjs <游戏 ID>（收到「${gameId || ''}」）`] };
   const rec = store.get(gameId);
   if (!rec) return { exit: 1, lines: [`TapTap Play 插件里没有 ${gameId} 的跟进记录（跟进已停止）。这条自动化可以删掉。`] };
   // 已结束：自动化应该已经删了，一天后再看；正在开启、暂停（刚点继续时自动化可能先跑一轮）：一分钟后再看

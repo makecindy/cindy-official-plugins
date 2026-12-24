@@ -32,7 +32,8 @@
 | `windows-exclusive` | Windows 素材 | `logo`、`cover`、`cover_vertical`、`library_hero`(游戏库背景壁纸)、`logoless_banner`、`logoless_vertical_banner` 以及 `min_*`/`rec_*` 系列硬件配置 |
 | `platform-status` | 游戏类型与分发 | `app_platforms`、`itunes_id`(iOS)、`steam_id`(PC)、`region_flag_android/ios/pc`；状态 label 和可选值受游戏类型、平台与当前资料条件影响，必须使用字段返回的 `current_value` / `options`，不能硬编码 |
 | `release-settings` | 发布设置 | `release_schedule`（立即 / 精确定时；优先使用）、兼容字段 `release_method` / `release_time`、按平台发行时间组（`expected_launch_time_exact_*`/`expected_launch_time_vague_*`，见下文「按平台发行时间」） |
-| `package` | 游戏包体 | `package`（选择/切换主包体，结构化字段，详见"包体切换"流程）、APK 包体配置：`apk_anti_addiction_status`、`apk_sandbox_authorized`、`apk_whatsnew`、`apk_update_mode`、`apk_force_update_in_app` |
+| `package` | 游戏包体 | `package`（选择/切换主包体，结构化字段，详见"包体切换"流程）、[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告) `miniapp_ad_enabled`（按本次包体返回）、APK 包体配置：`apk_anti_addiction_status`、`apk_sandbox_authorized`、`apk_whatsnew`、`apk_update_mode`、`apk_force_update_in_app` |
+
 | `developer-info` | 开发者信息 | `developer_type`(厂商类型)、`author_name`、`publisher_name`、`developer_message` |
 | `other-settings` | 其他设置 | `download_site`(官网)、`chatting_*`(社群信息)、`is_proxy_required`(需网络工具)、`is_google_play_required`、`supported_vr`、`android_version`(Android 系统版本)、`pc_game_anti_addiction_status`(PC 防沉迷)、`pc_whatsnew`(Windows 包体更新日志) |
 

@@ -59,7 +59,8 @@
   .section-title { font-weight: 600; }
   .section-status { color: var(--text-secondary, #5c5c58); font-size: 12px; text-align: right; }
   .path-form { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
-  .path-form input {
+  .path-form input,
+  .path-form select {
     flex: 1 1 220px; min-width: 0; height: 32px; padding: 0 12px; box-sizing: border-box;
     border: 1px solid var(--border-default, #e4e4e0); border-radius: 8px;
     background: transparent; color: var(--text-primary, #1a1a1a);
@@ -69,7 +70,8 @@
     color: var(--text-tertiary, #8a8a86);
     font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
   }
-  .path-form input:focus-visible { outline: 2px solid var(--focus-ring, #4c8bf5); outline-offset: 1px; }
+  .path-form input:focus-visible,
+  .path-form select:focus-visible { outline: 2px solid var(--focus-ring, #4c8bf5); outline-offset: 1px; }
   .help { margin: 8px 0 0; color: var(--text-secondary, #5c5c58); font-size: 12px; }
   .usage-bars { display: flex; flex-direction: column; gap: 10px; margin: 12px 0 0; }
   .usage-item { display: flex; flex-direction: column; gap: 4px; }
@@ -78,6 +80,7 @@
   .usage-meta { color: var(--text-secondary, #5c5c58); font-variant-numeric: tabular-nums; text-align: right; }
   .usage-track { height: 6px; border-radius: 999px; background: var(--surface-chip, #efefec); overflow: hidden; }
   .usage-fill { height: 100%; border-radius: 999px; background: var(--badge-success-fg, #1f6b3a); transition: width 180ms ease-out; }
+  .diag-output { margin: 10px 0 0; white-space: pre-wrap; }
   .foot { margin: 16px 0 0; color: var(--text-tertiary, #8a8a86); font-size: 12px; }
 </style>
 </head>
@@ -134,6 +137,38 @@
     </form>
     <p class="help" id="path-help"></p>
     <p class="note" id="path-feedback" hidden></p>
+  </section>
+
+  <section class="section" id="engine-section">
+    <div class="section-head">
+      <div class="section-title" id="engine-title"></div>
+      <span class="section-status" id="engine-status"></span>
+    </div>
+    <div class="path-form">
+      <select id="engine-select">
+        <option value="auto" id="engine-option-auto"></option>
+        <option value="v3" id="engine-option-v3"></option>
+        <option value="v2" id="engine-option-v2"></option>
+      </select>
+    </div>
+    <p class="help" id="engine-help"></p>
+    <p class="note" id="engine-feedback" hidden></p>
+  </section>
+
+  <section class="section" id="diagnostics-section">
+    <div class="section-head">
+      <div>
+        <div class="section-title" id="diag-title"></div>
+        <div class="section-status" id="diag-status" style="text-align: left;" role="status" aria-live="polite"></div>
+      </div>
+      <button type="button" id="diag-run"></button>
+    </div>
+    <p class="help" id="diag-desc"></p>
+    <pre class="code-box diag-output" id="diag-output" hidden></pre>
+    <div class="actions" id="diag-copy-row" hidden>
+      <button type="button" id="diag-copy"></button>
+    </div>
+    <p class="note" id="diag-note" hidden></p>
   </section>
 
   <p class="foot" id="foot"></p>

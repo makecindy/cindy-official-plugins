@@ -173,6 +173,11 @@ test('boot and launch retain completed results when settling and screenshots con
   const result=await context.module.exports.dispatch(method,{udid,bundleId:'test.example.app',screenshot:true,_deadline:Infinity});
   assert.equal(result.execution,'executed');
   assert.ok(slow?result.screenshot.error:result.screenshot.path);
+  if(method==='launch_app'){
+   assert.equal(result.timing.launchMs,slow?30000:0);
+   assert.equal(result.timing.settleMs,slow?20000:0);
+   assert.equal(result.timing.screenshotMs,slow?37000:0);
+  }
   assert.ok(clock<=110000);
   assert.ok(observations.length>0&&observations.every(([,deadline])=>deadline===110000),'caller input cannot renew the core deadline');
  }

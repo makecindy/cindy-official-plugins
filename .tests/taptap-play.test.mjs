@@ -116,8 +116,9 @@ test('封面草稿只读写游戏目录里的普通文件', async () => {
   }
 });
 
+// Tests never download the App interface. A closed port leaves the simplified one unless a test serves its own.
 function startWorker(tmp, stub, overrides = {}) {
-  const env = { ...process.env, TAPTAP_PLAY_CLI_BIN: stub, TAPTAP_PLAY_STATE_FILE: path.join(tmp, 'state.json'), ...overrides };
+  const env = { ...process.env, TAPTAP_PLAY_APP_SHELL_URL: 'http://127.0.0.1:9/', TAPTAP_PLAY_CLI_BIN: stub, TAPTAP_PLAY_STATE_FILE: path.join(tmp, 'state.json'), ...overrides };
   const worker = spawn(process.execPath, [path.join(here, '../taptap-play/node/worker.cjs')], { env, stdio: ['pipe', 'pipe', 'ignore'] });
   const messages = [];
   const stdout = readline.createInterface({ input: worker.stdout });
@@ -1124,7 +1125,8 @@ test('铁甲车队在 Studio 可恢复 SDK 存档，真人触感进入面板', {
 
     await reload('#reloadBtn');
     assert.equal(await frame.evaluate(() => restored && state.meters >= 350 && best >= 321), true);
-    await reload('#clearSaveBtn');
+    await tab.locator('#clearSaveBtn').click();
+    await reload('#confirmSave');
     assert.equal(await frame.evaluate(() => storage().getItem(saveKey)), null);
     assert.equal(await frame.evaluate(() => restored), false);
   } finally {
@@ -1326,7 +1328,8 @@ test('旧预览卡从绑定的游戏恢复评审墙，并在点击设备打开',
     assert.equal(phone.searchParams.get('cindyView'), 'immersive');
     assert.equal(phone.searchParams.get('cindyTitle'), 'Saved game');
     assert.equal(phone.searchParams.get('cindyPoster'), 'cover.webp');
-    assert.equal(await (await fetch(phone)).text(), '<title>Saved game</title>');
+    const { STUDIO_PREVIEW } = require('../taptap-play/node/policy.cjs');
+    assert.equal(await (await fetch(phone)).text(), STUDIO_PREVIEW + '<title>Saved game</title>');
     assert.equal((await fetch(new URL('../../sdk/i18n.js', phone))).status, 200);
     assert.equal((await fetch(new URL('../../sdk/index.js', phone))).status, 403);
     // game.json 里配置了别的封面时，以配置为准，不再用目录里遗留的旧 cover.webp
@@ -1794,6 +1797,17 @@ test('手机外壳英文版没有漏翻', () => {
   assert.deepEqual(SHELL_PAIRS.filter(([zh]) => !all.includes(zh)).map(p => p[0]), []);
 });
 
+// 简化外壳每次重新加载游戏（改存档、换语言、重新开始）都要通知本地平台层：新页面的局号从头计数，旧局和房间必须清掉，否则新成绩会被当成 bad_run
+test('简化外壳重新加载游戏时通知平台层清掉旧局', () => {
+  const { renderFeedHostHtml } = require('../taptap-play/node/mock-sdk.cjs');
+  const html = renderFeedHostHtml({ game: { title: 'x', ai: false }, entryUrl: '/g/', runtimeMode: 'sandbox' });
+  const body = html.match(/function loadGame\(startHuman\) \{[\s\S]*?\n\}\n/);
+  assert.ok(body, 'loadGame 存在');
+  const reset = body[0].indexOf("new Event('xdFrameReset')");
+  assert.ok(reset > 0, 'loadGame 派发 xdFrameReset');
+  assert.ok(reset < body[0].indexOf('fr.src ='), '先清理再换页面');
+});
+
 // Studio 沙盒预览的平台能力模拟（node/play-host.mjs）和 taptap-play dev 是同一份：没重新同步就会在这里对不上
 test('随包的平台能力模拟和仓库 CLI 一致', { skip: NEEDS_REPO }, async () => {
   const bundled = await import('../taptap-play/node/play-host.mjs');
@@ -1888,12 +1902,12 @@ test('尺寸与安全区和 dev/check-game.cjs 一致', { skip: NEEDS_REPO || (!
 // 发布等完 60 秒检查还没出结果：插件在后台接着查同一份快照，出结果后把卡片改成最终状态
 
 // main.js + 真 worker（跟进记录在临时目录）+ 假的 cindy_scheduler。CLI 是桩：读同目录的 status.json / review.json
-function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, overview, managed = [] } = {}) {
+function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, overview, managed = [], gid = GID, applied: applyResult } = {}) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-follow-main-')));
   const gameDir = path.join(tmp, 'game');
   fs.mkdirSync(gameDir);
   fs.writeFileSync(path.join(gameDir, 'game.json'), JSON.stringify({ title: '弹射球星' }));
-  fs.writeFileSync(path.join(gameDir, '.taptap-play.json'), JSON.stringify({ game: GID }));
+  fs.writeFileSync(path.join(gameDir, '.taptap-play.json'), JSON.stringify({ game: gid }));
   const stub = path.join(tmp, 'stub-cli.mjs');
   fs.writeFileSync(stub, "import fs from 'node:fs';\nconst f = process.argv[2] === 'recommend' ? 'review.json' : 'status.json';\nprocess.stdout.write(fs.readFileSync(new URL(f, import.meta.url)));\n");
   const setStatus = (s, r = { ok: false, error: 'no_application' }) => {
@@ -1960,7 +1974,7 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, ov
         managed.push(params);
         if (params.action === 'overview') return { ok: true, result: { ok: true, dir: gameDir, ...overview } };
         const data = params.action === 'recommend_apply'
-          ? { state: 'queued', application: { id: 9, snapshot: 's2', position: 2, status: 'queued' } } : {};
+          ? applyResult || { state: 'queued', application: { id: 9, snapshot: 's2', position: 2, status: 'queued' } } : {};
         return { ok: true, result: { ok: true, request: params.action, ...data } };
       }
       const result = await worker.request(method, params);
@@ -2007,7 +2021,7 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, ov
         ...(application ? { application } : {}),
         ...(applied !== undefined ? { applied } : {}),
         ...(released !== undefined ? { released } : {}),
-        game: { id: GID, title: '弹射球星', url: 'https://play.example/g/u-abcdefghjk', live: live ? 's2' : 's1', ...game },
+        game: { id: gid, title: '弹射球星', url: 'https://play.example/g/u-abcdefghjk', live: live ? 's2' : 's1', ...game },
         snapshot: { id: 's2', check, live, ...(report ? { report } : {}) },
         testBuild: { snapshot: 's2', url: 'https://play.example/playtest.html#t-s2', expiresAt: '2026-12-24T00:00:00Z' },
       };
@@ -2344,6 +2358,75 @@ test('申请推荐后开始跟进；撤回结束跟进', async () => {
     assert.equal(h.store.get(GID).state, 'ended');
     assert.equal(h.rows.size, 0);
   } finally { await h.close(); }
+});
+
+// 早期作品的编号是短名（如 blast-maze）。申请已到平台后，卡片不能停在提交前
+const legacyCommunity = { snapshot: 's2', channel: 'p', check: 'passed', url: 'https://play.example/p/blast' };
+const acks = h => h.messages.filter(m => m.type === 'card-action-ack').map(m => m.status);
+async function submitLegacy(h) {
+  await h.publish('pub', { check: 'passed', public: true, game: { recommended: true, community: legacyCommunity } });
+  assert.match(h.card('pub').html, /apply_recommend:s2:/);
+  h.setStatus(st('passed', { app: 'reviewing', game: { id: 'blast-maze', recommended: true, community: legacyCommunity } }), discuss('reviewing', 'wait', null, { state: 'reviewing' }));
+  await h.click('pub', 'apply_recommend:s2:', { clickId: 'click-1' });
+  return h.card('pub').html;
+}
+
+test('短名编号的作品在卡片上提交更新评审：卡片进入评审并开始跟进', async () => {
+  const managed = [];
+  const h = followHarness({ managed, gid: 'blast-maze' });
+  try {
+    const html = await submitLegacy(h);
+    assert.deepEqual(managed.map(m => m.action), ['recommend_apply']);
+    assert.deepEqual(acks(h), ['accepted']);
+    assert.doesNotMatch(html, /apply_recommend:|申请未提交/);
+    assert.match(html, /跟进中/);
+    assert.equal(h.store.get('blast-maze').state, 'active');
+    assert.match([...h.rows.values()][0].preRunHook.command, /play-gate\.cjs" blast-maze$/);
+  } finally { await h.close(); }
+});
+
+test('同一版已在评审时再点提交：按已提交更新卡片；平台上是另一条申请时说明没有重复提交', async () => {
+  for (const [app, submitted] of [
+    [{ id: 9, snapshot: 's2', status: 'reviewing' }, true],
+    [{ id: 9, snapshot: 's0', status: 'reviewing' }, false],
+    [{ id: 9, snapshot: 's2', status: 'approved' }, false],
+  ]) {
+    const h = followHarness({ gid: 'blast-maze', applied: { ok: false, error: 'already_applied', message: 'Check the current request.', application: app, game: { id: 'blast-maze', title: '弹射球星', recommended: true, community: legacyCommunity } } });
+    try {
+      const html = await submitLegacy(h);
+      assert.deepEqual(acks(h), ['accepted']);
+      assert.doesNotMatch(html, /申请未提交|Check the current/);
+      assert.equal(/apply_recommend:/.test(html), !submitted);
+      assert.equal(/没有重复提交/.test(html), !submitted);
+      assert.equal(h.rows.size, submitted ? 1 : 0);
+    } finally { await h.close(); }
+  }
+});
+
+test('申请已提交但跟进没开起来：卡片显示已在评审并说明原因，不报成操作失败', async () => {
+  const h = followHarness({ gid: 'blast-maze' });
+  try {
+    fs.mkdirSync(path.join(h.tmp, 'follow'), { recursive: true });
+    fs.writeFileSync(path.join(h.tmp, 'follow', 'starts'), '');
+    const html = await submitLegacy(h);
+    assert.deepEqual(acks(h), ['accepted']);
+    assert.match(html, /申请已提交，自动跟进没开起来/);
+    assert.doesNotMatch(html, /apply_recommend:/);
+  } finally { await h.close(); }
+});
+
+test('跟进记录认平台的两种作品编号，不认设置文件名和能越界的编号', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-follow-id-'));
+  try {
+    const store = F.createStore(dir);
+    store.putSettings({ autoFollow: false });
+    for (const id of [GID, 'blast-maze']) { store.put(id, { state: 'active' }); store.putGate(id, { obs: {} }); }
+    assert.deepEqual(store.list().map(r => r.gameId).sort(), ['blast-maze', GID].sort());
+    for (const id of ['settings', 'u-short', 'gh-x', '../x', 'a.gate', 'a b', 'A-b', 'x', '', undefined, null]) {
+      assert.equal(F.isWorkId(id), false, String(id));
+      assert.throws(() => store.put(id, {}));
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('用户在设置里关掉自动跟进时，不建自动化，社区版送审和单独申请都展示实际状态并露出「跟进」按钮', async () => {
@@ -2711,6 +2794,165 @@ test('CLI release confirmation is bound to the previewed state and never replace
   }
 });
 
+async function serveAppShell(t, body) {
+  const etag = '"shell-1"';
+  const server = http.createServer((req, res) => {
+    server.hits.push(req.headers['if-none-match'] || '');
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304).end(); return; }
+    res.writeHead(200, { ETag: etag }).end(server.body);
+  });
+  server.hits = [];
+  server.body = body;
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  server.url = `http://127.0.0.1:${server.address().port}/`;
+  return server;
+}
+const feedUrl = (studioUrl, params) => {
+  const from = new URL(studioUrl), to = new URL('/_studio/feed', studioUrl);
+  to.search = new URLSearchParams({ game: from.searchParams.get('game'), ...params });
+  return to;
+};
+
+test('Studio shows the App interface, keeps a copy and falls back to the simplified one', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-app-shell-'));
+  const game = path.join(tmp, 'game');
+  fs.mkdirSync(game);
+  fs.writeFileSync(path.join(game, 'index.html'), '<!doctype html><title>x</title>');
+  fs.writeFileSync(path.join(game, 'game.json'), JSON.stringify({ title: '</script><b>Hop', takeover: 'fresh' }));
+  const stub = path.join(tmp, 'cli.mjs');
+  fs.writeFileSync(stub, 'console.log(JSON.stringify({ ok: true }));');
+  const feed = '<!doctype html><body><i id="app"></i><script>window.cfg=__STUDIO_CONFIG__</script></body>';
+  const server = await serveAppShell(t, JSON.stringify({ version: 1, feed }));   // today's package, without device support
+  let worker;
+  t.after(async () => { await worker?.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+  const open = async () => {
+    await worker?.close();
+    worker = startWorker(tmp, stub, { TAPTAP_PLAY_APP_SHELL_URL: server.url });
+    return (await worker.request('preview/start', { workdir: game })).studioUrl;
+  };
+
+  assert.match(await fetch(feedUrl(await open())).then(r => r.text()), /id="fr"/);
+
+  server.body = JSON.stringify({ version: 1, workbench: 1, feed });
+  let studio = await open();
+  const res = await fetch(feedUrl(studio, { device: 'duo-land', vp: 'w1', safe: '1', rail: '0', lang: 'en' }));
+  const html = await res.text();
+  assert.match(html, /id="app"/);
+  assert.doesNotMatch(html, /<\/script><b>Hop/);
+  const config = JSON.parse(html.match(/window\.cfg=(.*?)<\/script>/)[1]);
+  const { STUDIO_DEVICES, SAVE_MAX_BYTES } = require('../taptap-play/node/policy.cjs');
+  assert.equal(config.meta.title, '</script><b>Hop');
+  assert.equal(config.meta.takeover, 'fresh');
+  assert.equal(config.lang, 'en');
+  assert.deepEqual(config.workbench.device, STUDIO_DEVICES['duo-land']);
+  assert.deepEqual([config.workbench.viewport, config.workbench.guides, config.workbench.rail, config.workbench.sameOrigin, config.workbench.saveMaxBytes], ['w1', true, false, false, SAVE_MAX_BYTES]);
+  const csp = res.headers.get('content-security-policy');
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, new RegExp(`frame-ancestors ${new URL(studio).origin}`));
+  assert.doesNotMatch(csp, /connect-src/);
+
+  // Touch devices get a touch game page, computers get the plain one. Either way the game's own files stay as written.
+  const entry = new URL(config.entry);
+  assert.equal(entry.searchParams.get('_touch'), '1');
+  assert.match(await fetch(entry).then(r => r.text()), /maxTouchPoints/);
+  const desktop = await fetch(feedUrl(studio, { device: 'desktop' })).then(r => r.text());
+  const plain = JSON.parse(desktop.match(/window\.cfg=(.*?)<\/script>/)[1]).entry;
+  assert.equal(new URL(plain).search, '');
+  assert.doesNotMatch(await fetch(plain).then(r => r.text()), /maxTouchPoints/);
+  assert.match(await fetch(feedUrl(studio, { device: 'constructor' })).then(r => r.text()), /"device":\{\}/);
+
+  // A restart shows the saved copy, asks only whether it changed, and works offline.
+  studio = await open();
+  server.hits.length = 0;
+  assert.match(await fetch(feedUrl(studio)).then(r => r.text()), /id="app"/);
+  for (let i = 0; i < 50 && !server.hits.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(server.hits[0], '"shell-1"');
+  studio = await open();
+  server.closeAllConnections();
+  await new Promise(resolve => server.close(resolve));
+  assert.match(await fetch(feedUrl(studio)).then(r => r.text()), /id="app"/);
+});
+
+// The real interface from the platform source, driven the way a creator would.
+test('Studio plays through the App: demo, tap to play, exit, continue', {
+  skip: NEEDS_REPO || (!BROWSER && 'set TAPTAP_PLAY_STUDIO_BROWSER=1'),
+}, async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-app-play-'));
+  const { makePreview } = await fromRepo('tools/brand/preview.mjs');
+  const server = await serveAppShell(t, JSON.stringify({ version: 1, workbench: 1, feed: makePreview(REPO, { studio: true }).feed }));
+  const stub = path.join(tmp, 'cli.mjs');
+  fs.writeFileSync(stub, 'console.log(JSON.stringify({ ok: true }));');
+  const game = path.join(tmp, 'game');
+  await once(spawn(process.execPath, [path.join(here, '../taptap-play/node/taptap-play.mjs'), 'init', game, '--example', 'play'], { stdio: 'ignore' }), 'exit');
+  const worker = startWorker(tmp, stub, { TAPTAP_PLAY_APP_SHELL_URL: server.url });
+  t.after(async () => { await worker.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+  const preview = await worker.request('preview/start', { workdir: game });
+  const tab = await studioPage(t, { viewport: { width: 1500, height: 1100 } });   // large enough to show devices unscaled
+  tab.setDefaultTimeout(15000);
+  const app = tab.frameLocator('#mainFrame');
+  const mode = text => tab.waitForFunction(want => document.querySelector('#mMode').textContent.startsWith(want), text);
+  const open = async query => {
+    const url = new URL(preview.studioUrl);
+    for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+    await tab.goto(url.href, { waitUntil: 'domcontentloaded' });
+    await tab.waitForFunction(() => document.querySelector('#readyBadge').textContent.endsWith('ms'));
+  };
+
+  await open({ ui: 'zh-CN' });
+  await mode('演示');
+  assert.equal(await tab.locator('#shellNote').isVisible(), false);
+  const stage = await app.locator('iframe.frame').first().boundingBox();
+  await tab.mouse.click(stage.x + stage.width / 2, stage.y + stage.height / 2);
+  await mode('开玩');
+  const frame = await tab.locator('#mainFrame').boundingBox(), exit = await app.locator('#exitPlayBtn').boundingBox();
+  assert.ok(exit.x - frame.x < 40 && exit.y - frame.y < 120, 'exit is in the top left corner');
+  await app.locator('#exitPlayBtn').click();
+  await mode('已退出');
+  assert.equal(await tab.locator('#takeBtn').innerText(), '继续玩');
+  await app.locator('#infoPlay').click();
+  await mode('开玩');
+  await tab.locator('#aiBtn').click();
+  await mode('演示');
+
+  // iPhone Duo keeps the App's buttons in the bar beside the page.
+  await open({ ui: 'en', preset: 'duo-land' });
+  await tab.locator('#takeBtn').click();
+  await mode('Playing');
+  const bar = tab.locator('.duo-bar');
+  await bar.locator('[data-act=like]').click();
+  await bar.locator('[data-act=like].on').waitFor();
+  await bar.locator('[data-act=exit]').click();
+  await mode('Exited');
+  await bar.locator('[data-act=back]').click();
+  await mode('Demo');
+
+  await open({ view: 'wall' });
+  await tab.waitForFunction(() => document.querySelectorAll('#wallGrid iframe').length === 5 && document.querySelectorAll('#wallGrid .duo-bar button').length > 0);
+  await tab.evaluate(() => {
+    window.sound = {};
+    addEventListener('message', e => { if (e.data?.kind === 'chrome' && e.data.data.mode === 'human') window.sound[e.data.viewportId] = !e.data.data.shell.muted; });
+  });
+  await tab.locator('#takeBtn').click();
+  await tab.waitForFunction(() => Object.keys(window.sound).length === 5 && Object.values(window.sound).some(Boolean));
+  await tab.waitForTimeout(700);   // longer than an audio unlock attempt
+  assert.equal(await tab.evaluate(() => Object.values(window.sound).filter(Boolean).length), 1, 'five devices never play sound together');
+
+  // The platform's own games keep their SDK preview inside the same interface.
+  const press = await worker.request('preview/start', { workdir: path.join(REPO, 'games/hydraulic-press') });
+  await tab.goto(press.mockSdkUrl, { waitUntil: 'domcontentloaded' });
+  await tab.waitForFunction(() => document.querySelector('#readyBadge').textContent.endsWith('ms'));
+  const inner = app.frameLocator('iframe.frame').first();
+  assert.deepEqual(await inner.locator('html').evaluate(() => {
+    const caps = parent.xdGame.connect(window, { api: 2 }).capabilities;
+    return ['boards', 'achievements', 'hub', 'nearby'].map(name => caps.has(name));
+  }), [true, true, true, false]);
+  await tab.locator('#takeBtn').click();
+  await inner.locator('#friend').filter({ hasText: '120' }).waitFor({ state: 'attached' });
+  await tab.locator('#hubBtn').click();
+  await app.locator('.mock-hub-sheet').waitFor({ state: 'visible' });
+});
+
 test('Studio phone shell does not forward the takeover tap to a "fresh" game', () => {
   const { renderFeedHostHtml } = require('../taptap-play/node/mock-sdk.cjs');
   for (const [takeover, expected] of [['fresh', 'fresh'], ['continue', 'continue'], [undefined, 'continue']]) {
@@ -2945,6 +3187,29 @@ test('replacement handoff identifies the older review and requires an exact requ
   }
 });
 
+test('a review waiting for the author\'s replies asks for answers, not for a fix', async () => {
+  const h = followHarness();
+  try {
+    await h.publish('pub', { live: true, check: 'passed', game: { application: { id: 9, status: 'reviewing', snapshot: 's2' } } });
+    h.setStatus(st('passed', { live: true, app: 'reviewing' }),
+      discuss('needs_reply', 'ask_author', 1, { state: 'reviewing', actionReason: 'needs_reply', blocking: [] }));
+    const { result } = await h.call('manage_game', 'ready', { action: 'follow_status' });
+    assert.equal(result.phase, 'ask_author');
+    assert.equal(result.todo, 'report');
+    assert.match(result.instructions, /recommend_reply/);
+    const { html } = h.card('pub');
+    assert.match(html, /逐条答复建议/);
+    assert.doesNotMatch(html, /连续几轮没解决|gc:fix/);
+  } finally { await h.close(); }
+  // Publishing another community build does not end the follow-up of that review.
+  const other = st('passed', { game: { community: { snapshot: 's3', check: 'passed' } } });
+  other.latest.id = 's3';
+  other.application = { id: 9, status: 'reviewing', snapshot: 's2' };
+  const seen = F.observe(other, discuss('needs_reply', 'ask_author', 1, { state: 'reviewing', actionReason: 'needs_reply', blocking: [] }), 's3');
+  assert.equal(seen.phase, 'ask_author');
+  assert.equal(seen.final, false);
+});
+
 test('community handoff supersedes a previously followed live or candidate snapshot', async () => {
   const community = { snapshot: 's2', check: 'passed' };
   const status = st('passed', { recommended: true, game: { community, candidate: { snapshot: 'old' } } });
@@ -3043,6 +3308,8 @@ test('Studio、命令行和新项目显示同一份创作与发布指南', async
     assert.ok(guide);
     const init = await worker.request('game/init', { ...params, dir: 'demo' });
     assert.ok(init.ok);
+    assert.match(init.previewTools, /xdPreview/);
+    assert.match(guide, /window.xdPreview\?\.panel/);
     assert.equal(guide, fs.readFileSync(path.join(tmp, 'demo/AGENTS.md'), 'utf8'));
     assert.equal(guide, JSON.parse(execFileSync(process.execPath, [cli, 'guide', '--json'], { cwd: tmp })).guide);
     if (REPO) assert.equal(guide, (await fromRepo('tools/cli/lib/assets.mjs')).gameGuide());
@@ -3206,6 +3473,52 @@ test('试玩快捷入口仅绑定 open_phone，恢复和停止只更新同任务
   }
 });
 
+test('同一款游戏换文件夹改版：任务快捷入口只指向最新的试玩，旧卡仍可单独打开', async () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-shortcut-copies-')));
+  const worker = startWorker(tmp);
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const cards = new Map();
+  let dispatch;
+  const boot = () => vm.runInNewContext(plugin, { URL, cindy: {
+    request: strictHostRequest,
+    send: async msg => { if (msg.type === 'card-update') cards.set(msg.callId, msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => ({ ok: true, result: await worker.request(method, params) }) },
+  } });
+  const preview = (callId, dir, session_id = 'a') =>
+    dispatch({ type: 'tool-call', tool: 'preview_game', callId, args: { dir, openBrowser: false, session_context: localSessionContext({ workdir: tmp, session_id }) } });
+  const shortcuts = () => [...cards].filter(([, m]) => /data-ghost-task-shortcut=/.test(m.html)).map(([id]) => id).sort();
+  const add = (dir, title, game) => {
+    fs.mkdirSync(path.join(tmp, dir, 'game'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, dir, 'game', 'game.json'), JSON.stringify({ title }));
+    if (game) fs.writeFileSync(path.join(tmp, dir, 'game', '.taptap-play.json'), JSON.stringify({ game }));
+  };
+  try {
+    add('v0', '迷宫'); add('v1', '迷宫', 'blast-maze'); add('v2', '迷宫 3D', 'blast-maze'); add('other', '迷宫', 'u-abcdefghjk');
+    boot();
+    await preview('c0', 'v0/game');
+    await preview('c1', 'v1/game');
+    assert.deepEqual(shortcuts(), ['c1']);
+    await preview('b1', 'v1/game', 'b');
+    boot();
+    await preview('c2', 'v2/game');
+    assert.deepEqual(shortcuts(), ['b1', 'c2']);
+    assert.equal(cards.get('c1').sourceCallId, 'c2');
+    assert.match(cards.get('c1').html, /data-ghost-action="open_phone"/);
+    assert.match(cards.get('c1').html, /有更新的试玩/);
+    // 标题相同但绑定的是另一款作品，两个入口都保留
+    await preview('o1', 'other/game');
+    assert.deepEqual(shortcuts(), ['b1', 'c2', 'o1']);
+    // 回到旧文件夹继续改：入口跟着换回去
+    await preview('c3', 'v1/game');
+    assert.deepEqual(shortcuts(), ['b1', 'c1', 'o1']);
+    assert.doesNotMatch(cards.get('c1').html, /有更新的试玩/);
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('overview combines scoped status, account and checks without starting a login', async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'play-overview-'));
   const cli = path.join(PLUGIN, 'node/taptap-play.mjs');
@@ -3299,6 +3612,42 @@ test('self-check reports progress, reuses only a matching completed run and resu
   assert.equal(partial.partial, true);
   assert.ok(!(await run({quick:false})).cached);
   assert.deepEqual((await run(partial.retry)).resumed, ['phone']);
+});
+
+test('a self-check that missed the heartbeat watch or the review rehearsal says why and is not reused', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'play-quality-missed-'));
+  const game = path.join(tmp, 'game');
+  fs.mkdirSync(game);
+  fs.writeFileSync(path.join(game, 'game.json'), '{}');
+  fs.writeFileSync(path.join(game, 'index.html'), 'one');
+  const missed = path.join(tmp, 'missed.json');
+  const cli = path.join(tmp, 'mock.cjs');
+  fs.writeFileSync(cli, `
+    const fs = require('fs');
+    const report = process.cwd()+'/.xd-quality/report.html';
+    fs.mkdirSync('.xd-quality', {recursive:true});
+    fs.writeFileSync(report, 'ok');
+    const unverified = JSON.parse(fs.readFileSync(${JSON.stringify(missed)}, 'utf8')).map(id => ({id,what:'what',why:'time ran out',how:'run again'}));
+    console.log(JSON.stringify({ok:true,browser:{used:true},files:{report},partial:false,remaining:[],sizes:[{name:'phone'}],unverified}));
+  `);
+  const worker = startWorker(tmp, cli);
+  t.after(async () => { await worker.close(); fs.rmSync(tmp, {recursive:true,force:true}); });
+  // The second identical request: was the first result reused?
+  const reused = async (ids, quick) => {
+    fs.writeFileSync(missed, JSON.stringify(ids));
+    const first = await worker.request('game/verify', {workdir:tmp,dir:'game',quick,fresh:true});
+    assert.deepEqual(first.unverified, ids.map(id => ({id,what:'what',why:'time ran out',how:'run again'})));
+    return !!(await worker.request('game/verify', {workdir:tmp,dir:'game',quick})).cached;
+  };
+  assert.equal(await reused(['feel', 'performance'], false), true);
+  assert.equal(await reused(['heartbeat'], false), false);
+  assert.equal(await reused(['review'], false), false);
+  // The CLI reports a rehearsal that started but did not finish under these ids, while the sizes are all complete.
+  for (const id of ['review.steps', 'review.low-end', 'review.weak-net']) assert.equal(await reused([id, 'review.machine'], false), false, id);
+  assert.equal(await reused(['review.machine'], false), true, 'the fixed note alone does not stop reuse');
+  // Quick mode always leaves the rehearsal out, but it does watch the heartbeat.
+  assert.equal(await reused(['review'], true), true);
+  assert.equal(await reused(['heartbeat', 'review'], true), false);
 });
 
 test('check progress is forwarded to Cindy only for the active verification', async () => {
@@ -3541,4 +3890,75 @@ test('桌面端点击旧预览卡按钮先刷新实时服务地址再在原会�
     await worker.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('Studio preview tools and local checkpoint survive a reload, without changing source', {
+  skip: NEEDS_REPO || (!BROWSER && 'set TAPTAP_PLAY_STUDIO_BROWSER=1'),
+}, async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-preview-tools-'));
+  const { makePreview } = await fromRepo('tools/brand/preview.mjs');
+  const server = await serveAppShell(t, JSON.stringify({ version: 1, workbench: 1, feed: makePreview(REPO, { studio: true }).feed }));
+  const stub = path.join(tmp, 'cli.mjs');
+  fs.writeFileSync(stub, 'console.log(JSON.stringify({ ok: true }));');
+  const game = path.join(tmp, 'game');
+  fs.mkdirSync(game);
+  fs.writeFileSync(path.join(game, 'game.json'), '{"title":"Checkpoint"}');
+  const html = `<!doctype html><head><meta charset="utf-8"><script>
+    window.first = window.xdPreview?.host;
+    window.level = JSON.parse(window.name || '{}').feedStore?.level || '1';
+    window.xdPreview?.panel({'Level 5': () => {
+      window.level = '5';
+      parent.postMessage({__g:1,type:'store',data:{level:'5'}}, '*');
+    }});
+    parent.postMessage({__g:1,type:'ready'}, '*');
+  </script></head><body>Test</body>`;
+  fs.writeFileSync(path.join(game, 'index.html'), html);
+  const worker = startWorker(tmp, stub, { TAPTAP_PLAY_APP_SHELL_URL: server.url });
+  t.after(async () => { await worker.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+  const preview = await worker.request('preview/start', { workdir: game });
+  assert.match(preview.previewTools, /xdPreview/);
+  const tab = await studioPage(t, { viewport: { width: 1500, height: 1100 } });
+  tab.setDefaultTimeout(8000);
+  await tab.goto(preview.studioUrl);
+  const frame = tab.frameLocator('#mainFrame').frameLocator('iframe.frame').first();
+  const toggle = frame.locator('button[aria-expanded]');
+  await frame.getByText('Test').waitFor();
+  assert.equal(await toggle.count(), 0);
+  await tab.locator('#takeBtn').click();
+  await toggle.click();
+  await frame.getByText('Level 5').click();
+  await tab.locator('[data-tab="save"]').click();
+  await tab.locator('#backupSaveBtn').click();
+  await tab.locator('#saveEditor').fill('[]');
+  await tab.locator('#applySaveBtn').click();
+  assert.match(await tab.locator('#saveNotice').innerText(), /JSON/);
+  await tab.locator('#clearSaveBtn').click();
+  await tab.keyboard.press('Escape');
+  await tab.locator('#saveDialog').waitFor({ state: 'hidden' });
+  assert.equal(await toggle.evaluate(btn => btn.ownerDocument.defaultView.level), '5');
+  await tab.locator('#clearSaveBtn').click();
+  await tab.locator('#confirmSave').click();
+  const level = async want => {
+    await toggle.waitFor();
+    await tab.waitForFunction(v => JSON.parse(document.querySelector('#saveEditor').value || 'null')?.level === (v ?? undefined), want);
+    assert.equal(await toggle.evaluate(btn => btn.ownerDocument.defaultView.level), want || '1');
+  };
+  await level(null);
+  await tab.reload();
+  await tab.locator('[data-tab="save"]').click();
+  await frame.getByText('Test').waitFor();
+  await tab.locator('#restoreSaveBtn').click();
+  await tab.locator('#confirmSave').click();
+  await tab.waitForFunction(() => JSON.parse(document.querySelector('#saveEditor').value || 'null')?.level === '5');
+  await tab.locator('#takeBtn').click();
+  await level('5');
+  await tab.locator('#removeBackupBtn').click();
+  await tab.locator('#confirmSave').click();
+  await tab.locator('#restoreSaveBtn:disabled').waitFor();
+  await tab.goto(preview.mobilePreviewUrl);
+  assert.equal(await tab.evaluate(() => window.first), 'cindy');
+  await tab.locator('button[aria-expanded]').click();
+  await tab.getByText('Level 5').click();
+  assert.equal(await tab.evaluate(() => window.level), '5');
+  assert.equal(fs.readFileSync(path.join(game, 'index.html'), 'utf8'), html);
 });

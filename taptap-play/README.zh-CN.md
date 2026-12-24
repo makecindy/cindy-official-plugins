@@ -5,7 +5,9 @@
 ## 在工作台里做游戏
 
 - **从项目或愿望开始**。打开已有目录，或从愿望板选一条原帖创建项目。项目概览显示账号、改动、愿望编号、上线和评审状态。
+- **看到的就是玩家看到的**。预览用的是 App 的真实界面：打开先看演示，点一下接手，左上角 ✕ 退出，还能接着玩。手机、iPhone Duo、iPad 和桌面的按钮、刘海、安全区都和 App 一致。
 - **边改边玩**。侧栏可并排对比评审尺寸，改完自动刷新。点预览卡上的「试玩」，Cindy 会把游戏传到手机，不要求在同一网络。
+- **复测指定进度**。游戏用 `window.xdPreview?.panel({ 重试: () => restartLevel() })` 注册动作后，开玩时可以点「调试」。桌面「存档」能备份游戏上报的进度、清空后再恢复。备份按项目和运行模式区分，保存在当前浏览器的预览地址下，不同步到手机或玩家账号。
 - **看报告和封面**。用本机 Chrome 或 Edge 运行自检，查看证据、截图和前后变化。可用聊天附件、截图或项目图片预览和更换封面。
 - **发布和分享**。在卡片里登录、确认待关联的愿望、查看发布进度、复制社区版链接。登录授权时可选择允许在此工具内确认新版创作者协议。开启后，协议更新时可直接在卡片上阅读并点「同意并发布」。未开启时，用发布账号在[我的社区作品](https://play.taptap.com/works)顶部确认，再回卡片点「继续发布」。版本页能对比改动、试玩和确认回退。
 - **跟进作品**。作品卡显示推荐评审进度，能逐条查看意见，开关自动跟进和本地修改。可按作品名或编号查询有权查看的评论和游玩数据。
@@ -28,6 +30,7 @@
 
 ## 和平台保持一致
 
+- `node/app-shell.cjs` 从 `https://play.taptap.com/create/app-preview-v1.json` 下载 App 界面，在 Studio 状态文件旁存一份，之后在后台检查更新。App 界面变了，预览会跟着变，不用等插件发版。只下载这个公开文件，不会发送游戏内容。还没下载过又连不上时，工作台改用 `node/mock-sdk.cjs` 里的简化界面并注明。用 `TAPTAP_PLAY_APP_SHELL_URL` 可以试本地构建。
 - `node/policy.cjs`（预览规则）、`node/cover.cjs`（封面处理）、`node/taptap-play.mjs`（单文件 taptap-play CLI）、`node/play-host.mjs`（和 `taptap-play dev` 共用的本地平台能力模拟）、`node/game-i18n.js` 和 `node/categories.json` 都从 taptap-play CLI 源码生成，不要手改。要更新时，准备一份 CLI 源码，在本仓库根目录运行：
 
 ```sh
@@ -37,6 +40,7 @@ node taptap-play/scripts/sync-cli.mjs --repo <CLI源码目录> --check
 
 加 `--check` 只对比这六个文件，不写入或下载。创作和发布规则只在 CLI 源码里改。
 
+- macOS 上，自检使用插件保持打开的 Chrome。CLI 要的参数只在 Chrome 启动时生效，所以 `node/quality-browser.cjs` 里的 `chromeArgs` 必须和 CLI 要求的完全一致。同步后如果两边不一致，测试会失败。这时更新参数列表，不要放宽比较。
 - 自检和换封面要用的 `playwright-core` 不提交进仓库：`binary-dependencies.json` 锁定了 npm 上的确切版本包，CI 打包时把列出的文件收进 `vendor/playwright-core/`。本地开发运行 `node taptap-play/scripts/sync-cli.mjs --vendor-only` 准备同样的文件。
 - 预览用到的平台常量（安全响应头、首屏压缩口径、运行限制、安全区、评审尺寸、存档上限）由 CLI 的 `preview-policy.mjs` 统一导出。测试指向 CLI 源码时会逐项对比平台源码（浏览器检查还需要本机有 Chrome）：
 

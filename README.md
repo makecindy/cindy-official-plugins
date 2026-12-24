@@ -82,6 +82,7 @@ permission gate.
 | — | Evaluation Lab | [`eval-lab`](./eval-lab) | Run real-project model evaluations with isolated Orca Workers and independent Python graders (supports built-in models and local ACP plugin engines), author private questions from selected task excerpts with 3-way calibration, and export sanitized standalone HTML results; opt-in |
 | <img src="./model-probe/assets/icon.jpg" width="22" alt=""> | Model Probe | [`model-probe`](./model-probe) | Test models individually or in a confirmed batch from the bottom status bar. Each check sends a short message in an isolated hidden task and may use quota. Opt-in. |
 | <img src="./amap/assets/icon.png" width="22" alt=""> | Amap | [`amap`](./amap) | Search places and nearby POIs in China, compare multi-mode routes, pick fair meetup venues, and check live/forecast weather. Opt-in; requires an Amap Web Service key. |
+| <img src="./harken-studio/assets/icon.png" width="22" alt=""> | Harken Studio | [`harken-studio`](./harken-studio) | Official Harken Studio plugin for working on audio projects through chat and the right-hand workbench in Cindy on Windows x64; opt-in |
 
 GitHub's default-off [optional CI recovery](docs/github-ci-retry.md) can recover
 confirmed transient failures when a contributor cannot rerun Actions.
@@ -434,7 +435,7 @@ to obtain a test package from CI; automated tests and CI packaging are the merge
 gates, while manual Cindy client testing is recommended for brand-new plugins or
 major host-capability integrations rather than a hard merge gate.
 
-`taptap-maker/vendor/taptap-maker/` ships the official `@taptap/maker@0.0.46`
+`taptap-maker/vendor/taptap-maker/` ships the official `@taptap/maker@0.0.48`
 with the plugin. When upgrading, replace the published npm package content
 wholesale and bump the plugin version accordingly. Preserve these reviewed Cindy
 compatibility patches until the official package includes equivalent fixes:

@@ -11,6 +11,16 @@
 qq-mail/node/worker.cjs -text
 icloud-mail/node/worker.cjs -text
 taptap-maker/vendor/taptap-maker/dist/maker.js -text
+harken-studio/ghost.json text eol=lf
+harken-studio/locales/*.json text eol=lf
+harken-studio/THIRD-PARTY-LICENSES.txt text eol=lf
+harken-studio/assets/icon.png -text
+harken-studio/node/meter.exe -text
+harken-studio/main.js -text
+harken-studio/node/worker.cjs -text
+harken-studio/ui/*.js -text
+harken-studio/ui/*.css -text
+harken-studio/*.html -text
 
 # Binary assets
 *.png binary

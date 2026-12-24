@@ -1,4 +1,4 @@
-// Vendored from akiiwa-games/magpie-agentcompass-router src/continuity.js at 7549882db0fb239ba346b5561ecdc5cbcad255ff (MIT), itself ported from AgentCompass.
+// Vendored from akiiwa-games/magpie-agentcompass-router src/continuity.js at 123e529dc62c220c8ff7d9ab974fec02792bb651 (MIT), itself ported from AgentCompass.
 // Only the import paths differ from the source; regenerate with scripts/vendor_engine.mjs rather than edit.
 /**
  * Session Affinity, Turn-Loop Lock, Cache-Temperature Hold & Monotonic Effort Ratchet.
@@ -886,6 +886,8 @@ export function keepsEffort(
  *
  * Switch / Re-route reasons (`shouldHold: false`):
  *   - `"first"`: first turn of a new session
+ *   - `"quota_exhausted"` / `"task_gate"`: the held route cannot launch now, or the current task's gates keep it out
+ *     (`options.routeBlock`, the gateway's `heldRouteBlock`; without it, `isModelQuotaExhausted` over the windows' totals)
  *   - `"provider_unhealthy"`: current model/provider failed (`status >= 400`, rate-limited, rejected)
  *   - `"gone"`: current model is no longer in the candidate pool
  *   - `"worn"`: cumulative session tokens (`compactedTokens + tokens`) >= 2,000,000
@@ -1010,19 +1012,24 @@ export function evaluateProviderContinuation(facts = {}, sessionState = null, op
   // 3b. Check subscription quota exhaustion (`spent` in Magpie `affinity.go`):
   // If all accounts serving the sticky session's model/provider have exhausted their binding
   // subscription window (`remaining <= safety_margin_pct`), switch to an eligible provider!
-  if (
-    options.quotas &&
-    isModelQuotaExhausted(
-      sessionState.model || currentModel,
-      options.quotas,
-      options.policy || DEFAULT_SCORING_POLICY,
-      now,
-      sessionState.provider
-    )
-  ) {
+  // A gateway judges the route as a fresh ranking would (`options.routeBlock`): the totals below miss a pool whose members
+  // each lack a different window.
+  const blocked =
+    typeof options.routeBlock === "function"
+      ? options.routeBlock(sessionState)
+      : options.quotas &&
+        isModelQuotaExhausted(
+          sessionState.model || currentModel,
+          options.quotas,
+          options.policy || DEFAULT_SCORING_POLICY,
+          now,
+          sessionState.provider
+        ) &&
+        "quota_exhausted";
+  if (blocked) {
     return {
       shouldHold: false,
-      why: "quota_exhausted",
+      why: blocked,
       previousModel: currentModel,
       previousEffort: sessionState.effort,
       within: Boolean(facts.within),

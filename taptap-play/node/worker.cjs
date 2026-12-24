@@ -43,7 +43,8 @@ const path = require('node:path');
 const readline = require('node:readline');
 const zlib = require('node:zlib');
 const { renderQrPng } = require('./qr.cjs');
-const { renderFeedHostHtml } = require('./mock-sdk.cjs');
+const { renderFeedHostHtml, renderFirstPartySdk } = require('./mock-sdk.cjs');
+const { createAppShell, renderAppFeed, appFeedHeaders } = require('./app-shell.cjs');
 const { renderStudioWorkbenchHtml } = require('./studio-html.cjs');
 const { renderRemoteWallHtml } = require('./remote-wall.cjs');
 const { listGameFiles } = require('./first-screen.cjs');
@@ -105,11 +106,14 @@ const ERROR_PROBE = `<script data-tp-probe>(function(){if(window.__tpProbed)retu
 // 同源试玩时额外注入：帧间隔、长任务、WebGL 上下文丢失（对应 dev/check-game.cjs 的探针）
 const PERF_PROBE = `<script data-tp-perf>(function(){if(window.__xdProbe)return;var P={webglLost:0,rafFrames:0,maxRafGap:0,longTasks:0,maxLongTask:0},last=0;function tick(t){if(last&&document.visibilityState==='visible'){var g=t-last;if(g>P.maxRafGap)P.maxRafGap=Math.round(g)}last=t;P.rafFrames++;requestAnimationFrame(tick)}requestAnimationFrame(tick);try{new PerformanceObserver(function(l){l.getEntries().forEach(function(e){P.longTasks++;if(e.duration>P.maxLongTask)P.maxLongTask=Math.round(e.duration)})}).observe({type:'longtask',buffered:true})}catch(e){}var lost=function(){P.webglLost++};addEventListener('webglcontextlost',lost,true);window.__xdProbe={get:function(){return Object.assign({},P)},reset:function(){P.maxRafGap=0;P.rafFrames=0;P.longTasks=0;P.maxLongTask=0;last=0}}})();</script>`;
 
-function injectProbe(buf, extra = '') {
+// 电脑上模拟手机：游戏按触屏判断该不该显示屏幕按键，和在 App 里一样。真正的点按仍来自鼠标。
+const TOUCH_PROBE = `<script data-tp-touch>(function(){var fix=function(q){return String(q).replace(/\\((?:any-)?pointer:\\s*(coarse|fine)\\)|\\((?:any-)?hover:\\s*hover\\)/g,function(_,k){return k==='coarse'?'(min-width:0px)':'(max-width:0px)'})};var mm=window.matchMedia.bind(window);window.matchMedia=function(q){return mm(fix(q))};try{Object.defineProperty(navigator,'maxTouchPoints',{configurable:true,get:function(){return 5}})}catch(e){}addEventListener('DOMContentLoaded',function(){var walk=function(rules){for(var i=0;i<rules.length;i++){var r=rules[i];if(r.media&&/pointer|hover/.test(r.media.mediaText))r.media.mediaText=fix(r.media.mediaText);if(r.cssRules)walk(r.cssRules)}};for(var i=0;i<document.styleSheets.length;i++){try{walk(document.styleSheets[i].cssRules)}catch(e){}}})})();</script>`;
+
+function injectProbe(buf, extra = '', mobile = false) {
   const html = buf.toString('utf8');
-  const m = /<head[^>]*>/i.exec(html);
+  const m = /<head\b[^>]*>/i.exec(html) || /^\s*<!doctype[^>]*>/i.exec(html);
   const idx = m ? m.index + m[0].length : 0;
-  return Buffer.from(html.slice(0, idx) + ERROR_PROBE + extra + html.slice(idx), 'utf8');
+  return Buffer.from(html.slice(0, idx) + policy.STUDIO_PREVIEW + (mobile ? '' : ERROR_PROBE) + extra + html.slice(idx), 'utf8');
 }
 
 function contentTypeFor(relPath) {
@@ -544,6 +548,12 @@ async function ensureStudioServer(gameDir) {
   }
 }
 
+// 语言文件里的 _meta 是玩家看到的名字和介绍。
+function localizedMeta(gameDir, lang) {
+  const meta = readJsonSafe(path.join(gameDir, 'locales', `${lang}.json`))?._meta;
+  return meta && typeof meta === 'object' && !Array.isArray(meta) ? meta : {};
+}
+
 async function startStudioServer(key) {
   const gameKey = rememberGameDir(key);
   const { makeIgnore, readProject, DEFAULT_IGNORE } = await loadPlayHost();
@@ -559,6 +569,15 @@ async function startStudioServer(key) {
     } catch {
       return null;
     }
+  }
+
+  // 加载页的封面：按 game.json 的 cover 取（未配置时用 cover.webp），沿用预览的忽略规则和 300 KB 上限，返回实际相对路径
+  function previewCoverPath(cfg) {
+    const rel = typeof cfg.cover === 'string' && cfg.cover ? cfg.cover : 'cover.webp';
+    if (!cover.IMAGE_EXT_RE.test(rel)) return undefined;
+    const found = previewFile(rel);
+    const size = found && fs.statSync(found.filePath, { throwIfNoEntry: false })?.size;
+    return size > 0 && size <= 300 * 1024 ? found.rel : undefined;
   }
 
   const sseClients = new Set();
@@ -598,22 +617,38 @@ async function startStudioServer(key) {
     };
   };
 
+  // 预览界面是真实的 App（app-shell.cjs）。连不上且没存过时才用 mock-sdk.cjs 的简化外壳。
   async function serveFeed(req, res, url, runtimeMode, entryUrl) {
+    const q = url.searchParams;
     const meta = readGameMeta();
+    const firstParty = runtimeMode === 'mock-sdk';
+    const lang = q.get('lang') || 'zh-CN';
+    const viewport = q.get('vp') || 'main';
+    const guides = q.get('safe') === '1', rail = q.get('rail') !== '0';
+    const initialAchievements = loadOptionalAchievements(key);
+    const local = firstParty ? '' : await playHostScript(key, meta.id);
+    const feed = await appShell.load();
+    if (feed) {
+      const device = Object.hasOwn(policy.STUDIO_DEVICES, q.get('device')) ? policy.STUDIO_DEVICES[q.get('device')] : {};
+      const coverPath = previewCoverPath(meta.raw);
+      const contentOrigin = `http://127.0.0.1:${contentPort}`;
+      const config = {
+        entry: new URL(entryUrl + (device.touch === false ? '' : '?_touch=1'), contentOrigin).href,
+        meta: { ...meta.raw, ...localizedMeta(key, lang), title: localizedMeta(key, lang).title || meta.title },
+        lang, labels: {}, ...(coverPath ? { cover: contentOrigin + sandboxPath + coverPath.split('/').map(encodeURIComponent).join('/') } : {}),
+        workbench: { id: `studio-${gameKey}`, viewport, device, lang, guides, rail, sameOrigin: firstParty, saveMaxBytes: firstParty ? 1024 * 1024 : policy.SAVE_MAX_BYTES },
+      };
+      const extra = firstParty ? renderFirstPartySdk({ game: meta, lang, initialAchievements }) : local;
+      res.writeHead(200, appFeedHeaders({ contentOrigin, studioOrigin: `http://localhost:${shellPort}` }));
+      res.end(req.method === 'HEAD' ? undefined : renderAppFeed(feed, config, extra));
+      return;
+    }
     const html = renderFeedHostHtml({
-      game: meta,
-      entryUrl,
-      runtimeMode,
-      viewportId: url.searchParams.get('vp') || 'main',
-      lang: url.searchParams.get('lang') || 'zh-CN',
-      showSafe: url.searchParams.get('safe') === '1',
-      showRail: url.searchParams.get('rail') !== '0',
-      keepRail: !!meta.raw.keepRail,
-      initialAchievements: loadOptionalAchievements(key),
+      game: meta, saveKey: gameKey, entryUrl, runtimeMode, viewportId: viewport, lang,
+      showSafe: guides, showRail: rail, keepRail: !!meta.raw.keepRail, initialAchievements,
     });
-    const extra = runtimeMode === 'sandbox' ? await playHostScript(key, meta.id) : '';
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(req.method === 'HEAD' ? undefined : extra ? html.replace(/<\/body>/i, () => extra + '</body>') : html);
+    res.end(req.method === 'HEAD' ? undefined : html.replace(/<\/body>/i, () => local + '</body>'));
   }
 
   const shellSrv = http.createServer(async (req, res) => {
@@ -647,7 +682,8 @@ async function startStudioServer(key) {
       const rel = url.pathname.slice(4) || 'index.html';
       const found = mobileI18n ? resolveStaticFile(__dirname, 'game-i18n.js') : previewFile(rel);
       if (!found) { res.writeHead(404); res.end('Not found'); return; }
-      const raw = fs.readFileSync(found.filePath);
+      const source = fs.readFileSync(found.filePath);
+      const raw = found.rel === 'index.html' ? injectProbe(source, '', true) : source;
       res.writeHead(200, { 'Content-Type': contentTypeFor(found.rel), 'Content-Length': raw.length, 'Cache-Control': 'private, no-cache' });
       res.end(req.method === 'HEAD' ? undefined : raw);
       return;
@@ -860,6 +896,7 @@ async function startStudioServer(key) {
     }
     let url;
     try { url = new URL(req.url, `http://${contentHost}`); } catch { res.writeHead(400).end(); return; }
+    const touchProbe = url.searchParams.get('_touch') === '1' ? TOUCH_PROBE : '';
     // SDK v2 的游戏和模拟外壳需要同源，但这里是内容端口，与工作台管理页面隔离。
     const mockFeed = url.pathname === '/_studio/feed' && url.searchParams.get('mode') === 'mock-sdk';
     const mockGame = url.pathname.startsWith(mockPath);
@@ -879,7 +916,7 @@ async function startStudioServer(key) {
       const done = trackRequest('same', res, found ? found.rel : rel, req);
       if (!found) { res.writeHead(404); res.end('Not found'); done(404); return; }
       const raw = fs.readFileSync(found.filePath);
-      const body = found.rel === 'index.html' ? injectProbe(raw, PERF_PROBE) : raw;
+      const body = found.rel === 'index.html' ? injectProbe(raw, PERF_PROBE + touchProbe) : raw;
       res.writeHead(200, { 'Content-Type': contentTypeFor(found.rel), 'Cache-Control': 'no-store' });
       res.end(body);
       done(200, raw.length, TEXT_RE.test(found.rel) ? zlib.gzipSync(raw).length : raw.length);
@@ -901,7 +938,7 @@ async function startStudioServer(key) {
       return;
     }
     const rawBuf = fs.readFileSync(found.filePath);
-    const body = found.rel === 'index.html' ? injectProbe(rawBuf) : rawBuf;
+    const body = found.rel === 'index.html' ? injectProbe(rawBuf, touchProbe) : rawBuf;
     const transferBytes = TEXT_RE.test(found.rel) ? zlib.gzipSync(rawBuf).length : rawBuf.length;
     done(200, rawBuf.length, transferBytes);
     res.writeHead(200, {
@@ -937,15 +974,7 @@ async function startStudioServer(key) {
     shellOrigin: `http://localhost:${shellPort}`,
     contentOrigin: `http://127.0.0.1:${contentPort}`,
     readGameMeta,
-    // 手机加载页的封面：按 game.json 的 cover 取（未配置时用 cover.webp），沿用预览的忽略规则和 300 KB 上限，返回实际相对路径
-    mobileCoverPath() {
-      const cfgCover = readGameMeta().raw.cover;
-      const rel = typeof cfgCover === 'string' && cfgCover ? cfgCover : 'cover.webp';
-      if (!cover.IMAGE_EXT_RE.test(rel)) return undefined;
-      const found = previewFile(rel);
-      const size = found && fs.statSync(found.filePath, { throwIfNoEntry: false })?.size;
-      return size > 0 && size <= 300 * 1024 ? found.rel : undefined;
-    },
+    mobileCoverPath: () => previewCoverPath(readGameMeta().raw),
     sse,
     onContentTraffic(fn) {
       trafficListeners.add(fn);
@@ -1013,8 +1042,10 @@ async function handleInit(params) {
     args.push('--wish=' + params.wishId);
   }
   const res = await runCli(args, { cwd: params.workdir || process.cwd() });
-  return { ...res, dir: targetDir };
+  return { ...res, dir: targetDir, previewTools };
 }
+
+const previewTools = "Cindy 本地试玩可用 window.xdPreview?.panel({ '重试': () => restartLevel() }) 注册本作的调试动作，开玩后才显示。别用它授权或发奖。用 window.name 的 feedStore 读档，开玩时发完整 store，桌面「存档」里备份、清空、恢复复测。详见指南 Preview tools。";
 
 async function handlePreviewStart(params) {
   const gameDir = resolveSessionGameDir(params);
@@ -1046,7 +1077,14 @@ async function handlePreviewStart(params) {
     remoteWallUrl: `http://127.0.0.1:${srv.shellPort}/_mv/wall.html`,
     phoneHint: '用户在手机上时，请他点预览卡片上的「试玩」：Cindy 会经自己的通道把游戏传到手机打开，不需要同一网络，也不用扫码。不要让用户扫码或手动输入本机地址。',
     devPlayHint: DEV_PLAY_HINT,
+    previewTools,
   };
+}
+
+// 绑定过作品的按作品编号认；有一边还没发布过就按标题认（预览里的 gameId 可能只是文件夹名，不能用）
+function samePreviewGame(a, b) {
+  const [x, y] = [a, b].map(d => ['.taptap-play.json', '.xd-games.json'].map(f => readJsonSafe(path.join(d.gameDir, f))?.game).find(Boolean));
+  return x && y ? x === y : !!a.title && a.title === b.title;
 }
 
 function handlePreviewStop(params) {
@@ -1095,7 +1133,7 @@ async function playHostScript(gameDir, gameId) {
     const ignore = proj.ignore || DEFAULT_IGNORE; // 和 CLI 一样
     const cfg = readJsonSafe(path.join(gameDir, 'game.json')) || {};
     const { features } = normalizeOpenPlay(cfg, collectFiles(gameDir, { ignore, hash: false }).files);
-    return devPlayHostScript(features, gameId);
+    return devPlayHostScript(features, gameId, cfg.inputs, cfg.gamepadKeys);
   } catch (err) {
     process.stderr.write(`[taptap-play] play host: ${err?.message || err}\n`);
     return '';
@@ -1203,6 +1241,7 @@ const STATE_FILE = process.env.TAPTAP_PLAY_STATE_FILE || path.join(os.homedir(),
 function readPluginState() {
   try { return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) || {}; } catch { return {}; }
 }
+const appShell = createAppShell(path.join(path.dirname(STATE_FILE), 'app-preview-v1.json'));
 function writePluginState(patch) {
   try {
     const cur = readPluginState();
@@ -1220,7 +1259,7 @@ const followStarts = new Map();
 
 // 自动化的前置检查命令：随包的 play-gate.cjs，用户 PATH 上的 node 来跑。路径用双引号包起来；带引号、$ 等的路径不接
 function followHookCommand(gameId) {
-  if (!follow.GAME_ID_RE.test(String(gameId || ''))) throw new Error(`不是游戏 ID：${gameId}`);
+  if (!follow.isWorkId(gameId)) throw new Error(`不是游戏 ID：${gameId}`);
   const gate = path.join(__dirname, 'play-gate.cjs');
   if (/["$`%\r\n]/.test(gate)) throw new Error(`插件安装目录里有不能放进命令的字符：${gate}`);
   return `node "${gate}" ${gameId}`;
@@ -1311,7 +1350,7 @@ function shapeQuality(q, { key, fingerprint, quick, srv, durationMs }) {
     transfer: q.transfer || null,
     observations: obs.map(o => ({ id: o.id, area: o.area, level: o.level, title: o.title, finding: o.finding, basis: o.basis, suggestion: o.suggestion, retest: o.retest })),
     sincePrevious: q.sincePrevious || null,
-    unverified: (q.unverified || []).map(u => ({ id: u.id, what: u.what, how: u.how })),
+    unverified: (q.unverified || []).map(u => ({ id: u.id, what: u.what, why: u.why, how: u.how })),
     playQuestions: (q.playQuestions || []).map(x => ({ id: x.id, areaLabel: x.areaLabel, title: x.title, ask: x.ask, ifNo: x.ifNo })),
     sizes: (q.sizes || []).map(z => ({ name: z.name, label: z.label, width: z.width, height: z.height, skipped: !!z.skipped, shots: (z.shots || []).map(x => ({ file: x.file, label: x.label })) })),
     nextSteps: q.nextSteps || q.next || [],
@@ -1334,6 +1373,9 @@ function reusableReport(entry, quick) {
   const r = entry?.result;
   if (!r?.ok || r.partial || !r.browser?.used || !r.sizes.length || r.sizes.some(s => s.skipped)
       || r.quick !== quick || !r.files?.report || !entry.completedAt || Date.now() - entry.completedAt > 600000) return false;
+  // 单独看心跳或评审预演没做成（多半是时间用完或某一步失败）：再测一次才有结论，不拿这份结果顶替。快检本来就不做预演。
+  // 预演没做完时会写成 review.steps、review.low-end、review.weak-net；review.machine 是每次都有的固定说明，不算。
+  if (r.unverified?.some(u => u.id === 'heartbeat' || (!quick && u.id.startsWith('review') && u.id !== 'review.machine'))) return false;
   return entry.stamp && reportStamp(r.files.report) === entry.stamp && r.sizes.every(s => s.shots.every(shot => r.files.shots && fs.existsSync(path.join(r.files.shots, shot.file))));
 }
 
@@ -1514,7 +1556,7 @@ async function projectOverview(cwd, server) {
     : !account.available ? { ok: true, game: null, statusAvailable: false, next: account.next || [] }
     : await runProjectCli(['status', '.'], options);
   const id = status.game?.id;
-  const record = follow.GAME_ID_RE.test(id) && followStore.get(id);
+  const record = follow.isWorkId(id) && followStore.get(id);
   const tracking = record && record.gameDir === cwd ? {
     state: record.state, autoFix: record.autoFix !== false, checkedAt: followStore.gate(id)?.checkedAt,
   } : null;
@@ -1524,7 +1566,7 @@ async function projectOverview(cwd, server) {
 
 function manageDirectory(params) {
   const { workdir, dir, action, gameId } = params;
-  if (action === 'pull' && workdir && dir && follow.GAME_ID_RE.test(gameId)) {
+  if (action === 'pull' && workdir && dir && follow.isWorkId(gameId)) {
     const target = resolveGameDir(workdir, dir, { allowEmptyTarget: true });
     if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
     // Recheck the actual destination after creation. Existing content still goes through CLI conflict checks.
@@ -1749,14 +1791,14 @@ rl.on('line', async line => {
         meta = { ...followMeta(key), gameDir: key };
         gameId = meta.gameId;
       }
-      result = { ok: true, gameId: gameId || null, meta, settings: followStore.settings(), ...(follow.GAME_ID_RE.test(String(gameId || '')) ? followOf(gameId) : { follow: null, gate: null }) };
+      result = { ok: true, gameId: gameId || null, meta, settings: followStore.settings(), ...(follow.isWorkId(gameId) ? followOf(gameId) : { follow: null, gate: null }) };
     } else if (req.method === 'follow/put') {
       const rec = followStore.put(p.gameId, p.patch || {});
       if (p.resetGate) followStore.clearGate(p.gameId);
       result = { ok: true, ...followOf(rec.gameId) };
     } else if (req.method === 'follow/take-review') {
       // Share the start lock so a concurrent publish cannot replace the request being consumed.
-      if (!follow.GAME_ID_RE.test(String(p.gameId || ''))) throw new Error('不是游戏 ID');
+      if (!follow.isWorkId(p.gameId)) throw new Error('不是游戏 ID');
       const unlock = follow.holdLock(path.join(FOLLOW_DIR, 'starts', p.gameId));
       result = { ok: true, taken: false };
       if (unlock) try {
@@ -1774,7 +1816,7 @@ rl.on('line', async line => {
     } else if (req.method === 'follow/hook') {
       result = { ok: true, command: followHookCommand(p.gameId) };
     } else if (req.method === 'follow/claim-start') {
-      if (!follow.GAME_ID_RE.test(String(p.gameId || ''))) throw new Error('不是游戏 ID');
+      if (!follow.isWorkId(p.gameId)) throw new Error('不是游戏 ID');
       const release = follow.holdLock(path.join(FOLLOW_DIR, 'starts', p.gameId));
       const token = release ? crypto.randomUUID() : null;
       if (token) followStarts.set(token, release);
@@ -1801,10 +1843,15 @@ rl.on('line', async line => {
     else if (req.method === 'preview/start' || req.method === 'preview/stop') {
       result = req.method === 'preview/start' ? await handlePreviewStart(p) : handlePreviewStop(p);
       if (p.sessionId) {
-        result.previewCards = Object.entries(readPluginState().cards || {})
-          .filter(([, st]) => st.kind === 'preview' && st.sessionId === p.sessionId &&
-            (st.data.gameDir === result.gameDir || (req.method === 'preview/stop' && p.all)))
+        const cards = Object.entries(readPluginState().cards || {})
+          .filter(([, st]) => st.kind === 'preview' && st.sessionId === p.sessionId && st.data?.gameDir);
+        result.previewCards = cards.filter(([, st]) => st.data.gameDir === result.gameDir || (req.method === 'preview/stop' && p.all))
           .map(([id]) => id);
+        // 同一款游戏常换文件夹改下一版。旧文件夹的卡留在对话里，任务的快捷入口只指向最新一张。
+        if (req.method === 'preview/start' && result.gameDir) {
+          result.olderCards = cards.filter(([, st]) => st.data.gameDir !== result.gameDir && !st.data.hasNewer && samePreviewGame(st.data, result))
+            .map(([id]) => id);
+        }
       }
     } else if (req.method === 'game/check') result = await handleCheck(p);
     else if (req.method === 'game/stats') result = await handleStats(p);

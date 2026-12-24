@@ -337,6 +337,32 @@
     var healStep = 0;
     var healTimer = null;
 
+    function readPresenceMap() {
+      try {
+        if (options.presenceMap && typeof options.presenceMap === 'object') return options.presenceMap;
+        var el = doc && doc.querySelector && doc.querySelector('script[data-xd-i18n-map]');
+        return el ? JSON.parse(el.textContent || '') : null;
+      } catch (e) { return null; }
+    }
+    var presence = readPresenceMap();
+
+    function canUsePresenceMap() {
+      if (basePath !== 'locales/' || autoBasePath || !presence || presence.g !== gameId ||
+          typeof presence.v !== 'string' || !/^[a-f0-9]{12}$/.test(presence.v) ||
+          !Array.isArray(presence.h) || !Array.isArray(presence.a)) return false;
+      try {
+        var cards = win?.parent?.__feed?.cards;
+        if (!cards) return true;
+        var list = Array.from(cards.values());
+        var card = list.find(c => c.fr?.contentWindow === win) || list.find(c => c.item?.game?.id === gameId);
+        var bundle = card?.item?.game?.bundle;
+        if (bundle?.i18nV && bundle.i18nV !== presence.v) return false;
+        var pv = new URLSearchParams(win.location?.search).get('_xd_pv');
+        if (pv !== null && bundle?.version && pv !== bundle.version) return false;
+      } catch (e) { return false; }
+      return true;
+    }
+
     function abortInFlight() {
       ++loadSeq;
       if (activeLoad) readyPromise = null;
@@ -396,6 +422,21 @@
       }
       if (unloading || destroyed) return { data: null, aborted: true };
       var timeout = timeoutMs || (isBaseLocale(lang) ? BASE_FETCH_TIMEOUT_MS : OPTIONAL_FETCH_TIMEOUT_MS);
+      var directUrl;
+      if (!isBaseLocale(lang) && canUsePresenceMap() && presence.h.indexOf(lang) < 0 && presence.a.indexOf(lang) >= 0 &&
+          (directUrl = autoUrlFor(lang))) {
+        var direct = await fetchJson(directUrl, timeout);
+        if (seq !== loadSeq) return { data: null, aborted: true };
+        if (direct.data) { cache[lang] = direct.data; return direct; }
+        if (direct.aborted || unloading || destroyed) return { data: null, aborted: true };
+        if (!direct.transient) {
+          var retryHand = await fetchJson(basePath + lang + '.json', timeout);
+          if (seq !== loadSeq || unloading || destroyed) return { data: null, aborted: true };
+          if (retryHand.data) { cache[lang] = retryHand.data; return retryHand; }
+          return { data: null, aborted: !!retryHand.aborted, transient: !!retryHand.transient };
+        }
+        return { data: null, aborted: false, transient: true };
+      }
       // 游戏手写词表优先，非基础语种缺失时走部署期自动翻译产物
       var hand = await fetchJson(basePath + lang + '.json', timeout);
       if (seq !== loadSeq) return { data: null, aborted: true };
@@ -545,9 +586,11 @@
       if (res.data) {
         healLang = '';
         healStep = 0;
-        fallbackDicts = !isBaseLocale(lang) && primaryDict ? [primaryDict] : [];
+        var previous = primaryDict;
         primaryDict = res.data;
         dictionaryLang = lang;
+        if (isBaseLocale(lang)) fallbackDicts = [];
+        else if (previous) fallbackDicts = [previous].concat(fallbackDicts);
         syncDocument();
         notifyListeners();
       } else if (res.transient) {
@@ -659,6 +702,8 @@
 
     function init(initOpts) {
       initOpts = initOpts || {};
+      if (typeof initOpts.basePath === 'string' || typeof initOpts.autoBasePath === 'string' ||
+          typeof initOpts.gameId === 'string') cache = Object.create(null);
       if (typeof initOpts.basePath === 'string') basePath = initOpts.basePath.replace(/\/?$/, '/');
       if (typeof initOpts.autoBasePath === 'string') autoBasePath = initOpts.autoBasePath.replace(/\/?$/, '/');
       if (typeof initOpts.gameId === 'string') gameId = initOpts.gameId;

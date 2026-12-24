@@ -7,7 +7,7 @@ Hand independent work from a Cindy session to the model that fits it, and get th
 A [Cindy](https://github.com/makecindy/cindy) plugin with four tools: `roll`, `status`, `stop` and `cleanup`. `roll` takes a whole task, decides whether it should be
 split, answered in the current session or delegated, and if delegated picks the harness, model and effort from the models **this Cindy can actually run**,
 starts that route as an ordinary Cindy task, checks that Cindy runs what was routed, and later hands back the task's final message. The scoring is the
-[AgentCompass](https://github.com/akiiwa-games/AgentCompass) v0.7.3 engine, carried inside the plugin as plain JavaScript: nothing else has to be installed, and
+[AgentCompass](https://github.com/akiiwa-games/AgentCompass) v0.7.24 engine, carried inside the plugin as plain JavaScript: nothing else has to be installed, and
 the plugin makes no network request.
 
 ## Rules you must know
@@ -41,6 +41,7 @@ the plugin makes no network request.
 `stop` cancels the run and waits up to ten seconds for Cindy to confirm. Tool arguments, answers, the profile contract, the optional external `agentcompass` CLI
 (`~/.agent-compass/cindy-plugin/config.json` with `{"engine":"cli"}`) and every refusal code are in the
 [reference](https://github.com/akiiwa-games/cindy-agentcompass-plugin/blob/main/docs/REFERENCE.md).
+To keep `roll` off a provider, name it in the same file: `{"excludedProviders": ["xd"]}`, or list the only ones it may use in `allowedProviders`.
 
 ## Tests
 
@@ -51,4 +52,4 @@ This directory is a copy of the plugin's `plugin/` folder; its source, unit test
 
 The same engine routes Claude Code, Codex CLI, Pi, Paseo and others through `agentcompass roll`, and Magpie requests through
 [magpie-agentcompass-router](https://github.com/akiiwa-games/magpie-agentcompass-router). Scoring and quota rules live once, in AgentCompass's
-[technical reference](https://github.com/akiiwa-games/AgentCompass/blob/v0.7.3/docs/technical-reference.md).
+[technical reference](https://github.com/akiiwa-games/AgentCompass/blob/v0.7.24/docs/technical-reference.md).

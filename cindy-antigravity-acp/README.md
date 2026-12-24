@@ -20,9 +20,17 @@ Use agy 1.5.29 or later. Turn on **Use Enterprise Gateway for Cindy Gemini conne
 
 This local engine receives only a short-lived session token. The upstream must accept Cindy’s Gemini API key authentication. A managed Antigravity configuration takes precedence and blocks independent connections. Ask your administrator before changing it. If model discovery falls back to the built-in catalog, the plugin stops the session instead of sending a prompt to another model.
 
+Cindy stores the Gateway switch separately for each local profile and plugin source. When updating from a path-based version, open the plugin settings once before moving the installation. If the directory already changed, check the switch and enable it again if needed.
+
 ## System-managed Enterprise Gateway
 
 When `agy` confirms Enterprise Gateway authentication during an account check, the plugin identifies the account as Enterprise Gateway. When the same check reports the discovery endpoint, the account name includes only its host, for example `Gateway · gateway.example.test`. The plugin omits paths, query strings and credentials and does not present Google subscription quota as a gateway balance. The enterprise configuration used by `agy` still controls the endpoint and key. Switching Google accounts cannot override administrator policy.
+
+## Gemini quota readings
+
+Cindy first asks `agy` for `/usage`. On macOS and Linux, if print mode reports that Antigravity is unavailable in the current location, Cindy can read the same account’s five-hour and weekly Gemini limits from the [CLI status line](https://antigravity.google/docs/cli/statusline/). This requires `/usr/bin/script`, `/usr/bin/mkfifo` and an `agy` version that reports quota in its status line. It does not require an open Gemini window.
+
+This check starts a short-lived local terminal session without sending a prompt or saving CLI settings. Only the quota windows are returned to Cindy. If a reading is missing, it stays unknown. Google sign-in and account verification still use their normal flows.
 
 ## Windows 11: other apps also start to stutter
 
