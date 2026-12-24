@@ -20,7 +20,8 @@ svg{display:block;flex:none}
 [hidden]{display:none!important}
 
 .bar{display:flex;align-items:center;gap:2px;height:44px;padding:0 10px 0 12px;flex:none}
-.tool-button{margin-right:auto;display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px 0 10px;border:1px solid var(--sp-border);border-radius:999px;background:var(--sp-elevated);color:var(--sp-text);font-size:13px;line-height:18px;transition:background-color .15s}
+.bar-tools{margin-right:auto;display:flex;align-items:center;gap:6px;min-width:0}
+.tool-button{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px 0 10px;border:1px solid var(--sp-border);border-radius:999px;background:var(--sp-elevated);color:var(--sp-text);font-size:13px;line-height:18px;white-space:nowrap;transition:background-color .15s}
 .tool-button:hover:not(:disabled){background:var(--sp-hover)}
 .tool-button:disabled{opacity:.5;cursor:default}
 .tool-button svg{color:var(--sp-secondary)}
