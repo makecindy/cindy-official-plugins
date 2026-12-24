@@ -5,6 +5,7 @@ Studio is the graphical interface to the official `taptap-play` CLI in Cindy. Ty
 ## Working in Studio
 
 - **Start a project.** Open a game folder or start from a Wish Board post. The overview shows the account, local changes, saved wish, publication and review status.
+- **See it as players will.** The preview runs in the real App interface. It opens with the demo, a tap takes over, ✕ exits, and you can continue. Buttons, notch and safe area match phones, iPhone Duo, iPad and desktop.
 - **Play as you edit.** Compare review sizes side by side with live reload. Tap Play on the preview card to send the game to your phone, even on another network.
 - **Inspect reports and covers.** Run a self-check with local Chrome or Edge, compare findings and screenshots, and try a cover from an attachment, screenshot or project image.
 - **Share a game.** Sign in, confirm a wish reply, follow publication and copy the community link from cards. If you enabled creator terms confirmation when signing in, read updated terms on the card and select **Agree & publish**. Otherwise confirm at the top of [My community games](https://play.taptap.com/works) with the publishing account and select **Continue publishing**. The Versions tab compares builds, opens playtests and previews rollbacks.
@@ -28,6 +29,7 @@ Wish, authorization and creator agreement cards support Simplified Chinese, Engl
 
 ## Staying in sync with the platform
 
+- `node/app-shell.cjs` downloads the App interface from `https://play.taptap.com/create/app-preview-v1.json`, keeps a copy beside the Studio state and checks for updates in the background. The preview therefore follows the App without a plugin release. Only this public file is fetched, and nothing about the game is sent. Until a copy exists, Studio shows the simplified interface in `node/mock-sdk.cjs` and says so. Set `TAPTAP_PLAY_APP_SHELL_URL` to try a local build.
 - `node/policy.cjs` (preview policy), `node/cover.cjs` (cover tools), `node/taptap-play.mjs` (the single-file taptap-play CLI), `node/play-host.mjs` (the local platform preview shared with `taptap-play dev`), `node/game-i18n.js` and `node/categories.json` are generated from the taptap-play CLI source. Do not edit them by hand. To update them, run this from this repository's root with a checkout of the CLI source:
 
 ```sh

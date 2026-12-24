@@ -116,8 +116,9 @@ test('封面草稿只读写游戏目录里的普通文件', async () => {
   }
 });
 
+// Tests never download the App interface. A closed port leaves the simplified one unless a test serves its own.
 function startWorker(tmp, stub, overrides = {}) {
-  const env = { ...process.env, TAPTAP_PLAY_CLI_BIN: stub, TAPTAP_PLAY_STATE_FILE: path.join(tmp, 'state.json'), ...overrides };
+  const env = { ...process.env, TAPTAP_PLAY_APP_SHELL_URL: 'http://127.0.0.1:9/', TAPTAP_PLAY_CLI_BIN: stub, TAPTAP_PLAY_STATE_FILE: path.join(tmp, 'state.json'), ...overrides };
   const worker = spawn(process.execPath, [path.join(here, '../taptap-play/node/worker.cjs')], { env, stdio: ['pipe', 'pipe', 'ignore'] });
   const messages = [];
   const stdout = readline.createInterface({ input: worker.stdout });
@@ -1794,6 +1795,17 @@ test('手机外壳英文版没有漏翻', () => {
   assert.deepEqual(SHELL_PAIRS.filter(([zh]) => !all.includes(zh)).map(p => p[0]), []);
 });
 
+// 简化外壳每次重新加载游戏（改存档、换语言、重新开始）都要通知本地平台层：新页面的局号从头计数，旧局和房间必须清掉，否则新成绩会被当成 bad_run
+test('简化外壳重新加载游戏时通知平台层清掉旧局', () => {
+  const { renderFeedHostHtml } = require('../taptap-play/node/mock-sdk.cjs');
+  const html = renderFeedHostHtml({ game: { title: 'x', ai: false }, entryUrl: '/g/', runtimeMode: 'sandbox' });
+  const body = html.match(/function loadGame\(startHuman\) \{[\s\S]*?\n\}\n/);
+  assert.ok(body, 'loadGame 存在');
+  const reset = body[0].indexOf("new Event('xdFrameReset')");
+  assert.ok(reset > 0, 'loadGame 派发 xdFrameReset');
+  assert.ok(reset < body[0].indexOf('fr.src ='), '先清理再换页面');
+});
+
 // Studio 沙盒预览的平台能力模拟（node/play-host.mjs）和 taptap-play dev 是同一份：没重新同步就会在这里对不上
 test('随包的平台能力模拟和仓库 CLI 一致', { skip: NEEDS_REPO }, async () => {
   const bundled = await import('../taptap-play/node/play-host.mjs');
@@ -2709,6 +2721,165 @@ test('CLI release confirmation is bound to the previewed state and never replace
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+async function serveAppShell(t, body) {
+  const etag = '"shell-1"';
+  const server = http.createServer((req, res) => {
+    server.hits.push(req.headers['if-none-match'] || '');
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304).end(); return; }
+    res.writeHead(200, { ETag: etag }).end(server.body);
+  });
+  server.hits = [];
+  server.body = body;
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  server.url = `http://127.0.0.1:${server.address().port}/`;
+  return server;
+}
+const feedUrl = (studioUrl, params) => {
+  const from = new URL(studioUrl), to = new URL('/_studio/feed', studioUrl);
+  to.search = new URLSearchParams({ game: from.searchParams.get('game'), ...params });
+  return to;
+};
+
+test('Studio shows the App interface, keeps a copy and falls back to the simplified one', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-app-shell-'));
+  const game = path.join(tmp, 'game');
+  fs.mkdirSync(game);
+  fs.writeFileSync(path.join(game, 'index.html'), '<!doctype html><title>x</title>');
+  fs.writeFileSync(path.join(game, 'game.json'), JSON.stringify({ title: '</script><b>Hop', takeover: 'fresh' }));
+  const stub = path.join(tmp, 'cli.mjs');
+  fs.writeFileSync(stub, 'console.log(JSON.stringify({ ok: true }));');
+  const feed = '<!doctype html><body><i id="app"></i><script>window.cfg=__STUDIO_CONFIG__</script></body>';
+  const server = await serveAppShell(t, JSON.stringify({ version: 1, feed }));   // today's package, without device support
+  let worker;
+  t.after(async () => { await worker?.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+  const open = async () => {
+    await worker?.close();
+    worker = startWorker(tmp, stub, { TAPTAP_PLAY_APP_SHELL_URL: server.url });
+    return (await worker.request('preview/start', { workdir: game })).studioUrl;
+  };
+
+  assert.match(await fetch(feedUrl(await open())).then(r => r.text()), /id="fr"/);
+
+  server.body = JSON.stringify({ version: 1, workbench: 1, feed });
+  let studio = await open();
+  const res = await fetch(feedUrl(studio, { device: 'duo-land', vp: 'w1', safe: '1', rail: '0', lang: 'en' }));
+  const html = await res.text();
+  assert.match(html, /id="app"/);
+  assert.doesNotMatch(html, /<\/script><b>Hop/);
+  const config = JSON.parse(html.match(/window\.cfg=(.*?)<\/script>/)[1]);
+  const { STUDIO_DEVICES, SAVE_MAX_BYTES } = require('../taptap-play/node/policy.cjs');
+  assert.equal(config.meta.title, '</script><b>Hop');
+  assert.equal(config.meta.takeover, 'fresh');
+  assert.equal(config.lang, 'en');
+  assert.deepEqual(config.workbench.device, STUDIO_DEVICES['duo-land']);
+  assert.deepEqual([config.workbench.viewport, config.workbench.guides, config.workbench.rail, config.workbench.sameOrigin, config.workbench.saveMaxBytes], ['w1', true, false, false, SAVE_MAX_BYTES]);
+  const csp = res.headers.get('content-security-policy');
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, new RegExp(`frame-ancestors ${new URL(studio).origin}`));
+  assert.doesNotMatch(csp, /connect-src/);
+
+  // Touch devices get a touch game page, computers get the plain one. Either way the game's own files stay as written.
+  const entry = new URL(config.entry);
+  assert.equal(entry.searchParams.get('_touch'), '1');
+  assert.match(await fetch(entry).then(r => r.text()), /maxTouchPoints/);
+  const desktop = await fetch(feedUrl(studio, { device: 'desktop' })).then(r => r.text());
+  const plain = JSON.parse(desktop.match(/window\.cfg=(.*?)<\/script>/)[1]).entry;
+  assert.equal(new URL(plain).search, '');
+  assert.doesNotMatch(await fetch(plain).then(r => r.text()), /maxTouchPoints/);
+  assert.match(await fetch(feedUrl(studio, { device: 'constructor' })).then(r => r.text()), /"device":\{\}/);
+
+  // A restart shows the saved copy, asks only whether it changed, and works offline.
+  studio = await open();
+  server.hits.length = 0;
+  assert.match(await fetch(feedUrl(studio)).then(r => r.text()), /id="app"/);
+  for (let i = 0; i < 50 && !server.hits.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(server.hits[0], '"shell-1"');
+  studio = await open();
+  server.closeAllConnections();
+  await new Promise(resolve => server.close(resolve));
+  assert.match(await fetch(feedUrl(studio)).then(r => r.text()), /id="app"/);
+});
+
+// The real interface from the platform source, driven the way a creator would.
+test('Studio plays through the App: demo, tap to play, exit, continue', {
+  skip: NEEDS_REPO || (!BROWSER && 'set TAPTAP_PLAY_STUDIO_BROWSER=1'),
+}, async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-app-play-'));
+  const { makePreview } = await fromRepo('tools/brand/preview.mjs');
+  const server = await serveAppShell(t, JSON.stringify({ version: 1, workbench: 1, feed: makePreview(REPO, { studio: true }).feed }));
+  const stub = path.join(tmp, 'cli.mjs');
+  fs.writeFileSync(stub, 'console.log(JSON.stringify({ ok: true }));');
+  const game = path.join(tmp, 'game');
+  await once(spawn(process.execPath, [path.join(here, '../taptap-play/node/taptap-play.mjs'), 'init', game, '--example', 'play'], { stdio: 'ignore' }), 'exit');
+  const worker = startWorker(tmp, stub, { TAPTAP_PLAY_APP_SHELL_URL: server.url });
+  t.after(async () => { await worker.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+  const preview = await worker.request('preview/start', { workdir: game });
+  const tab = await studioPage(t, { viewport: { width: 1500, height: 1100 } });   // large enough to show devices unscaled
+  tab.setDefaultTimeout(15000);
+  const app = tab.frameLocator('#mainFrame');
+  const mode = text => tab.waitForFunction(want => document.querySelector('#mMode').textContent.startsWith(want), text);
+  const open = async query => {
+    const url = new URL(preview.studioUrl);
+    for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+    await tab.goto(url.href, { waitUntil: 'domcontentloaded' });
+    await tab.waitForFunction(() => document.querySelector('#readyBadge').textContent.endsWith('ms'));
+  };
+
+  await open({ ui: 'zh-CN' });
+  await mode('演示');
+  assert.equal(await tab.locator('#shellNote').isVisible(), false);
+  const stage = await app.locator('iframe.frame').first().boundingBox();
+  await tab.mouse.click(stage.x + stage.width / 2, stage.y + stage.height / 2);
+  await mode('开玩');
+  const frame = await tab.locator('#mainFrame').boundingBox(), exit = await app.locator('#exitPlayBtn').boundingBox();
+  assert.ok(exit.x - frame.x < 40 && exit.y - frame.y < 120, 'exit is in the top left corner');
+  await app.locator('#exitPlayBtn').click();
+  await mode('已退出');
+  assert.equal(await tab.locator('#takeBtn').innerText(), '继续玩');
+  await app.locator('#infoPlay').click();
+  await mode('开玩');
+  await tab.locator('#aiBtn').click();
+  await mode('演示');
+
+  // iPhone Duo keeps the App's buttons in the bar beside the page.
+  await open({ ui: 'en', preset: 'duo-land' });
+  await tab.locator('#takeBtn').click();
+  await mode('Playing');
+  const bar = tab.locator('.duo-bar');
+  await bar.locator('[data-act=like]').click();
+  await bar.locator('[data-act=like].on').waitFor();
+  await bar.locator('[data-act=exit]').click();
+  await mode('Exited');
+  await bar.locator('[data-act=back]').click();
+  await mode('Demo');
+
+  await open({ view: 'wall' });
+  await tab.waitForFunction(() => document.querySelectorAll('#wallGrid iframe').length === 5 && document.querySelectorAll('#wallGrid .duo-bar button').length > 0);
+  await tab.evaluate(() => {
+    window.sound = {};
+    addEventListener('message', e => { if (e.data?.kind === 'chrome' && e.data.data.mode === 'human') window.sound[e.data.viewportId] = !e.data.data.shell.muted; });
+  });
+  await tab.locator('#takeBtn').click();
+  await tab.waitForFunction(() => Object.keys(window.sound).length === 5 && Object.values(window.sound).some(Boolean));
+  await tab.waitForTimeout(700);   // longer than an audio unlock attempt
+  assert.equal(await tab.evaluate(() => Object.values(window.sound).filter(Boolean).length), 1, 'five devices never play sound together');
+
+  // The platform's own games keep their SDK preview inside the same interface.
+  const press = await worker.request('preview/start', { workdir: path.join(REPO, 'games/hydraulic-press') });
+  await tab.goto(press.mockSdkUrl, { waitUntil: 'domcontentloaded' });
+  await tab.waitForFunction(() => document.querySelector('#readyBadge').textContent.endsWith('ms'));
+  const inner = app.frameLocator('iframe.frame').first();
+  assert.deepEqual(await inner.locator('html').evaluate(() => {
+    const caps = parent.xdGame.connect(window, { api: 2 }).capabilities;
+    return ['boards', 'achievements', 'hub', 'nearby'].map(name => caps.has(name));
+  }), [true, true, true, false]);
+  await tab.locator('#takeBtn').click();
+  await inner.locator('#friend').filter({ hasText: '120' }).waitFor({ state: 'attached' });
+  await tab.locator('#hubBtn').click();
+  await app.locator('.mock-hub-sheet').waitFor({ state: 'visible' });
 });
 
 test('Studio phone shell does not forward the takeover tap to a "fresh" game', () => {

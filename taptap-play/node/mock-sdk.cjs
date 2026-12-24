@@ -1,6 +1,6 @@
 'use strict';
 
-// TapTap Play 本地预览外壳 + 虚拟 Play SDK v2 模拟器（用于单屏与多分辨率墙视口内部）。
+// 第一方 Play SDK v2 模拟器，以及连不上 TapTap Play 时用的简化外壳。平时的预览界面是真实的 App（app-shell.cjs）。
 // 支持两种运行模式：
 // - sandbox: 双源隔离（127.0.0.1 内容源 + sandbox="allow-scripts" + 线上同款 CSP），与 games.tap.dev 行为一致
 // - mock-sdk: 同源注入完整虚拟 parent.xdGame.connect(window, { api: 2 })，可直观测试成就、榜单、好友目标、关卡分析、Hub、画质档位等组件
@@ -12,6 +12,569 @@ function escHtml(s) {
 }
 
 const { translateShell } = require('./studio-i18n.cjs');
+
+// 成就浮条、虚拟 Hub 和 SDK 模拟同时用在两种外壳里。
+const HUB_CSS = `  /* TapTap Play 风格成就解锁 Toast */
+  #achToastWrap{position:absolute;top:52px;left:50%;transform:translateX(-50%);z-index:60;display:flex;flex-direction:column;gap:6px;width:min(310px,calc(100% - 24px));pointer-events:none;}
+  .mock-ach-toast{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:14px;background:rgba(20,20,23,.86);border:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 12px 32px rgba(0,0,0,.45);backdrop-filter:blur(16px) saturate(1.4);-webkit-backdrop-filter:blur(16px) saturate(1.4);animation:mockAchIn .28s cubic-bezier(.2,.9,.3,1.1);}
+  .mock-ach-badge{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px;background:linear-gradient(160deg,#2ec4b6,#14776f);box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);flex:none;}
+  .mock-ach-body{min-width:0;flex:1;}
+  .mock-ach-kicker{font-size:10px;font-weight:600;color:#5fd8cc;letter-spacing:.04em;text-transform:uppercase;}
+  .mock-ach-name{font-size:13px;font-weight:600;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .mock-ach-desc{font-size:11px;color:rgba(255,255,255,.72);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  @keyframes mockAchIn{from{opacity:0;transform:translateY(-14px) scale(.94)}to{opacity:1;transform:translateY(0) scale(1)}}
+
+  /* 虚拟 TapTap Play Hub 抽屉（响应 platform.shell.open('hub', { tab })） */
+  #hubBackdrop{position:absolute;inset:0;z-index:70;background:rgba(0,0,0,.5);backdrop-filter:blur(2px);display:flex;align-items:flex-end;justify-content:center;}
+  #hubBackdrop[hidden]{display:none;}
+  .mock-hub-sheet{width:100%;max-height:78%;background:#141416;color:#f8fafc;border-top-left-radius:18px;border-top-right-radius:18px;border-top:1px solid rgba(255,255,255,.14);display:flex;flex-direction:column;overflow:hidden;box-shadow:0 -12px 32px rgba(0,0,0,.5);}
+  .mock-hub-head{padding:10px 14px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid rgba(255,255,255,.09);}
+  .mock-hub-tabs{display:flex;gap:6px;flex-wrap:wrap;}
+  .mock-hub-tab{height:26px;padding:0 11px;border-radius:999px;border:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);background:transparent;color:#a1a1aa;font-size:11.5px;font-weight:500;cursor:pointer;}
+  .mock-hub-tab.on{background:#ededef;color:#111113;box-shadow:none;font-weight:600;}
+  .mock-hub-close{border:0;background:rgba(255,255,255,.1);color:#fff;width:26px;height:26px;border-radius:999px;cursor:pointer;font-size:13px;}
+  .mock-hub-body{padding:12px 14px;overflow:auto;font-size:12px;display:flex;flex-direction:column;gap:8px;}
+  .mock-hub-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.07);}
+  .mock-hub-row.done{border-color:rgba(46,196,182,.35);background:rgba(46,196,182,.07);}
+  .mock-hub-row small{display:block;color:#8e8e96;font-size:11px;}
+`;
+const HUB_HTML = `  <div id="achToastWrap" aria-live="polite"></div>
+
+  <div id="hubBackdrop" hidden>
+    <div class="mock-hub-sheet" role="dialog" aria-label="TapTap Play Virtual Hub">
+      <div class="mock-hub-head">
+        <div class="mock-hub-tabs" id="hubTabs">
+          <button class="mock-hub-tab on" data-tab="achievements" type="button">成就</button>
+          <button class="mock-hub-tab" data-tab="boards" type="button">排行榜</button>
+          <button class="mock-hub-tab" data-tab="friends" type="button">好友目标</button>
+          <button class="mock-hub-tab" data-tab="privacy" type="button">隐私与账号</button>
+        </div>
+        <button class="mock-hub-close" id="hubClose" type="button">✕</button>
+      </div>
+      <div class="mock-hub-body" id="hubBody"></div>
+    </div>
+  </div>
+`;
+
+function sdkScript() {
+  return `// =========================================================================
+// 虚拟 TapTap Play SDK v2 模拟器（成就 / 排行榜 / 好友目标 / 关卡分析 / Hub / 画质）
+// =========================================================================
+const achToastWrap = document.getElementById('achToastWrap');
+const hubBackdrop = document.getElementById('hubBackdrop');
+const hubBody = document.getElementById('hubBody');
+const hubTabs = document.getElementById('hubTabs');
+
+const DEFAULT_ACHIEVEMENTS = (BOOT.initialAchievements && BOOT.initialAchievements.length)
+  ? BOOT.initialAchievements
+  : [
+      { id: 'first-play', name: '初次上手', desc: '完成首局真人试玩', kind: 'event', key: 'first-play', target: 1, icon: '🎮' },
+      { id: 'score-100', name: '崭露头角', desc: '单局达成 100 分或累计 5 次连击', kind: 'metric', key: 'combo', target: 5, icon: '🔥' },
+      { id: 'stage-clear', name: '过关斩将', desc: '累计通过 3 个不同关卡（跨关去重）', kind: 'mark', key: 'stage-clear', target: 3, icon: '🏆' },
+    ];
+
+const mockState = {
+  signedIn: true,
+  privacyAllowed: true,
+  nickname: '测试玩家 Chris',
+  displayQuality: 'full',
+  targetFps: 120,
+  boards: BOOT.leaderboards.length
+    ? BOOT.leaderboards
+    : [{ id: 'score', name: '综合分数榜', order: 'desc' }],
+  rivals: [
+    { id: 'f1', nickname: '小王', score: 120, avatarColor: '#3b82f6' },
+    { id: 'f2', nickname: '阿琳', score: 360, avatarColor: '#ec4899' },
+    { id: 'f3', nickname: '老周', score: 820, avatarColor: '#f59e0b' },
+    { id: 'f4', nickname: 'Tap高手', score: 1500, avatarColor: '#8b5cf6' },
+  ],
+  achievements: DEFAULT_ACHIEVEMENTS.map(a => ({
+    ...a,
+    progress: 0,
+    unlocked: false,
+    unlockedAt: null,
+    marks: [],
+  })),
+  submissions: [],
+  levels: [],
+  attemptCounters: {},
+};
+
+const rivalSubs = new Set();
+const achSubs = new Set();
+const playerSubs = new Set();
+const displaySubs = new Set();
+let activeSdkSession = null;
+
+function showAchToast(ach) {
+  const el = document.createElement('div');
+  el.className = 'mock-ach-toast';
+  el.innerHTML =
+    '<div class="mock-ach-badge">' + (ach.icon || '🏆') + '</div>' +
+    '<div class="mock-ach-body"><div class="mock-ach-kicker">成就解锁 · Achievement</div>' +
+    '<div class="mock-ach-name">' + (ach.name || ach.id) + '</div>' +
+    '<div class="mock-ach-desc">' + (ach.desc || '') + '</div></div>';
+  achToastWrap.appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .3s'; setTimeout(() => el.remove(), 320); }, 3200);
+}
+
+function emitMockSnapshot() {
+  emitStudio('mock_state', {
+    signedIn: mockState.signedIn,
+    privacyAllowed: mockState.privacyAllowed,
+    nickname: mockState.nickname,
+    displayQuality: mockState.displayQuality,
+    targetFps: mockState.targetFps,
+    boards: mockState.boards,
+    rivals: mockState.rivals,
+    achievements: mockState.achievements,
+    submissions: mockState.submissions.slice(-25),
+    levels: mockState.levels.slice(-30),
+  });
+}
+
+function getAchBook() {
+  if (!isHuman() || !mockState.signedIn) return null;
+  return Object.freeze({
+    items: mockState.achievements.map(a => Object.freeze({
+      id: a.id, name: a.name, desc: a.desc, icon: a.icon,
+      progress: a.progress, target: a.target, unlocked: a.unlocked, unlockedAt: a.unlockedAt,
+    })),
+    unlockedCount: mockState.achievements.filter(a => a.unlocked).length,
+    totalCount: mockState.achievements.length,
+  });
+}
+
+function pushRivals(targetSub) {
+  const list = targetSub ? [targetSub] : [...rivalSubs];
+  const allowed = isHuman() && mockState.signedIn && mockState.privacyAllowed;
+  for (const sub of list) {
+    const items = allowed
+      ? mockState.rivals.slice().sort((a, b) => a.score - b.score).map((r, i) => ({
+          rank: i + 1, id: r.id, label: r.nickname, value: r.score, isFriend: true,
+          nickname: r.nickname, score: r.score,
+        }))
+      : [];
+    try { sub.cb({ status: allowed ? 'ok' : (mockState.signedIn ? 'revoked' : 'guest'), board: sub.board, items }); } catch {}
+  }
+}
+
+function pushAch() {
+  const book = getAchBook();
+  for (const cb of achSubs) { try { cb(book); } catch {} }
+}
+
+function pushPlayer() {
+  const p = { nickname: (isHuman() && mockState.signedIn) ? mockState.nickname : '', locale: getLocale() };
+  for (const cb of playerSubs) { try { cb(p); } catch {} }
+}
+
+function pushDisplay() {
+  const d = Object.freeze({
+    quality: mockState.displayQuality,
+    targetFps: mockState.targetFps,
+    p3: window.matchMedia('(color-gamut: p3)').matches,
+    highRange: window.matchMedia('(dynamic-range: high)').matches,
+    hdrAllowed: mockState.displayQuality === 'full',
+    webGPU: !!navigator.gpu,
+    hardware: Object.freeze({ memoryGB: 8, lowRam: mockState.displayQuality === 'minimal', cores: 8, perfClass: 3 }),
+  });
+  for (const cb of displaySubs) { try { cb(d); } catch {} }
+}
+
+function mockSdkSyncMode(nextMode) {
+  if (nextMode !== 'human' && activeSdkSession) {
+    try { activeSdkSession.end({ outcome: 'exit', silent: true }); } catch {}
+    activeSdkSession = null;
+  }
+  pushRivals();
+  pushAch();
+  pushPlayer();
+  emitMockSnapshot();
+}
+
+function recordAchievementProgress(kind, key, amountOrMark) {
+  let ach = mockState.achievements.find(a => a.key === key || a.id === key);
+  if (!ach) {
+    ach = {
+      id: key,
+      name: key,
+      desc: '游戏动态上报（' + kind + '）',
+      kind,
+      key,
+      target: kind === 'event' ? 1 : 3,
+      icon: '⭐',
+      progress: 0,
+      unlocked: false,
+      unlockedAt: null,
+      marks: [],
+    };
+    mockState.achievements.push(ach);
+  }
+  const wasUnlocked = ach.unlocked;
+  if (kind === 'mark') {
+    const tok = String(amountOrMark || '');
+    if (!tok) return false;
+    if (ach.marks.includes(tok)) {
+      emitStudio('sdk', { api: 'session.mark', key, token: tok, note: '已去重（重复 mark 未重复累加）' });
+      return false;
+    }
+    ach.marks.push(tok);
+    ach.progress = ach.marks.length;
+  } else if (kind === 'event') {
+    ach.progress = Math.max(ach.progress, ach.target);
+  } else {
+    ach.progress = Math.max(ach.progress, Math.trunc(Number(amountOrMark) || 0));
+  }
+  if (!wasUnlocked && ach.progress >= ach.target) {
+    ach.unlocked = true;
+    ach.unlockedAt = new Date().toISOString();
+    showAchToast(ach);
+    emitStudio('sdk', { api: 'achievement.unlock', id: ach.id, name: ach.name, kind });
+  } else {
+    emitStudio('sdk', { api: 'achievement.progress', id: ach.id, progress: ach.progress, target: ach.target, unlocked: ach.unlocked });
+  }
+  pushAch();
+  emitMockSnapshot();
+  return true;
+}
+
+function openVirtualHub(tab = 'achievements') {
+  hubBackdrop.hidden = false;
+  renderHubTab(tab);
+  emitStudio('sdk', { api: 'shell.open', target: 'hub', tab });
+}
+
+function renderHubTab(tab) {
+  for (const btn of hubTabs.querySelectorAll('.mock-hub-tab')) {
+    btn.classList.toggle('on', btn.dataset.tab === tab);
+  }
+  if (tab === 'achievements') {
+    hubBody.innerHTML = mockState.achievements.map(a =>
+      '<div class="mock-hub-row ' + (a.unlocked ? 'done' : '') + '">' +
+      '<div><strong>' + (a.icon || '🏆') + ' ' + a.name + '</strong><small>' + a.desc + ' · 进度 ' + a.progress + '/' + a.target + '</small></div>' +
+      '<span>' + (a.unlocked ? '✓ 已解锁' : '未解锁') + '</span></div>'
+    ).join('');
+  } else if (tab === 'boards' || tab === 'friends') {
+    const myBest = mockState.submissions.reduce((m, s) => s.status === 'accepted' ? Math.max(m, s.score) : m, -1);
+    const rows = mockState.rivals.map(r => ({ name: r.nickname, score: r.score, me: false }));
+    if (myBest >= 0) rows.push({ name: mockState.nickname + ' (我)', score: myBest, me: true });
+    rows.sort((a, b) => b.score - a.score);
+    hubBody.innerHTML = rows.map((r, idx) =>
+      '<div class="mock-hub-row ' + (r.me ? 'done' : '') + '">' +
+      '<div><strong>#' + (idx + 1) + ' ' + r.name + '</strong><small>' + (r.me ? '本次虚拟测试成绩' : '虚拟好友') + '</small></div>' +
+      '<strong>' + r.score + '</strong></div>'
+    ).join('');
+  } else {
+    hubBody.innerHTML =
+      '<div class="mock-hub-row"><div><strong>账号状态</strong><small>' + (mockState.signedIn ? '已登录 · ' + mockState.nickname : '游客模式') + '</small></div></div>' +
+      '<div class="mock-hub-row"><div><strong>好友榜单可见性</strong><small>' + (mockState.privacyAllowed ? '已授权读取好友目标' : '已撤权（游戏应清空好友剪影）') + '</small></div></div>';
+  }
+}
+
+hubTabs.addEventListener('click', e => {
+  const b = e.target.closest('.mock-hub-tab');
+  if (b) renderHubTab(b.dataset.tab);
+});
+document.getElementById('hubClose').onclick = () => { hubBackdrop.hidden = true; };
+hubBackdrop.onclick = e => { if (e.target === hubBackdrop) hubBackdrop.hidden = true; };
+
+if (BOOT.runtimeMode === 'mock-sdk') {
+  const hapticCaps = Object.freeze({
+    supported: true,
+    native: false,
+    coreHaptics: false,
+    styles: Object.freeze(['light', 'medium', 'heavy', 'soft', 'rigid']),
+    notifications: Object.freeze(['success', 'warning', 'error']),
+    selection: true,
+    custom: false,
+  });
+  const hapticPresets = Object.freeze(['tap', 'tick', 'thud', 'crack', 'shatter', 'boom', 'rumble', 'coin', 'combo', 'levelUp', 'success', 'warning', 'error']);
+  const capabilities = Object.freeze({
+    api: 2,
+    session: true,
+    view: true,
+    shell: true,
+    boards: true,
+    achievements: true,
+    friends: true,
+    hub: true,
+    storage: true,
+    haptic: true,
+    display: true,
+    nearby: false,
+    // 兼容早期 Studio 的能力名。
+    rivals: true,
+    levels: true,
+    haptics: true,
+    save: true,
+    has(name) { return Object.hasOwn(capabilities, name) && capabilities[name] === true; },
+  });
+  window.xdGame = Object.freeze({
+    connect(win, opts = {}) {
+      if (win !== gameWindow()) return null;
+      const doc = win.document;
+      const isCurrent = () => {
+        try { return win === gameWindow() && win.document === doc; } catch { return false; }
+      };
+      const readStorage = () => {
+        const stored = isCurrent() ? readSave() : null;
+        return Object.assign(Object.create(null), stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : null);
+      };
+      function updateStorage(change) {
+        if (!isHuman() || replacedSaveDocuments.has(doc) || !isCurrent()) return;
+        const data = readStorage();
+        change(data);
+        writeSave(Object.keys(data).length ? data : null);
+      }
+      const storage = Object.freeze({
+        getItem: key => readStorage()[key] ?? null,
+        setItem(key, value) { updateStorage(data => { data[key] = String(value); }); },
+        removeItem(key) { updateStorage(data => { delete data[key]; }); },
+        clear() { updateStorage(data => { for (const key of Object.keys(data)) delete data[key]; }); },
+        key: i => Object.keys(readStorage())[i] ?? null,
+        get length() { return Object.keys(readStorage()).length; },
+      });
+      const emitHaptic = payload => {
+        if (!isCurrent()) return false;
+        const human = isHuman() && isRunning();
+        emitStudio('haptic', { payload, human, via: 'sdk' });
+        return human || payload.kind === 'stop';
+      };
+      const haptic = Object.freeze({
+        caps: hapticCaps,
+        presets: hapticPresets,
+        impact: (style = 'medium', intensity = 1) => emitHaptic({ kind: 'impact', style, intensity }),
+        preset: (preset, intensity = 1) => emitHaptic({ kind: 'preset', preset, intensity }),
+        selection: () => emitHaptic({ kind: 'selection' }),
+        notification: (notification = 'success') => emitHaptic({ kind: 'notification', notification }),
+        transient: (intensity = 0.7, sharpness = 0.5) => emitHaptic({ kind: 'transient', intensity, sharpness }),
+        continuous: (intensity = 0.6, sharpness = 0.4, duration = 0.12) => emitHaptic({ kind: 'continuous', intensity, sharpness, duration }),
+        pattern: (events, curves) => emitHaptic({ kind: 'pattern', events, curves }),
+        vibrate: pattern => emitHaptic(Array.isArray(pattern) ? { kind: 'vibrate', pattern } : { kind: 'vibrate', ms: pattern }),
+        prepare: target => emitHaptic({ kind: 'prepare', target }),
+        stop: () => emitHaptic({ kind: 'stop' }),
+      });
+      if (opts && opts.api !== 2) {
+        emitStudio('error', { source: 'sdk', message: '检测到非 v2 连接调用，新游戏请统一使用 parent.xdGame.connect(window, { api: 2 })。' });
+      }
+      emitStudio('sdk', { api: 'xdGame.connect', version: 2 });
+      const api = Object.freeze({
+        api: 2,
+        capabilities,
+        session: Object.freeze({
+          begin(cfg = {}) {
+            if (!isHuman()) {
+              emitStudio('sdk', { api: 'session.begin', level: cfg.level, blocked: true, note: 'AI 演示态门控：仅允许静默忽略，不计入正式成绩与成就' });
+            }
+            const levelKey = String(cfg.level ?? 1);
+            const attempt = (mockState.attemptCounters[levelKey] = (mockState.attemptCounters[levelKey] || 0) + 1);
+            const startedAt = Date.now();
+            const primaryBoard = cfg.board === false ? null : (cfg.board || (Array.isArray(cfg.boards) ? cfg.boards[0] : mockState.boards[0]?.id || 'score'));
+            let ended = false;
+            let hints = 0;
+            const rec = { level: levelKey, attempt, mode: cfg.mode || null, startedAt, outcome: 'playing', durationMs: 0, hints: 0, human: isHuman() };
+            mockState.levels.push(rec);
+            emitMockSnapshot();
+
+            const handle = Object.freeze({
+              get active() { return !ended && isHuman(); },
+              metric(key, val) {
+                if (ended || !isHuman()) return false;
+                return recordAchievementProgress('metric', key, val);
+              },
+              event(key) {
+                if (ended || !isHuman()) return false;
+                return recordAchievementProgress('event', key, 1);
+              },
+              mark(key, itemKey) {
+                if (ended || !isHuman()) return false;
+                return recordAchievementProgress('mark', key, itemKey);
+              },
+              pause() { emitStudio('sdk', { api: 'session.pause', level: levelKey }); return !ended; },
+              resume() { emitStudio('sdk', { api: 'session.resume', level: levelKey }); return !ended; },
+              hint() { if (ended) return false; hints++; rec.hints = hints; emitMockSnapshot(); return true; },
+              submit(scoreOrMap, extra = {}) {
+                const payload = (scoreOrMap && typeof scoreOrMap === 'object') ? { ...extra, scores: scoreOrMap } : { ...extra, score: scoreOrMap };
+                return handle.end(payload);
+              },
+              async settle(score, extra = {}) {
+                await handle.end({ ...extra, score });
+                if (!isHuman() || !mockState.signedIn) return null;
+                return { text: '已记录虚拟榜成绩 ' + score, board: primaryBoard, score };
+              },
+              async end(res = {}) {
+                if (ended) {
+                  emitStudio('error', { source: 'sdk', message: '检测到同局重复调用 session.end()，已按幂等规则忽略。' });
+                  return { outcome: 'ended', boards: {}, levelEnded: false };
+                }
+                ended = true;
+                if (activeSdkSession === handle) activeSdkSession = null;
+                rec.outcome = res.outcome || 'complete';
+                rec.durationMs = Date.now() - startedAt;
+                const scoreMap = {};
+                if (res.scores && typeof res.scores === 'object') Object.assign(scoreMap, res.scores);
+                if (Number.isSafeInteger(res.score) && primaryBoard && !(primaryBoard in scoreMap)) scoreMap[primaryBoard] = res.score;
+                const boardsOut = {};
+                for (const [bId, val] of Object.entries(scoreMap)) {
+                  const status = !isHuman() ? 'blocked_ai' : (!mockState.signedIn ? 'guest' : 'accepted');
+                  mockState.submissions.push({ at: Date.now(), board: bId, score: val, status });
+                  boardsOut[bId] = { status, score: val };
+                  emitStudio('sdk', { api: 'leaderboard.submit', board: bId, score: val, status });
+                }
+                emitMockSnapshot();
+                return { outcome: rec.outcome, boards: boardsOut, levelEnded: true };
+              },
+            });
+            activeSdkSession = handle;
+            return handle;
+          },
+          beginBoard(boardId) {
+            let done = false;
+            return Object.freeze({
+              board: boardId,
+              ready: Promise.resolve({ board: boardId, eligible: isHuman() && mockState.signedIn }),
+              get active() { return !done && isHuman(); },
+              async submit(val) {
+                if (done) return { status: 'already_scored' };
+                done = true;
+                const status = !isHuman() ? 'blocked_ai' : (!mockState.signedIn ? 'guest' : 'accepted');
+                mockState.submissions.push({ at: Date.now(), board: boardId, score: val, status });
+                emitStudio('sdk', { api: 'beginBoard.submit', board: boardId, score: val, status });
+                emitMockSnapshot();
+                return { status, score: val };
+              },
+              async settle(val) {
+                const r = await this.submit(val);
+                return r.status === 'accepted' ? { text: '虚拟榜已更新：' + val, board: boardId, score: val } : null;
+              },
+            });
+          },
+          get current() { return activeSdkSession; },
+        }),
+        view: Object.freeze({
+          player: () => Object.freeze({ nickname: (isHuman() && mockState.signedIn) ? mockState.nickname : '', locale: getLocale() }),
+          boards: () => mockState.boards.slice(),
+          achievements: () => getAchBook(),
+          subscribe(topic, optsOrCb, maybeCb) {
+            const o = typeof optsOrCb === 'function' ? {} : (optsOrCb || {});
+            const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+            if (typeof cb !== 'function') return Object.freeze({ refresh: async () => null, stop() {} });
+            if (topic === 'rivals') {
+              const sub = { board: o.board || mockState.boards[0]?.id || 'score', cb };
+              rivalSubs.add(sub);
+              pushRivals(sub);
+              return Object.freeze({ refresh: async () => pushRivals(sub), stop() { rivalSubs.delete(sub); } });
+            }
+            if (topic === 'achievements') {
+              achSubs.add(cb);
+              try { cb(getAchBook()); } catch {}
+              return Object.freeze({ refresh: async () => pushAch(), stop() { achSubs.delete(cb); } });
+            }
+            if (topic === 'player') {
+              playerSubs.add(cb);
+              try { cb({ nickname: (isHuman() && mockState.signedIn) ? mockState.nickname : '', locale: getLocale() }); } catch {}
+              return Object.freeze({ refresh: async () => pushPlayer(), stop() { playerSubs.delete(cb); } });
+            }
+            return Object.freeze({ refresh: async () => null, stop() {} });
+          },
+        }),
+        shell: Object.freeze({
+          nickname: () => (isHuman() && mockState.signedIn) ? mockState.nickname : '',
+          haptic,
+          storage,
+          open: (target, o = {}) => {
+            if (target === 'hub') { openVirtualHub(o.tab || 'achievements'); return true; }
+            return false;
+          },
+          display: Object.freeze({
+            read: () => Object.freeze({
+              quality: mockState.displayQuality,
+              targetFps: mockState.targetFps,
+              p3: window.matchMedia('(color-gamut: p3)').matches,
+              highRange: window.matchMedia('(dynamic-range: high)').matches,
+              hdrAllowed: mockState.displayQuality === 'full',
+              webGPU: !!navigator.gpu,
+              hardware: Object.freeze({ memoryGB: 8, lowRam: mockState.displayQuality === 'minimal', cores: 8, perfClass: 3 }),
+            }),
+            onChange(fn) {
+              if (typeof fn !== 'function') return () => {};
+              displaySubs.add(fn);
+              return () => displaySubs.delete(fn);
+            },
+            requestColor: () => true,
+            frame: () => {},
+          }),
+        }),
+      });
+      return api;
+    },
+  });
+}
+
+function mockCommand(m) {
+  if (m.cmd === 'openHub') { openVirtualHub(m.tab || 'achievements'); }
+  else if (m.cmd === 'triggerAch') {
+    const a = mockState.achievements.find(x => x.id === m.id);
+    if (a) { a.progress = a.target; a.unlocked = true; a.unlockedAt = new Date().toISOString(); showAchToast(a); pushAch(); emitMockSnapshot(); }
+  }
+  else if (m.cmd === 'resetAch') {
+    for (const a of mockState.achievements) { a.progress = 0; a.unlocked = false; a.unlockedAt = null; a.marks = []; }
+    pushAch(); emitMockSnapshot();
+  }
+  else if (m.cmd === 'addAch') {
+    if (m.ach && m.ach.id) {
+      mockState.achievements.push({ ...m.ach, progress: 0, unlocked: false, unlockedAt: null, marks: [] });
+      pushAch(); emitMockSnapshot();
+    }
+  }
+  else if (m.cmd === 'updateRivals') {
+    if (Array.isArray(m.rivals)) { mockState.rivals = m.rivals; pushRivals(); emitMockSnapshot(); }
+  }
+  else if (m.cmd === 'setAccount') {
+    if (typeof m.signedIn === 'boolean') mockState.signedIn = m.signedIn;
+    if (typeof m.privacyAllowed === 'boolean') mockState.privacyAllowed = m.privacyAllowed;
+    if (typeof m.nickname === 'string') mockState.nickname = m.nickname;
+    pushRivals(); pushAch(); pushPlayer(); emitMockSnapshot();
+  }
+  else if (m.cmd === 'setQuality') {
+    mockState.displayQuality = m.quality || 'full';
+    mockState.targetFps = m.targetFps || (mockState.displayQuality === 'minimal' ? 30 : mockState.displayQuality === 'full' ? 120 : 60);
+    pushDisplay(); emitMockSnapshot();
+  }
+}
+`;
+}
+
+// 第一方预览：把虚拟 SDK 装进真实 App 界面（app-shell.cjs），由 window.xdWorkbench 提供存档、模式和游戏窗口。
+function renderFirstPartySdk({ game = {}, lang = 'zh-CN', initialAchievements = [] }) {
+  const boot = JSON.stringify({
+    runtimeMode: 'mock-sdk', leaderboards: Array.isArray(game.leaderboards) ? game.leaderboards : [], initialAchievements,
+  }).replace(/</g, '\\u003c');
+  const html = `<style>${HUB_CSS}#achToastWrap{position:fixed;z-index:2147483100}#hubBackdrop{position:fixed;z-index:2147483100}</style>${HUB_HTML}
+<script>(() => {
+'use strict';
+const BOOT = ${boot}, W = window.xdWorkbench;
+if (!W) return;
+const emitStudio = W.emit, isHuman = W.human, isRunning = W.running, getLocale = () => document.documentElement.lang || 'zh-CN';
+const gameWindow = () => W.frame()?.contentWindow || null;
+const readSave = () => { const data = W.save.read(); return Object.keys(data).length ? data : null; };
+const writeSave = data => W.save.write(data || {});
+const replacedSaveDocuments = new WeakSet();   // 真实外壳换存档时会先换掉旧页面
+${sdkScript()}
+const sdk = window.xdGame;
+Object.defineProperty(window, 'xdGame', { configurable: true, get: () => sdk, set() {} });
+let playing = false;   // a preview always opens on the demo or its start card
+addEventListener('xdshell', () => {
+  if (playing === isHuman()) return;
+  playing = isHuman();
+  mockSdkSyncMode(playing ? 'human' : 'ai');
+});
+addEventListener('studio:command', e => mockCommand(e.detail));
+addEventListener('studio:ready', emitMockSnapshot);
+})();</script>`;
+  return lang === 'en' ? translateShell(html) : html;
+}
 
 function renderFeedHostHtml(opts) {
   const html = renderFeedHostHtmlZh(opts);
@@ -119,30 +682,7 @@ function renderFeedHostHtmlZh(opts) {
   .sf em{font-style:normal;padding:1px 5px;border-radius:3px;background:rgba(255,184,0,.92);color:#1d1400;font:600 9.5px/1.4 ui-monospace,Menlo,monospace;white-space:nowrap;}
   .sf.r em,.sf.l em{writing-mode:vertical-rl;padding:5px 1px;}
 
-  /* TapTap Play 风格成就解锁 Toast */
-  #achToastWrap{position:absolute;top:52px;left:50%;transform:translateX(-50%);z-index:60;display:flex;flex-direction:column;gap:6px;width:min(310px,calc(100% - 24px));pointer-events:none;}
-  .ach-toast{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:14px;background:rgba(20,20,23,.86);border:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 12px 32px rgba(0,0,0,.45);backdrop-filter:blur(16px) saturate(1.4);-webkit-backdrop-filter:blur(16px) saturate(1.4);animation:achIn .28s cubic-bezier(.2,.9,.3,1.1);}
-  .ach-badge{width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px;background:linear-gradient(160deg,#2ec4b6,#14776f);box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);flex:none;}
-  .ach-body{min-width:0;flex:1;}
-  .ach-kicker{font-size:10px;font-weight:600;color:#5fd8cc;letter-spacing:.04em;text-transform:uppercase;}
-  .ach-name{font-size:13px;font-weight:600;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-  .ach-desc{font-size:11px;color:rgba(255,255,255,.72);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-  @keyframes achIn{from{opacity:0;transform:translateY(-14px) scale(.94)}to{opacity:1;transform:translateY(0) scale(1)}}
-
-  /* 虚拟 TapTap Play Hub 抽屉（响应 platform.shell.open('hub', { tab })） */
-  #hubBackdrop{position:absolute;inset:0;z-index:70;background:rgba(0,0,0,.5);backdrop-filter:blur(2px);display:flex;align-items:flex-end;justify-content:center;}
-  #hubBackdrop[hidden]{display:none;}
-  .hub-sheet{width:100%;max-height:78%;background:#141416;color:#f8fafc;border-top-left-radius:18px;border-top-right-radius:18px;border-top:1px solid rgba(255,255,255,.14);display:flex;flex-direction:column;overflow:hidden;box-shadow:0 -12px 32px rgba(0,0,0,.5);}
-  .hub-head{padding:10px 14px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid rgba(255,255,255,.09);}
-  .hub-tabs{display:flex;gap:6px;flex-wrap:wrap;}
-  .hub-tab{height:26px;padding:0 11px;border-radius:999px;border:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);background:transparent;color:#a1a1aa;font-size:11.5px;font-weight:500;cursor:pointer;}
-  .hub-tab.on{background:#ededef;color:#111113;box-shadow:none;font-weight:600;}
-  .hub-close{border:0;background:rgba(255,255,255,.1);color:#fff;width:26px;height:26px;border-radius:999px;cursor:pointer;font-size:13px;}
-  .hub-body{padding:12px 14px;overflow:auto;font-size:12px;display:flex;flex-direction:column;gap:8px;}
-  .hub-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.07);}
-  .hub-row.done{border-color:rgba(46,196,182,.35);background:rgba(46,196,182,.07);}
-  .hub-row small{display:block;color:#8e8e96;font-size:11px;}
-</style>
+${HUB_CSS}</style>
 </head>
 <body>
 <div id="stage">
@@ -180,23 +720,7 @@ function renderFeedHostHtmlZh(opts) {
   </div>
 
   <div id="safeOverlay"${showSafe ? '' : ' hidden'}></div>
-  <div id="achToastWrap" aria-live="polite"></div>
-
-  <div id="hubBackdrop" hidden>
-    <div class="hub-sheet" role="dialog" aria-label="TapTap Play Virtual Hub">
-      <div class="hub-head">
-        <div class="hub-tabs" id="hubTabs">
-          <button class="hub-tab on" data-tab="achievements" type="button">成就</button>
-          <button class="hub-tab" data-tab="boards" type="button">排行榜</button>
-          <button class="hub-tab" data-tab="friends" type="button">好友目标</button>
-          <button class="hub-tab" data-tab="privacy" type="button">隐私与账号</button>
-        </div>
-        <button class="hub-close" id="hubClose" type="button">✕</button>
-      </div>
-      <div class="hub-body" id="hubBody"></div>
-    </div>
-  </div>
-</div>
+${HUB_HTML}</div>
 
 <script>
 'use strict';
@@ -215,10 +739,6 @@ const ICON_VOL = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" st
 const botBar = document.getElementById('botBar');
 const socialRail = document.getElementById('socialRail');
 const safeOverlay = document.getElementById('safeOverlay');
-const achToastWrap = document.getElementById('achToastWrap');
-const hubBackdrop = document.getElementById('hubBackdrop');
-const hubBody = document.getElementById('hubBody');
-const hubTabs = document.getElementById('hubTabs');
 
 let mode = BOOT.ai ? 'ai' : 'human';
 let running = BOOT.ai;
@@ -235,6 +755,7 @@ let showSafe = !!BOOT.showSafe;
 let showRail = !!BOOT.showRail;
 let liked = false;
 const replacedSaveDocuments = new WeakSet();
+const isHuman = () => mode === 'human', isRunning = () => running, getLocale = () => locale, gameWindow = () => fr.contentWindow;
 
 const STORE_KEY = 'taptap-play-studio:save:' + BOOT.id;
 const SAVE_LIMIT_BYTES = ${policy.SAVE_MAX_BYTES};
@@ -371,6 +892,8 @@ function loadGame(startHuman) {
   bootAt = performance.now();
   mode = startHuman ? 'human' : (BOOT.ai ? 'ai' : 'human');
   running = true;
+  // 新页面的局号和房间从头计数：通知开放发布预览里的本地平台层清掉旧页面留下的局和房间（和真实 App 界面一致）。
+  window.dispatchEvent(new Event('xdFrameReset'));
   const sep = BOOT.entryUrl.includes('?') ? '&' : '?';
   // 和线上一样：上次的存档通过 window.name 交给游戏
   fr.name = JSON.stringify({ feedStore: readSave() || {} });
@@ -378,456 +901,7 @@ function loadGame(startHuman) {
   syncChrome();
 }
 
-// =========================================================================
-// 虚拟 TapTap Play SDK v2 模拟器（成就 / 排行榜 / 好友目标 / 关卡分析 / Hub / 画质）
-// =========================================================================
-const DEFAULT_ACHIEVEMENTS = (BOOT.initialAchievements && BOOT.initialAchievements.length)
-  ? BOOT.initialAchievements
-  : [
-      { id: 'first-play', name: '初次上手', desc: '完成首局真人试玩', kind: 'event', key: 'first-play', target: 1, icon: '🎮' },
-      { id: 'score-100', name: '崭露头角', desc: '单局达成 100 分或累计 5 次连击', kind: 'metric', key: 'combo', target: 5, icon: '🔥' },
-      { id: 'stage-clear', name: '过关斩将', desc: '累计通过 3 个不同关卡（跨关去重）', kind: 'mark', key: 'stage-clear', target: 3, icon: '🏆' },
-    ];
-
-const mockState = {
-  signedIn: true,
-  privacyAllowed: true,
-  nickname: '测试玩家 Chris',
-  displayQuality: 'full',
-  targetFps: 120,
-  boards: BOOT.leaderboards.length
-    ? BOOT.leaderboards
-    : [{ id: 'score', name: '综合分数榜', order: 'desc' }],
-  rivals: [
-    { id: 'f1', nickname: '小王', score: 120, avatarColor: '#3b82f6' },
-    { id: 'f2', nickname: '阿琳', score: 360, avatarColor: '#ec4899' },
-    { id: 'f3', nickname: '老周', score: 820, avatarColor: '#f59e0b' },
-    { id: 'f4', nickname: 'Tap高手', score: 1500, avatarColor: '#8b5cf6' },
-  ],
-  achievements: DEFAULT_ACHIEVEMENTS.map(a => ({
-    ...a,
-    progress: 0,
-    unlocked: false,
-    unlockedAt: null,
-    marks: [],
-  })),
-  submissions: [],
-  levels: [],
-  attemptCounters: {},
-};
-
-const rivalSubs = new Set();
-const achSubs = new Set();
-const playerSubs = new Set();
-const displaySubs = new Set();
-let activeSdkSession = null;
-
-function showAchToast(ach) {
-  const el = document.createElement('div');
-  el.className = 'ach-toast';
-  el.innerHTML =
-    '<div class="ach-badge">' + (ach.icon || '🏆') + '</div>' +
-    '<div class="ach-body"><div class="ach-kicker">成就解锁 · Achievement</div>' +
-    '<div class="ach-name">' + (ach.name || ach.id) + '</div>' +
-    '<div class="ach-desc">' + (ach.desc || '') + '</div></div>';
-  achToastWrap.appendChild(el);
-  setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .3s'; setTimeout(() => el.remove(), 320); }, 3200);
-}
-
-function emitMockSnapshot() {
-  emitStudio('mock_state', {
-    signedIn: mockState.signedIn,
-    privacyAllowed: mockState.privacyAllowed,
-    nickname: mockState.nickname,
-    displayQuality: mockState.displayQuality,
-    targetFps: mockState.targetFps,
-    boards: mockState.boards,
-    rivals: mockState.rivals,
-    achievements: mockState.achievements,
-    submissions: mockState.submissions.slice(-25),
-    levels: mockState.levels.slice(-30),
-  });
-}
-
-function getAchBook() {
-  if (mode !== 'human' || !mockState.signedIn) return null;
-  return Object.freeze({
-    items: mockState.achievements.map(a => Object.freeze({
-      id: a.id, name: a.name, desc: a.desc, icon: a.icon,
-      progress: a.progress, target: a.target, unlocked: a.unlocked, unlockedAt: a.unlockedAt,
-    })),
-    unlockedCount: mockState.achievements.filter(a => a.unlocked).length,
-    totalCount: mockState.achievements.length,
-  });
-}
-
-function pushRivals(targetSub) {
-  const list = targetSub ? [targetSub] : [...rivalSubs];
-  const allowed = mode === 'human' && mockState.signedIn && mockState.privacyAllowed;
-  for (const sub of list) {
-    const items = allowed
-      ? mockState.rivals.slice().sort((a, b) => a.score - b.score).map((r, i) => ({
-          rank: i + 1, id: r.id, label: r.nickname, value: r.score, isFriend: true,
-          nickname: r.nickname, score: r.score,
-        }))
-      : [];
-    try { sub.cb({ status: allowed ? 'ok' : (mockState.signedIn ? 'revoked' : 'guest'), board: sub.board, items }); } catch {}
-  }
-}
-
-function pushAch() {
-  const book = getAchBook();
-  for (const cb of achSubs) { try { cb(book); } catch {} }
-}
-
-function pushPlayer() {
-  const p = { nickname: (mode === 'human' && mockState.signedIn) ? mockState.nickname : '', locale };
-  for (const cb of playerSubs) { try { cb(p); } catch {} }
-}
-
-function pushDisplay() {
-  const d = Object.freeze({
-    quality: mockState.displayQuality,
-    targetFps: mockState.targetFps,
-    p3: window.matchMedia('(color-gamut: p3)').matches,
-    highRange: window.matchMedia('(dynamic-range: high)').matches,
-    hdrAllowed: mockState.displayQuality === 'full',
-    webGPU: !!navigator.gpu,
-    hardware: Object.freeze({ memoryGB: 8, lowRam: mockState.displayQuality === 'minimal', cores: 8, perfClass: 3 }),
-  });
-  for (const cb of displaySubs) { try { cb(d); } catch {} }
-}
-
-function mockSdkSyncMode(nextMode) {
-  if (nextMode !== 'human' && activeSdkSession) {
-    try { activeSdkSession.end({ outcome: 'exit', silent: true }); } catch {}
-    activeSdkSession = null;
-  }
-  pushRivals();
-  pushAch();
-  pushPlayer();
-  emitMockSnapshot();
-}
-
-function recordAchievementProgress(kind, key, amountOrMark) {
-  let ach = mockState.achievements.find(a => a.key === key || a.id === key);
-  if (!ach) {
-    ach = {
-      id: key,
-      name: key,
-      desc: '游戏动态上报（' + kind + '）',
-      kind,
-      key,
-      target: kind === 'event' ? 1 : 3,
-      icon: '⭐',
-      progress: 0,
-      unlocked: false,
-      unlockedAt: null,
-      marks: [],
-    };
-    mockState.achievements.push(ach);
-  }
-  const wasUnlocked = ach.unlocked;
-  if (kind === 'mark') {
-    const tok = String(amountOrMark || '');
-    if (!tok) return false;
-    if (ach.marks.includes(tok)) {
-      emitStudio('sdk', { api: 'session.mark', key, token: tok, note: '已去重（重复 mark 未重复累加）' });
-      return false;
-    }
-    ach.marks.push(tok);
-    ach.progress = ach.marks.length;
-  } else if (kind === 'event') {
-    ach.progress = Math.max(ach.progress, ach.target);
-  } else {
-    ach.progress = Math.max(ach.progress, Math.trunc(Number(amountOrMark) || 0));
-  }
-  if (!wasUnlocked && ach.progress >= ach.target) {
-    ach.unlocked = true;
-    ach.unlockedAt = new Date().toISOString();
-    showAchToast(ach);
-    emitStudio('sdk', { api: 'achievement.unlock', id: ach.id, name: ach.name, kind });
-  } else {
-    emitStudio('sdk', { api: 'achievement.progress', id: ach.id, progress: ach.progress, target: ach.target, unlocked: ach.unlocked });
-  }
-  pushAch();
-  emitMockSnapshot();
-  return true;
-}
-
-function openVirtualHub(tab = 'achievements') {
-  hubBackdrop.hidden = false;
-  renderHubTab(tab);
-  emitStudio('sdk', { api: 'shell.open', target: 'hub', tab });
-}
-
-function renderHubTab(tab) {
-  for (const btn of hubTabs.querySelectorAll('.hub-tab')) {
-    btn.classList.toggle('on', btn.dataset.tab === tab);
-  }
-  if (tab === 'achievements') {
-    hubBody.innerHTML = mockState.achievements.map(a =>
-      '<div class="hub-row ' + (a.unlocked ? 'done' : '') + '">' +
-      '<div><strong>' + (a.icon || '🏆') + ' ' + a.name + '</strong><small>' + a.desc + ' · 进度 ' + a.progress + '/' + a.target + '</small></div>' +
-      '<span>' + (a.unlocked ? '✓ 已解锁' : '未解锁') + '</span></div>'
-    ).join('');
-  } else if (tab === 'boards' || tab === 'friends') {
-    const myBest = mockState.submissions.reduce((m, s) => s.status === 'accepted' ? Math.max(m, s.score) : m, -1);
-    const rows = mockState.rivals.map(r => ({ name: r.nickname, score: r.score, me: false }));
-    if (myBest >= 0) rows.push({ name: mockState.nickname + ' (我)', score: myBest, me: true });
-    rows.sort((a, b) => b.score - a.score);
-    hubBody.innerHTML = rows.map((r, idx) =>
-      '<div class="hub-row ' + (r.me ? 'done' : '') + '">' +
-      '<div><strong>#' + (idx + 1) + ' ' + r.name + '</strong><small>' + (r.me ? '本次虚拟测试成绩' : '虚拟好友') + '</small></div>' +
-      '<strong>' + r.score + '</strong></div>'
-    ).join('');
-  } else {
-    hubBody.innerHTML =
-      '<div class="hub-row"><div><strong>账号状态</strong><small>' + (mockState.signedIn ? '已登录 · ' + mockState.nickname : '游客模式') + '</small></div></div>' +
-      '<div class="hub-row"><div><strong>好友榜单可见性</strong><small>' + (mockState.privacyAllowed ? '已授权读取好友目标' : '已撤权（游戏应清空好友剪影）') + '</small></div></div>';
-  }
-}
-
-hubTabs.addEventListener('click', e => {
-  const b = e.target.closest('.hub-tab');
-  if (b) renderHubTab(b.dataset.tab);
-});
-document.getElementById('hubClose').onclick = () => { hubBackdrop.hidden = true; };
-hubBackdrop.onclick = e => { if (e.target === hubBackdrop) hubBackdrop.hidden = true; };
-
-if (BOOT.runtimeMode === 'mock-sdk') {
-  const hapticCaps = Object.freeze({
-    supported: true,
-    native: false,
-    coreHaptics: false,
-    styles: Object.freeze(['light', 'medium', 'heavy', 'soft', 'rigid']),
-    notifications: Object.freeze(['success', 'warning', 'error']),
-    selection: true,
-    custom: false,
-  });
-  const hapticPresets = Object.freeze(['tap', 'tick', 'thud', 'crack', 'shatter', 'boom', 'rumble', 'coin', 'combo', 'levelUp', 'success', 'warning', 'error']);
-  const capabilities = Object.freeze({
-    api: 2,
-    session: true,
-    view: true,
-    shell: true,
-    boards: true,
-    achievements: true,
-    friends: true,
-    hub: true,
-    storage: true,
-    haptic: true,
-    display: true,
-    nearby: false,
-    // 兼容早期 Studio 的能力名。
-    rivals: true,
-    levels: true,
-    haptics: true,
-    save: true,
-    has(name) { return Object.hasOwn(capabilities, name) && capabilities[name] === true; },
-  });
-  window.xdGame = Object.freeze({
-    connect(win, opts = {}) {
-      if (win !== fr.contentWindow) return null;
-      const doc = win.document;
-      const isCurrent = () => {
-        try { return win === fr.contentWindow && win.document === doc; } catch { return false; }
-      };
-      const readStorage = () => {
-        const stored = isCurrent() ? readSave() : null;
-        return Object.assign(Object.create(null), stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : null);
-      };
-      function updateStorage(change) {
-        if (mode !== 'human' || replacedSaveDocuments.has(doc) || !isCurrent()) return;
-        const data = readStorage();
-        change(data);
-        writeSave(Object.keys(data).length ? data : null);
-      }
-      const storage = Object.freeze({
-        getItem: key => readStorage()[key] ?? null,
-        setItem(key, value) { updateStorage(data => { data[key] = String(value); }); },
-        removeItem(key) { updateStorage(data => { delete data[key]; }); },
-        clear() { updateStorage(data => { for (const key of Object.keys(data)) delete data[key]; }); },
-        key: i => Object.keys(readStorage())[i] ?? null,
-        get length() { return Object.keys(readStorage()).length; },
-      });
-      const emitHaptic = payload => {
-        if (!isCurrent()) return false;
-        const human = mode === 'human' && running;
-        emitStudio('haptic', { payload, human, via: 'sdk' });
-        return human || payload.kind === 'stop';
-      };
-      const haptic = Object.freeze({
-        caps: hapticCaps,
-        presets: hapticPresets,
-        impact: (style = 'medium', intensity = 1) => emitHaptic({ kind: 'impact', style, intensity }),
-        preset: (preset, intensity = 1) => emitHaptic({ kind: 'preset', preset, intensity }),
-        selection: () => emitHaptic({ kind: 'selection' }),
-        notification: (notification = 'success') => emitHaptic({ kind: 'notification', notification }),
-        transient: (intensity = 0.7, sharpness = 0.5) => emitHaptic({ kind: 'transient', intensity, sharpness }),
-        continuous: (intensity = 0.6, sharpness = 0.4, duration = 0.12) => emitHaptic({ kind: 'continuous', intensity, sharpness, duration }),
-        pattern: (events, curves) => emitHaptic({ kind: 'pattern', events, curves }),
-        vibrate: pattern => emitHaptic(Array.isArray(pattern) ? { kind: 'vibrate', pattern } : { kind: 'vibrate', ms: pattern }),
-        prepare: target => emitHaptic({ kind: 'prepare', target }),
-        stop: () => emitHaptic({ kind: 'stop' }),
-      });
-      if (opts && opts.api !== 2) {
-        emitStudio('error', { source: 'sdk', message: '检测到非 v2 连接调用，新游戏请统一使用 parent.xdGame.connect(window, { api: 2 })。' });
-      }
-      emitStudio('sdk', { api: 'xdGame.connect', version: 2 });
-      const api = Object.freeze({
-        api: 2,
-        capabilities,
-        session: Object.freeze({
-          begin(cfg = {}) {
-            if (mode !== 'human') {
-              emitStudio('sdk', { api: 'session.begin', level: cfg.level, blocked: true, note: 'AI 演示态门控：仅允许静默忽略，不计入正式成绩与成就' });
-            }
-            const levelKey = String(cfg.level ?? 1);
-            const attempt = (mockState.attemptCounters[levelKey] = (mockState.attemptCounters[levelKey] || 0) + 1);
-            const startedAt = Date.now();
-            const primaryBoard = cfg.board === false ? null : (cfg.board || (Array.isArray(cfg.boards) ? cfg.boards[0] : mockState.boards[0]?.id || 'score'));
-            let ended = false;
-            let hints = 0;
-            const rec = { level: levelKey, attempt, mode: cfg.mode || null, startedAt, outcome: 'playing', durationMs: 0, hints: 0, human: mode === 'human' };
-            mockState.levels.push(rec);
-            emitMockSnapshot();
-
-            const handle = Object.freeze({
-              get active() { return !ended && mode === 'human'; },
-              metric(key, val) {
-                if (ended || mode !== 'human') return false;
-                return recordAchievementProgress('metric', key, val);
-              },
-              event(key) {
-                if (ended || mode !== 'human') return false;
-                return recordAchievementProgress('event', key, 1);
-              },
-              mark(key, itemKey) {
-                if (ended || mode !== 'human') return false;
-                return recordAchievementProgress('mark', key, itemKey);
-              },
-              pause() { emitStudio('sdk', { api: 'session.pause', level: levelKey }); return !ended; },
-              resume() { emitStudio('sdk', { api: 'session.resume', level: levelKey }); return !ended; },
-              hint() { if (ended) return false; hints++; rec.hints = hints; emitMockSnapshot(); return true; },
-              submit(scoreOrMap, extra = {}) {
-                const payload = (scoreOrMap && typeof scoreOrMap === 'object') ? { ...extra, scores: scoreOrMap } : { ...extra, score: scoreOrMap };
-                return handle.end(payload);
-              },
-              async settle(score, extra = {}) {
-                await handle.end({ ...extra, score });
-                if (mode !== 'human' || !mockState.signedIn) return null;
-                return { text: '已记录虚拟榜成绩 ' + score, board: primaryBoard, score };
-              },
-              async end(res = {}) {
-                if (ended) {
-                  emitStudio('error', { source: 'sdk', message: '检测到同局重复调用 session.end()，已按幂等规则忽略。' });
-                  return { outcome: 'ended', boards: {}, levelEnded: false };
-                }
-                ended = true;
-                if (activeSdkSession === handle) activeSdkSession = null;
-                rec.outcome = res.outcome || 'complete';
-                rec.durationMs = Date.now() - startedAt;
-                const scoreMap = {};
-                if (res.scores && typeof res.scores === 'object') Object.assign(scoreMap, res.scores);
-                if (Number.isSafeInteger(res.score) && primaryBoard && !(primaryBoard in scoreMap)) scoreMap[primaryBoard] = res.score;
-                const boardsOut = {};
-                for (const [bId, val] of Object.entries(scoreMap)) {
-                  const status = mode !== 'human' ? 'blocked_ai' : (!mockState.signedIn ? 'guest' : 'accepted');
-                  mockState.submissions.push({ at: Date.now(), board: bId, score: val, status });
-                  boardsOut[bId] = { status, score: val };
-                  emitStudio('sdk', { api: 'leaderboard.submit', board: bId, score: val, status });
-                }
-                emitMockSnapshot();
-                return { outcome: rec.outcome, boards: boardsOut, levelEnded: true };
-              },
-            });
-            activeSdkSession = handle;
-            return handle;
-          },
-          beginBoard(boardId) {
-            let done = false;
-            return Object.freeze({
-              board: boardId,
-              ready: Promise.resolve({ board: boardId, eligible: mode === 'human' && mockState.signedIn }),
-              get active() { return !done && mode === 'human'; },
-              async submit(val) {
-                if (done) return { status: 'already_scored' };
-                done = true;
-                const status = mode !== 'human' ? 'blocked_ai' : (!mockState.signedIn ? 'guest' : 'accepted');
-                mockState.submissions.push({ at: Date.now(), board: boardId, score: val, status });
-                emitStudio('sdk', { api: 'beginBoard.submit', board: boardId, score: val, status });
-                emitMockSnapshot();
-                return { status, score: val };
-              },
-              async settle(val) {
-                const r = await this.submit(val);
-                return r.status === 'accepted' ? { text: '虚拟榜已更新：' + val, board: boardId, score: val } : null;
-              },
-            });
-          },
-          get current() { return activeSdkSession; },
-        }),
-        view: Object.freeze({
-          player: () => Object.freeze({ nickname: (mode === 'human' && mockState.signedIn) ? mockState.nickname : '', locale }),
-          boards: () => mockState.boards.slice(),
-          achievements: () => getAchBook(),
-          subscribe(topic, optsOrCb, maybeCb) {
-            const o = typeof optsOrCb === 'function' ? {} : (optsOrCb || {});
-            const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
-            if (typeof cb !== 'function') return Object.freeze({ refresh: async () => null, stop() {} });
-            if (topic === 'rivals') {
-              const sub = { board: o.board || mockState.boards[0]?.id || 'score', cb };
-              rivalSubs.add(sub);
-              pushRivals(sub);
-              return Object.freeze({ refresh: async () => pushRivals(sub), stop() { rivalSubs.delete(sub); } });
-            }
-            if (topic === 'achievements') {
-              achSubs.add(cb);
-              try { cb(getAchBook()); } catch {}
-              return Object.freeze({ refresh: async () => pushAch(), stop() { achSubs.delete(cb); } });
-            }
-            if (topic === 'player') {
-              playerSubs.add(cb);
-              try { cb({ nickname: (mode === 'human' && mockState.signedIn) ? mockState.nickname : '', locale }); } catch {}
-              return Object.freeze({ refresh: async () => pushPlayer(), stop() { playerSubs.delete(cb); } });
-            }
-            return Object.freeze({ refresh: async () => null, stop() {} });
-          },
-        }),
-        shell: Object.freeze({
-          nickname: () => (mode === 'human' && mockState.signedIn) ? mockState.nickname : '',
-          haptic,
-          storage,
-          open: (target, o = {}) => {
-            if (target === 'hub') { openVirtualHub(o.tab || 'achievements'); return true; }
-            return false;
-          },
-          display: Object.freeze({
-            read: () => Object.freeze({
-              quality: mockState.displayQuality,
-              targetFps: mockState.targetFps,
-              p3: window.matchMedia('(color-gamut: p3)').matches,
-              highRange: window.matchMedia('(dynamic-range: high)').matches,
-              hdrAllowed: mockState.displayQuality === 'full',
-              webGPU: !!navigator.gpu,
-              hardware: Object.freeze({ memoryGB: 8, lowRam: mockState.displayQuality === 'minimal', cores: 8, perfClass: 3 }),
-            }),
-            onChange(fn) {
-              if (typeof fn !== 'function') return () => {};
-              displaySubs.add(fn);
-              return () => displaySubs.delete(fn);
-            },
-            requestColor: () => true,
-            frame: () => {},
-          }),
-        }),
-      });
-      return api;
-    },
-  });
-}
-
+${sdkScript()}
 // =========================================================================
 // 监听游戏消息 & 父工作台控制指令
 // =========================================================================
@@ -852,35 +926,7 @@ window.addEventListener('message', e => {
         loadGame(mode === 'human');
       }
     }
-    else if (m.cmd === 'openHub') { openVirtualHub(m.tab || 'achievements'); }
-    else if (m.cmd === 'triggerAch') {
-      const a = mockState.achievements.find(x => x.id === m.id);
-      if (a) { a.progress = a.target; a.unlocked = true; a.unlockedAt = new Date().toISOString(); showAchToast(a); pushAch(); emitMockSnapshot(); }
-    }
-    else if (m.cmd === 'resetAch') {
-      for (const a of mockState.achievements) { a.progress = 0; a.unlocked = false; a.unlockedAt = null; a.marks = []; }
-      pushAch(); emitMockSnapshot();
-    }
-    else if (m.cmd === 'addAch') {
-      if (m.ach && m.ach.id) {
-        mockState.achievements.push({ ...m.ach, progress: 0, unlocked: false, unlockedAt: null, marks: [] });
-        pushAch(); emitMockSnapshot();
-      }
-    }
-    else if (m.cmd === 'updateRivals') {
-      if (Array.isArray(m.rivals)) { mockState.rivals = m.rivals; pushRivals(); emitMockSnapshot(); }
-    }
-    else if (m.cmd === 'setAccount') {
-      if (typeof m.signedIn === 'boolean') mockState.signedIn = m.signedIn;
-      if (typeof m.privacyAllowed === 'boolean') mockState.privacyAllowed = m.privacyAllowed;
-      if (typeof m.nickname === 'string') mockState.nickname = m.nickname;
-      pushRivals(); pushAch(); pushPlayer(); emitMockSnapshot();
-    }
-    else if (m.cmd === 'setQuality') {
-      mockState.displayQuality = m.quality || 'full';
-      mockState.targetFps = m.targetFps || (mockState.displayQuality === 'minimal' ? 30 : mockState.displayQuality === 'full' ? 120 : 60);
-      pushDisplay(); emitMockSnapshot();
-    }
+    else mockCommand(m);
     return;
   }
 
@@ -933,16 +979,7 @@ window.addEventListener('message', e => {
       return;
     }
     if (m.type === 'level') {
-      mockState.levels.push({
-        level: String(m.level ?? '?'),
-        attempt: Number(m.attempt) || 1,
-        outcome: m.event || m.outcome || 'event',
-        durationMs: Number(m.durationMs) || 0,
-        hints: Number(m.hints) || 0,
-        human: mode === 'human',
-      });
-      emitStudio('level', m);
-      emitMockSnapshot();
+      emitStudio('level', { ...m, human: mode === 'human' });
       return;
     }
     emitStudio('proto', m);
@@ -1002,4 +1039,4 @@ emitMockSnapshot();
 </html>`;
 }
 
-module.exports = { renderFeedHostHtml };
+module.exports = { renderFeedHostHtml, renderFirstPartySdk };

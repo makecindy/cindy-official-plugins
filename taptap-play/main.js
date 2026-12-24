@@ -1488,6 +1488,8 @@ async function handleToolCall(msg) {
     }
 
     if (tool === 'preview_game') {
+      // AI 看不到画面，这里说明玩家在 App 里会经过的状态，完整规则在随包指南里。
+      const appFlow = '预览就是玩家在 App 里看到的界面：打开先看演示（mode=ai），点画面或「开玩」接手（mode=human），左上角 ✕ 退出后画面停住，可「继续玩」或「看演示」。顶部、底部和右侧由平台按钮占用，操作和文字要放在每次收到的 safe 以内。改完后按这四步走一遍，横竖屏都看。规则见 manage_game 的 guide「What the App shows」。';
       const { previewCards = [], ...r } = await nodeCall('preview/start', { ...args, workdir, sessionId }, callId, 20000);
       if (r.gameDir && sessionId) lookSessions.set(r.gameDir, sessionId);
       // 同一任务里的同一款游戏只发一张卡。显式调用预览可以再次打开或切换右侧栏。
@@ -1502,13 +1504,13 @@ async function handleToolCall(msg) {
         cardState.set(existing, st);
         if (refresh) await sendCard(existing, renderPreviewCard(st.data), { sourceCallId: callId });
         const { qrPngBase64: _o, ...cleanAgain } = r;
-        return replyResult(callId, true, { ...cleanAgain, card: 'existing', note: '这款游戏的预览卡已经在对话里，没有再插新卡；工作台会自动刷新，不需要再调用 preview_game。' });
+        return replyResult(callId, true, { ...cleanAgain, card: 'existing', appFlow, note: '这款游戏的预览卡已经在对话里，没有再插新卡；工作台会自动刷新，不需要再调用 preview_game。' });
       }
       liveCards.set(key, callId);
       cardState.set(callId, { kind: 'preview', data: r, workdir, sessionId, args });
       await sendCard(callId, renderPreviewCard(r));
       const { qrPngBase64: _omit, ...clean } = r;
-      return replyResult(callId, true, clean);
+      return replyResult(callId, true, { ...clean, appFlow });
     }
 
     // 输入框下方目录菜单里的「Play Studio」：给当前任务文件夹里的游戏打开 Studio，不发卡片、不叫 AI
