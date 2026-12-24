@@ -19,8 +19,7 @@
       "tool-execution"
     ],
     "hooks": [
-      "will-model-request",
-      "will-compose-context"
+      "will-model-request"
     ],
     "defaultOn": true
   },

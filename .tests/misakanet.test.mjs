@@ -458,7 +458,7 @@ test('me_inbox: two references at once is refused, and nothing is sent', async (
   assert.equal(load.requests.length, 0, 'an ambiguous lookup must not reach the endpoint');
 });
 
-test('the manifest declares turn + tool-execution subscriptions, the compose hook, resident launch and notice', async () => {
+test('the manifest declares turn + tool-execution subscriptions, the model-request hook, resident launch and notice', async () => {
   // The fields are the plugin's whole reason for being resident: without the turn counter the
   // checkpoint reminder never runs; without `tool-execution` + the `will-compose-context` hook
   // the failure mode cannot exist (2026-12-03: the official channel was missing it, while the
@@ -466,7 +466,7 @@ test('the manifest declares turn + tool-execution subscriptions, the compose hoo
   // behaviour, the same reason the marketplace brief had to be corrected once).
   assert.deepEqual(MANIFEST.subscribe, {
     topics: ['turn', 'tool-execution'],
-    hooks: ['will-model-request', 'will-compose-context'],
+    hooks: ['will-model-request'],
     defaultOn: true,
   });
   assert.equal(MANIFEST.launch, 'resident');
