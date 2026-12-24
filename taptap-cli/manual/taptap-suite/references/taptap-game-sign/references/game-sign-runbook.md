@@ -34,7 +34,7 @@
 # 无 review_id 时定位活动（分页需要实际读取）
 call_tool(name:"game-sign list-activities", args:{
   developer_id:"<developerId>", app_id:"<appId>",
-  data:{page:1, page_size:20}, page_all:true, page_limit:1000})
+  data:{page:1, page_size:100}, page_all:true, page_limit:1000})
 
 # 读活动/审核状态
 call_tool(name:"game-sign get-activity", args:{
@@ -47,7 +47,9 @@ call_tool(name:"game-sign get-config", args:{
   data:{review_id:"<reviewId>"}})
 ```
 
-优先复用已记录的 `review_id`；否则完整分页后核对标题与时间，同标题多候选让用户选择。覆盖不完整时停止创建，不把未找到当成不存在。
+有 `review_id` 直接查详情。无编号定位或创建前查重时，按标题和签到起止时间核对当前游戏的完整列表，可复用最新结果；多个候选请用户选定。
+
+同标题、同时段的活动尚未结束（含草稿）时，请用户选择沿用或另建。分页不全或上次创建结果未知时，先核实再创建；不把未找到当成不存在。
 
 ## 1. 创建活动主体
 

@@ -12,7 +12,7 @@
 | Windows 客户端 | 单个 `.exe` 或包含启动程序的 ZIP | `upload-pc-package` | `windows`（`windows`，按分支选择） |
 | Tap 小游戏 | 含 `game.json` 的目录或 ZIP | `upload-mini-app-package` | `main`（`mini_app`），作为 APK 附加玩法时用 `apk_mini_game_play` |
 | H5（含 PC 入口） | 含 `index.html` 的目录或 ZIP | `upload-h5-package` | `main`（`h5`，使用 H5 版本 ID） |
-| TapTap 制造 | 制造地图版本 | 在 TapTap 制造中上传，再用 `app +bind-spark-version` 绑定 | `main`（`spark`） |
+| 普通星火、TapTap 制造 | 地图版本 | 从包体库选版本，用 `app +bind-spark-version` 绑定 | `main`（`spark`） |
 
 - 选了 PC 平台却只有 APK 时，请先确认目标。Android 用 `upload-apk`，Windows 客户端需要 Windows 构建产物。H5 开通 PC 入口仍使用同一个 H5 版本，无需上传 Windows 包。
 - 预览 Windows ZIP 时，`launch_exe` 应填写包内相对路径，例如 `bin/game.exe`。使用 `inherit_launch_configs:true` 时会检查同分支继承的每个启动文件。预览和执行都会拦截错包或缺失的启动文件。
@@ -70,12 +70,12 @@
 3. 如果用户没有指定类型且可用类型多于一个，必须用文字候选问用户想自测哪个包体类型。选项只能来自本次返回的 `available_package_types`，例如当前只可用 APK、Windows 时，只展示 APK、Windows；不要补充不可见的小游戏 / H5 / TapTap 制造。
 4. 如果只有一个可用类型，可以直接进入该类型流程；如果没有任何可用类型，按「A. 查包体库状态」第 2 步的 `empty_reason` 说明成因，不要只回一句“当前应用没有可用的包体库入口”。
 5. **APK / Windows 没有二维码 operation**。用户要自测 APK 或 Windows 时，只解释 `package-management list-apk-packages` / `list-pc-packages` 返回的候选与状态，并引导用户在开发者中心对应包体页面发起自测；不要调用 `get-test-qr-code`。
-6. **小游戏 / H5 / TapTap 制造自测二维码**：
+6. **小游戏 / H5 / 星火地图自测二维码**
    - 小游戏：从 `package-management list-mini-app-packages` 里选 `stage=dev` 的候选（审核/线上版本没有自测二维码入口），取它的 `package_id`。
    - H5：从 `package-management list-h5-packages` 里选目标版本，取它的 `package_id`。
-   - TapTap 制造：从 `package-management list-spark-versions` 里选目标版本，取它的 `version_code`。
+   - 普通星火和 TapTap 制造：从 `package-management list-spark-versions` 里选目标版本，取它的 `version_code`。
 7. 无论用顶层 `test-qr-code` 还是动态 `get-test-qr-code`，`package_id` 和 `version_code` **互斥，只能传其中一个**。多个候选时先让用户按版本/时间选择，再传选中的 ID。
-8. 需要二维码图片时，直接调用顶层 `call_tool(name:"test-qr-code", args:{dev_id:"<developerId>", app_id:"<appId>", data:{package_id:"<packageId>"}, output:"artifacts/test-qr-<packageId>.png"})`；TapTap 制造改传 `data:{version_code:"<sparkVersionCode>"}`。该命令一次完成获取 URI 和生成 PNG，不要先调用动态 `get-test-qr-code` 再重复获取。把返回的 `data.file_path` 作为图片附件展示给用户扫码。只有明确需要原始 URI 时才单独使用动态命令。
+8. 需要二维码图片时，直接调用顶层 `call_tool(name:"test-qr-code", args:{dev_id:"<developerId>", app_id:"<appId>", data:{package_id:"<packageId>"}, output:"artifacts/test-qr-<packageId>.png"})`；星火地图改传 `data:{version_code:"<sparkVersionCode>"}`。该命令一次完成获取 URI 和生成 PNG，不要先调用动态 `get-test-qr-code` 再重复获取。把返回的 `data.file_path` 作为图片附件展示给用户扫码。只有明确需要原始 URI 时才单独使用动态命令。
    - 默认文件名已按目标区分；需要指定位置时使用当前目录内的相对路径，例如 `artifacts/test-qr-<packageId>.png`。
    - `data` 不是合法 JSON 时先修正引号、空值或文件编码再重试，不要原样重发。
    - `param=--output` 不等于文件重名：若消息为路径无效，先修正为当前目录内的安全相对路径；若消息为文件已存在且不能确认内容相同，保留原文件并使用新的目标文件名。不要靠重试或 `force` 绕过。

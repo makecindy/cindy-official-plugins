@@ -33,9 +33,9 @@
 | **资料页槽位绑定** | 先确认可编辑草稿（无草稿时核对 `app create-draft` 前置条件并在已有编辑授权内创建，创建后丢弃旧快照重新 `app list-packages`）→ 按 [fields and packages](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md)「包体槽位」契约执行（同次 `status=ready` 候选、目标 `available=true`、原样 `expected`、稳定 key dry-run → `yes:true`、写后读回；422 不原样重试且不加 `force:true`；409 先核对快照与草稿再重读，禁止自动覆盖） | — |
 
 - 当前 schema 未声明 `package_slots` 时必须停止资料页包体绑定并报告契约缺口，不得从 `current_bindings`、候选或历史响应补造 `available` / `expected`；`current_bindings` 只用于展示，不能作为写入前置条件。无草稿时不要用 dry-run 成功当作草稿可编辑的证明；保存字段同前，创建草稿后旧 `expected` 全部作废。
-- Spark 使用专用 `call_tool(name:"app +bind-spark-version", …)` 编排相同门禁：dry-run 离线校验精确 `selectPackage` 输入并生成 apply 参数；`yes:true` 会重新读取实时 Spark 候选和主槽位，只有候选 `status=ready`、`available=true` 且传入 expected 与实时值严格一致时才写入，成功后必须读回目标 `spark_version_code`。契约见 [fields and packages](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md)「包体槽位」。
-- TapTap 制造 / Spark 包体必须先在 TapTap 制造创建或更新（官方入口为 `https://maker.taptap.cn/`，面向用户时按共享规范单独一行输出）。CLI 不上传、不更新 Spark 包，只能把已存在且 ready 的版本绑到资料页主槽位。
-- 包体上传成功后必须重新读取候选和槽位，用户确认后才能绑定，不能把「上传成功」解释成「已绑定」或「可以提交审核」。
+- 普通星火和 TapTap 制造都用 `call_tool(name:"app +bind-spark-version", …)` 绑定[已有地图版本](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md)。dry-run 离线校验精确 `selectPackage` 输入并生成 apply 参数；`yes:true` 会重新读取实时 Spark 候选和主槽位，只有候选 `status=ready`、`available=true` 且传入 expected 与实时值严格一致时才写入，成功后必须读回目标 `spark_version_code`。契约见 [fields and packages](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md)「包体槽位」。
+- CLI 不上传地图版本。只有制造项目才引导到 `https://maker.taptap.cn/`，面向用户时按共享规范单独一行输出。
+- 上传后重读候选和槽位。已授权[带包发布](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#带包发布)且包号与唯一产物一致时沿用授权。单独绑定或范围有变时先确认，只有上传授权时不绑定。
 
 ## 5. 资质（编辑资料时收集判断事实）
 
@@ -54,7 +54,7 @@
 - 「资质认证 → 判断依据」没有文字剧情模拟选项，当前版号规则不以此为判断条件，不主动追问。只在用户明确要求纠正历史值时修改 `has_text_story_simulation`。版号要求按[资质分析](taptap-suite/references/taptap-qualification/references/qualification-analysis.md)中的实际原因说明。
 - 缺失项保留为未确认（`unknown_facts` / `QUALIFICATION_FACTS_UNCONFIRMED`）。只读分析不写事实。用户确认变更后，转 `taptap-qualification` 通过 `save-draft` 的 `app_features` 保存并重新读取 assessment。
 - **ICP 与防沉迷**。按当前清单核对 Tap 小游戏、联网 APK 和联网 H5 / Spark 的 ICP 要求。H5 / Spark 还取决于服务端开关。APK 的资料页防沉迷字段用 `apk_anti_addiction_status`，未接入时先询问是否授权 TapPlay，得到确认后再写 `apk_sandbox_authorized=true`。Windows 用 `pc_game_anti_addiction_status`。仅有 H5、Spark 或 Tap 小游戏包体时，跳过这两个客户端字段。TapPlay 豁免只按实际评估用于 APK，不覆盖 Windows 或含内购的 Tap 小游戏。小游戏材料按[小游戏专用材料流程](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md)办理防沉迷。
-- 核对已存预约的完整清单时按[发布目标](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#发布目标)只读试算正式上线清单，不能写回目标或套用到预约预检。提审前结合 `analyze-app-status` 和 assessment 逐项说明当前发布目标的待办、完整适用清单（含适龄、认证或豁免）、未知与冲突，再执行正式预检。`QUALIFICATION_INCOMPLETE` 仅反映部分材料缺口，仍需以实际预检确定提审阻塞项。
+- 核对已存预约的完整清单时按[发布目标](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#发布目标)只读试算正式上线清单，不能写回目标或套用到预约预检。提审前结合 `app analyze-status` 和 assessment 逐项说明当前发布目标的待办、完整适用清单（含适龄、认证或豁免）、未知与冲突，再执行正式预检。`QUALIFICATION_INCOMPLETE` 仅反映部分材料缺口，仍需以实际预检确定提审阻塞项。
 
 ## 6. 提审
 
@@ -62,20 +62,20 @@
 
 ## 7. SCE 协议
 
-关卡 / TapTap 制造游戏会在 `analyze-app-status` 报 `SCE_AGREEMENT_REQUIRED`（未签《创意工坊内容授权协议》）。**体检阶段就引导签约**，不要等 submit：
+关卡 / TapTap 制造游戏会在 `app analyze-status` 报 `SCE_AGREEMENT_REQUIRED`（未签《创意工坊内容授权协议》）。**体检阶段就引导签约**，不要等 submit：
 
 1. 展示协议名称与 url（`https://www.taptap.cn/doc/ugcgame-agreement`）；
 2. 用户在当前对话**明确同意**后调 `call_tool(name:"app agree-sce-agreement", args:{app_id:"<appId>", developer_id:"<developerId>", yes:true})`；
-3. 重查 `analyze-app-status` 确认 blocker 消失。
+3. 重查 `app analyze-status` 确认 blocker 消失。
 
 `--yes` 不代表协议同意；不得自行声称已同意，也不得补造其它字段或 flag。用户不愿用 CLI 签时给 url 引导去后台签，签完回来重查。
 
 ## 8. 发布与生命周期
 
-- 发布前读取 `platform-status`，逐项说明可见 `region_flag_*` 的真实状态；统一话术：**"发布版本不会自动改变分发入口状态。当前仍是'敬请期待'的入口，发布后也会保持'敬请期待'；如需开放下载或游玩，请在提审前先调整对应分发状态，随本次版本一起审核生效。"**
-- 生命周期动作先用 `list-app-versions` / `get-app-version` 读取当前状态；业务事件以 `get-app-version` 的 `last_event`（或 `logs[].event`）为准：`schedule_cancelled` 不是审核驳回。
+- 发布前按[正式发布](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#正式发布)核对目标端，说明各端过审后的实际状态。仅在仍有“敬请期待”入口时提醒用户，该端不会随版本发布自动开放。
+- 生命周期动作先用 `app list-versions` / `app get-version` 读当前状态；业务事件以 `get-version` 的 `last_event`（或 `logs[].event`）为准：`schedule_cancelled` 不是审核驳回。
 - 定时版本通常由平台自动发布；若 `status="scheduled"` 且 `release_time <= 当前时间` 仍未上线，可在展示影响并取得明确确认后调 `app publish-scheduled-release`，成功后重读版本与分发状态。人工确认后状态漂移必须重新读取。
-- `submit-app-review` / `publish-scheduled-release` 或其它发布动作成功并读回状态后，按共享"运营阶段手册交接"输出一个阶段匹配的官方手册：预约/首曝要求可见分发状态文案明确包含"预约"；首次上线要求完整历史无 `online` / `offline` / `published` 证据；已有任一发布历史的再次提审、版本更新或上线后运营用长线运营手册；状态冲突或历史不完整时只给快速入门总入口。识别正本见 [operation handbooks](taptap-suite/references/operation-handbooks.md)。
+- `app submit-review` / `publish-scheduled-release` 或其它发布动作成功并读回状态后，按共享"运营阶段手册交接"输出一个阶段匹配的官方手册：预约/首曝要求可见分发状态文案明确包含"预约"；首次上线要求完整历史无 `online` / `offline` / `published` 证据；已有任一发布历史的再次提审、版本更新或上线后运营用长线运营手册；状态冲突或历史不完整时只给快速入门总入口。识别正本见 [operation handbooks](taptap-suite/references/operation-handbooks.md)。
 - 审核中用当前审核结果核对进度，定时待发用版本详情读取自动上线时间。用户只问进度时报告当前状态，有调整意图时按对应状态提供可用操作。
 
 ## 9. 输出与后续检查
@@ -83,8 +83,8 @@
 - **以证据为准**：此前建议的上传/回填/补充动作，若没有成功结果和当前状态证据，仍列为未完成。
 - 完成判据按用户目标和同一资源核对：dry-run 只支持预览；保存须核对目标字段写入回执或写后当前值；包体二维码只支持自测入口，绑定须核对目标槽位；提审受理看对应版本的提交回执/审核中状态，上线须有上线状态。无关读取、任意 ID 或 HTTP 200 不足以证明目标完成；缺证据说“未确认”，不等同业务失败。
 - 创建成功后、资料或素材写后读回后、正式提审前，主动提示用户按规范完善素材：游戏图标、简介、开发者的话、游戏截图、宣传图、实机视频及当前页面可见且适用的首页推荐素材选项。系统默认图标仅用于完成游戏创建，不代表已通过素材审核；如未替换为符合要求的正式图标，可能导致素材审核不通过并影响首页或编辑推荐展示。是否构成提审 blocker 必须按当前字段 `state="required"`、服务端预检结果或适用的官方物料要求判断，不得把整张清单无条件标为必填。
-- 素材缺口逐项列（图标、简介、开发者的话、游戏截图、宣传图、实机视频、首页推荐），本地候选按场景逐项列实际绝对路径；宿主能返回图片时逐张展示并保留路径，不能返回时明确说明并逐行输出路径。
-- 本次读取确实缺图片素材时，先问是否有可用的本地素材或真实游戏截图；确认没有后再问是否为图标、宣传图或 Windows 素材生成本地候选，并转 materials 手册。**不得为缺失的游戏截图生成虚构画面，必须要求用户提供真实游戏截图。**
+- 首次汇总必补项和建议，写后只更新变化。新候选按场景逐项列实际绝对路径，宿主支持时逐张展示，否则说明无法展示并逐行列出路径。已确认且未变的素材不重复展示。
+- 本次读取确实缺图片素材时，先问是否有可用的本地素材或真实游戏截图；确认没有后再问是否为图标/宣传图/Windows 素材生成本地候选，并转 materials 手册。**不得为缺失的游戏截图生成虚构画面，必须要求用户提供真实游戏截图。**
 - 资料/版本审核通过 ≠ 素材审核通过 ≠ 具备首页推荐资格。非必填项只说明官方文档明确的展示/分发条件，或当前状态能直接证明的影响；首页编辑推荐图缺失时只说明官方要求的专属栏目展示限制，**不得**断言会导致只能搜索/分享访问、降流或确定流量处罚。
-- 官方规则只引用 [游戏物料要求](taptap-suite/references/material-requirements.md) 列出的 TapTap 官方文档及对应章节；字段必填性、当前缺口和服务端阻断以本次 `get-app-module` / `prepare-review-snapshot` / `precheck-app-review` 的真实返回为准。
-- 面向用户用业务名称说明修改前后的内容、保存结果、版本状态、风险和下一步；说明状态对当前操作的影响，不默认输出完整 raw JSON 或 schema。
+- 官方规则只引用 [游戏物料要求](taptap-suite/references/material-requirements.md) 列出的 TapTap 官方文档及对应章节；字段必填性、当前缺口和服务端阻断以本次 `app get-module` / `prepare-review-snapshot` / `app precheck-review` 的真实返回为准。
+- 面向用户用业务名称说明修改前后的内容、保存结果、版本状态、风险和下一步；说明状态对当前操作的影响，不默认输出完整 raw JSON 或 schema，不展示字段名、状态码或数值枚举。

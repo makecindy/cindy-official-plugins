@@ -29,12 +29,12 @@ game-service 按服务资源组织查询和修改;同一个资源的读写在同
 
 - 成就：`is_step=true` 必须 `steps>=2`；`is_step=false` 或不传时省略 `steps` 或传 `1`。`display_id` 与 `achievement_id` 不能互换。
 - 内购：`encrypt_type` 用 `PLAIN`/`SECURE`，`payment_panel_mode` 用 `TAP_COIN`/`DIRECT_PURCHASE`；回调 URL 必须公网 HTTPS；诊断先跑 `iap +check-readiness`，不读密钥明文。
-- 排行榜：统一使用 18 位 `leaderboard_id`（与客户端 SDK 共享，过渡期兼容旧 uint64）；新建默认 `whitelist_only=true`（需 `publish` 或 `+publish` 才对普通玩家可见）；`title` 1–10 字符、`score_unit` ≤3 字符（仅 `numeric`）、`display_limit` 1–1000、`calc_type` 建后不可改（需重试选 `best`）；`clear-score` 必须二选一（`user_id` 或 `clear_entire_period=true`）；白名单单批最多 100 人。
+- 排行榜：沿用接口返回的 `leaderboard_id`（18 位小写字母数字串，与客户端 SDK 共用，过渡期兼容旧 uint64）；新建默认 `whitelist_only=true`（需 `publish` 或 `+publish` 才对普通玩家可见）；`title` 1–10 字符、`display_limit` 1–1000；仅 `numeric` 可传 `score_unit`（≤3 字符）；`calc_type` 建后不可改，客户端需要重试上报时建榜选 `best`；`clear-score` 必须二选一（`user_id` 或 `clear_entire_period=true`）；白名单单批最多 100 人。
 - 云存档：`list-player-saves` 必须且只能按 `user_id` 或 32 位 hex `uuid` 过滤。
 - 分享：`contents` ≤21 UTF-8 字节，`remark` 必填 ≤100 Unicode；更新/删除用 `template_code`；未 `approved` 的模板不能给客户端使用。
 - 广告：只有 `active` 且 `selected_space_id` 非空才可生成代码；接入流程转 development 手册；自定义广告位为海外专属，当前国内环境只有 `get` 与 `create-rewarded-space`。
 - 调试反馈 GET 永远只读；只有明确领取处理时才用 POST，并带独立稳定幂等键。领取重试是同一批，不因附件下载失败再次领取。反馈 `total` 是查询过滤集合的统计，不是未处理剩余数；不要据此无限领取。
-- 聚合工作流：`+export-constants`（`lang` 为 `ts|js|cs|lua`，可选 `services`、`published_only`、`include_skus`、`out`）；`+test-users status|sync`（仅增量添加，移除走对应资源命令）。
+- 聚合工作流：`+export-constants`（`lang` 为 `ts|js|cs|lua`，可选 `services`、`published_only`、`include_skus`、`out`）；`+test-users status|sync`（仅增量添加，移除走对应资源命令）。`--dry-run --offline` 仅校验本地输入，不查线上差异。
 - 写操作需要用户确认；`dry_run:true` 只预览，不落任何业务状态（diff 命令支持 `offline:true`）。
 
 ## References

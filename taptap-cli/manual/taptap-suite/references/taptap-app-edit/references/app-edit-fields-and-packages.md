@@ -79,6 +79,8 @@ Skill 分析只用于资料准备建议。用户明确要求提审后，展示 `
 call_tool(name:"app save-changes", args:{app_id:"<appId>", developer_id:"<developerId>", data:{changes:[{field_id:"screenshots", op:"replace_one", old_value:{url:"https://example.com/old.png"}, value:{url:"https://example.com/new.png", info:{width:750, height:1334, size:826326, format:"png", image_ave:{rgb:"0x223344"}}}, expected:[{url:"https://example.com/old.png"},{url:"https://example.com/keep.png"}]}]}, idempotency_key:"<stable-save-intent-key>", dry_run:true})
 ```
 
+开放 Android 或官方 PC 下载、试玩时，盘点素材就核对实机录屏。当前草稿可能要到开放游玩后才显示必填。缺少时询问是否有真实录屏或可否录制本次构建的实际游玩过程，转 materials 手册用 `upload-video`（`scene:"gameplay_demo_video"`）上传。
+
 资料视频规格必须以 `get-app-module("assets-upload")` 返回的 `video_spec` 为准。用户询问 `trailer` / `gameplay_demo_video` 的格式、大小、时长、分辨率、比例或内容要求时，先读取规格，只做判断，不调用 `save-changes`。
 
 - 不凭记忆复述具体限制；规范来源、动态规格优先级、冲突口径和检查项统一按[游戏物料要求](taptap-suite/references/material-requirements.md)执行。
@@ -91,6 +93,8 @@ call_tool(name:"app save-changes", args:{app_id:"<appId>", developer_id:"<develo
 ### 小游戏广告
 
 查开关、选包 / 换包 / 清空后、完整预检及提审前，读取当前版本的包体模块。只查询或预检时不保存。
+
+首包绑定前可能看不到开关。准备发布 H5 或 TapTap 制造时，随其他资料确认尚未明确的本版意愿。H5 使用 `+publish-game` 时，只有用户明确选择了开启或关闭，才在预览和执行时分别传对应的 `miniapp_ad:"on"` 或 `miniapp_ad:"off"`。命令只补空值，不覆盖已有选择。
 
 ```bash
 call_tool(name:"app get-module", args:{developer_id:"<developerId>", app_id:"<appId>", data:{module_id:"package"}})
@@ -168,6 +172,8 @@ call_tool(name:"app select-package", args:{
 
 6. 写入后重新调用 `list-packages`，核对同一 app、slot、包体类型与 ID 和新 `expected`。二维码成功、上传成功或开发包创建成功均不能替代绑定读回；仅上传或自测目标不强加绑定。
 
+读回确认主包已绑定后，用 [`app +readiness --play-on`](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#正式发布) 核对本轮目标平台，未指定时只查看 `platform-status` 已启用的平台。对 `release.play_targets` 中包体类型和 ID 与本次主包一致、状态为 `change_required` 的平台，合并建议将「敬请期待」改为游玩或下载。保留用户明确的分发选择。仅绑包时只建议，已授权开放时按原范围保存并读回。
+
 失败按具体原因处理：
 
 - **422 / failed_precondition**：先读服务端原因。没有草稿则返回第 1、2 步，创建后必须执行第 3 步；其它前置条件失败按实际原因处理，不一概创建草稿。禁止原样重试、换幂等键连发或加 `force: true` 绕过。
@@ -198,8 +204,7 @@ payload 和 idempotency key，用户确认后必须原样执行该命令。apply
 
 - 槽位、`available` 或 `expected` 缺失时必须停止。`available=false` 时禁止选包。仅当本次 `list-packages` 返回完整的 `package_slots.windows.expected` 且 `kind="windows"` 时，可在确认后用 `clear-package` 清理残留的 `windows` 槽。此操作会清空 Windows 正式包、全部正式分支和更新日志 `pc_whatsnew`，保留预下载包。
 - Tap 小游戏主包体使用 `slot:"main"` + `package.type:"mini_app"`；只有 APK 附加游玩方式使用 `apk_mini_game_play`。
-- TapTap 制造 / Spark 主包体使用 `slot:"main"` + `package.type:"spark"`；`+bind-spark-version` 只接受同次 Spark 候选的 `package_id` 作为 `version_code`，并在写前再次验证。Tap 小游戏使用独立 package ID，两者不能互换。
-- TapTap 制造 / Spark 包体由 [TapTap 制造](https://maker.taptap.cn/) 传入，CLI 不支持上传或更新；CLI 可把已存在且 ready 的 Spark 版本绑定到资料页主槽位。
+- 普通星火和 TapTap 制造共用 `main/spark` 地图主包，官方 PC 无需另传 EXE。用 `+bind-spark-version` 绑定已有 ready 版本，写前重查候选。地图版本号不能与 Tap 小游戏的包体 ID 互换。
 - H5 使用 `slot:"main"` + `package.type:"h5"`；即使开启 `PC_OFFICIAL` 也不得使用 `windows` 槽或调用 `upload-pc-package`。ID 取 H5 版本 ID，`select-package` 的 package 严格只传 `type` 和 `id`，不得带入返回项中的 `h5Package`。H5 元数据仅用于本地 pending state / 提审 override。是否已绑定以 `package_slots.main.expected`（`kind:"h5"` + `h5_version_id`）为准，不要靠 form_data 里的判别字段推断；若 `package_slots.windows` 带有历史绑定，按最新 `expected` 调 `clear-package` 清理；若因该槽位 `available=false` 被拒绝，停止并报告契约缺口，不要改写其它槽位。
 - Windows 使用 `select-package` / `clear-package`，不写 `save-changes.pc_package_id`。同时设置启动器包和游戏本体包时，每写一个 branch 后重新读取，再用最新 `expected` 写下一个。
 - Windows 快照必须原样保留 `kind:"windows"`、正整数字符串 `package_id` 和 `source:"legacy"` / `"branch"`。`branch`、`branches` 可选；存在时 branch 为非负整数字符串，分支项必须有 branch，package_id 与 whatsnew 可选，不能把空分支列表推断成 none，也不能用上传 selector 的 id 替代 package_id。

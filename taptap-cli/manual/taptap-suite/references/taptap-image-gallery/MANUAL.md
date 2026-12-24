@@ -13,7 +13,7 @@
 | 用户意图 | 执行动作 | 对应指引 |
 | --- | --- | --- |
 | 图集活动管理是什么、玩家怎么玩 | 用一个征集例子说明玩家怎么参与、主办方可以用 CLI 做什么。只问概念时直接回答，无需登录 | [厂商指南](taptap-suite/references/taptap-image-gallery/references/image-gallery-guide.md) |
-| 准备活动 | 按活动主题说明所需素材和奖品 | [厂商指南](taptap-suite/references/taptap-image-gallery/references/image-gallery-guide.md) |
+| 准备活动 | 按活动主题说明所需素材和奖品；话题省略开头的 `#`，活动开始后不可改 | [厂商指南](taptap-suite/references/taptap-image-gallery/references/image-gallery-guide.md) |
 | 给玩家做一组图、图文投稿、逐张浏览的作品 | 参考游戏选主题，按实际张数写分镜，按阅读顺序预览并交付本地文件和图注 | [玩家投稿作品制作](taptap-suite/references/taptap-image-gallery/references/image-gallery-work-series.md) |
 | 做活动页头图、按钮或奖品图 | 盘点已有主视觉和真实奖品图；针对缺项生成本地候选，提供逐张预览 | [图集素材生成与验收](taptap-suite/references/taptap-image-gallery/references/image-gallery-artwork.md) |
 | 查活动收到哪些投稿、看帖子或分享作品 | 按活动分页查询，每篇列出标题、图片数和可点击的帖子链接 | [查看活动投稿](taptap-suite/references/taptap-image-gallery/references/image-gallery-runbook.md#查看活动投稿) |

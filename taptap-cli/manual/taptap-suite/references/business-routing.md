@@ -6,12 +6,12 @@
 
 - **成员权限与当前身份**：问当前登录账号可见哪些厂商或游戏，走 `taptap-identity`。问厂商有哪些成员、某人能否给指定游戏改资料或传包，以及添加、移除、改角色或查变更历史，走 [`taptap-member`](taptap-suite/references/taptap-member/MANUAL.md)。
 - **资料编辑 ≠ 创建游戏**：还没有 appId、只是要新建游戏时走 `taptap-publish-game`；已有 appId 后要改资料、换包体、提交审核或处理版本生命周期时走 `taptap-app-edit`
-- **带包发布**：用户明确要求“帮我发布游戏”时，已有游戏和唯一构建直接转 `app-edit` 的 `app +publish-game`，包含上传、绑定、提审和过审后开放。未创建游戏先走创建流程，保留原发布意图。询问流程、只上传或自测不触发。
+- **带包发布**。用户明确要求发布游戏时，已有游戏转 `taptap-app-edit` 核对[发布范围](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#发布范围)。唯一构建和目标明确且匹配快捷流程时，用 `app +publish-game` 上传、绑定、提审并在过审后开放。未创建时先走创建流程，保留原意图。询问流程、只上传或自测不触发。
 - **本地预览调试 ≠ 云端包体自测二维码**：改完代码尚未上传时，用 `development` 的 `development preview` 启动本机 H5/WebGL 浏览器预览（含安全区检查、日志抓取与画布截屏）或小游戏局域网扫码调试（需开发者中心真实 `miniapp_id` 且手机账号有测试权限）；已上传云端包体要查状态或生成线上自测二维码，走 `package-management` 手册
 - **准备上线与提交审核**：按用户请求推进当前准备阶段。用户明确要求提交游戏资料审核时，转 `taptap-app-edit` 处理提审
 - **发布状态 ≠ 玩家测试计划**：用户说「开公开测试 / 开放测试 / 小范围邀请测试 / 封闭测试 / 公测 / 封测 / 邀请测试 / 内测」时，一律走 `taptap-test-plan` 建玩家测试计划，**严禁改 `region_flag_*`**——把 `region_flag_*` 改成 `0`/`4` 只会让游戏直接以「正式上线」状态对玩家可见，不是测试。反过来，用户说「正式上线 / 开放试玩 / 提供游玩 / 开放下载」时才走 `taptap-app-edit` 的分发状态。H5 与关卡当前都不能建玩家测试计划，必须显式拦截并只给自测二维码
 - **包体管理 ≠ 资料草稿包体切换**：查"包体管理页 / 当前线上包 / Windows 或 H5 包列表 / 云玩或 TapPlay 用哪个包"走 `taptap-package-management`；改资料版本草稿绑定哪个包体走 `taptap-app-edit`
-- **包体管理以查询和上传入口为主**：包体管理状态查询走 `taptap-package-management`；唯一确认式写例外是小游戏包体库明确需要初始化 Tap 小游戏能力时，先询问用户并在确认后开通。H5 与小游戏互斥，H5 不通过该能力开通。上传走 CLI app-scope 上传命令；TapTap 制造 / Spark 包体由 TapTap 制造传入，已有 ready 版本的资料页主包绑定转 `taptap-app-edit`
+- **包体管理**。本地上传走 `taptap-materials`，版本查询、自测和创建小游戏开发版本走 `taptap-package-management`。上传产物不等于创建版本，创建前须预览并确认。仅当包体库明确要求初始化 Tap 小游戏能力时，先征得用户同意再开通。H5 与小游戏互斥。Spark 包体由 TapTap 制造传入，已有 ready 版本的主包绑定转 `taptap-app-edit`。
 - **玩家测试计划 ≠ 包体自测**：创建或管理玩家测试计划（小范围邀请测试 CBT / 公开测试 OBT）、资格批次、激活码、报名用户走 `taptap-test-plan`；查看包体状态或生成可自测版本二维码走 `taptap-package-management`
 - **上架资质 ≠ 测试玩家资格**：版号、备案、隐私、防沉迷、AI/IP 等上架要求走 `taptap-qualification`；小范围邀请测试（CBT）/ 公开测试（OBT）的玩家资格、资格批次和激活码走 `taptap-test-plan`
 - **素材库收录 ≠ 资料字段写入**：找参考图、收录图片走 `taptap-asset-library`；把图片设为图标、宣传图或截图字段走 `taptap-app-edit`
@@ -30,6 +30,6 @@
 
 ### 跨 skill 串联（一次任务要换 skill 接力）
 
-- **创建游戏后的 handoff**：`taptap-publish-game` 创建成功后，下一步不再只是页面入口，也不是立刻输出最终资料缺口清单。先确认创建信息和首批物料已交接，读取 `region_flag_*`，向用户说明各平台实际分发阶段，不展示字段名或状态数字，再只展示当前包体可用的推进方式；正式上线资料走 `taptap-app-edit`，上架资质走 `taptap-qualification`，测试走 `taptap-test-plan`，包体状态与自测走 `taptap-package-management`，参考图片检索/收录走 `taptap-asset-library`；版本更新运营页走 `taptap-new-version`，图集活动走 `taptap-image-gallery`。
+- **创建游戏后**。交接游戏和首批物料，用业务名称说明各端当前状态。沿用原目标，未定时再按[创建后推进方式](taptap-suite/references/taptap-app-edit/references/publish-game-creation.md#5-创建后推进方式)选择。资料和分发走 `taptap-app-edit`，资质走 `taptap-qualification`，玩家测试走 `taptap-test-plan`，包体状态与自测走 `taptap-package-management`，参考图片检索和收录走 `taptap-asset-library`；版本更新运营页走 `taptap-new-version`，图集活动走 `taptap-image-gallery`。
 
 - **新版本运营与包体更新分流**：运营详情页、运营活动草稿及其图片、视频和礼包图标上传走 `taptap-new-version`；包体上传和游戏资料版本继续走原对应域。运营内容编辑、审核、发布、排期以及专项礼包配置、重新绑定、导码使用新版本域接口，不复用资料提审命令。

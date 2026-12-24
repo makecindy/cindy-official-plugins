@@ -73,7 +73,7 @@ call_tool(name:"development preview stop")
 - 广告代码只能由当前应用真实 `selected_space_id` 生成;禁止手填或跨应用复用广告位。
 - 性能分析先要证据;没有测量数据时只给方法和采集要求,不输出趋势或“已优化”。本地预览与 DOM 检查也不替代真机实测。
 - H5 全屏安全区：背景/画布全屏出血（`100vh`/`100dvh` + `viewport-fit=cover`，无黑条）；UI 默认用 `env(safe-area-inset-*)`（iOS 与 Android 10/API 29+ 容器已合并刘海与胶囊，**禁止叠加 `tap.getMenuButtonBoundingClientRect()`**；Android 9 及以下用该 API 避让），详见 [local preview](taptap-suite/references/taptap-development/references/local-preview.md)。
-- 调试反馈 GET 永远只读;`--claim` 是写操作,必须已有用户确认并带 `yes:true`。
+- 调试反馈 GET 永远只读;`--claim` 是写操作,会标记已处理,预览和执行复用 `idempotency_key`,用户确认后才加 `yes:true`。
 - 联机静态检查通过不等于联机实测通过;结果里保留这条边界。
 - 模板默认返回内容;只有显式 `--out` 才落盘,且不无声覆盖已有文件。支持 `leaderboard-manager` / `achievement-manager` / `iap-manager` / `cloud-save-manager` / `relation-manager` / `widget-manager` / `navigate-manager` 等生态模板，可传 `runtime` / `platform` / `region` 按能力矩阵门控并自动切换 ES6 / UrhoX Lua。
 - 文档检索无匹配时明确说明,并按 `development docs --sources` 的官方入口继续查,不编造 API。

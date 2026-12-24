@@ -145,6 +145,7 @@ APK 和 Windows 共用一份政策，纯 Windows 可自填链接。先查 `asses
 2. 办理声明时，用同一答复填写 `app_features.has_ai_content` 和 `qualification.aigc_qualification.provide_aigc_service`。多包体只补问不明确的适用范围，任一包体接入则两项均为 `true`。用 `aigc_qualification.package_types` 列出实际接入的包体。全部未接入且无证明时，明确传 `provide_aigc_service:false`、`package_types:[]` 和 `proof_files:[]`。已有截图时先按下文核对删除影响。不要改动 `app_features.package_types`。
 3. 把声明和本次要保存的判断依据放进同一次 `save-draft`，按[草稿流程](taptap-suite/references/taptap-qualification/references/qualification-draft.md#保存非敏感材料)预览，向用户说明适用包体、接入情况及其余变更，只确认一次。确认后用相同输入保存。仅咨询时不写入，单独修改其他事实时不附加 AI 声明。
 4. 重新查询 `get-assessment`，核对 `declared_app_features.has_ai_content`、`material_summary` 下的 `provide_aigc_service`、`aigc_package_types`、`proof_files` 及 `ai-declaration` 的 `has_saved_material`、`status` 和 `submit_blockers`。读回缺失或不符时，说明未确认的项并核对适用包体，不重复询问已明确的答复。
+5. 声明为必需时，填写“未接入”仍需按[保存与跨端接续](taptap-suite/references/taptap-qualification/references/qualification-lifecycle.md#保存与跨端接续)办理 `ai-declaration` 的独立提审。
 
 
 ### 接入证明截图
