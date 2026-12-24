@@ -114,13 +114,16 @@ async function settledShot(device,p,result){
   if(p.screenshot!==true)return result;
   // Stay inside the host's 120 s per call: the boot itself may have used most of it.
   // Past the black launch frame, until the screen stops moving (an animated menu after a few seconds).
-  const deadline=p._deadline, left=deadline-Date.now();
+  const deadline=p._deadline, started=Date.now(), left=deadline-started;
   let settled=null;
   if(left>=2000){try{settled=await agent().settle(device,{timeout:Math.min(20000,left),deadline});}catch{}}
+  const shotStarted=Date.now();
+  if(result.timing && left>=2000)result.timing.settleMs=shotStarted-started;
   try{const {_modelImages,...shot}=await agent().screenshot(device,{_inline:p._inline,_deadline:deadline});
     if(settled&&!settled.settled)shot.note=`${settled.blank?'The screen was still blank (loading) when this was taken; wait_for stable=1 and look again. ':settled.animated?'The screen keeps animating; this is its state after a few seconds. ':'The screen was still changing when this was taken. '}${shot.note}`;
     return {...result,screenshot:shot,...(_modelImages?{_modelImages}:{})};}
   catch(error){return {...result,screenshot:{error:error.message}};}
+  finally{if(result.timing)result.timing.screenshotMs=Date.now()-shotStarted;}
 }
 async function viewerFallback(device,p,result,error){
   // The existing viewer already reconnects its service. If it still cannot
@@ -555,7 +558,9 @@ async function appleDispatch(method,p={},deadline=Date.now()+110000) {
       for(const [k,v] of Object.entries(p.env)){if(!/^[A-Za-z_][A-Za-z0-9_]{0,100}$/.test(k)||typeof v!=='string'||v.length>4000)throw new Failure('INVALID_ARGUMENT','env names must be identifiers and values strings');env['SIMCTL_CHILD_'+k]=v;}
     }
     agent().forget(device.udid);
+    const launchStarted=Date.now();
     const launched={udid:device.udid,bundleId:id,...await simCommand(args,{mutation:true,env}),execution:'executed',appLaunched:true};
+    if(p.screenshot===true)launched.timing={launchMs:Date.now()-launchStarted};
     if(p.showViewer===false)return settledShot(device,p,launched);
     let viewer;
     try{viewer={viewer:await deviceViewer(device,p._locale)};}
