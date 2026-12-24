@@ -892,6 +892,8 @@ function loadGame(startHuman) {
   bootAt = performance.now();
   mode = startHuman ? 'human' : (BOOT.ai ? 'ai' : 'human');
   running = true;
+  // 新页面的局号和房间从头计数：通知开放发布预览里的本地平台层清掉旧页面留下的局和房间（和真实 App 界面一致）。
+  window.dispatchEvent(new Event('xdFrameReset'));
   const sep = BOOT.entryUrl.includes('?') ? '&' : '?';
   // 和线上一样：上次的存档通过 window.name 交给游戏
   fr.name = JSON.stringify({ feedStore: readSave() || {} });

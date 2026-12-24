@@ -1795,6 +1795,17 @@ test('手机外壳英文版没有漏翻', () => {
   assert.deepEqual(SHELL_PAIRS.filter(([zh]) => !all.includes(zh)).map(p => p[0]), []);
 });
 
+// 简化外壳每次重新加载游戏（改存档、换语言、重新开始）都要通知本地平台层：新页面的局号从头计数，旧局和房间必须清掉，否则新成绩会被当成 bad_run
+test('简化外壳重新加载游戏时通知平台层清掉旧局', () => {
+  const { renderFeedHostHtml } = require('../taptap-play/node/mock-sdk.cjs');
+  const html = renderFeedHostHtml({ game: { title: 'x', ai: false }, entryUrl: '/g/', runtimeMode: 'sandbox' });
+  const body = html.match(/function loadGame\(startHuman\) \{[\s\S]*?\n\}\n/);
+  assert.ok(body, 'loadGame 存在');
+  const reset = body[0].indexOf("new Event('xdFrameReset')");
+  assert.ok(reset > 0, 'loadGame 派发 xdFrameReset');
+  assert.ok(reset < body[0].indexOf('fr.src ='), '先清理再换页面');
+});
+
 // Studio 沙盒预览的平台能力模拟（node/play-host.mjs）和 taptap-play dev 是同一份：没重新同步就会在这里对不上
 test('随包的平台能力模拟和仓库 CLI 一致', { skip: NEEDS_REPO }, async () => {
   const bundled = await import('../taptap-play/node/play-host.mjs');
