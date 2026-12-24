@@ -2,7 +2,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs'),os=require('node:os'),vm=require('node:vm'),http=require('node:http'),{EventEmitter}=require('node:events');
 const node=path.resolve('cindy-simulator/node');
 const {createSharedReads}=require(path.join(node,'shared-reads.cjs'));
-const {phoneScreen}=require(path.join(node,'platform-screen.cjs'));
+const {phoneScreen,foldableScreen,hingeAngle}=require(path.join(node,'platform-screen.cjs'));
 const A='00000000-0000-4000-8000-00000000000A',B='00000000-0000-4000-8000-00000000000B';
 const until=async check=>{for(let i=0;i<400;i++){if(check())return;await new Promise(r=>setTimeout(r,5));}assert.fail('condition not reached');};
 class Failure extends Error{constructor(c,m,e='not_executed'){super(m);this.code=c;this.execution=e;}}
@@ -97,7 +97,26 @@ test('simctl settles the screen of a one-panel device only; foldables and unknow
  assert.deepEqual(phoneScreen(''),{panels:0,screen:null});
 });
 
-function agentWith({foldable=false,serve=true}={}){
+// Measured on iPhone Duo, Xcode 27.1: both panels are listed, both with the lit one's orientation.
+const duo=orientation=>connected(orientation,second.replace('{2034, 1398}','{2007, 2853}').replace('Portrait',orientation)).replace('{1206, 2622}','{1398, 2034}');
+const cover={width:466,height:678,orientation:'portrait',target:{screenId:1,litPanel:'primary',pixelSize:{width:1398,height:2034}}};
+const inner={width:669,height:951,orientation:'landscape-left',target:{screenId:3,litPanel:'secondary',pixelSize:{width:2007,height:2853}}};
+test('the hinge settles which panel of a foldable is lit, by the rule Baguette uses; anything unclear is not guessed',()=>{
+ for(const [text,degrees] of [['angle 0',0],['angle 128.741\n',128.741],['angle -1.5',-1.5],['note\nangle 90\nangle 91',90]])assert.equal(hingeAngle(text),degrees);
+ for(const text of ['','angle','angle nan','angle Infinity','angle 90 180','no hinge sample in 1 second',undefined])assert.equal(hingeAngle(text),null,String(text));
+ for(const degrees of [-1,0,60,89.9])assert.deepEqual(foldableScreen(duo('Portrait'),degrees),cover);
+ for(const degrees of [90,128.741,180])assert.deepEqual(foldableScreen(duo('Landscape Left'),degrees),inner);
+ for(const [text,orientation] of [['Portrait','portrait'],['Landscape Right','landscape-right'],['Portrait Upside Down','portrait-upside-down']])assert.equal(foldableScreen(duo(text),180).orientation,orientation);
+ for(const degrees of [null,undefined,NaN])assert.equal(foldableScreen(duo('Portrait'),degrees),null);
+ for(const text of ['Ambiguous','constructor'])assert.equal(foldableScreen(duo(text),0),null);
+ assert.equal(foldableScreen(duo('Portrait').replace(/primary-1/,'primary-2'),180),null,'the lit panel is not listed');
+ assert.equal(foldableScreen(duo('Portrait').replace(/primary-1/,'primary'),0),null,'two panels answer to its name');
+ assert.equal(foldableScreen(duo('Portrait').replace('{2007, 2853}','{?}'),180),null);
+ assert.equal(foldableScreen(connected('Portrait'),0),null,'one panel is settled without a hinge');
+ assert.equal(foldableScreen('',0),null);
+});
+
+function agentWith({serve=true}={}){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'baguette-reads-')),commands=[],served=[],state={turned:'Portrait',serve};
  const screen={width:402,height:874,orientation:'portrait',target:{litPanel:'primary',pixelSize:{height:2622,width:1206},screenId:1}};
  const tree={role:'AXApplication',frame:{x:0,y:0,width:402,height:874},screen,children:[{role:'AXButton',label:'OK',frame:{x:100,y:100,width:50,height:40}}]};
@@ -108,7 +127,7 @@ function agentWith({foldable=false,serve=true}={}){
   if(args[2]?.endsWith('ocr.jxa.js'))return {stdout:'[]'};
   return {stdout:''};
  };
- const sim=async args=>args[2]==='enumerate'?{stdout:connected(state.turned,foldable?second:'')}:{stdout:''};
+ const sim=async args=>args[2]==='enumerate'?{stdout:connected(state.turned)}:{stdout:''};
  const reads={describe:async(udid,point)=>{served.push(point?'probe':'tree');return state.serve?{tree}:null;},screenshot:async(udid,{format,divisor})=>{served.push(`${format}/${divisor}`);if(state.turnOnShot)state.turned='Landscape Left';return state.serve?Buffer.from('served'):null;}};
  const agent=require(path.join(node,'agent.cjs')).createAgent({binary:'/bag',deviceSet:root,root,run,sim,Failure,reads});
  return {agent,commands,served,state,device:{udid:A},close:()=>fs.rmSync(root,{recursive:true,force:true})};
@@ -143,13 +162,82 @@ test('a screenshot still fails when the screen turns while it is taken',async()=
   await assert.rejects(f.agent.screenshot(f.device,{corners:false}),e=>e.code==='SCREEN_CHANGED');
  }finally{f.close();}
 });
-test('a foldable’s pictures and screen checks never come from the server, whose lit panel can be out of date',async()=>{
- const f=agentWith({foldable:true});
+// An iPhone Duo: `state.angle` null is a hinge that gives no sample, `state.simctl` false a simctl that fails.
+function duoAgent(){
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'baguette-duo-')),commands=[],simctl=[],served=[],pins=[],state={angle:0,turned:'Portrait',simctl:true,onShot:null};
+ const screen=()=>state.angle===null?state.last:foldableScreen(duo(state.turned),state.angle);
+ const moved=(angle,turned)=>{state.last=foldableScreen(duo(turned),angle);if(state.angle!==null)state.angle=angle;state.turned=turned;};state.last=cover;
+ const tree=()=>({role:'AXApplication',frame:{x:0,y:0,width:1,height:1},screen:screen(),children:[{role:'AXButton',label:'OK',frame:{x:100,y:100,width:50,height:40}}]});
+ const run=async(file,args)=>{
+  if(file==='/bag/Baguette'){commands.push(args[0]);
+   if(args[0]==='input'){if(state.failConfirm||JSON.stringify(JSON.parse(args.at(-1)))!==JSON.stringify(screen()))throw new Failure('COMMAND_FAILED','changed');return {stdout:''};}
+   if(args[0]==='describe-ui'){if(state.failTree)throw new Failure('COMMAND_FAILED','no accessibility data');return {stdout:JSON.stringify(tree())};}
+   if(args[0]==='screenshot'&&args.includes('--output')){fs.writeFileSync(args[args.indexOf('--output')+1],'cli');state.onShot?.();}
+   return {stdout:args[0]==='chrome'?'{}':''};}
+  if(args[2]?.endsWith('image.jxa.js')){fs.writeFileSync(args[4],'out');return {stdout:'{"width":1,"height":1}'};}
+  return {stdout:''};
+ };
+ const sim=async args=>{
+  simctl.push(args[0]==='spawn'?args.slice(2):args[2]);
+  if(!state.simctl)throw new Failure('COMMAND_FAILED','simctl failed');
+  if(args[2]==='enumerate')return {stdout:duo(state.turned)};
+  if(args.at(-1)==='read-angle'){if(state.angle===null)throw new Failure('COMMAND_FAILED','no hinge sample in 1 second');return {stdout:`angle ${state.angle}`};}
+  return {stdout:''};
+ };
+ const spawnImpl=(_f,args)=>{const c=new EventEmitter();pins.push(JSON.parse(args.at(-1)));c.stdout=new EventEmitter();c.stderr=new EventEmitter();c.kill=()=>{};c.stdin={on(){},end(){},write(){setImmediate(()=>c.stdout.emit('data','{"ok":true}\n'));}};return c;};
+ const reads={describe:async()=>{served.push('tree');return state.failTree?null:{tree:tree()};},screenshot:async()=>{served.push('shot');return Buffer.from('served');}};
+ const agent=require(path.join(node,'agent.cjs')).createAgent({binary:'/bag/Baguette',deviceSet:root,root,run,sim,Failure,reads,spawnImpl});
+ return {agent,commands,simctl,served,pins,state,moved,device:{udid:A},close:()=>fs.rmSync(root,{recursive:true,force:true})};
+}
+const HINGE=['/bag/Baguette_Baguette.bundle/HingeControl/HingeControl','read-angle'];
+test('a foldable’s screen is checked before and after its picture without a Baguette process, and never by the server',async()=>{
+ const f=duoAgent();
  try{
-  await f.agent.describe(f.device,{});await f.agent.screenshot(f.device,{corners:false});
-  assert.equal(f.state.rendered,'cli');assert.deepEqual(f.served,['tree']);
-  assert.deepEqual(f.commands,['input','screenshot','input'],'the empty pinned input checks which panel is lit');
-  assert.equal(await f.agent.press(f.device,'home'),false,'its buttons keep their own process');
+  for(let i=0;i<2;i++){
+   f.commands.length=f.simctl.length=0;
+   const shot=await f.agent.screenshot(f.device,{corners:false});
+   assert.deepEqual(shot.screen,{width:466,height:678,orientation:'portrait'});
+   assert.deepEqual(f.commands,['screenshot']);assert.deepEqual(f.simctl,['enumerate',HINGE,'enumerate',HINGE],'both are read again after the picture');
+  }
+  f.moved(180,'Landscape Left');
+  const open=await f.agent.screenshot(f.device,{corners:false});
+  assert.deepEqual(open.screen,{width:951,height:669,orientation:'landscape-left',panel:'secondary'},'a remembered panel is not trusted');
+  assert.deepEqual(f.served,[]);assert.equal(await f.agent.press(f.device,'home'),false,'its buttons keep their own process');
+ }finally{f.close();}
+});
+test('a fold, unfold or turn while the picture is taken is refused, also when the hinge or simctl gives no answer',async()=>{
+ for(const lost of [null,'hinge','simctl'])for(const [from,to] of [[[0,'Portrait'],[130,'Landscape Left']],[[130,'Landscape Left'],[0,'Portrait']],[[180,'Portrait'],[180,'Landscape Right']]]){
+  const f=duoAgent();
+  try{
+   f.moved(...from);await f.agent.geometry(f.device,{maxAge:0});
+   f.state.onShot=()=>{f.moved(...to);if(lost==='hinge')f.state.angle=null;if(lost==='simctl')f.state.simctl=false;};
+   await assert.rejects(f.agent.screenshot(f.device,{corners:false}),e=>e.code==='SCREEN_CHANGED'&&e.execution==='not_executed',`${lost} ${from} → ${to}`);
+   assert.equal(f.commands.includes('input'),lost!==null,'only then does Baguette check it');
+  }finally{f.close();}
+ }
+});
+test('without a hinge sample the one-shot check still settles an unchanged screen; without either there is no picture',async()=>{
+ const f=duoAgent();
+ try{
+  await f.agent.geometry(f.device,{maxAge:0});f.state.angle=null;f.commands.length=0;
+  await f.agent.screenshot(f.device,{corners:false});assert.deepEqual(f.commands,['input','screenshot','input']);
+  f.state.failConfirm=f.state.failTree=true;f.commands.length=0;
+  await assert.rejects(f.agent.screenshot(f.device,{corners:false}),e=>e.code==='SCREEN_UNAVAILABLE');
+  assert.equal(f.commands.includes('screenshot'),false);
+  f.agent.forget(A);await assert.rejects(f.agent.screenshot(f.device,{corners:false}),e=>e.code==='SCREEN_UNAVAILABLE');
+  // The hinge answers again: nothing about the failure is remembered.
+  f.state.angle=0;f.commands.length=0;await f.agent.screenshot(f.device,{corners:false});assert.deepEqual(f.commands,['screenshot']);
+ }finally{f.close();}
+});
+test('a tap by coordinates on a foldable is planned on the panel that is lit now, and stays pinned to it',async()=>{
+ const f=duoAgent();
+ try{
+  await f.agent.screenshot(f.device,{corners:false});
+  await f.agent.tap(f.device,{x:100,y:100,observe:'none'});assert.deepEqual(f.pins,[cover]);
+  f.moved(180,'Landscape Left');f.agent.forget(A);
+  await assert.rejects(f.agent.tap(f.device,{x:100,y:100,observe:'none'}),e=>e.code==='SCREEN_CHANGED');assert.equal(f.pins.length,1);
+  await f.agent.screenshot(f.device,{corners:false});await f.agent.tap(f.device,{x:100,y:100,observe:'none'});
+  assert.deepEqual(f.pins.at(-1),inner);assert.deepEqual(f.commands,['screenshot','screenshot']);
  }finally{f.close();}
 });
 
