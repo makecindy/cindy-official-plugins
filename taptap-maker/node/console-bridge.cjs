@@ -73,6 +73,7 @@ function createConsoleBridge(options) {
         projectKey: binding.projectKey,
         label: binding.label,
         hostKind: 'cindy',
+        hostName: binding.hostName,
       });
     }
   }
@@ -214,7 +215,8 @@ function createConsoleBridge(options) {
       return { ok: false, reason: 'invalid_params' };
     }
     const label = sanitizeLabel(input.label, `Cindy 对话 ${sessionId.slice(0, 8)}`);
-    sessions.set(projectKey, { sessionId, projectKey, label });
+    const hostName = sanitizeLabel(input.hostName, 'Cindy').slice(0, 32);
+    sessions.set(projectKey, { sessionId, projectKey, label, hostName });
 
     if (currentIpcPath !== ipcPath) {
       currentIpcPath = ipcPath;
@@ -232,6 +234,7 @@ function createConsoleBridge(options) {
         projectKey,
         label,
         hostKind: 'cindy',
+        hostName,
       });
     } else {
       ensureConnected();

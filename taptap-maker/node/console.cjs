@@ -30,7 +30,7 @@ function openConsole(workdir) {
   return new Promise((resolve) => {
     childProcess.execFile('node', args, {
       cwd: os.homedir(), shell: false, windowsHide: true,
-      env: { ...process.env, TAPTAP_MAKER_DISTRIBUTION: 'cindy_plugin' },
+      env: { ...process.env, TAPTAP_MAKER_DISTRIBUTION: 'cindy_plugin', TAPTAP_MAKER_AGENT_HOST: 'Cindy' },
       timeout: 45000, maxBuffer: 256 * 1024,
     }, (error, stdout) => {
       if (error) {
@@ -45,7 +45,7 @@ function openConsole(workdir) {
         const url = new URL(result.url);
         if (result.ok !== true || url.protocol !== 'http:' || url.hostname !== '127.0.0.1'
           || !url.port || url.username || url.password || url.pathname !== '/' || url.hash
-          || [...url.searchParams.keys()].some((key) => !['projectid', 'checkout'].includes(key))) {
+          || [...url.searchParams.keys()].some((key) => !['projectid', 'checkout', 'agent_host'].includes(key))) {
           throw new Error('Invalid console URL');
         }
         const bridgeIpcPath = isValidIpcPath(result.bridge_ipc_path)

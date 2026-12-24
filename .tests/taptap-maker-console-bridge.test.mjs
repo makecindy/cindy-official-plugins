@@ -330,7 +330,9 @@ test('main.js openMakerConsole registers bridge best-effort and routes console_b
   assert.equal(registerCalls[0].sessionId, 'sess-live');
   assert.equal(registerCalls[0].projectKey, 'proj-key-1');
   assert.equal(registerCalls[0].label, 'MyGame');
+  assert.equal(registerCalls[0].hostName, 'Cindy');
   assert.equal(harness.sentMessages[0].ok, true);
+  assert.equal(new URL(harness.sentMessages[0].result.url).searchParams.get('agent_host'), 'Cindy');
 
   // 2. Dispatch -> accepted
   harness.emitHost({

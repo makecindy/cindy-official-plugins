@@ -110,12 +110,54 @@ async function openMakerConsole(context) {
     var url = new URL(result.url);
     if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port
       || url.username || url.password || url.pathname !== '/' || url.hash
-      || Array.from(url.searchParams.keys()).some(function (key) { return key !== 'projectid' && key !== 'checkout'; })) {
+      || Array.from(url.searchParams.keys()).some(function (key) {
+        return key !== 'projectid' && key !== 'checkout' && key !== 'agent_host';
+      })) {
       throw new Error('Invalid Maker console URL');
     }
   } catch (error) {
     if (!error.execution_state) error.execution_state = 'unknown';
     throw error;
+  }
+  var registerPromise = null;
+  if (
+    result
+    && typeof result.bridge_ipc_path === 'string'
+    && result.bridge_ipc_path
+  ) {
+    if (!url.searchParams.has('agent_host')) {
+      url.searchParams.set('agent_host', 'Cindy');
+    }
+    if (
+      typeof result.projectKey === 'string'
+      && result.projectKey
+      && context
+      && typeof context.session_id === 'string'
+      && context.session_id
+    ) {
+      var workspaceLabel = typeof context.workdir === 'string'
+        ? context.workdir.replace(/[\\/]+$/, '').split(/[\\/]/).pop()
+        : '';
+      registerPromise = (function registerBridgeBestEffort() {
+        var timer = null;
+        var timeout = new Promise(function (resolve) {
+          timer = setTimeout(resolve, 1500);
+          if (timer && typeof timer.unref === 'function') timer.unref();
+        });
+        var req = accountRequest('console_bridge_register', {
+          ipcPath: result.bridge_ipc_path,
+          projectKey: result.projectKey,
+          sessionId: context.session_id,
+          label: workspaceLabel || '当前对话',
+          hostName: 'Cindy',
+        }, false).catch(function () {
+          // Optional bridge registration must never fail opening the console.
+        }).finally(function () {
+          if (timer) clearTimeout(timer);
+        });
+        return Promise.race([req, timeout]);
+      })();
+    }
   }
   var preview;
   try {
@@ -124,29 +166,8 @@ async function openMakerConsole(context) {
   } catch (_error) {
     preview = { ok: false };
   }
-  if (
-    result
-    && typeof result.bridge_ipc_path === 'string'
-    && result.bridge_ipc_path
-    && typeof result.projectKey === 'string'
-    && result.projectKey
-    && context
-    && typeof context.session_id === 'string'
-    && context.session_id
-  ) {
-    var workspaceLabel = typeof context.workdir === 'string'
-      ? context.workdir.replace(/[\\/]+$/, '').split(/[\\/]/).pop()
-      : '';
-    try {
-      await accountRequest('console_bridge_register', {
-        ipcPath: result.bridge_ipc_path,
-        projectKey: result.projectKey,
-        sessionId: context.session_id,
-        label: workspaceLabel || '当前对话',
-      }, false);
-    } catch (_bridgeError) {
-      // Optional bridge registration must never fail opening the console.
-    }
+  if (registerPromise) {
+    await registerPromise;
   }
   return { ok: true, url: url.href, execution_state: 'executed', automatic_retry: false,
     opened: Boolean(preview && preview.ok === true),
