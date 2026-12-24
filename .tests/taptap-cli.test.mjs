@@ -529,6 +529,20 @@ test('local image paths inside data require a session workdir, while remote URLs
   assert.equal(localUpload.result.ok, false);
   assert.equal(localUpload.result.errorCode, 'WORKDIR_REQUIRED');
   assert.equal(remoteUrl.result.ok, true);
+
+  const [inlineLocal, inlineRemote] = await callWorker([
+    callTool('asset-library ai-image +plan', {
+      cli_path: fakeCli,
+      args: { data: '{"purpose":"award","image":"./cover.png"}' },
+    }),
+    callTool('asset-library ai-image +plan', {
+      cli_path: fakeCli,
+      args: { data: '{"purpose":"award","image":"https://example.test/cover.png"}' },
+    }),
+  ]);
+  assert.equal(inlineLocal.result.ok, false);
+  assert.equal(inlineLocal.result.errorCode, 'WORKDIR_REQUIRED');
+  assert.equal(inlineRemote.result.ok, true);
 });
 
 test('local file flags in snake_case or kebab-case both require a session workdir', async () => {

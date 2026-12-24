@@ -1128,8 +1128,16 @@ function dataHasLocalFilePaths(value, key) {
 }
 
 function hasLocalFileFlags(args) {
-  if (typeof args.data === 'string' && args.data.startsWith('@')) return true;
-  if (args.data && typeof args.data === 'object' && dataHasLocalFilePaths(args.data)) return true;
+  if (typeof args.data === 'string') {
+    if (args.data.startsWith('@')) return true;
+    try {
+      if (dataHasLocalFilePaths(JSON.parse(args.data))) return true;
+    } catch (_) {
+      // Invalid JSON is rejected by the CLI itself; nothing to inspect here.
+    }
+  } else if (args.data && typeof args.data === 'object' && dataHasLocalFilePaths(args.data)) {
+    return true;
+  }
   return Object.entries(args).some(([key, value]) =>
     LOCAL_FILE_FLAGS.has(key.replace(/_/g, '-'))
       && typeof value === 'string' && Boolean(value));
