@@ -657,6 +657,7 @@ test('manifest、手动安装策略和官方 Runtime 版本保持一致', () => 
   assert.equal(manifest.author, 'Cindy');
   assert.equal(manifest.version, '2.1.38');
   assert.equal(manifest.minCindyVersion, '0.1.64');
+  assert.deepEqual(manifest.agent, { tasks: true, targets: true });
   assert.match(
     manifest.tools.find((tool) => tool.name === 'maker_build').description,
     /user_facing_markdown/,

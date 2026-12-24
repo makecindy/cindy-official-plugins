@@ -5,7 +5,7 @@
   "description": "使用插件随附的官方 TapTap Maker Runtime 连接账号、同步或初始化项目、构建游戏并打开官方预览；无需自行安装 CLI 或配置 MCP。",
   "whenToUse": "仅用于明确的 TapTap Maker 游戏项目操作：账号连接、项目初始化/检查、构建/运行/预览，或 Maker 专属素材、广告与调试。仅提到 TapTap、非 Maker 的平台/SDK/上架任务或本插件源码维护时不适用。",
   "version": "2.1.38",
-  "releaseNotes": "升级随包官方 TapTap Maker Runtime 至 1.0.1，支持本地 Web 预览截屏，保留 Cindy 的执行态、账号限制、控制台、素材安全与预览校验兼容保护。",
+  "releaseNotes": "升级随包官方 TapTap Maker Runtime 至 @taptap/maker-mcp 1.0.1，新增本地 TapTap Maker 控制台与 Cindy 对话的轻量双向桥接（构建失败可一键发送到当前对话，支持断线轻重连与无感降级），保留既有安全与兼容保护。",
   "minCindyVersion": "0.1.64",
   "locales": {
     "en": "locales/en.json",
@@ -21,6 +21,10 @@
   "pick": true,
   "card": {
     "externalLinks": true
+  },
+  "agent": {
+    "tasks": true,
+    "targets": true
   },
   "node": {
     "entry": "node/maker-mcp.cjs",

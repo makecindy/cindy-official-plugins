@@ -5,8 +5,17 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { isValidIpcPath } = require('./console-bridge.cjs');
+
 function failure(state, message) {
   return { ok: false, execution_state: state, automatic_retry: false, message };
+}
+
+function optionalString(value, maxLength) {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLength || /[\0\r\n]/.test(trimmed)) return undefined;
+  return trimmed;
 }
 
 function openConsole(workdir) {
@@ -39,7 +48,20 @@ function openConsole(workdir) {
           || [...url.searchParams.keys()].some((key) => !['projectid', 'checkout'].includes(key))) {
           throw new Error('Invalid console URL');
         }
-        resolve({ ok: true, url: url.href, execution_state: 'executed', automatic_retry: false });
+        const bridgeIpcPath = isValidIpcPath(result.bridge_ipc_path)
+          ? result.bridge_ipc_path
+          : undefined;
+        const projectKey = optionalString(result.projectKey, 128);
+        const instanceId = optionalString(result.instance_id, 64);
+        resolve({
+          ok: true,
+          url: url.href,
+          execution_state: 'executed',
+          automatic_retry: false,
+          ...(bridgeIpcPath ? { bridge_ipc_path: bridgeIpcPath } : {}),
+          ...(projectKey ? { projectKey } : {}),
+          ...(instanceId ? { instance_id: instanceId } : {}),
+        });
       } catch (_error) {
         resolve(failure('unknown', 'Console startup returned an invalid result. It may still be running; do not automatically retry.'));
       }

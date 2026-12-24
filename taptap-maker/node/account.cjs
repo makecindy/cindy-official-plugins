@@ -456,12 +456,31 @@ function openPatPage() {
   });
 }
 
+let consoleBridgeInstance = null;
+
+function getConsoleBridge() {
+  if (!consoleBridgeInstance) {
+    consoleBridgeInstance = require('./console-bridge.cjs').createConsoleBridge({
+      emitNotification: function emitBridgeNotification(method, params) {
+        send({ jsonrpc: '2.0', method, params });
+      },
+    });
+  }
+  return consoleBridgeInstance;
+}
+
 async function executeAction(args) {
   const action = args.action;
   if (action === 'local_validate') {
     return require('./local-validation.cjs').runLocalValidation(args, runMaker, parseJsonOutput);
   }
   if (action === 'console_open') return require('./console.cjs').openConsole(args.workdir);
+  if (action === 'console_bridge_register') {
+    return getConsoleBridge().connectAndRegister(args);
+  }
+  if (action === 'console_bridge_ack') {
+    return getConsoleBridge().sendAck(args);
+  }
   if (action === 'status') {
     if (!(await credentialExists())) return { ok: true, state: 'disconnected' };
     try {
