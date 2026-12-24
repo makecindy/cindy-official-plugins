@@ -171,5 +171,11 @@ export function contributionBrief({ viewer, scope, items, warnings, previous }) 
   if (snapshot) snapshot.checksum = checksum(snapshot);
   const changes = [];
   const comparison = compare(previous, snapshot, changes, delegated);
+  // Do not promote a transient search or visibility gap to the next baseline.
+  // Otherwise the missing item would appear as a new contribution on its return.
+  if (comparison === 'missing_items') {
+    return { viewer, scope, complete: false, warnings: [{ where: 'scope', code: comparison }],
+      comparison, changes: null, ...groups, delegated, snapshot: null };
+  }
   return { viewer, scope, complete, warnings, comparison, changes: comparison === 'compared' ? changes : null, ...groups, delegated, snapshot };
 }

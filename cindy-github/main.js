@@ -2087,6 +2087,8 @@ async function api(opts) {
   }
   var partialSso = parseSamlSso(r.headers, null);
   var out = { data: data, status: r.status, headers: r.headers || {}, rateLimitMeta: meta };
+  // A partial response is incomplete even if the SSO header omits organization IDs.
+  if (opts.memoryOnly && /^\s*(partial-results|required)\b/i.test(headerValue(r.headers, 'x-github-sso'))) out.partialAccess = true;
   if (authStale) out.authStale = true;
   if (partialSso && partialSso.kind === 'partial-results' && partialSso.organizations.length > 0) {
     out.ssoPartialOrgs = partialSso.organizations;
@@ -2160,6 +2162,8 @@ async function gql(query, variables, callId, memoryOnly) {
       retryAt: retryAt,
     };
     if (hasData) failure.data = d.data;
+    if (memoryOnly && isAuthError && (samlGql || d.errors.some(e =>
+        /^(FORBIDDEN|INSUFFICIENT_SCOPES)$/i.test(e?.type || e?.extensions?.code)))) failure.accessDenied = true;
     if (r.authStale || requestAuthGen !== authCacheGen) failure.authStale = true;
     return failure;
   }
@@ -2176,7 +2180,7 @@ async function gql(query, variables, callId, memoryOnly) {
   var gqlOut = { data: d.data, effectiveAuthGen: authCacheGen };
   if (memoryOnly) {
     gqlOut.rateLimitMeta = r.rateLimitMeta;
-    if (r.ssoPartialOrgs) gqlOut.ssoPartialOrgs = r.ssoPartialOrgs;
+    if (r.partialAccess || r.ssoPartialOrgs) gqlOut.partialAccess = true;
   }
   if (authStale) gqlOut.authStale = true;
   if (viewerSwitched) gqlOut.viewerSwitched = true;
@@ -2984,6 +2988,14 @@ function contributionScope(args) {
   return { repos: [...repos].sort(), closed_since: since, delegated: [...delegated].sort() };
 }
 
+// Check both protected connections without fetching other contributors' items.
+const CONTRIBUTION_ACCESS_QUERY = `query ContributionBriefAccess($ids:[ID!]!) {
+  viewer { databaseId login }
+  nodes(ids:$ids) { ... on Repository {
+    id nameWithOwner issues(first:1) { totalCount } pullRequests(first:1) { totalCount }
+  } }
+}`;
+
 const CONTRIBUTION_QUERY = `query ContributionBrief($ids:[ID!]!, $checks:String, $reviews:String, $threads:String) {
   viewer { databaseId login }
   nodes(ids:$ids) { ... on PullRequest {
@@ -3051,15 +3063,19 @@ async function readContributionSearch(ctx, repo, state) {
       return ctx.warn(repo, 'incomplete_search');
     }
     total = reply.total_count;
+    if (seen + reply.items.length > total) return ctx.warn(repo, 'incomplete_search');
     for (const row of reply.items) {
       const item = contributionItem(row, repo, ctx.viewer, false);
       if (!item || row.state !== state || ctx.items.has(item.key)) return ctx.warn(repo, 'inconsistent_search');
+      if (state === 'closed' && !(Date.parse(row.closed_at) >= Date.parse(ctx.scope.closed_since))) {
+        return ctx.warn(repo, 'inconsistent_search');
+      }
       if (ctx.items.size >= 60) return ctx.warn(repo, 'item_limit');
       ctx.items.set(item.key, item);
     }
     seen += reply.items.length;
     if (seen === total) return;
-    if (!reply.items.length || seen > total) return ctx.warn(repo, 'incomplete_search');
+    if (!reply.items.length) return ctx.warn(repo, 'incomplete_search');
     if (ctx.items.size >= 60 || total > 1000) return ctx.warn(repo, 'item_limit');
   }
 }
@@ -3082,6 +3098,8 @@ async function readContributionPull(ctx, item, pr) {
   const skip = code => { item.problem = code; ctx.warn(item.key, code); };
   const facts = { checks: [], threads: [], reviews: [] };
   const totals = {};
+  const seenCursors = new Set();
+  let firstPage;
   let cursors = { checks: null, threads: null, reviews: null };
   while (true) {
     if (!pr || pr.id !== item.nodeId || pr.repository?.nameWithOwner?.toLowerCase() + '#' + pr.number !== item.key ||
@@ -3091,16 +3109,26 @@ async function readContributionPull(ctx, item, pr) {
     const connections = contributionConnections(pr);
     if (!connections) return skip('head_changed');
     const next = {};
-    for (const name of Object.keys(cursors)) {
+    firstPage ??= connections;
+    for (const name of Object.keys(connections)) {
       const part = connections[name];
       if (!Array.isArray(part?.nodes) || !Number.isSafeInteger(part.totalCount) ||
           typeof part.pageInfo?.hasNextPage !== 'boolean' || part.nodes.some(n => !n) ||
           (totals[name] !== undefined && totals[name] !== part.totalCount)) return skip('incomplete_details');
       totals[name] = part.totalCount;
+      if (!Object.hasOwn(cursors, name)) {
+        // GitHub re-sends page one of connections without an after cursor.
+        // Do not mix stale checks with a newer page of reviews or threads.
+        if (JSON.stringify(part.nodes) !== JSON.stringify(firstPage[name].nodes)) return skip('incomplete_details');
+        continue;
+      }
       facts[name].push(...part.nodes);
       if (part.pageInfo.hasNextPage) {
         const cursor = part.pageInfo.endCursor;
-        if (!cursor || cursor === cursors[name] || !part.nodes.length || facts[name].length >= part.totalCount) return skip('incomplete_details');
+        const key = name + ':' + cursor;
+        if (typeof cursor !== 'string' || !cursor || seenCursors.has(key) ||
+            !part.nodes.length || facts[name].length >= part.totalCount) return skip('incomplete_details');
+        seenCursors.add(key);
         next[name] = cursor;
       } else if (facts[name].length !== part.totalCount) return skip('incomplete_details');
     }
@@ -3116,7 +3144,8 @@ async function readContributionPull(ctx, item, pr) {
   for (const rows of [facts.checks, facts.threads, facts.reviews]) {
     if (rows.some(row => !row.id) || new Set(rows.map(row => row.id)).size !== rows.length) return skip('incomplete_details');
   }
-  if (facts.threads.some(t => typeof t.isResolved !== 'boolean' || typeof t.isOutdated !== 'boolean') ||
+  if (facts.threads.some(t => typeof t.isResolved !== 'boolean' || typeof t.isOutdated !== 'boolean' ||
+        (!t.isResolved && !t.isOutdated && !t.comments?.nodes?.[0]?.id)) ||
       facts.reviews.some(r => !r.state) || facts.checks.some(c => c.__typename === 'CheckRun'
         ? !c.name || !c.status || (c.status === 'COMPLETED' && !c.conclusion)
         : c.__typename !== 'StatusContext' || !c.context || !c.state)) return skip('incomplete_details');
@@ -3132,63 +3161,98 @@ async function getContributionBrief(args, callId) {
   const limits = {};
   const warnings = [], items = new Map();
   const warn = (where, code) => { warnings.push({ where, code }); };
-  const unavailable = code => ({ result: { data: { complete: false, comparison: 'incomplete', changes: null,
-    snapshot: null, warnings: [...warnings, { where: 'viewer', code }] } } });
-  let blocked = false, switched = false, generation, viewer, queries = 0;
+  let stopped, generation, viewer, queries = 0;
+  function stop(code, extra) {
+    stopped = { where: 'viewer', code, ...extra };
+    return null;
+  }
+  // Even prior warning locations may contain private PR numbers. Keep only
+  // the reason the read stopped when the final account cannot be verified.
+  const unavailable = () => ({ result: { data: { complete: false, comparison: 'incomplete', changes: null,
+    snapshot: null, warnings: [stopped || { where: 'viewer', code: 'identity_unverified' }] } } });
+  function identityProblem(id, login) {
+    if (!Number.isSafeInteger(id) || id <= 0 || typeof login !== 'string' || !login) return 'identity_unverified';
+    if (viewer && (id !== viewer.id || login.toLowerCase() !== viewer.login.toLowerCase())) return 'identity_changed';
+  }
   async function read(bucket, where, request) {
-    if (blocked || switched) return null;
+    if (stopped) return null;
+    if (generation !== undefined && authCacheGen !== generation) return stop('identity_unverified');
     const until = activeBucketRateLimitUntil(bucket === 'search' ? 'rest' : bucket, Date.now()) || limits[bucket];
     let res;
     try { res = until ? { rateLimited: true, retryAt: until } : await request(); }
     catch (_) { warn(where, 'read_failed'); return null; }
     if (res.rateLimitMeta?.remaining === 0) limits[bucket] = res.rateLimitMeta.retryAt || Date.now() + DEFAULT_RL_BACKOFF_MS;
-    if (res.rateLimited) {
-      blocked = true;
-      warnings.push({ where, code: 'rate_limited', retry_at: res.retryAt || null });
+    if (res.rateLimited) return stop('rate_limited', { where: bucket, retry_at: res.retryAt || null });
+    if (res.viewerSwitched) return stop('identity_changed');
+    if (res.status === 403 || res.accessDenied) return stop('partial_access', { where: bucket });
+    // A failed GraphQL request can still carry a viewer in partial data.
+    if (where === 'viewer' || bucket === 'graphql') {
+      const actor = bucket === 'graphql' ? res.data?.viewer : res.data;
+      if (actor || !res.err) {
+        const problem = identityProblem(bucket === 'graphql' ? actor?.databaseId : actor?.id, actor?.login);
+        if (problem) return stop(problem);
+      }
+    }
+    if (res.authStale || (generation !== undefined && authCacheGen !== generation)) return stop('identity_unverified');
+    if (res.partialAccess || res.ssoPartialOrgs) {
+      if (where === 'viewer') return stop('partial_access');
+      warn(where, 'partial_access');
       return null;
     }
-    if (res.authStale || res.viewerSwitched || (generation !== undefined && authCacheGen !== generation)) {
-      switched = true;
-      return null;
-    }
-    if (res.err || !res.data || res.ssoPartialOrgs) {
-      warn(where, res.ssoPartialOrgs ? 'partial_access' : 'read_failed');
+    if (res.err || !res.data) {
+      warn(where, 'read_failed');
       return null;
     }
     return res.data;
   }
   const current = () => read('rest', 'viewer', () => OPS.get_current_user.run({}, callId, true));
   const user = await current();
-  if (!Number.isSafeInteger(user?.id) || user.id <= 0 || typeof user.login !== 'string' || !user.login) return unavailable('identity_unverified');
+  if (!user) return unavailable();
   viewer = { id: user.id, login: user.login };
   generation = authCacheGen;
-  const sameViewer = actor => actor?.id === viewer.id && typeof actor.login === 'string' && actor.login.toLowerCase() === viewer.login.toLowerCase();
-  async function pulls(ids, cursors) {
-    if (++queries > 18) { warn('pr', 'query_limit'); return null; }
-    const data = await read('graphql', 'pr', () => gql(CONTRIBUTION_QUERY, { ids, ...cursors }, callId, true));
+  async function nodes(query, where, ids, cursors) {
+    if (++queries > 18) { warn(where, 'query_limit'); return null; }
+    const data = await read('graphql', where, () => gql(query, { ids, ...cursors }, callId, true));
     if (!data) return null;
-    if (!sameViewer({ id: data.viewer?.databaseId, login: data.viewer?.login })) { switched = true; return null; }
-    if (!Array.isArray(data.nodes) || data.nodes.length !== ids.length) { warn('pr', 'incomplete_details'); return null; }
+    if (!Array.isArray(data.nodes) || data.nodes.length !== ids.length) { warn(where, 'incomplete_details'); return null; }
     return data.nodes;
   }
+  const pulls = (ids, cursors) => nodes(CONTRIBUTION_QUERY, 'pr', ids, cursors);
   const ctx = { callId, scope, viewer, items, warn, read, pulls };
   for (const state of ['open', 'closed']) {
     for (const repo of scope.repos) {
-      if (blocked || switched) break;
+      if (stopped) return unavailable();
       await readContributionSearch(ctx, repo, state);
     }
   }
-  // A zero-count search alone cannot distinguish an empty repo from one
-  // hidden by the current credentials. Resolve only the otherwise empty scopes.
+  // Search can omit an entire item type hidden by a fine-grained token.
+  // Public repos need only a name check. Batch non-public access probes.
+  const protectedRepos = [];
   for (const name of scope.repos) {
-    if (blocked || switched) break;
-    if (warnings.some(w => w.where === name) || [...items.keys()].some(key => key.startsWith(name + '#'))) continue;
+    if (stopped) return unavailable();
+    const kinds = new Set([...items.values()].filter(i => i.key.startsWith(name + '#')).map(i => i.kind));
+    if (kinds.size === 2 || warnings.some(w => w.where === name)) continue;
     const [owner, repo] = name.split('/');
     const meta = await read('rest', name, () => OPS.get_repo.run({ owner, repo }, callId, true));
-    if (meta && meta.full_name?.toLowerCase() !== name) warn(name, 'unverified_repository');
+    if (!meta) continue;
+    if (meta.full_name?.toLowerCase() !== name) warn(name, 'unverified_repository');
+    else if (meta.private !== false || meta.visibility === 'internal') {
+      if (!meta.node_id) warn(name, 'unverified_repository');
+      else protectedRepos.push({ name, id: meta.node_id });
+    }
+  }
+  if (protectedRepos.length && !stopped) {
+    const access = await nodes(CONTRIBUTION_ACCESS_QUERY, 'scope', protectedRepos.map(r => r.id));
+    protectedRepos.forEach(({ name, id }, i) => {
+      const repo = access?.[i];
+      if (!repo || repo.id !== id || repo.nameWithOwner?.toLowerCase() !== name ||
+          ![repo.issues, repo.pullRequests].every(c => Number.isSafeInteger(c?.totalCount) && c.totalCount >= 0)) {
+        warn(name, 'partial_access');
+      }
+    });
   }
   for (const ref of scope.delegated) {
-    if (blocked || switched) break;
+    if (stopped) return unavailable();
     if (items.has(ref)) continue;
     const [name, number] = ref.split('#');
     const [owner, repo] = name.split('/');
@@ -3200,25 +3264,21 @@ async function getContributionBrief(args, callId) {
   }
   const entries = [...items.values()];
   const open = entries.filter(i => !i.delegated && i.kind === 'pr' && i.state === 'open');
-  for (let i = 0; i < open.length && !blocked && !switched; i += 6) {
+  for (let i = 0; i < open.length && !stopped; i += 6) {
     const batch = open.slice(i, i + 6);
     const rows = await pulls(batch.map(item => item.nodeId));
     if (!rows) continue;
-    for (let j = 0; j < batch.length; j++) await readContributionPull(ctx, batch[j], rows[j]);
+    for (let j = 0; j < batch.length && !stopped; j++) await readContributionPull(ctx, batch[j], rows[j]);
   }
   // Never expose another account's rows, even if the token changed during a
   // REST-only scan, the tail request was throttled, or the worker is delayed.
-  if (switched) return unavailable('identity_changed');
-  if (blocked) return unavailable('identity_unverified');
-  const last = await current();
-  if (!last) return unavailable(switched ? 'identity_changed' : 'identity_unverified');
-  if (!sameViewer(last)) return unavailable('identity_changed');
+  if (stopped || !(await current())) return unavailable();
   let result;
   try {
     result = await cindy.node.request({ method: 'contributionBrief',
       params: { viewer, scope, items: entries, warnings, previous: args.previous } });
   } catch (_) { return { err: t('briefUnavailable') }; }
-  if (generation !== authCacheGen) return unavailable('identity_changed');
+  if (generation !== authCacheGen) return unavailable();
   if (!result?.ok || !result.result) return { err: t('briefUnavailable') };
   const brief = result.result;
   if (JSON.stringify(brief).length > RESULT_MAX_CHARS) {

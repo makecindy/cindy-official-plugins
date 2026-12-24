@@ -23,7 +23,7 @@ const page = (nodes, totalCount = nodes.length, endCursor = null) =>
 const issue = (number, repo = engine, extra = {}) => ({
   number, title: 'Example ' + number, repository_url: api + '/repos/' + repo,
   user: viewer, node_id: repo + '-' + number, state: 'open', updated_at: time, assignees: [],
-  body: 'private fixture body', ...extra,
+  body: 'private fixture body', closed_at: extra.state === 'closed' ? time : null, ...extra,
 });
 const pull = (number, repo = engine, extra = {}) => issue(number, repo, { pull_request: { merged_at: null }, ...extra });
 const review = (state, actor = 'User', oid = head) =>
@@ -49,7 +49,7 @@ function details(row, { checks = [], threads = [], reviews = [], oid = head, ...
 
 // Run the real two-stage operation with a closed set of allowed host calls.
 // No live GitHub, installed worker, user files or timers are involved.
-async function run({ rows = [], args = scope, extra = {}, identity = viewer, pr = details, intercept } = {}) {
+async function run({ rows = [], args = scope, extra = {}, identity = viewer, pr = details, intercept, duringReduction } = {}) {
   const requests = [], messages = [], sideEffects = [], reductions = [];
   let handler;
   function fake(request) {
@@ -66,6 +66,11 @@ async function run({ rows = [], args = scope, extra = {}, identity = viewer, pr 
       const { query } = JSON.parse(request.body);
       assert.match(query, /^query ContributionBrief/);
       assert.doesNotMatch(query, /mutation\b|\bbody\b/);
+      if (query.startsWith('query ContributionBriefAccess')) {
+        assert.doesNotMatch(query, /\b(title|author|edges|comments)\b/);
+        assert.match(query, /issues\(first:1\) \{ totalCount \}/);
+        assert.match(query, /pullRequests\(first:1\) \{ totalCount \}/);
+      }
     } else {
       assert.equal(request.method, 'GET');
       assert.match(pathname, /^\/(user|search\/issues|repos\/example\/(engine|editor)(\/issues\/\d+)?)$/);
@@ -73,7 +78,7 @@ async function run({ rows = [], args = scope, extra = {}, identity = viewer, pr 
     const override = intercept?.(call, requests);
     if (override) return override;
     if (pathname === '/user') return response(identity);
-    if (pathname === '/repos/' + engine || pathname === '/repos/' + editor) return response({ full_name: pathname.slice(7) });
+    if (pathname === '/repos/' + engine || pathname === '/repos/' + editor) return response({ full_name: pathname.slice(7), private: false });
     if (pathname === '/search/issues') {
       assert.match(q, /^repo:example\/(editor|engine) author:@me is:(open|closed closed:>=\d{4}-\d\d-\d\d)$/);
       const per = Number(url.searchParams.get('per_page'));
@@ -99,6 +104,7 @@ async function run({ rows = [], args = scope, extra = {}, identity = viewer, pr 
     node: { async request({ method, params }) {
       if (method !== 'contributionBrief') { sideEffects.push(method); return { ok: false }; }
       reductions.push(copy(params));
+      duringReduction?.(context);
       return { ok: true, result: contributionBrief(copy(params)) };
     } },
     host: { call(method) { sideEffects.push(method); } },
@@ -252,6 +258,7 @@ test('brief: head skew, inaccessible or truncated connections cannot supply a cl
   const rows = [pull(1)];
   for (const pr of [row => details(row, { oid: prior, checks: [check('old', 'FAILURE')] }),
     row => details(row, { reviewThreads: page([], 4) }), row => details(row, { checks: [null] }),
+    row => details(row, { threads: [thread('hidden', 'other', { comments: page([]) })] }),
     row => details(row, { reviewThreads: page([thread('a')], 4, 'loop') }),
     (row, vars) => details(row, vars.threads ? { headRefOid: prior, oid: prior } : { reviewThreads: page([thread('a')], 2, 'next') }),
     row => details(row, { author: { databaseId: other.id } }), () => null]) {
@@ -323,7 +330,8 @@ test('brief: identical scope compares state, head, CI and reopened threads, with
   assert.deepEqual(next.data.changes, []);
   const missing = await run({ rows: [issue(7, editor)], args });
   assert.equal(missing.data.comparison, 'missing_items');
-  assert.equal(missing.data.changes, null);
+  partial(missing.data);
+  assert.ok(missing.data.warnings.some(w => w.code === 'missing_items'));
 });
 
 test('brief: invalid, truncated, different account, cutoff, delegation and repository scopes have no delta', async () => {
@@ -349,7 +357,6 @@ test('brief: token switch mid-read or at the tail withholds all rows', async () 
   for (const intercept of [
     (c, requests) => c.pathname === '/user' && requests.length > 1 && response(other),
     c => c.vars && response({ data: { viewer: { databaseId: other.id, login: other.login }, nodes: [] } }),
-    (c, requests) => c.pathname === '/user' && requests.length > 1 && response({}, 401),
   ]) {
     const { data, reductions } = await run({ rows: [pull(7)], intercept });
     partial(data);
@@ -357,6 +364,165 @@ test('brief: token switch mid-read or at the tail withholds all rows', async () 
     assert.doesNotMatch(JSON.stringify(data), /Example 7/);
     assert.equal(reductions.length, 0);
   }
+});
+
+test('brief: denied access and expired credentials are not evidence of a different account', async () => {
+  for (const [hit, failure, code] of [
+    [c => c.q, response({}, 403), 'partial_access'],
+    [c => c.q, response({}, 403, { 'x-github-sso': 'required' }), 'partial_access'],
+    [c => c.vars, response({ errors: [{ type: 'INSUFFICIENT_SCOPES' }] }), 'partial_access'],
+    [c => c.vars, response({ errors: [{ type: 'FORBIDDEN' }] }), 'partial_access'],
+    [(c, requests) => c.pathname === '/user' && requests.length > 1, response({}, 401), 'identity_unverified'],
+  ]) {
+    const { data, reductions, requests } = await run({ rows: [pull(7)], intercept: (c, seen) => hit(c, seen) && failure });
+    partial(data);
+    assert.equal(data.needs_me, undefined);
+    assert.ok(data.warnings.some(w => w.code === code));
+    assert.ok(!data.warnings.some(w => w.code === 'identity_changed'));
+    assert.equal(reductions.length, 0);
+    assert.ok(hit(requests.at(-1), requests));
+  }
+});
+
+test('brief: partial SSO without organization ids, including on GraphQL, prevents an empty success', async () => {
+  for (const onQuery of [false, true]) {
+    const { data } = await run({ rows: [pull(7)], intercept: c => {
+      const headers = { 'X-GitHub-SSO': 'partial-results' };
+      if (onQuery && c.vars) return response({ data: {
+        viewer: { databaseId: viewer.id, login: viewer.login }, nodes: [details(pull(7))],
+      } }, 200, headers);
+      if (!onQuery && c.q?.startsWith('repo:' + editor)) return response({
+        items: [], total_count: 0, incomplete_results: false,
+      }, 200, headers);
+    } });
+    partial(data);
+    assert.ok(data.warnings.some(w => w.code === 'partial_access'));
+  }
+});
+
+test('brief: viewer loss scrubs earlier PR identifiers from warnings as well as rows', async () => {
+  const rows = [pull(731)];
+  for (const end of [response(other), response({}, 401), response({}, 429, { 'retry-after': '45' })]) {
+    const { data, reductions } = await run({ rows, pr: () => null,
+      intercept: (c, requests) => c.pathname === '/user' && requests.length > 1 && end });
+    partial(data);
+    assert.doesNotMatch(JSON.stringify(data), /#731|Example 731|example\/|author|details_unavailable/);
+    if (end.status === 429) assert.ok(data.warnings.some(w => w.code === 'rate_limited' && w.retry_at > Date.now()));
+    assert.equal(reductions.length, 0);
+  }
+  const { data } = await run({ rows, pr: () => null, duringReduction: ctx => ctx.observeAuthViewer(null, other.login) });
+  partial(data);
+  assert.equal(data.needs_me, undefined);
+  assert.doesNotMatch(JSON.stringify(data), /#731|Example 731|example\/|author|details_unavailable/);
+});
+
+test('brief: a different viewer in partial GraphQL data invalidates the entire read', async () => {
+  const { data, requests, reductions } = await run({ rows: [pull(5), issue(8)], intercept: c => c.vars &&
+    response({ data: { viewer: { databaseId: other.id, login: other.login }, nodes: [] }, errors: [{ type: 'INTERNAL' }] }) });
+  partial(data);
+  assert.ok(data.warnings.some(w => w.code === 'identity_changed'));
+  assert.equal(data.waiting, undefined);
+  assert.equal(reductions.length, 0);
+  assert.ok(requests.at(-1).vars);
+});
+
+test('brief: repository metadata alone cannot prove issue and PR access for a private scope', async () => {
+  const access = { id: 'private-engine', nameWithOwner: engine, issues: { totalCount: 4 }, pullRequests: { totalCount: 1 } };
+  const actor = { databaseId: viewer.id, login: viewer.login };
+  const probe = (rows, node) => run({ rows, intercept: c => {
+    if (c.pathname === '/repos/' + engine) return response({ full_name: engine, node_id: access.id, private: true });
+    if (c.vars?.ids[0] === access.id) return response({ data: { viewer: actor, nodes: [node] } });
+  } });
+  for (const rows of [[], [issue(8)], [pull(5)]]) {
+    for (const node of [null, { ...access, pullRequests: null }, { ...access, issues: null },
+      { ...access, nameWithOwner: editor }, { ...access, id: 'other-repo' }]) {
+      const { data } = await probe(rows, node);
+      partial(data);
+      assert.ok(data.warnings.some(w => w.code === 'partial_access' && w.where === engine));
+    }
+    const { data, requests } = await probe(rows, access);
+    assert.equal(data.complete, true);
+    assert.equal(data.snapshot.count, rows.length);
+    assert.equal(requests.filter(c => c.vars?.ids.includes(access.id)).length, 1);
+  }
+});
+
+test('brief: closed results outside the UTC cutoff or missing the closure timestamp cannot establish a baseline', async () => {
+  for (const closed_at of ['2026-09-30T23:59:59Z', null, 'invalid']) {
+    const { data } = await run({ rows: [issue(7, engine, { state: 'closed', closed_at })] });
+    partial(data);
+    assert.deepEqual(data.ended, []);
+  }
+  const { data } = await run({ rows: [issue(7, engine, { state: 'closed', closed_at: '2026-10-01T00:00:00Z' })] });
+  assert.equal(data.complete, true);
+  assert.equal(data.ended.length, 1);
+});
+
+test('brief: a finished connection changing while another paginates cannot prove a stable result', async () => {
+  for (const changed of [[], [check('tests', 'FAILURE')], [check('tests', 'SUCCESS'), check('extra', 'FAILURE')]]) {
+    const { data } = await run({ rows: [pull(1)], pr: (r, v) => details(r, {
+      checks: v.threads ? changed : [check('tests', 'SUCCESS')],
+      reviewThreads: v.threads ? page([thread('b')], 2) : page([thread('a')], 2, 'more'),
+    }) });
+    partial(data);
+    assert.equal(data.verify.length, 1);
+    assert.equal(data.verify[0].ci, undefined);
+  }
+});
+
+test('brief: a non-adjacent repeated cursor stops before requesting the same page twice', async () => {
+  let n = 0;
+  const { data, requests } = await run({ rows: [pull(8)], pr: r => details(r, {
+    reviewThreads: page([thread(String(n))], 7, ['a', 'b', 'a', 'c', 'd', 'e', null][n++]),
+  }) });
+  partial(data);
+  assert.equal(requests.filter(c => c.vars).length, 3);
+  assert.deepEqual(data.verify[0].reasons, ['incomplete_details']);
+});
+
+test('brief: probe non-public repositories in a single batch without exposing aggregate counts', async () => {
+  const args = { ...scope, repos: [engine, editor, engine] };
+  const { data, requests } = await run({ args, intercept: c => {
+    if (c.pathname.startsWith('/repos/')) {
+      const name = c.pathname.slice(7);
+      return response({ full_name: name, node_id: 'repo-' + name, private: name === engine,
+        visibility: name === engine ? 'private' : 'internal' });
+    }
+    if (c.vars) return response({ data: { viewer: { databaseId: viewer.id, login: viewer.login },
+      nodes: c.vars.ids.map(id => ({ id, nameWithOwner: id.slice(5),
+        issues: { totalCount: 1731 }, pullRequests: { totalCount: 0 } })) } });
+  } });
+  assert.equal(data.complete, true);
+  assert.equal(data.snapshot.count, 0);
+  assert.doesNotMatch(JSON.stringify(data), /totalCount|repo-example/);
+  assert.deepEqual(requests.filter(c => c.vars).map(c => c.vars.ids), [['repo-' + editor, 'repo-' + engine]]);
+});
+
+test('brief: a throttled permission check stops before delegated and PR details', async () => {
+  const args = { ...scope, delegated: [editor + '#79'] };
+  const { data, requests, reductions } = await run({ args, rows: [pull(7)], intercept: c => {
+    if (c.pathname === '/repos/' + engine) return response({ full_name: engine, node_id: 'private', private: true });
+    if (c.vars?.ids[0] === 'private') return response({ errors: [{ extensions: { code: 'RATE_LIMITED' } }] },
+      200, { 'retry-after': '15' });
+  } });
+  partial(data);
+  assert.equal(data.warnings[0].code, 'rate_limited');
+  assert.ok(data.warnings[0].retry_at > Date.now());
+  assert.equal(data.waiting, undefined);
+  assert.equal(reductions.length, 0);
+  assert.deepEqual(requests.at(-1).vars.ids, ['private']);
+  assert.equal(requests.some(c => c.pathname.endsWith('/79')), false);
+});
+
+test('brief: the last successful search can spend its final request without exhausting core REST', async () => {
+  const args = { ...scope, repos: [engine] };
+  const { data, requests } = await run({ args, rows: [issue(1)], intercept: c => {
+    if (c.q?.includes('is:closed')) return response({ items: [], total_count: 0, incomplete_results: false },
+      200, { 'x-ratelimit-remaining': '0', 'x-ratelimit-resource': 'search' });
+  } });
+  assert.equal(data.complete, true);
+  assert.equal(data.waiting.length, 1);
+  assert.equal(requests.at(-1).pathname, '/user');
 });
 
 test('brief: delegated activity stays out of the direct change list', async () => {
