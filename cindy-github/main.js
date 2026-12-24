@@ -8,7 +8,7 @@
  *   沙箱零直连;PAT 由主机保险库保管,只注入 api.github.com 的 Authorization,
  *   本文件没有也不可能有任何 token 字节;
  * - 工具面 = 两段式目录(FORGE_GUIDE §3.5):只声明 list_tools / call_tool 两个
- *   元工具,117 个操作按 15 个类目放在本文件的 OPS 表里——与老 lizi_github MCP
+ *   元工具,118 个操作按 15 个类目放在本文件的 OPS 表里——与老 lizi_github MCP
  *   的渐进式外形一致,主 agent 零学习成本;改工具只更新意识、不发应用版本;
  * - repo 级操作必须显式传 owner/repo:沙箱无文件系统,不能像老 MCP 那样从会话
  *   workdir 的 git remote 推导,由主 agent 自己推导后传入;
@@ -219,6 +219,8 @@ var MESSAGES = {
     categoryHint: '执行用 call_tool({name, args});参数记法:* 必填,pp = per_page/page。',
     unknownCategory: '未知类目:{category}(可用:{available})',
     requiredName: '需要 name(list_tools 可查)',
+    briefScope: '请提供 1 到 10 个明确的 owner/repo。可选日期用 YYYY-MM-DD，代发项限范围内的 owner/repo#编号，简报只读，不支持 out_file。',
+    briefUnavailable: '未能生成贡献简报，无法确认待办。',
     unknownOperation: '未知操作:{name}——用 list_tools 查目录(类目:{categories})',
     withOperationParams: '{error}\n该操作参数:{params}',
     unknownTool: '未知工具:{tool}',
@@ -577,6 +579,8 @@ var MESSAGES = {
     categoryHint: 'Run with call_tool({name, args}); parameter notation: * = required, pp = per_page/page.',
     unknownCategory: 'Unknown category: {category} (available: {available})',
     requiredName: 'Required: name (see list_tools)',
+    briefScope: 'Specify 1 to 10 owner/repo names, optional YYYY-MM-DD and explicit owner/repo#number references in scope. This read-only brief does not support out_file.',
+    briefUnavailable: 'Contribution brief unavailable. Outstanding work could not be verified.',
     unknownOperation: 'Unknown operation: {name}. Use list_tools to browse the catalog (categories: {categories})',
     withOperationParams: '{error}\nParameters for this operation: {params}',
     unknownTool: 'Unknown tool: {tool}',
@@ -935,6 +939,8 @@ var MESSAGES = {
     categoryHint: '実行は call_tool({name, args}) で行います。パラメータ表記: * は必須、pp = per_page/page。',
     unknownCategory: '不明なカテゴリ: {category}(利用可能: {available})',
     requiredName: '必須パラメータ: name(list_tools で確認できます)',
+    briefScope: 'owner/repo を 1〜10 件指定してください。日付は YYYY-MM-DD、代理投稿は範囲内の owner/repo#番号です。読み取り専用のため out_file は使えません。',
+    briefUnavailable: '貢献の概要を取得できず、対応が必要な項目を確認できませんでした。',
     unknownOperation: '不明な操作: {name}。list_tools でカタログを確認してください(カテゴリ: {categories})',
     withOperationParams: '{error}\nこの操作のパラメータ: {params}',
     unknownTool: '不明なツール: {tool}',
@@ -1293,6 +1299,8 @@ var MESSAGES = {
     categoryHint: '실행은 call_tool({name, args})로 합니다. 파라미터 표기: * = 필수, pp = per_page/page.',
     unknownCategory: '알 수 없는 카테고리: {category}(사용 가능: {available})',
     requiredName: '필수 파라미터: name(list_tools로 확인 가능)',
+    briefScope: 'owner/repo 1~10개를 지정하세요. 날짜는 YYYY-MM-DD, 대리 등록 항목은 범위 내 owner/repo#번호 형식입니다. 읽기 전용이므로 out_file은 사용할 수 없습니다.',
+    briefUnavailable: '기여 요약을 만들 수 없어 처리할 항목을 확인하지 못했습니다.',
     unknownOperation: '알 수 없는 작업: {name}. list_tools로 목록을 확인하세요(카테고리: {categories})',
     withOperationParams: '{error}\n이 작업의 파라미터: {params}',
     unknownTool: '알 수 없는 도구: {tool}',
@@ -2027,7 +2035,7 @@ async function api(opts) {
     var saml = r.status === 403 ? parseSamlSso(r.headers, typeof r.body === 'string' ? r.body : '') : null;
     if (saml && saml.kind === 'required') {
       invalidateAuthCaches();
-      observeRateLimit(meta, false, null, now);
+      if (!opts.memoryOnly) observeRateLimit(meta, false, null, now);
       return {
         err: formatSamlSsoError(saml),
         status: r.status,
@@ -2050,7 +2058,7 @@ async function api(opts) {
       invalidateAuthCaches();
     }
     if (rateLimited && !meta.retryAt) meta.retryAt = now + DEFAULT_RL_BACKOFF_MS;
-    observeRateLimit(meta, rateLimited, rateLimited ? classifyStatus(r.status, snippet) : null, now);
+    if (!opts.memoryOnly) observeRateLimit(meta, rateLimited, rateLimited ? classifyStatus(r.status, snippet) : null, now);
     var errOut = {
       err: classifyStatus(r.status, snippet),
       status: r.status,
@@ -2061,7 +2069,7 @@ async function api(opts) {
     if (authStale || requestAuthGen !== authCacheGen) errOut.authStale = true;
     return errOut;
   }
-  observeRateLimit(meta, false, null, now);
+  if (!opts.memoryOnly) observeRateLimit(meta, false, null, now);
   if (useEtag && !authStale && requestRepoGen === repoCacheGen) {
     var etag = headerValue(r.headers, 'etag');
     if (etag && data !== null && typeof data === 'object') {
@@ -2087,9 +2095,9 @@ async function api(opts) {
 }
 
 /** GraphQL 调用(github.com 固定 /graphql;errors 非空视为失败)。 */
-async function gql(query, variables, callId) {
+async function gql(query, variables, callId, memoryOnly) {
   var requestAuthGen = authCacheGen;
-  var r = await api({ url: API + '/graphql', method: 'POST', body: { query: query, variables: variables || {} }, callId: callId, rateLimitBucket: 'graphql' });
+  var r = await api({ url: API + '/graphql', method: 'POST', body: { query: query, variables: variables || {} }, callId: callId, rateLimitBucket: 'graphql', memoryOnly: memoryOnly });
   if (r.err) {
     var gqlErr = {
       err: r.err,
@@ -2142,7 +2150,7 @@ async function gql(query, variables, callId) {
       var now = Date.now();
       var meta = r.rateLimitMeta || { bucket: 'graphql', remaining: null, limit: null, resetAt: 0 };
       retryAt = meta.retryAt || now + DEFAULT_RL_BACKOFF_MS;
-      observeRateLimit(Object.assign({}, meta, { retryAt: retryAt }), true, errText, now);
+      if (!memoryOnly) observeRateLimit(Object.assign({}, meta, { retryAt: retryAt }), true, errText, now);
     }
     var failure = {
       err: errText,
@@ -2166,6 +2174,10 @@ async function gql(query, variables, callId) {
     viewerSwitched = observeAuthViewer(d.data.viewer.id, d.data.viewer.login);
   }
   var gqlOut = { data: d.data, effectiveAuthGen: authCacheGen };
+  if (memoryOnly) {
+    gqlOut.rateLimitMeta = r.rateLimitMeta;
+    if (r.ssoPartialOrgs) gqlOut.ssoPartialOrgs = r.ssoPartialOrgs;
+  }
   if (authStale) gqlOut.authStale = true;
   if (viewerSwitched) gqlOut.viewerSwitched = true;
   return gqlOut;
@@ -2324,10 +2336,10 @@ op('list_issues', 'issues', '列 issue(注意 PR 也会出现在结果里,带 pu
   });
 
 op('get_issue', 'issues', '读单条 issue', REPO_DOC + ', issue_number*:int',
-  async function (a, c) {
+  async function (a, c, memoryOnly) {
     var r = repoBase(a); if (r.err) return r;
     if (!a.issue_number) return { err: need('issue_number') };
-    return api({ url: r.base + '/issues/' + a.issue_number, callId: c });
+    return api({ url: r.base + '/issues/' + a.issue_number, callId: c, memoryOnly: memoryOnly });
   });
 
 op('create_issue', 'issues', '建 issue(写操作,内容先给用户确认)',
@@ -2704,9 +2716,9 @@ op('ensure_labels', 'repo', '确保 label 存在(缺的按默认色创建,已有
   });
 
 op('get_repo', 'repo', '仓库元信息(默认分支/可见性/权限等)', REPO_DOC,
-  async function (a, c) {
+  async function (a, c, memoryOnly) {
     var r = repoBase(a); if (r.err) return r;
-    return api({ url: r.base, callId: c });
+    return api({ url: r.base, callId: c, memoryOnly: memoryOnly });
   });
 
 op('list_tags', 'repo', '列 tag', REPO_DOC + ', ' + PP_DOC,
@@ -2844,8 +2856,8 @@ op('get_tag', 'repo', '取 tag 的 ref 对象', REPO_DOC + ', tag*:string',
 /* ── meta(2) ───────────────────────────────────────────────────────── */
 
 op('get_current_user', 'meta', '当前 token 对应的用户(login / id / 主页)', '{{noParameters}}',
-  async function (a, c) {
-    return api({ url: API + '/user', callId: c });
+  async function (a, c, memoryOnly) {
+    return api({ url: API + '/user', callId: c, memoryOnly: memoryOnly });
   });
 
 op('graphql', 'meta', '通用 GraphQL 逃生口(REST 覆盖不到的查询/变更用它)', 'query*:string, variables?:object',
@@ -2928,7 +2940,7 @@ op('list_check_runs_for_ref', 'commits', '列某 ref 的 check runs(CI 状态)',
     });
   });
 
-/* ── search(5) ─────────────────────────────────────────────────────── */
+/* ── search(6) ─────────────────────────────────────────────────────── */
 
 op('search_repos', 'search', '搜仓库(GitHub search 语法)', 'q*:string, sort?:stars|forks|help-wanted-issues|updated, order?:asc|desc, ' + PP_DOC,
   async function (a, c) {
@@ -2938,10 +2950,289 @@ op('search_repos', 'search', '搜仓库(GitHub search 语法)', 'q*:string, sort
 
 op('search_issues_and_prs', 'search', '搜 issue 与 PR(q 里用 is:pr / is:issue / repo:owner/name 收窄)',
   'q*:string, sort?, order?:asc|desc, ' + PP_DOC,
-  async function (a, c) {
+  async function (a, c, memoryOnly) {
     if (!a.q) return { err: need('q') };
-    return api({ url: API + '/search/issues' + qs({ q: a.q, sort: a.sort, order: a.order, per_page: a.per_page, page: a.page }), callId: c });
+    return api({ url: API + '/search/issues' + qs({ q: a.q, sort: a.sort, order: a.order, per_page: a.per_page, page: a.page }), callId: c, memoryOnly: memoryOnly });
   });
+
+// A one-shot read. Use the plugin's authenticated queries (including PAT fallback),
+// never the CLI identity, the PR card's merge-policy probe or its follow-up gate.
+op('get_contribution_brief', 'search', '按需只读汇总当前账号在指定仓库的 PR 和 Issue。只用完整同范围快照比较，明确代发项另列，不启动跟进。',
+  'repos*:owner/repo[1..10], closed_since?:YYYY-MM-DD (UTC), delegated?:owner/repo#number[0..10], previous?:snapshot',
+  getContributionBrief);
+
+function contributionScope(args) {
+  if (!Array.isArray(args.repos) || !args.repos.length || args.repos.length > 10 ||
+      Object.keys(args).some(k => !['repos', 'closed_since', 'delegated', 'previous'].includes(k))) return null;
+  const repos = new Set();
+  for (const repo of args.repos) {
+    if (typeof repo !== 'string' || !/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i.test(repo) ||
+        /\/\.{1,2}$/.test(repo)) return null;
+    repos.add(repo.toLowerCase());
+  }
+  const delegated = new Set();
+  const refs = args.delegated === undefined ? [] : args.delegated;
+  if (!Array.isArray(refs) || refs.length > 10) return null;
+  for (const ref of refs) {
+    const match = typeof ref === 'string' && /^([^#]+)#([1-9]\d*)$/.exec(ref);
+    if (!match || !repos.has(match[1].toLowerCase()) || !Number.isSafeInteger(Number(match[2]))) return null;
+    delegated.add(ref.toLowerCase());
+  }
+  const since = args.closed_since === undefined ? new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10) : args.closed_since;
+  if (typeof since !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(since) ||
+      !Number.isFinite(Date.parse(since)) || new Date(since).toISOString().slice(0, 10) !== since) return null;
+  return { repos: [...repos].sort(), closed_since: since, delegated: [...delegated].sort() };
+}
+
+const CONTRIBUTION_QUERY = `query ContributionBrief($ids:[ID!]!, $checks:String, $reviews:String, $threads:String) {
+  viewer { databaseId login }
+  nodes(ids:$ids) { ... on PullRequest {
+    id number repository { nameWithOwner } author { login ... on User { databaseId } }
+    state headRefOid isDraft mergeable reviewDecision updatedAt
+    latestOpinionatedReviews(first:100, after:$reviews) {
+      totalCount pageInfo { hasNextPage endCursor }
+      nodes { id state author { __typename login } commit { oid } }
+    }
+    reviewThreads(first:100, after:$threads) {
+      totalCount pageInfo { hasNextPage endCursor }
+      nodes { id isResolved isOutdated comments(last:1) { nodes { id author { login __typename } } } }
+    }
+    commits(last:1) { nodes { commit { oid statusCheckRollup {
+      contexts(first:100, after:$checks) {
+        totalCount pageInfo { hasNextPage endCursor }
+        nodes { __typename
+          ... on CheckRun { id databaseId name status conclusion startedAt completedAt
+            checkSuite { app { databaseId } workflowRun { databaseId runAttempt workflow { databaseId name } } } }
+          ... on StatusContext { id context state createdAt }
+        }
+      }
+    } } } }
+  } }
+}`;
+
+function contributionItem(data, repo, viewer, delegated) {
+  if (!data || !Number.isSafeInteger(data.number) || data.number <= 0 ||
+      data.repository_url?.toLowerCase() !== (API + '/repos/' + repo).toLowerCase() ||
+      !Number.isSafeInteger(data.user?.id) || typeof data.user.login !== 'string' || !data.user.login ||
+      !['open', 'closed'].includes(data.state) ||
+      typeof data.title !== 'string' || !Number.isFinite(Date.parse(data.updated_at))) return null;
+  const own = data.user.id === viewer.id && data.user.login.toLowerCase() === viewer.login.toLowerCase();
+  if (delegated ? data.user.id === viewer.id : !own) return null;
+  const pull = data.pull_request;
+  let state = data.state;
+  if (state === 'closed') {
+    if (pull && !Object.hasOwn(pull, 'merged_at')) return null;
+    if (pull) state = pull.merged_at ? 'merged' : 'closed_unmerged';
+    else if (['completed', 'not_planned', 'duplicate'].includes(data.state_reason)) state = data.state_reason;
+  }
+  if (pull && state === 'open' && !data.node_id) return null;
+  return {
+    key: repo + '#' + data.number, kind: pull ? 'pr' : 'issue', state,
+    title: data.title.slice(0, 120), updated_at: data.updated_at,
+    html_url: 'https://github.com/' + repo + (pull ? '/pull/' : '/issues/') + data.number,
+    author: data.user.login, delegated, nodeId: data.node_id,
+    assigned: data.assignees?.some(user => user.id === viewer.id) === true,
+  };
+}
+
+// Keep the search and detail budgets independent. Every gap disqualifies
+// the whole comparison, including displaced rows and incomplete SSO results.
+async function readContributionSearch(ctx, repo, state) {
+  const filter = state === 'open' ? 'is:open' : 'is:closed closed:>=' + ctx.scope.closed_since;
+  const q = 'repo:' + repo + ' author:@me ' + filter;
+  let total, seen = 0;
+  for (let page = 1; ; page++) {
+    const reply = await ctx.read('search', repo, () => OPS.search_issues_and_prs.run({
+      q, sort: 'updated', order: 'desc', per_page: 30, page,
+    }, ctx.callId, true));
+    if (!reply) return;
+    if (!Array.isArray(reply.items) || !Number.isSafeInteger(reply.total_count) || reply.total_count < 0 ||
+        reply.incomplete_results !== false || (page > 1 && total !== reply.total_count)) {
+      return ctx.warn(repo, 'incomplete_search');
+    }
+    total = reply.total_count;
+    for (const row of reply.items) {
+      const item = contributionItem(row, repo, ctx.viewer, false);
+      if (!item || row.state !== state || ctx.items.has(item.key)) return ctx.warn(repo, 'inconsistent_search');
+      if (ctx.items.size >= 60) return ctx.warn(repo, 'item_limit');
+      ctx.items.set(item.key, item);
+    }
+    seen += reply.items.length;
+    if (seen === total) return;
+    if (!reply.items.length || seen > total) return ctx.warn(repo, 'incomplete_search');
+    if (ctx.items.size >= 60 || total > 1000) return ctx.warn(repo, 'item_limit');
+  }
+}
+
+function contributionConnections(pr) {
+  const commit = pr.commits?.nodes?.[0]?.commit;
+  if (!pr.headRefOid || commit?.oid !== pr.headRefOid) return null;
+  return {
+    checks: commit.statusCheckRollup === null
+      ? { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] }
+      : commit.statusCheckRollup?.contexts,
+    threads: pr.reviewThreads,
+    reviews: pr.latestOpinionatedReviews,
+  };
+}
+
+// Only the initial read is batched. Continue a truncated connection with
+// that PR's own cursor, checking the head and totals again on each page.
+async function readContributionPull(ctx, item, pr) {
+  const skip = code => { item.problem = code; ctx.warn(item.key, code); };
+  const facts = { checks: [], threads: [], reviews: [] };
+  const totals = {};
+  let cursors = { checks: null, threads: null, reviews: null };
+  while (true) {
+    if (!pr || pr.id !== item.nodeId || pr.repository?.nameWithOwner?.toLowerCase() + '#' + pr.number !== item.key ||
+        pr.author?.databaseId !== ctx.viewer.id || pr.state !== 'OPEN' ||
+        typeof pr.isDraft !== 'boolean' || !pr.mergeable || !Number.isFinite(Date.parse(pr.updatedAt))) return skip('details_unavailable');
+    if (facts.headRefOid && (pr.headRefOid !== facts.headRefOid || pr.updatedAt !== facts.updatedAt)) return skip('head_changed');
+    const connections = contributionConnections(pr);
+    if (!connections) return skip('head_changed');
+    const next = {};
+    for (const name of Object.keys(cursors)) {
+      const part = connections[name];
+      if (!Array.isArray(part?.nodes) || !Number.isSafeInteger(part.totalCount) ||
+          typeof part.pageInfo?.hasNextPage !== 'boolean' || part.nodes.some(n => !n) ||
+          (totals[name] !== undefined && totals[name] !== part.totalCount)) return skip('incomplete_details');
+      totals[name] = part.totalCount;
+      facts[name].push(...part.nodes);
+      if (part.pageInfo.hasNextPage) {
+        const cursor = part.pageInfo.endCursor;
+        if (!cursor || cursor === cursors[name] || !part.nodes.length || facts[name].length >= part.totalCount) return skip('incomplete_details');
+        next[name] = cursor;
+      } else if (facts[name].length !== part.totalCount) return skip('incomplete_details');
+    }
+    const { headRefOid, updatedAt, isDraft, mergeable, reviewDecision } = pr;
+    Object.assign(facts, { headRefOid, updatedAt, isDraft, mergeable, reviewDecision });
+    if (!Object.keys(next).length) break;
+    cursors = next;
+    const rows = await ctx.pulls([item.nodeId], cursors);
+    if (!rows) return skip('incomplete_details');
+    pr = rows[0];
+  }
+  // A changing connection can repeat a row while still meeting totalCount.
+  for (const rows of [facts.checks, facts.threads, facts.reviews]) {
+    if (rows.some(row => !row.id) || new Set(rows.map(row => row.id)).size !== rows.length) return skip('incomplete_details');
+  }
+  if (facts.threads.some(t => typeof t.isResolved !== 'boolean' || typeof t.isOutdated !== 'boolean') ||
+      facts.reviews.some(r => !r.state) || facts.checks.some(c => c.__typename === 'CheckRun'
+        ? !c.name || !c.status || (c.status === 'COMPLETED' && !c.conclusion)
+        : c.__typename !== 'StatusContext' || !c.context || !c.state)) return skip('incomplete_details');
+  item.pr = facts;
+  item.updated_at = facts.updatedAt;
+}
+
+async function getContributionBrief(args, callId) {
+  const scope = contributionScope(args);
+  if (!scope) return { err: t('briefScope') };
+  // A search allowance is not the core REST allowance. Keep per-call quota
+  // observations separate from the shared PR-gate state and its disk cache.
+  const limits = {};
+  const warnings = [], items = new Map();
+  const warn = (where, code) => { warnings.push({ where, code }); };
+  const unavailable = code => ({ result: { data: { complete: false, comparison: 'incomplete', changes: null,
+    snapshot: null, warnings: [...warnings, { where: 'viewer', code }] } } });
+  let blocked = false, switched = false, generation, viewer, queries = 0;
+  async function read(bucket, where, request) {
+    if (blocked || switched) return null;
+    const until = activeBucketRateLimitUntil(bucket === 'search' ? 'rest' : bucket, Date.now()) || limits[bucket];
+    let res;
+    try { res = until ? { rateLimited: true, retryAt: until } : await request(); }
+    catch (_) { warn(where, 'read_failed'); return null; }
+    if (res.rateLimitMeta?.remaining === 0) limits[bucket] = res.rateLimitMeta.retryAt || Date.now() + DEFAULT_RL_BACKOFF_MS;
+    if (res.rateLimited) {
+      blocked = true;
+      warnings.push({ where, code: 'rate_limited', retry_at: res.retryAt || null });
+      return null;
+    }
+    if (res.authStale || res.viewerSwitched || (generation !== undefined && authCacheGen !== generation)) {
+      switched = true;
+      return null;
+    }
+    if (res.err || !res.data || res.ssoPartialOrgs) {
+      warn(where, res.ssoPartialOrgs ? 'partial_access' : 'read_failed');
+      return null;
+    }
+    return res.data;
+  }
+  const current = () => read('rest', 'viewer', () => OPS.get_current_user.run({}, callId, true));
+  const user = await current();
+  if (!Number.isSafeInteger(user?.id) || user.id <= 0 || typeof user.login !== 'string' || !user.login) return unavailable('identity_unverified');
+  viewer = { id: user.id, login: user.login };
+  generation = authCacheGen;
+  const sameViewer = actor => actor?.id === viewer.id && typeof actor.login === 'string' && actor.login.toLowerCase() === viewer.login.toLowerCase();
+  async function pulls(ids, cursors) {
+    if (++queries > 18) { warn('pr', 'query_limit'); return null; }
+    const data = await read('graphql', 'pr', () => gql(CONTRIBUTION_QUERY, { ids, ...cursors }, callId, true));
+    if (!data) return null;
+    if (!sameViewer({ id: data.viewer?.databaseId, login: data.viewer?.login })) { switched = true; return null; }
+    if (!Array.isArray(data.nodes) || data.nodes.length !== ids.length) { warn('pr', 'incomplete_details'); return null; }
+    return data.nodes;
+  }
+  const ctx = { callId, scope, viewer, items, warn, read, pulls };
+  for (const state of ['open', 'closed']) {
+    for (const repo of scope.repos) {
+      if (blocked || switched) break;
+      await readContributionSearch(ctx, repo, state);
+    }
+  }
+  // A zero-count search alone cannot distinguish an empty repo from one
+  // hidden by the current credentials. Resolve only the otherwise empty scopes.
+  for (const name of scope.repos) {
+    if (blocked || switched) break;
+    if (warnings.some(w => w.where === name) || [...items.keys()].some(key => key.startsWith(name + '#'))) continue;
+    const [owner, repo] = name.split('/');
+    const meta = await read('rest', name, () => OPS.get_repo.run({ owner, repo }, callId, true));
+    if (meta && meta.full_name?.toLowerCase() !== name) warn(name, 'unverified_repository');
+  }
+  for (const ref of scope.delegated) {
+    if (blocked || switched) break;
+    if (items.has(ref)) continue;
+    const [name, number] = ref.split('#');
+    const [owner, repo] = name.split('/');
+    const data = await read('rest', ref, () => OPS.get_issue.run({ owner, repo, issue_number: Number(number) }, callId, true));
+    if (!data) continue;
+    const item = contributionItem(data, name, viewer, true);
+    if (!item || item.key !== ref) warn(ref, 'unverified_reference');
+    else items.set(ref, item);
+  }
+  const entries = [...items.values()];
+  const open = entries.filter(i => !i.delegated && i.kind === 'pr' && i.state === 'open');
+  for (let i = 0; i < open.length && !blocked && !switched; i += 6) {
+    const batch = open.slice(i, i + 6);
+    const rows = await pulls(batch.map(item => item.nodeId));
+    if (!rows) continue;
+    for (let j = 0; j < batch.length; j++) await readContributionPull(ctx, batch[j], rows[j]);
+  }
+  // Never expose another account's rows, even if the token changed during a
+  // REST-only scan, the tail request was throttled, or the worker is delayed.
+  if (switched) return unavailable('identity_changed');
+  if (blocked) return unavailable('identity_unverified');
+  const last = await current();
+  if (!last) return unavailable(switched ? 'identity_changed' : 'identity_unverified');
+  if (!sameViewer(last)) return unavailable('identity_changed');
+  let result;
+  try {
+    result = await cindy.node.request({ method: 'contributionBrief',
+      params: { viewer, scope, items: entries, warnings, previous: args.previous } });
+  } catch (_) { return { err: t('briefUnavailable') }; }
+  if (generation !== authCacheGen) return unavailable('identity_changed');
+  if (!result?.ok || !result.result) return { err: t('briefUnavailable') };
+  const brief = result.result;
+  if (JSON.stringify(brief).length > RESULT_MAX_CHARS) {
+    // Keep the useful current state ahead of history or an unparseable JSON preview.
+    Object.assign(brief, { complete: false, comparison: 'incomplete', changes: null, snapshot: null });
+    brief.warnings.push({ where: 'scope', code: 'narrow_scope' });
+    for (const item of brief.delegated) delete item.change;
+    for (const group of ['ended', 'waiting', 'delegated', 'verify', 'needs_me']) {
+      while (brief[group].length && JSON.stringify(brief).length > RESULT_MAX_CHARS) brief[group].pop();
+    }
+  }
+  // A pre-shaped result bypasses deliver(), including its optional file sink.
+  return { result: { data: brief } };
+}
 
 op('search_commits', 'search', '搜 commit', 'q*:string, sort?:author-date|committer-date, order?, ' + PP_DOC,
   async function (a, c) {
@@ -3539,6 +3830,7 @@ var OP_DESC = {
     list_check_runs_for_ref: 'List check runs for a ref (CI status)',
     search_repos: 'Search repositories (GitHub search syntax)',
     search_issues_and_prs: 'Search issues and PRs (narrow with is:pr / is:issue / repo:owner/name in q)',
+    get_contribution_brief: 'Read the signed-in user’s PRs and issues in named repos on demand. Compare only complete matching snapshots. List explicit proxy submissions separately. No follow-up.',
     search_commits: 'Search commits',
     search_code: 'Search code (narrow with repo: / path: / language: in q)',
     search_users: 'Search users',
@@ -3658,6 +3950,7 @@ var OP_DESC = {
     list_check_runs_for_ref: 'ref の check runs を一覧表示(CI の状態)',
     search_repos: 'リポジトリを検索(GitHub の検索構文)',
     search_issues_and_prs: 'issue と PR を検索(q で is:pr / is:issue / repo:owner/name を使って絞り込む)',
+    get_contribution_brief: '指定リポジトリでログイン中のユーザーの PR と Issue を読み取り専用で集計。同一範囲の完全な記録だけを比較し、指定された代理投稿は別に表示。自動フォローなし。',
     search_commits: 'commit を検索',
     search_code: 'コードを検索(q で repo: / path: / language: を使って絞り込む)',
     search_users: 'ユーザーを検索',
@@ -3777,6 +4070,7 @@ var OP_DESC = {
     list_check_runs_for_ref: 'ref의 check runs 목록 조회(CI 상태)',
     search_repos: '저장소 검색(GitHub 검색 문법)',
     search_issues_and_prs: 'issue와 PR 검색(q에 is:pr / is:issue / repo:owner/name으로 범위 축소)',
+    get_contribution_brief: '지정한 저장소에서 현재 계정의 PR과 이슈를 요청 시 읽기 전용으로 요약합니다. 범위가 같은 전체 스냅샷만 비교하고 지정된 대리 등록 항목은 따로 표시합니다. 자동 추적 없음.',
     search_commits: 'commit 검색',
     search_code: '코드 검색(q에 repo: / path: / language:로 범위 축소)',
     search_users: '사용자 검색',
@@ -3891,6 +4185,7 @@ function listTools(args) {
 
 async function callTool(args, callId) {
   var name = args && args.name ? String(args.name) : '';
+  if (name === 'get_contribution_brief' && args.out_file) return fail(t('briefScope'));
   if (!name) return fail(t('requiredName'));
   var entry = OPS[name];
   if (!entry) {

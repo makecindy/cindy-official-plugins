@@ -12,11 +12,8 @@ import path from 'node:path';
 import { resolvePullRequestTarget } from './lib/repo-target.mjs';
 import { applyRequiredChecks, requiredChecksOf } from './lib/required-checks.mjs';
 import { classifyMergeQueue } from './lib/merge-queue.mjs';
+import { checkOutcome, latestChecks, normalizeCheckRun, summarizeChecks } from './lib/pr-checks.mjs';
 
-const PASS_CONCLUSIONS = new Set(['SUCCESS', 'SKIPPED', 'NEUTRAL']);
-const FAIL_CONCLUSIONS = new Set(['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'STALE', 'STARTUP_FAILURE']);
-const ACTION_REQUIRED_CONCLUSIONS = new Set(['ACTION_REQUIRED']);
-const PENDING_STATES = new Set(['QUEUED', 'IN_PROGRESS', 'PENDING', 'REQUESTED', 'WAITING', 'EXPECTED']);
 const VERDICT_EXIT_CODES = {
   READY: 0,
   MERGED_CLEANUP_READY: 0,
@@ -274,65 +271,6 @@ function lastCommit(prView) {
   return commits.length ? commits[commits.length - 1] : null;
 }
 
-function isCheckPending(c) {
-  if (!c) return false;
-  if (c.type === 'CheckRun') return c.status && c.status !== 'COMPLETED';
-  if (c.type === 'StatusContext') return PENDING_STATES.has(c.status);
-  return PENDING_STATES.has(c.status);
-}
-
-function isCheckActionRequired(c) {
-  return ACTION_REQUIRED_CONCLUSIONS.has(c?.conclusion);
-}
-
-function isCheckFailure(c) {
-  if (!c) return false;
-  if (c.type === 'StatusContext') return FAIL_CONCLUSIONS.has(c.status);
-  if (!c.conclusion) return false;
-  return !PASS_CONCLUSIONS.has(c.conclusion) && !isCheckActionRequired(c);
-}
-
-/** pending / failed / passed, as the gate's events read it (action-required counts as failed). */
-function checkOutcome(c) {
-  if (isCheckPending(c)) return 'pending';
-  if (isCheckFailure(c) || isCheckActionRequired(c)) return 'failed';
-  return 'passed';
-}
-
-/**
- * Keep only the latest run of each check. A re-run adds a new run under the same name and the
- * rollup keeps the old one, so a cancelled or failed attempt that a later run replaced would
- * otherwise count as failing forever (a follow-up woke 91 times on one such leftover).
- */
-function latestChecks(checks) {
-  const latest = new Map();
-  for (const c of checks) {
-    const key = `${c.workflowName ?? ''}\u0000${c.name ?? ''}`;
-    const at = Date.parse(c.startedAt ?? c.completedAt ?? '') || 0;
-    const kept = latest.get(key);
-    if (!kept || at >= kept.at) latest.set(key, { at, check: c });
-  }
-  return [...latest.values()].map((entry) => entry.check);
-}
-
-function summarizeChecks(checks, unavailable, truncated, totalCount) {
-  const pendingRuns = checks.filter(isCheckPending);
-  const failingRuns = checks.filter(isCheckFailure);
-  const actionRequiredRuns = checks.filter(isCheckActionRequired);
-  return {
-    total: checks.length,
-    totalCount,
-    pending: pendingRuns.length,
-    failed: failingRuns.length,
-    actionRequired: actionRequiredRuns.length,
-    unavailable,
-    truncated,
-    pendingRuns,
-    failingRuns,
-    actionRequiredRuns,
-  };
-}
-
 function addBlocker(blockers, condition, name) {
   if (condition) blockers.push(name);
 }
@@ -400,20 +338,6 @@ async function ghPrViewJson(number, repo) {
     'statusCheckRollup,commits,headRefOid',
   ]);
   return JSON.parse(stdout);
-}
-
-function normalizeCheckRun(x) {
-  if (!x || typeof x !== 'object') return null;
-  return {
-    type: x.__typename || null,
-    name: x.name || x.context || null,
-    status: x.status || x.state || null,
-    conclusion: x.conclusion || null,
-    detailsUrl: x.detailsUrl || x.targetUrl || null,
-    startedAt: x.startedAt || x.createdAt || null,
-    completedAt: x.completedAt || null,
-    workflowName: x.workflowName || x.checkSuite?.workflowRun?.workflow?.name || null,
-  };
 }
 
 function normalizeComment(c) {

@@ -1,9 +1,11 @@
 ---
 name: pr
-description: Carry a GitHub pull request from start to merge in any Git repository - start the work on a fresh branch, open the PR only when the user asks for it, fix failing checks, merge conflicts and review feedback, follow it in the background, and clean up after merge. Use when the user invokes /pr or gives a PR link, starts a feature or fix that will become a pull request, or asks to open, fix or follow a PR.
+description: Use for /pr, PR links, features or fixes headed for review, and read-only cross-repo contribution briefs. For PR work, start a fresh branch, open a PR only on request, address checks, conflicts and reviews, follow in the background and clean up after merge.
 ---
 
 # PR
+
+For a contribution brief, even with PR links, use `references/contribution-brief.md` only. No cards or follow-up.
 
 Take a change from its first edit to a merged pull request without the user having to supervise. The goal is a mergeable PR, not answering every comment: before each round ask "what still stands between this PR and mergeable?" Ready to merge is a milestone, not the end of follow-up: keep watching until the PR is merged or closed, subject to the stop rules in section 5.
 

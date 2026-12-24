@@ -914,6 +914,9 @@ if (require.main === module || globalThis.__CINDY_NODE__) {
         reply.result = readRateLimitState();
       } else if (req.method === 'parseActionsWorkflow') {
         reply.result = require('./actions-workflow.cjs').parseWorkflow(req.params.content);
+      } else if (req.method === 'contributionBrief') {
+        const { contributionBrief } = await import('../skills/pr/scripts/lib/contribution-brief.mjs');
+        reply.result = contributionBrief(req.params);
       } else if (req.method === 'readActionsDecision') {
         reply.result = require('../skills/pr/scripts/lib/actions-gate-state.cjs')
           .readDecision(defaultPrStateDir(), req.params.cardId, req.params.scheduleId);
