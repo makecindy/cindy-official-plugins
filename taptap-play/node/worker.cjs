@@ -109,11 +109,11 @@ const PERF_PROBE = `<script data-tp-perf>(function(){if(window.__xdProbe)return;
 // 电脑上模拟手机：游戏按触屏判断该不该显示屏幕按键，和在 App 里一样。真正的点按仍来自鼠标。
 const TOUCH_PROBE = `<script data-tp-touch>(function(){var fix=function(q){return String(q).replace(/\\((?:any-)?pointer:\\s*(coarse|fine)\\)|\\((?:any-)?hover:\\s*hover\\)/g,function(_,k){return k==='coarse'?'(min-width:0px)':'(max-width:0px)'})};var mm=window.matchMedia.bind(window);window.matchMedia=function(q){return mm(fix(q))};try{Object.defineProperty(navigator,'maxTouchPoints',{configurable:true,get:function(){return 5}})}catch(e){}addEventListener('DOMContentLoaded',function(){var walk=function(rules){for(var i=0;i<rules.length;i++){var r=rules[i];if(r.media&&/pointer|hover/.test(r.media.mediaText))r.media.mediaText=fix(r.media.mediaText);if(r.cssRules)walk(r.cssRules)}};for(var i=0;i<document.styleSheets.length;i++){try{walk(document.styleSheets[i].cssRules)}catch(e){}}})})();</script>`;
 
-function injectProbe(buf, extra = '') {
+function injectProbe(buf, extra = '', mobile = false) {
   const html = buf.toString('utf8');
-  const m = /<head[^>]*>/i.exec(html);
+  const m = /<head\b[^>]*>/i.exec(html) || /^\s*<!doctype[^>]*>/i.exec(html);
   const idx = m ? m.index + m[0].length : 0;
-  return Buffer.from(html.slice(0, idx) + ERROR_PROBE + extra + html.slice(idx), 'utf8');
+  return Buffer.from(html.slice(0, idx) + policy.STUDIO_PREVIEW + (mobile ? '' : ERROR_PROBE) + extra + html.slice(idx), 'utf8');
 }
 
 function contentTypeFor(relPath) {
@@ -644,7 +644,7 @@ async function startStudioServer(key) {
       return;
     }
     const html = renderFeedHostHtml({
-      game: meta, entryUrl, runtimeMode, viewportId: viewport, lang,
+      game: meta, saveKey: gameKey, entryUrl, runtimeMode, viewportId: viewport, lang,
       showSafe: guides, showRail: rail, keepRail: !!meta.raw.keepRail, initialAchievements,
     });
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -682,7 +682,8 @@ async function startStudioServer(key) {
       const rel = url.pathname.slice(4) || 'index.html';
       const found = mobileI18n ? resolveStaticFile(__dirname, 'game-i18n.js') : previewFile(rel);
       if (!found) { res.writeHead(404); res.end('Not found'); return; }
-      const raw = fs.readFileSync(found.filePath);
+      const source = fs.readFileSync(found.filePath);
+      const raw = found.rel === 'index.html' ? injectProbe(source, '', true) : source;
       res.writeHead(200, { 'Content-Type': contentTypeFor(found.rel), 'Content-Length': raw.length, 'Cache-Control': 'private, no-cache' });
       res.end(req.method === 'HEAD' ? undefined : raw);
       return;
@@ -1041,8 +1042,10 @@ async function handleInit(params) {
     args.push('--wish=' + params.wishId);
   }
   const res = await runCli(args, { cwd: params.workdir || process.cwd() });
-  return { ...res, dir: targetDir };
+  return { ...res, dir: targetDir, previewTools };
 }
+
+const previewTools = "Cindy 本地试玩可用 window.xdPreview?.panel({ '重试': () => restartLevel() }) 注册本作的调试动作，开玩后才显示。别用它授权或发奖。用 window.name 的 feedStore 读档，开玩时发完整 store，桌面「存档」里备份、清空、恢复复测。详见指南 Preview tools。";
 
 async function handlePreviewStart(params) {
   const gameDir = resolveSessionGameDir(params);
@@ -1074,6 +1077,7 @@ async function handlePreviewStart(params) {
     remoteWallUrl: `http://127.0.0.1:${srv.shellPort}/_mv/wall.html`,
     phoneHint: '用户在手机上时，请他点预览卡片上的「试玩」：Cindy 会经自己的通道把游戏传到手机打开，不需要同一网络，也不用扫码。不要让用户扫码或手动输入本机地址。',
     devPlayHint: DEV_PLAY_HINT,
+    previewTools,
   };
 }
 

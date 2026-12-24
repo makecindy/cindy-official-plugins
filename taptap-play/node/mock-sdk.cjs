@@ -598,6 +598,7 @@ function renderFeedHostHtmlZh(opts) {
   const title = escHtml(game.title || game.id || 'TapTap Play Game');
   const bootPayload = JSON.stringify({
     id: game.id || 'local-game',
+    saveKey: opts.saveKey || game.id || 'local-game',
     title: game.title || game.id || 'Local Game',
     hint: game.hint || '点击屏幕接手试玩',
     ai: game.ai !== false,
@@ -757,7 +758,7 @@ let liked = false;
 const replacedSaveDocuments = new WeakSet();
 const isHuman = () => mode === 'human', isRunning = () => running, getLocale = () => locale, gameWindow = () => fr.contentWindow;
 
-const STORE_KEY = 'taptap-play-studio:save:' + BOOT.id;
+const STORE_KEY = 'taptap-play-studio:save:' + BOOT.saveKey;
 const SAVE_LIMIT_BYTES = ${policy.SAVE_MAX_BYTES};
 
 function emitStudio(kind, data) {
@@ -779,7 +780,7 @@ function writeSave(val) {
     const str = JSON.stringify(val ?? null);
     const bytes = new TextEncoder().encode(str).length;
     if (bytes > SAVE_LIMIT_BYTES) {
-      emitStudio('error', { source: 'store', message: '存档超过开放发布 64 KB 上限（' + bytes + ' bytes），已被拦截。' });
+      emitStudio('error', { source: 'store', message: '存档超过开放发布上限（' + bytes + ' bytes），已被拦截。' });
       return false;
     }
     if (val == null) localStorage.removeItem(STORE_KEY);
