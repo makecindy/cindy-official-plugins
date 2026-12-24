@@ -13,6 +13,7 @@
 ```bash
 taptap-cli development capabilities ads --runtime h5 --platform pc --region cn
 taptap-cli development capabilities iap
+taptap-cli development capabilities update --runtime h5
 taptap-cli development capabilities --runtime instant --platform pc
 ```
 
@@ -21,6 +22,7 @@ taptap-cli development capabilities --runtime instant --platform pc
 - `--platform`：`android` / `ios` / `pc` / `macos`（`windows` → pc，`osx` → macos）。
 - `--region`：`cn` / `intl`。
 - 输出含 `runtime_baseline`（容器版本与接入状态）、`catalog`（能力清单）和 `entries`（条目事实）。
+- 版本更新（`update`，别名 `update-manager` / `get-update-manager` / `version-update`）：仅 Instant 运行时（Android CN / iOS CN/Intl）支持 `tap.getUpdateManager`；H5 全端与 UrhoX 全端均为 `unsupported`，版本更新由宿主容器管控，H5 同 TapTap 进程内刷新页面不会换整包，验收新版本需重启 TapTap 客户端进程。
 
 status：`supported` 可用；`degraded` 形态裁剪；`gated` 实现就绪但受放量开关门控；`unsupported` 不支持。未命中任何规则的组合按 `unsupported` 且 notes 标注未验证范围。
 

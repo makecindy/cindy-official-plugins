@@ -13,7 +13,7 @@
 | `project_kind` | 识别依据 | `next_commands` |
 | --- | --- | --- |
 | `urhox` | `.project/project.json`，或 `scripts/Main.lua` + `.project/` / `urhox-libs/` | `package-management list-spark-versions`、`app +bind-spark-version --dry-run` |
-| `mini_app` | 根或 `dist/build/public` 下的 `game.json` | `upload-mini-app-package <zip>`、`diagnose-package-type` |
+| `mini_app` | 根或 `dist/`、`build/`、`public/` 下的 `game.json` | `upload-mini-app-package <zip>`、`diagnose-package-type` |
 | `h5` | 存在 `index.html` 且没有 `game.json` | `upload-h5-package <dir> --screen-orientation`、`diagnose-package-type` |
 | `unknown` | 以上都不匹配 | 只给 `diagnose-package-type`，不猜测 H5 入口 |
 
@@ -24,6 +24,7 @@ UrhoX 工程由 TapTap 制造构建版本；CLI 只查版本、取自测码、�
 | code | 级别 | 触发条件 | 处理 |
 | --- | --- | --- | --- |
 | `game_json_invalid` | error | `game.json` 不可读或不是合法 JSON | 修正 JSON 后重新导出 |
+| `game_js_missing` | error | `mini_app` 包体根级缺少 `game.js` 或内容为空 | 确认导出产物根级包含非空入口 `game.js` 后再上传 |
 | `orientation_missing_or_invalid` | warning | `deviceOrientation` 存在但不在 `portrait/landscape/landscapeLeft/landscapeRight` | 改成受支持的方向 |
 | `subpackage_root_missing` | error | `subpackages` / `subPackages` 的 `root` 目录缺失，或缺少入口 `game.js` | 重新导出分包到声明的 root |
 | `package_size_exceeded` | error | 可打包总字节数 > 60 MiB | 裁剪资源或拆分包 |
@@ -53,6 +54,7 @@ UrhoX 工程由 TapTap 制造构建版本；CLI 只查版本、取自测码、�
 # 有意命中规则的最小片段，用于确认规则与级别
 taptap-cli development check --runtime instant --code 'tap.getOpenDataContext()'
 taptap-cli development check --runtime h5 --platform pc --code 'tap.getUserInfo()'
+taptap-cli development check --runtime h5 --code 'tap.getUpdateManager()'
 taptap-cli development check --runtime urhox --code 'tap.createRewardedVideoAd({})'
 ```
 
@@ -67,6 +69,7 @@ taptap-cli development check --runtime urhox --code 'tap.createRewardedVideoAd({
 | `h5_non_rewarded_ad_blocked` | `h5` | error | H5 只支持激励视频，其他广告形态运行期报 `10001` / `100` |
 | `urhox_js_tap_global_misuse` | `urhox` | error | 改用 `SDK.CreateRewardedVideoAd`、`urhox-libs/Shop` 与 `sdk:*` 桥接 |
 | `pc_h5_unsupported_api` | `h5` 且平台含 `pc`/`macos` | warning | PC H5 不支持主动 `authorize`/`getUserInfo`，按平台降级 |
+| `h5_update_manager_unsupported` | `h5` | warning | H5 Web 容器不提供 `getUpdateManager`，跨端代码仅在 Instant 生效；验收新发 H5 版本需重启 TapTap 客户端进程 |
 | `widget_macos_intl_degradation` | 平台含 `macos` 或 `region=intl` | info | macOS 返 `1518006`、海外返 `501/1518003`，失败回调必须静默降级 |
 | `urhox_pc_payment_gated` | `urhox` 且平台含 `pc`/`macos` | warning | 支付前用 `sdk:IsPCPaymentAvailable()` 判空 |
 | `multiplayer_*` | `instant` / `h5` 含联机调用 | 同 `check-multiplayer` | 复用 6 条联机启发式规则，级别与判定口径完全一致 |

@@ -87,17 +87,18 @@ taptap-cli package-management update-spark-orientation --dev-id <developerId> --
 
 ## 隐私声明
 
+普通游戏和关卡的日常隐私维护按[独立声明流程](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md#隐私声明办理流程)办理。先查进度。只有开发者明确确认游戏和第三方服务均不处理个人信息，且支持首次保存时，才预览“不处理个人信息”草稿，并在同一次保存确认中说明好友、昵称头像、相册等功能可能受限。
+
 ```bash
 # quality-gate: dry-run-skip=live-read
-taptap-cli qualification get-mini-app-privacy-options --dev-id <developerId> --app-id <appId>
-taptap-cli qualification save-mini-app-privacy --dev-id <developerId> --app-id <appId> \
-  --data '{"is_privacy_no_processing":true}' --idempotency-key <privacy-key> --dry-run
+taptap-cli qualification get-privacy-progress --dev-id <developerId> --app-id <appId> --json
+taptap-cli qualification save-mini-app-no-processing-draft --dev-id <developerId> --app-id <appId> \
+  --data '{"expected_snapshot":"<snapshot>","confirm_no_processing":true}' --idempotency-key <privacy-key> --dry-run
 ```
 
-- 常规隐私正文和历史声明仍优先交接 Web；只有用户明确选择“不处理个人信息”且查询确认支持时，才使用 CLI 的有限声明能力。
-- `is_privacy_no_processing=true` 表示游戏完全不处理个人信息；不能为了简化流程而默认选择。
-- 声明处理个人信息时，`personal_data_types` 和 `contacts` 都必须非空；`contacts[].type` 为 `LANDLINE` / `EMAIL` / `PHONE`，个人信息类型 ID 取自 `get-mini-app-privacy-options`。
-- `version_id` 与 `report_key` 必须成对提供：有扫描报告时一起传，没有就都不传。
+- `expected_snapshot` 来自独立隐私进度。确认保存后沿用原输入和幂等键执行并读回。已有声明先核对，不重复首次保存。涉及个人信息、联系人或历史正文修改时由用户在开发者后台办理。普通游戏进入“资质认证 → 隐私合规”，关卡进入“游戏包体”，提前说明后者保存可能直接送审，返回后先核对进度。
+- 具备提交条件时，按最新独立声明快照预览 `submit-privacy-review`，获得提审确认后直接提交，无需选包或扫描。仅用户明确要求扫描或旧提审接口同时要求 `version_id` 和 `report_key` 时才[按需扫描](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md#按需扫描)。失败时先核对，不自动补扫或重试。
+- 只有办理[创意工坊升级](taptap-suite/references/taptap-app-edit/references/app-edit-level-upgrade.md)时才使用升级流程核对所选包体和扫描报告。
 
 ## Spark 项目绑定与版本绑定
 

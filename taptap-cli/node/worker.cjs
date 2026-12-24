@@ -1107,8 +1107,37 @@ const LOCAL_FILE_FLAGS = new Set([
   'output', 'output-dir', 'out', 'file', 'icon-file', 'qr-out', 'manifest',
 ]);
 
+const LOCAL_FILE_DATA_KEYS = new Set(['image', 'images', 'file', 'icon-file']);
+
+function looksLikeLocalPath(value) {
+  return typeof value === 'string'
+    && Boolean(value)
+    && !/^(?:https?:\/\/|data:|\/\/)/i.test(value);
+}
+
+function dataHasLocalFilePaths(value, key) {
+  if (key && LOCAL_FILE_DATA_KEYS.has(key.replace(/_/g, '-'))) {
+    if (looksLikeLocalPath(value)) return true;
+    if (Array.isArray(value) && value.some(looksLikeLocalPath)) return true;
+  }
+  if (Array.isArray(value)) return value.some((item) => dataHasLocalFilePaths(item));
+  if (value && typeof value === 'object') {
+    return Object.entries(value).some(([childKey, child]) => dataHasLocalFilePaths(child, childKey));
+  }
+  return false;
+}
+
 function hasLocalFileFlags(args) {
-  if (typeof args.data === 'string' && args.data.startsWith('@')) return true;
+  if (typeof args.data === 'string') {
+    if (args.data.startsWith('@')) return true;
+    try {
+      if (dataHasLocalFilePaths(JSON.parse(args.data))) return true;
+    } catch (_) {
+      // Invalid JSON is rejected by the CLI itself; nothing to inspect here.
+    }
+  } else if (args.data && typeof args.data === 'object' && dataHasLocalFilePaths(args.data)) {
+    return true;
+  }
   return Object.entries(args).some(([key, value]) =>
     LOCAL_FILE_FLAGS.has(key.replace(/_/g, '-'))
       && typeof value === 'string' && Boolean(value));

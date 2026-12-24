@@ -5,6 +5,7 @@
 - [资质类型](#资质类型)
 - [构造原则](#构造原则)
 - [常见示例](#常见示例)
+- [AI 接入声明](#ai-接入声明)
 
 ## 适用场景
 
@@ -50,9 +51,10 @@ call_tool(name:"schema", args:{_positional:["qualification","save-draft"]})
 }
 ```
 
-APK ICP 需要完整主体字段，单独 icp_number + icp_file 不代表可提审。本手册不收集或回显主体证件/联系人；请用户在同一环境的开发者后台填写并保存主体资料。完成后，CLI 查询 `get-assessment`，核对材料是否保存，再根据 `write_domain` 与 `submit_blockers` 确认能否继续提审；这些字段用于执行判断，不要求用户填写。小游戏 ICP 属于独立域，不用应用资质接口代办。
+常规 APK 的 ICP 核准信息包括包体库提供的 APK 包名、核准主办方类型、对应主体信息和 ICP 核准号。包名只读，无需核准截图，不再索取或补传 `icp_file`。主体资料由用户在同一环境的开发者后台填写。保存后查 `get-assessment`，按应用资质域核对草稿和提交条件。包含小游戏时另查[小游戏备案](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md#备案icp-和主体)。前置备案和广告相关证明按对应入口核对。
 
-隐私合规：
+
+以下示例仅适用于允许自填链接的[客户端隐私政策](#客户端隐私政策)。
 
 ```json
 {
@@ -65,22 +67,6 @@ APK ICP 需要完整主体字段，单独 icp_number + icp_file 不代表可提�
 }
 ```
 
-AI 接入声明的最小输入（不提供 AIGC 服务、无证明文件时）：`qualification_type=ai-declaration`、`aigc_qualification.provide_aigc_service=false`、`aigc_qualification.package_types=["<包体>"]`；不需要 `proof_file`/`proof_files`。如用户已明确「游戏不含 AI 生成内容」这一事实，可同时用 `app_features.has_ai_content=false` 一并保存（未确认时不要默认填 false）。
-
-游戏接入生成式 AI 服务时，提供游戏内带有“AI 生成内容”标识的 JPG 或 PNG 截图。以下示例为 APK 添加一张证明截图。
-
-```json
-{
-  "qualification": {
-    "qualification_type": "ai-declaration",
-    "aigc_qualification": {
-      "provide_aigc_service": true,
-      "proof_file": { "type": "img", "url": "<https-url>" },
-      "package_types": ["apk"]
-    }
-  }
-}
-```
 
 软件著作权：
 
@@ -143,16 +129,84 @@ IP 授权书：
 | `anti_addiction_ge16_lt18_recharge_file` | 16–18 周岁充值限制文件 |
 | `anti_addiction_video_file` | 防沉迷说明视频 |
 
-“接入防沉迷”= 接入未成年人防沉迷服务（TapTap SDK / 其他 / 新规）；未接入时走包体侧 `apk_anti_addiction_status=not-integrated` + 授权 TapPlay 免安装上架。
+按[各域要求](taptap-suite/references/taptap-qualification/references/qualification-draft.md#小游戏域材料边界)分别办理。APK 未自行接入时，先核对包体侧 `apk_anti_addiction_status` 和 TapPlay 授权。授权必须征得用户同意。只有评估确认豁免时才跳过该端材料，强制审核仍按返回要求办理。不能把 APK 豁免套用到 Windows 和 Tap 小游戏。
+
+## 客户端隐私政策
+
+APK 和 Windows 共用一份政策，纯 Windows 可自填链接。先查 `assessment.privacy_policy_modes.allowed`，以当前服务端支持的选项为准。
+
+- `url` 可用时，沿用现有有效链接或由用户提供链接。`hosted` 可用、没有不可用原因且用户选择托管时，在 `privacy_qualification` 传 `use_general_privacy_policy:true`，链接由服务端生成。缺少托管资格时不能擅自改成其他方式。
+- 托管取决于创作大赛报名、未发布 APK 的 TapPlay 授权和未自行接入防沉迷等条件。按 `hosted_unavailable_reason` 说明原因。`developer_not_registered` 表示未报名，`tap_play_not_available` 表示 TapPlay 条件不满足，不猜具体哪一项未达标。
+- `not_applicable` 表示托管不适用，例如纯 Windows。只有小游戏包体时按准入办理独立隐私声明。`unknown` 或缺少选项时说明资格尚未确认，不推荐托管。已存在托管政策不能证明当前允许新选托管，不擅自改写原政策。
+
+## AI 接入声明
+
+1. 只在本次需要声明时核对接入情况。沿用同一游戏及包体范围的明确答复或已保存声明。`has_saved_material=true` 且 `material_summary.provide_aigc_service` 明确为 `false` 才能从回读确认未接入。仅有包体、截图、历史默认值或旧特征值均不能推断接入情况。确认本次缺答时只问一次“游戏内是否接入生成式 AI 服务？”开发时用 AI 制作素材、编写代码不算接入。读取失败时先核实，用户不确定时保留待确认，不默认填 `false`。
+2. 办理声明时，用同一答复填写 `app_features.has_ai_content` 和 `qualification.aigc_qualification.provide_aigc_service`。多包体只补问不明确的适用范围，任一包体接入则两项均为 `true`。用 `aigc_qualification.package_types` 列出实际接入的包体。全部未接入且无证明时，明确传 `provide_aigc_service:false`、`package_types:[]` 和 `proof_files:[]`。已有截图时先按下文核对删除影响。不要改动 `app_features.package_types`。
+3. 把声明和本次要保存的判断依据放进同一次 `save-draft`，按[草稿流程](taptap-suite/references/taptap-qualification/references/qualification-draft.md#保存非敏感材料)预览，向用户说明适用包体、接入情况及其余变更，只确认一次。确认后用相同输入保存。仅咨询时不写入，单独修改其他事实时不附加 AI 声明。
+4. 重新查询 `get-assessment`，核对 `declared_app_features.has_ai_content`、`material_summary` 下的 `provide_aigc_service`、`aigc_package_types`、`proof_files` 及 `ai-declaration` 的 `has_saved_material`、`status` 和 `submit_blockers`。读回缺失或不符时，说明未确认的项并核对适用包体，不重复询问已明确的答复。
+
+
+### 接入证明截图
+
+- **保存草稿时可以缺图**。未接入无需截图。已接入但暂时缺图时，保留接入答复和适用包体，告知还缺哪些截图。仍接入且截图未变时省略两个证明字段，沿用已有证明。
+- **提审前补齐截图**。每个接入的包体需一张带「AI 生成内容」标识的游戏内截图。H5、TapTap 小游戏和 TapTap 制造共用一组声明，只向用户收一次截图，按实际涉及的 `h5`、`mini_app`、`spark` 分别填写文件引用。APK 和 Windows 各自办理。
+- **草稿和提审都要核对附件**。截图限 JPG、JPEG 或 PNG，每张不超过 10 MB（10 × 1024 × 1024 字节）。仅有地址时不猜文件属性。私密截图请开发者在后台上传，不能放入公开素材库。
+
+例如，开发者确认 H5 无需联网、无内购、未接入生成式 AI 服务，且没有已有截图需要删除。以下请求一次保存判断依据和明确的未接入声明。读回两个答复均为 `false` 且 `has_saved_material=true` 后，才报告已保存未接入声明。
+
+```json
+{
+  "expected_snapshot": "<刚读取的 snapshot>",
+  "app_features": {
+    "is_internet_required": false,
+    "has_in_app_purchase": false,
+    "has_ai_content": false
+  },
+  "qualification": {
+    "qualification_type": "ai-declaration",
+    "aigc_qualification": {
+      "provide_aigc_service": false,
+      "package_types": [],
+      "proof_files": []
+    }
+  }
+}
+```
+
+若当前接口仍要求未接入时填写适用包体，使用已核实的适用范围（如 `["h5"]`）和 `provide_aigc_service:false`，无截图时省略证明字段。已尝试保存的先回读，避免重复写入。需要改动请求时按新预览确认，保存后仍须核对 `has_saved_material` 和声明值。
+
+以下示例为已接入生成式 AI 服务的 APK 添加一张证明截图。暂时缺图时省略 `proof_file` 即可保存草稿。
+
+```json
+{
+  "expected_snapshot": "<刚读取的 snapshot>",
+  "app_features": { "has_ai_content": true },
+  "qualification": {
+    "qualification_type": "ai-declaration",
+    "aigc_qualification": {
+      "provide_aigc_service": true,
+      "proof_file": { "type": "img", "url": "<https-url>" },
+      "package_types": ["apk"]
+    }
+  }
+}
+```
+
+### 修改或清除证明
+
+修改 AI 证明前，分别读取 `material_summary.aigc_package_types` 和 `material_summary.proof_files`。前者包括已接入但还没上传截图的包体，不能用截图列表推断。旧接口缺少范围时，沿用已明确的包体信息，无法核实则暂停覆盖。
+
+- `proof_file` 会将同一张图用于 `package_types` 指定的所有包体。仅在整组都使用这张图时采用，避免缩小声明范围或覆盖别的包体。不能与 `proof_files` 同传。
+- `proof_files` 完整替换截图列表，每项为 `{ "package_type":"apk", "file":{"type":"img","url":"<https-url>"} }`。每种包体只能出现一次。保留未改动包体各自的原图，包括共享声明中已有的不同截图。更换小游戏共用截图时，预览列出涉及的全部来源，将新图用于该组每种实际包体。APK 和 Windows 各自保留原图，除非用户也要求修改。
+- 仅部分截图就绪时，传 `provide_aigc_service: true`、完整的 `package_types` 和范围内已有的全部截图。单传 `proof_files` 会按截图列表重设接入范围，漏掉待补图的包体。旧接口要求范围与列表一致时，先保存声明并保留原图。
+- 保存后和提审前按包体核对实际回读。应用草稿和独立资质草稿的图片不一致时，尤其是一份已清空、另一份仍有旧图时，暂停覆盖和提审。核实本次将提交的图片，把需保留或撤下的图片列入同一次预览，不自动恢复旧图。
+- 共享截图组已有不同图片时，先保留原图，提审前请用户确定共用哪一张。按完整范围预览替换影响，不自动挑选。
+- 涉及删除已有截图时，在同一次保存预览中列出将删除的截图、受影响的包体和保留项。仅回答“未接入”不授权删除。未获同意时暂停涉及清除的变更，保留原声明和原图。
+- 部分关闭时保留其余接入包体的适用范围和全部已保存证明。全部关闭且获准撤图时，`has_ai_content` 和 `provide_aigc_service` 均为 `false`，同时提交 `package_types:[]`、`proof_files:[]`。读回确认接入状态、证明和保存标记。若旧接口不支持、`has_saved_material=false` 或结果不符，保留未确认项，不自动重试或补造适用包体。
 
 ## 材料编辑规则
 
-按 schema 构造材料输入。隐私托管模式 `use_general_privacy_policy:true` 的链接由服务端生成；环境配置不可用时，说明错误并引导用户前往对应环境的开发者后台。办理 H5、Spark 或 Tap 小游戏的独立隐私声明时，先按[隐私声明办理流程](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md#隐私声明办理流程)确认是否处理个人信息，涉及个人信息的明细由用户在开发者后台填写。
-
-AI 的 `proof_files` 会替换完整证明列表，每项格式为 `{ "package_type":"apk", "file":{"type":"img","url":"<https-url>"} }`。不同包体可以使用不同截图。删除某个包体的证明时，提交其余包体的完整列表；传 `[]` 表示全部清空，省略该字段表示保留。
-
-AI 接入声明（`ai-declaration`）**即使不传任何证明文件，也必须在 `aigc_qualification.package_types` 声明适用包体**（如 `["apk"]`）。只传 `provide_aigc_service` 时服务端可能返回成功，但读回仍是 `pending_upload`、`has_saved_material=false`——保存后必须回读 `has_saved_material` / `status` 确认已落库；没有落库就补 `package_types` 重试。
-
-`proof_file` 与 `package_types` 用于向指定包体添加同一份证明，不删除其他包体的文件；不能与 `proof_files` 同时传入。用户确认不提供 AI 服务时，设置 `provide_aigc_service=false`，并同样在 `aigc_qualification.package_types` 声明适用包体；是否删除已保存的证明须另行确认。
+按 schema 构造材料输入。办理 H5、Spark 或 Tap 小游戏的独立隐私声明时，先按[隐私声明办理流程](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md#隐私声明办理流程)确认是否处理个人信息，涉及个人信息的明细由用户在开发者后台填写。
 
 数组字段在 schema 允许时用 `[]` 清空；省略或 `null` 不猜删除。其他可选标量或禁止清空字段在没有明确删除契约时转开发者后台，不以空字符串冒充删除。版号/软著文本与扫描件成对补齐，AI 服务证明、防沉迷条件项按服务端完整性校验。

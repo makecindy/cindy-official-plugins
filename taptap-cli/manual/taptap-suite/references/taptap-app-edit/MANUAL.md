@@ -8,7 +8,7 @@
 
 用户说"帮我发布游戏"且已有目标游戏时,直接转本手册第二部分的带包发布流程(`app +publish-game`),不要另建游戏。创建后原请求仍是发布游戏时,沿用目标和本次构建继续,缺项汇总告知。
 
-**CRITICAL — 创建必须 plan-first。厂商角色(developer / author / publisher)、游戏名、游戏类型、包体方向和 developerId 都要有明确来源;缺字段先补齐,用户未明确确认前只能预览。**
+**CRITICAL — 创建前先确定游戏归属厂商（`developerId`）、游戏名、游戏类型和包体方向。普通创建不询问厂商类型，省略 `developer_role`，默认 `developer`，即“开发商和发行商（厂商）”。先给出预览，用户明确确认后才能创建。**
 
 **CRITICAL — 创建流程不得因为缺少图片或视频而自动生成 AI 素材。创建成功并列出缺失物料和动态规格后,先询问用户是否有可用的本地素材或真实游戏截图;用户确认没有本地素材后,再询问是否需要为图标、宣传图或 Windows 素材生成本地候选图。只有用户明确同意 AI 生成时,才能转 materials 手册处理允许生图的场景;不得生成虚构游戏截图或实机录屏。**
 
@@ -28,30 +28,31 @@
 
 | 用户意图 / 缺失字段 | 处理 |
 | --- | --- |
-| 缺 `developerId` | 转 identity 手册查厂商候选 |
+| 游戏归属不明 | 转 identity 手册查厂商候选，有多个匹配时让用户选择 |
 | 缺游戏名 | 确认正式名称;若像玩法/版本描述,本轮只澄清该字段 |
 | 缺游戏类型 | 先问玩法,再给不超过 3 个候选和依据 |
 | 缺包体方向 | 始终在 APK / Tap 小游戏 / PC / H5 四项中确认,不因"休闲小游戏"等描述删减选项,也不从名称推断 |
 | "先看看 / 能不能创建" | 只检查字段并输出预览 |
-| 用户明确确认创建 | 用预览时相同的 `data` 调 `app create-app`(idempotency_key + yes:true) |
+| 用户明确确认创建 | 复用预览时的 `developer_id`、`data` 和 `idempotency_key`，把 `dry_run:true` 换成 `yes:true` |
 | 已有 appId,想补资料、素材或包体 | 走本手册第二部分 |
 | 查包体库、自测二维码或包状态 | 转 packages 手册 |
 
 ### 创建执行规则
 
-- 按"游戏名称 → 游戏类型 → 包体方向"逐项收集;完整字段判断读 `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/publish-game-creation.md"})`。
-- `developer_id` 用 `dev_id`;其余创建字段统一放入 `data`,使用当前 schema 的 snake_case 字段,且不要再包一层 `{"data": ...}`。创建示例:
+- 确定归属厂商后，按“游戏名称 → 游戏类型 → 包体方向”只补齐缺项。`package_type` 取 `apk`、`mini_app`、`windows` 或 `h5`。H5 另按 [publish-game creation](taptap-suite/references/taptap-app-edit/references/publish-game-creation.md) 明确传入 `is_level`。完整字段判断读 `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/publish-game-creation.md"})`。
+- 用户主动说明分工时，仅开发用 `author`，仅发行用 `publisher`。分工不清才追问，不猜另一方名称。见[开发和发行分工](taptap-suite/references/taptap-app-edit/references/publish-game-creation.md#11-开发和发行分工)。
+- `developer_id` 用 `dev_id`；其余创建字段统一放入 `data`，使用当前 schema 的 snake_case 字段，不再包一层 `{"data": ...}`。创建示例:
 
   ```text
   call_tool(name:"app create-app", args:{
     dev_id:"<developerId>",
-    data:{ title:"<title>", category:"<category>", developer_role:"<developer|author|publisher>", package_type:"<apk|mini_app|windows|h5>" },
+    data:{ title:"<title>", category:"<category>", package_type:"<package_type>" },
     idempotency_key:"<create-key>", dry_run:true
   })
   ```
 
-- 只有游戏名、游戏类型和包体方向均有明确来源且已确认后,才输出创建预览;摘要简述来源或依据,不展示发布模式、icon 缺失或系统默认图标。
-- 参数不确定时先 `call_tool(name:"schema", args:{_positional:["app","create-app"]})`;用户明确确认后首个真实创建调用使用预览时完全相同的 `data`,并同时传稳定的 `idempotency_key` 和 `yes:true`。不要先省略 `yes` 触发 `confirmation_required` 再重复同一调用。
+- 预览中列出归属厂商、游戏名、游戏类型和包体方向，简述来源或依据。用户明确指定分工时一并列出，不展示发布模式、icon 缺失或系统默认图标。
+- 参数不确定时先 `call_tool(name:"schema", args:{_positional:["app","create-app"]})`；预览时生成稳定的 `idempotency_key`。明确确认后，复用相同厂商、`data` 和幂等键，把 `dry_run:true` 换成 `yes:true` 创建一次。
 - 创建成功后给 appId、资料页入口和首批物料状态;此时才说明系统默认图标仅用于完成游戏创建,不代表已通过素材审核,并建议替换为符合要求的正式图标。
 - 创建成功拿到 appId 后,按[游戏物料要求](`ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/material-requirements.md"})`)在同一轮报告当前字段、动态规格和缺失项,并主动提示用户完善素材;不要让用户再次追问尺寸。
 - 创建后读回资料时,从 `analyze-status` 的 `missing_required_fields_summary` 取必填缺项;名称缺失时查当前草稿的字段标签。
@@ -64,11 +65,13 @@
 
 **CRITICAL — 写入前必须 read-before-write:读取真实字段、可见性、必填项、版本状态和最新 `expected`,再构造变更。**
 
-**CRITICAL — 准备上线先用 `app +readiness`,资料详情用 `app analyze-status`。仅要求完整预检时加 `with_precheck:true`,拿到报告即结束。提审复核和提交需要明确的提审意图。详细词表和步骤见 [提审意图门禁](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#提审意图门禁)。**
+**CRITICAL — 接手草稿/补资料/上线先用 `app +readiness`(完整预检加 `with_precheck:true`)查阻塞;资料详情用 `app analyze-status`。`get-module` 的 `package` 查[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告),返回报告即结束。复核提交需[明确提审意图](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#提审意图门禁)。**
+
+不主动建议关闭广告,回执中的关闭建议不转述。未选择时不列选项。
 
 **CRITICAL — 审核、发布、撤审、取消待发、立即上线、重置草稿和 `+bind-spark-project` 等高影响动作,必须先 dry-run 或等待用户明确确认。Spark 项目绑定不可逆且不会自动切换已有绑定;只用同一意图键重试,并读回确认。**
 
-**CRITICAL — 创意工坊升级必须由用户明确确认目标游戏、版本及“升级后无法转回关卡”;dry-run、`yes:true` 或隐私声明确认均不能替代升级确认。常规隐私配置优先交接开发者后台;有限“不处理个人信息”声明仅在用户明确选择且能力支持时办理。**
+**CRITICAL — 创意工坊升级必须由用户明确确认目标游戏、版本及“升级后无法转回关卡”;dry-run、`yes:true` 或隐私声明确认均不能替代升级确认。日常隐私单独办理。明确选“否”且支持时才保存“不处理个人信息”草稿。**
 
 **明确指令"帮我发布游戏"包含上传、绑定、提审和过审立即开放。按[带包发布](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#带包发布)执行。逐端发布用 [正式发布](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#正式发布) 的 `app +readiness --play-on` 核对包号、平台和档期。保留预约、仅资料和未选平台。已发布不能证明玩家可玩。**
 
@@ -84,6 +87,7 @@
 
 | 用户意图 | 首选调用 / 流程 |
 | --- | --- |
+| 查看或设置本次送审的小游戏广告开关 | 读 `get-module` 的 `package`，按[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告)处理；不主动建议关闭 |
 | 小游戏基础配置（简称/域名/自测用户/基础库/方向/隐私） | 先读 `get-mini-app-base-config` 与对应资源，再按写前读回、预览、确认执行；见 [mini-app config](taptap-suite/references/taptap-app-edit/references/mini-app-config.md) |
 | 绑定 Maker/Spark 项目 | `list-spark-user-projects` → `get-spark-binding-info` → `+bind-spark-project` dry-run → 确认后 apply 并读回；见 [mini-app config](taptap-suite/references/taptap-app-edit/references/mini-app-config.md) |
 | 查小游戏三端准备度（Instant/H5/UrhoX × Android/iOS/PC） | 用 `app +ecosystem-status` 只读聚合，不做提审预检；见 [ecosystem readiness](taptap-suite/references/taptap-app-edit/references/ecosystem-readiness.md) |
@@ -106,9 +110,9 @@
 
 ### 资料维护执行规则
 
-完整细则(前置与路由、字段写入与并发凭证、图片与视频、包体两条路径、资质事实、提审三步与预检口径、SCE 协议、发布与生命周期、输出与后续检查)见 app-edit execution rules(`ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-execution-rules.md"})`)。要点:
+先读[执行细则](taptap-suite/references/taptap-app-edit/references/app-edit-execution-rules.md)。
 
-- 编辑资料时先读取已保存的资质事实(`app_features`),只询问缺失或冲突内容;只读分析不自动保存,用户确认修改后再写入并重算。
+- 沿用目标和已知事实,仅在本次需办理声明且没有明确答复时问一次“游戏内是否接入生成式 AI 服务?”合并确认并保存声明。无版号 Windows 正式上线见 qualification-analysis 手册。
 - 缺 `developerId` / `appId` 时转 identity 手册;不知道字段所属模块先读 field map(`ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-field-map.md"})`)。引导用户打开资料编辑页时只使用 `https://<current-server-host>/v3/<developerId>/app/<appId>/store/update`,不要自行拼接 `/store`,也不要把 Maker 或包体管理页当成资料编辑入口。
 - 普通字段每批不超过 10 个 change。除显式 `force=true` 外,每条 change 必须携带 `expected`:取值是该字段读取时的严格 `current_value` 原样回填;`current_value` 为 `null`(首次写入)时传 `[]`。stale 时停止并重新读取,旧截图、旧对话、历史 `form_data` 和 iOS 的继承后 `platform_value.resolved_value` 都不能作为并发快照。严格取值见 fields and packages(`ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md"})`)「文字字段」。
 - 可选 iOS 覆盖字段是 `title_ios` / `description_ios` / `icon_ios` / `banner_4_ios` / `square_promo_image_ios` / `screenshots_ios`:空值表示继承 Android 主字段,清空即恢复继承,写入时的 `expected` 必须用该 `_ios` 字段自己的严格存储值。继承与清空口径见 field map。
@@ -116,6 +120,7 @@
 - 小游戏简称、域名、自测用户、基础库、方向和隐私的写前读回与字段约束见 [mini-app config](taptap-suite/references/taptap-app-edit/references/mini-app-config.md);Spark 项目绑定与 Spark 版本绑定必须区分。
 - 小游戏三端准备度用 `app +ecosystem-status` 只读聚合:它不创建草稿、不触发 precheck;纯 APK/Windows 返回 `out_of_minigame_scope:true` 时转 `app analyze-app-status`。
 - 图片和视频能否使用,以字段当次返回的 `image_spec` / `video_spec` 为准;`trailer` 与 `gameplay_demo_video` 最终不能使用同一个 `videoId`,重复时停止并让用户换一个视频。不同 `videoId` 只证明引用不同对象,不证明内容不同或已符合审核规范 2.6.10,需要内容判断时标记人工复核;不得把历史审核中的"高度雷同"表述成官方文档规则。素材库检索与收录转 materials 手册。
+- 选包后核对[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告)。
 - 所有包体统一分两条独立执行路径:**包体管理与自测**先用 `get-available-package-types` 取可用类型,再按类型调对应 `list-*` 查包体库与状态,自测二维码直接调 `call_tool(name:"test-qr-code", args:{dev_id, app_id, data:{package_id} | data:{version_code}, output})`,一条命令完成取地址与出图;该路径只读,不提供资料页 `expected`,也不执行绑定。**资料页包体槽位绑定**先确认可编辑草稿(无草稿时核对 `app create-draft` 前置条件并在已有编辑授权内创建,创建后丢弃旧快照重新 `app list-packages`),再按「包体槽位」契约执行(同次 `status=ready` 候选、目标 `available=true`、原样 `expected`、稳定 key dry-run → `yes:true`、写后读回;422 不原样重试且不加 `force:true` 绕过;409 先核对快照与草稿再重读,禁止自动覆盖)。Spark 使用专用 `app +bind-spark-version` 编排相同门禁。两条路径冲突时停止写入并报告 scope / 权限问题;上传成功不等于资料页包体槽位已绑定。
 - TapTap 制造 / Spark 包体必须先在 TapTap 制造创建或更新;官方入口为 `https://maker.taptap.cn/`,面向用户时按共享规范单独一行输出。CLI 不上传或更新 Spark 包,只能把已存在且 ready 的版本绑定到资料页主槽位。
 - 任意图片或视频上传成功后,先完成目标资料字段回填并重新读取;包体上传成功后必须重新读取候选和槽位,用户确认后才能绑定,不能把"上传成功"解释成"已绑定"或"可以提交审核"。
@@ -140,7 +145,7 @@
 | app-edit analysis | 资料体检、文案候选、图片分类和新版资料规划 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-analysis.md"})` |
 | app-edit execution rules | 资料维护完整执行细则:前置与路由、字段写入、图片与视频、包体两条路径、资质事实、提审三步与预检口径、SCE 协议、发布与生命周期、输出与后续检查 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-execution-rules.md"})` |
 | app-edit field map | 模块字段、可见性、联动、平台差异和详细包体模型 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-field-map.md"})` |
-| app-edit fields and packages | 资料完整度、文案、图片视频和包体槽位写入 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md"})` |
+| app-edit fields and packages | 资料完整度、文案、图片视频、包体槽位和小游戏广告 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md"})` |
 | app-edit version lifecycle | 审核、发布、撤审、定时、重置草稿前 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-version-lifecycle.md"})` |
 | app-edit audit and history | 带包发布、正式发布、提审、SCE 协议、生命周期细节、版本历史和整套推进 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md"})` |
 | review risk checklist | 字段提示、官方规则、历史拒审、测试证据和提审前风险清单 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/review-risk-checklist.md"})` |
