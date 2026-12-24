@@ -45,6 +45,6 @@ game-service 按服务资源组织查询和修改;同一个资源的读写在同
 | [iap](taptap-suite/references/taptap-game-service/references/iap.md) | 内购商品、声明式批量同步、面板、简称、发货回调与沙盒联调 | `ghost_manual({ghost_id:"taptap-cli", path:...})` |
 | [leaderboard](taptap-suite/references/taptap-game-service/references/leaderboard.md) | 创建、发布、更新、白名单、分数、清分与 18 位 ID 规则 | `ghost_manual({ghost_id:"taptap-cli", path:...})` |
 | [share-template](taptap-suite/references/taptap-game-service/references/share-template.md) | 模板长度、审核、更新与删除 | `ghost_manual({ghost_id:"taptap-cli", path:...})` |
-| [ad-config](taptap-suite/references/taptap-game-service/references/ad-config.md) | 广告状态、方向与广告位来源 | `ghost_manual({ghost_id:"taptap-cli", path:...})` |
+| [ad-config](taptap-suite/references/taptap-game-service/references/ad-config.md) | 广告接入渠道、方向与广告位来源。本次送审开关由 app-edit 手册查询 | `ghost_manual({ghost_id:"taptap-cli", path:...})` |
 | [cloud-save](taptap-suite/references/taptap-game-service/references/cloud-save.md) | 玩家云存档记录的过滤与读取 | `ghost_manual({ghost_id:"taptap-cli", path:...})` |
 | [debug-feedback](taptap-suite/references/taptap-game-service/references/debug-feedback.md) | 浏览、领取与附件边界 | `ghost_manual({ghost_id:"taptap-cli", path:...})` |

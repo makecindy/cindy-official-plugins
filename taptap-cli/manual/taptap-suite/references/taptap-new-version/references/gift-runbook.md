@@ -60,7 +60,7 @@
 
 单个码过长时，按提示的行号核对原始兑换码。已绑定礼包的文件超过 1 MB 时，可按明确补码意图分批处理，各批独立 key、逐批记录受理结果；部分失败时报告已受理批次，不把所有批次算成功。新礼包草稿上传只保存当前文件，不能通过连续上传多批冒充累计导入；这种情况先商定合规文件或引导页面处理。
 
-通过 `taptap-materials` 为当前游戏上传本地礼包图标。取得图片地址和元信息后，用 `save-gift-draft` 保存到目标活动的礼包。码文件由本域上传／导入接口处理，不走通用素材上传，不接触私有存储凭据。
+用本域的 [`upload-image`](taptap-suite/references/taptap-new-version/references/new-version-runbook.md#上传运营素材) 上传 PNG 礼包图标，指定 `purpose=gift`。把回执的 `data.result` 整体填入 `icon`，用 `save-gift-draft` 保存后回读目标活动的礼包。码文件由本域上传／导入接口处理，不走通用素材上传，不接触私有存储凭据。
 
 ## 内部命令参考
 

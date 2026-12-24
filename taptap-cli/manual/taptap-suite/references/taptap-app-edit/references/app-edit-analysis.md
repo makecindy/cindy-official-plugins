@@ -42,7 +42,7 @@
 ## Agent 读取发布安排
 
 - 用 `app +readiness --json` 读取发布安排。`data.release.schedule_context` 为 `form` 时表示已保存的提审设置，为 `precheck_input` 时表示本次预检输入。只有 `data.app.lifecycle=scheduled` 且 `data.release.release_time` 为正数时，才将该 Unix 秒值当作当前自动上线排期。到点后仍是 `scheduled`，先重查版本。
-- 用 `data.next_actions[].id` 识别下一步，用 `label` 展示。写操作按[版本生命周期](taptap-suite/references/taptap-app-edit/references/app-edit-version-lifecycle.md)执行。
+- 用 `data.next_actions[].id` 识别下一步，用 `label` 展示。遇到 `resolve_apk_platform_conflict` 或 `resolve_windows_platform_conflict` 时，按[平台与包体冲突](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#平台与包体冲突)核对发布意图。写操作按[版本生命周期](taptap-suite/references/taptap-app-edit/references/app-edit-version-lifecycle.md)执行。
 
 ## 输出结构
 

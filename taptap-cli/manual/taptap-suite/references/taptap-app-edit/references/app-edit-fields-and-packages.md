@@ -6,6 +6,7 @@
 - [文字字段](#文字字段)
 - [保存失败与部分完成](#保存失败与部分完成)
 - [图片与视频](#图片与视频)
+- [小游戏广告](#小游戏广告)
 - [包体槽位](#包体槽位)
 
 ### 提交准备度
@@ -87,6 +88,48 @@ call_tool(name:"app save-changes", args:{app_id:"<appId>", developer_id:"<develo
 - **拿到 `videoId` 即视为上传完成，直接写字段，不要等待或轮询转码/审核状态**。转码（transcoding）和素材审核是服务端后台异步流程：转码只影响「商店页能否预览」（转码完成前可能无法预览），不影响「字段已写入 videoId」；素材审核是提审后服务端判断，agent 在写字段这一步没有接口确认、也不需要确认。不要把「转码/审核仍在处理」输出成「素材状态未确认/无法验证」——那是 materials 手册的 `get-video-detail` 轮询场景（仅当用户主动要求确认视频可播/素材库收录时才用），不是资料字段回填的必做步骤。
 - `trailer` 与 `gameplay_demo_video` 必须使用不同的 `videoId`。修改任一字段前先读取两者当前值，并校验本批变更后的最终值；若工具返回重复冲突，不要用相同 ID 重试，要求用户选择或上传另一个视频。不同 ID 只表示引用不同对象，不能据此宣称内容不雷同或语义审核通过。
 
+### 小游戏广告
+
+查开关、选包 / 换包 / 清空后、完整预检及提审前，读取当前版本的包体模块。只查询或预检时不保存。
+
+```bash
+call_tool(name:"app get-module", args:{developer_id:"<developerId>", app_id:"<appId>", data:{module_id:"package"}})
+```
+
+**完整预检先核对资料单号，再读开关。** 比较包体模块的 `revision` 与预检的 `app.version_id`，按数字编号比较。不一致时不要使用该模块的开关值，重读后仍无法核实就报告「小游戏广告：待确认」，保留其他预检结果。只有同一份资料才能按下表报告选择。
+
+以包体模块的 `result.fields.miniapp_ad_enabled` 为准，不按游戏类型、历史包体或广告位推断。
+
+- 返回该字段就按下表读取。H5 和 TapTap 制造适用，混合 APK 也一样。制造包体也会显示为 `spark`，不能据此跳过已返回的开关。
+- 读取失败或 `fields.package.hint` 提示包体广告设置无法确认时，说明暂无法确认并重试。
+- 正常未返回该字段时，选包和提审跳过此项，不写入。用户专门询问时，先核对本次包体。传统 Tap 小游戏（`mini_app`）和普通 Spark 不适用，不要把缺失说成关闭。
+
+仅问开关时只回答下表的值，不附开通条件、修改建议或追问。包体模块优先返回未发布资料。优先复用同版体检的 `app.lifecycle` 和 `app.target_source`。否则从 `list-versions` 取 `version`，用 `get-version` 查详情。用模块 `revision` 核对详情的 `version_id`，不用版本名。审核中、定时发布、等待手动发布的资料注明对应状态，不能当成线上版本。仅确认来源为已发布版本时才标注「已发布版本」。来源不明时不推断线上状态。
+
+仅问能否开启时看 `options` 与 `hint`，可选开启时只答「当前可以开启小游戏广告。」不能推断已签约。两项都问则分别回答。接入渠道见[广告配置](taptap-suite/references/taptap-game-service/references/ad-config.md#广告接入渠道)。
+
+| 当前字段 | 处理 |
+| --- | --- |
+| `current_value` 为字符串 `"true"` 或 `"false"` | 分别显示「小游戏广告：开启」或「小游戏广告：关闭」。沿用已有选择，不重复询问。 |
+| `filled=false` 且 `current_value` 缺失或为空 | 显示「小游戏广告：未选择」。不能按广告变现状态或上一版代填。 |
+
+查能否开启、用户要求开启或准备提审时，按以下规则处理。只做预检时报告现状和阻塞原因，不追问、不写入。
+
+- 已关闭的版本直接沿用。预检和提审只显示「小游戏广告：关闭」，忽略开通条件和提示，不引导办理。用户明确要求关闭时按下方步骤保存。
+- `options` 允许开启且尚未选择时，仅在准备提审时询问「本次版本是否开启小游戏广告？」用户已明确选择时不重复询问。
+- 若仅可选 `"false"`，只在用户查询或请求开启、或广告阻塞提审时根据 `hint` 区分原因。明确不可用时提示「暂无法开启小游戏广告，请前往开发者中心「广告变现」查看。」无权限请联系厂商管理员。查询失败只提示「暂无法获取广告变现状态，请稍后重试。」
+- 不主动建议关闭广告。`options` 仅用于判断能否开启。未选择或已开启时，不列出关闭选项，不说「只能关闭」，不转述原文中的关闭建议。仅说明当前选择、实际阻塞原因和办理指引，不自动改开关。
+
+用户明确选择后，在可编辑草稿上用 `save-changes` 保存。将 `current_value` 原样传给 `expected`，未选择时显式传 `null`。`value` 传布尔值。例如，首次选择关闭时预览这一条变更。
+
+```json
+{"changes":[{"field_id":"miniapp_ad_enabled","expected":null,"value":false}]}
+```
+
+先用 `dry_run:true` 预览，按已有授权以相同数据和幂等键加 `yes:true` 保存，再读回包体模块核对。冲突时重读，不强制覆盖。选择开关不代表同意提审。
+
+若预览提示 `field_id` 无效，用 `call_tool(name:"schema", args:{_positional:["app","save-changes"]})` 核对当前支持的字段。已包含 `miniapp_ad_enabled` 时重新预览。仍不支持时，请用户在开发者中心完成选择或更新 CLI 后重试。不要跳过预览直接写入。
+
 ### 包体槽位
 
 绑定前先遵守[固定包体类型边界](taptap-suite/references/package-type-boundary.md)：仅更新已确认类型的版本或明确支持的附加用途。槽位 `available=true`、空 `expected` 或清空其它判别字段的协议行为都不是改变类型的许可；类型未知或不匹配时停止绑定，不能先清空再换类型。
@@ -120,8 +163,9 @@ call_tool(name:"app select-package", args:{
 1. **先确认可编辑草稿**：同一 app / developer 下调用 `list-app-versions`，必要时 `get-app-version` 核对当前草稿状态。上传成功只表示包体进入包体库，不表示已有资料草稿；不要凭上次绑定成功或对话历史认定草稿仍存在。
 2. **无草稿时先处理草稿创建**：检查 `create-draft` 的当前前置条件；用户已授权本次资料换包且前置条件满足时创建草稿。审核中、定时上线或状态不明确时先说明阻断，不自动撤审、重置或覆盖。`create-draft` 失败就停止绑定。
 3. **创建草稿后必须重读**：`create-draft` 成功后丢弃创建前取得的所有槽位快照，再调 `list-packages(package_types: [...])` 读取本次候选、`current_bindings` 和 `package_slots`。即使先前返回 `expected={"kind":"none"}` 也不能沿用；新草稿可能继承旧版本绑定。已有可编辑草稿也必须在本次绑定前读取。响应缺少 `package_slots` 时停止并向用户说明缺少绑定所需的信息，当前无法完成包体绑定。
-4. 候选必须来自同次 `list`、类型匹配且 `status=ready`；目标槽位必须 `available=true`。把 `package_slots.<slot>.expected` 原样写入 `select-package` / `clear-package`，不改变字段名或 ID 类型；`expected` 描述修改前的槽位，不是目标包体。
+4. 选包时，候选必须来自同次 `list`、类型匹配且 `status=ready`。目标槽位必须 `available=true`，仅下述清理残留 Windows 正式包的情况例外。把 `package_slots.<slot>.expected` 原样写入 `select-package` / `clear-package`，不改变字段名或 ID 类型。`expected` 描述修改前的槽位。
 5. 使用稳定 `idempotency_key` 先 `dry_run: true`；按已有授权用相同 payload 和 key 加 `yes: true`。预览后若创建、更换或重置了草稿，返回第 3 步重新读取和预览，不复用旧快照。
+
 6. 写入后重新调用 `list-packages`，核对同一 app、slot、包体类型与 ID 和新 `expected`。二维码成功、上传成功或开发包创建成功均不能替代绑定读回；仅上传或自测目标不强加绑定。
 
 失败按具体原因处理：
@@ -152,7 +196,7 @@ payload 和 idempotency key，用户确认后必须原样执行该命令。apply
 | `windows` | `windows` | Windows 包体，可带 branch |
 | `apk_mini_game_play` | `mini_app` | APK 下附加的 Tap 小游戏游玩方式 |
 
-- `package_slots.<slot>.available=false`、槽位或 `expected` 缺失时必须停止。
+- 槽位、`available` 或 `expected` 缺失时必须停止。`available=false` 时禁止选包。仅当本次 `list-packages` 返回完整的 `package_slots.windows.expected` 且 `kind="windows"` 时，可在确认后用 `clear-package` 清理残留的 `windows` 槽。此操作会清空 Windows 正式包、全部正式分支和更新日志 `pc_whatsnew`，保留预下载包。
 - Tap 小游戏主包体使用 `slot:"main"` + `package.type:"mini_app"`；只有 APK 附加游玩方式使用 `apk_mini_game_play`。
 - TapTap 制造 / Spark 主包体使用 `slot:"main"` + `package.type:"spark"`；`+bind-spark-version` 只接受同次 Spark 候选的 `package_id` 作为 `version_code`，并在写前再次验证。Tap 小游戏使用独立 package ID，两者不能互换。
 - TapTap 制造 / Spark 包体由 [TapTap 制造](https://maker.taptap.cn/) 传入，CLI 不支持上传或更新；CLI 可把已存在且 ready 的 Spark 版本绑定到资料页主槽位。

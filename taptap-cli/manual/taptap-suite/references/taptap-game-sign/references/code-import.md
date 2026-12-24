@@ -14,7 +14,9 @@
 
 ## 能力与确认
 
-`game-sign +import-codes` 是本地入口。导码包含文件上传、提交导入和结果查询。每日奖励用 `award_id`，集卡用 `card_id`，两者互斥；上传准备、提交导入和结果查询都支持集卡目标，不能把 `card_id` 当 `award_id`。
+用户提供本地 CSV 时，优先用 `game-sign +import-codes`，可先看 `args._help:true`。这个快捷命令用 `award_id` 指定每日奖励，用 `card_id` 指定集卡，两者互斥。确认后由 CLI 上传文件、提交导入并查询结果，无需手工上传或拼装表单。
+
+单独管理上传时，`game-sign prepare-code-upload` 和 `game-sign import-codes` 都在 `data` 中传入 `review_id`，并从 `award_id` 和 `card_id` 中选择一个。提交导入时还要传入已上传文件的 `oss_key`。查询结果时沿用同一个目标。
 
 输入为无标题、无空行的单列 UTF-8 CSV（可含 BOM），每码 1–256 位 ASCII 字母/数字/_/-，最多 20 MiB、100000 行。首行类似 `code`、`redeem_code` 等表头时预览会给 warning，但仍按原文件计数和上传，不静默删除首行；出现提示先核实它是实际兑换码还是表头，若是表头则修正文件后重新预览。文件内重复会停止；不会自动去重、转换 xlsx 或覆盖原库存。服务端返回目标最近记录的 `success_count`/`failed_count`/`import_count`，不提供本文件独立的重复码统计。
 
@@ -22,12 +24,12 @@
 
 ```text
 call_tool(name:"game-sign +import-codes", args:{
-  _positional:["./day1.csv"], developer_id:"<developerId>", app_id:"<appId>",
-  review_id:"<reviewId>", award_id:"<awardId>",
+  _positional:["<csv-file>"], developer_id:"<developer-id>", app_id:"<app-id>",
+  review_id:"<review-id>", award_id:"<award-id>",
   idempotency_key:"<stable-key>", dry_run:true})
 ```
 
-卡片用 `card_id` 替代 `award_id`，二者不可同时使用。展示 preview 中数量、摘要和目标差异；已有授权覆盖该具体意图时沿用，否则取得确认。执行同一调用，把 `dry_run` 换成 `yes:true` 并传 `confirm_hash:"<confirmation_hash>"`；hash 必须来自这份文件和目标的本次 preview。文件、目标或 key 变化后重新预览和确认。
+用本次 CSV 路径、已选游戏和厂商、`get-config` 核实的活动审核编号和奖励编号、以及本次导入的稳定幂等键替换占位符。卡片用 `card_id` 替代 `award_id`，二者不可同时使用。展示 preview 中数量、摘要和目标差异；已有授权覆盖该具体意图时沿用授权，否则取得确认。执行同一调用，把 `dry_run` 换成 `yes:true` 并传 `confirm_hash:"<confirmation_hash>"`；hash 必须来自这份文件和目标的本次 preview，由 Agent 传递。文件、目标或 key 变化后重新预览和确认。
 
 ## 回读与续跑
 

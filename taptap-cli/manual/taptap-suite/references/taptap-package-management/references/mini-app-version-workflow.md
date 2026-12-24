@@ -23,11 +23,11 @@ taptap-cli package-management +create-mini-app-version \
 
 ## 目录打包规则
 
-- 目录必须有根级 `game.json`；`game.json` 保持在 ZIP 根目录（不额外套一层目录）。
+- 目录必须有根级 `game.json` 与非空 `game.js`；`game.json` 与 `game.js` 保持在 ZIP 根目录（不额外套一层目录）。
 - 排除 `.env*`、`.secret*`、`.taptap*`、`.git`、`.gitignore`、`.DS_Store`、`node_modules`、`.tmp`、`.cache` 和符号链接；遇到符号链接直接报错。
 - ZIP 时间戳和条目顺序固定，同一目录重复预览或重试得到相同 `sha256`。
-- `--dry-run` 的 `directory_package` 报告文件数、字节数和哈希，`archive_preflight` 报告条目数、`entrypoint` 是否为 `game.json`；预检失败时不会创建远端产物。
-- ZIP 输入保持原行为，只做同样的布局预检。
+- `--dry-run` 的 `directory_package` 报告文件数、字节数和哈希，`archive_preflight` 报告条目数、`entrypoint` 是否为 `game.json` 及 `warnings`（例如 `nested_game_json`、`missing_game_js`）；预检失败时不会创建远端产物。
+- ZIP 输入保留单层包装目录兼容（但会在 `archive_preflight.warnings` 告警），多层嵌套直接拒绝，同时检查同级非空 `game.js`。
 
 ## 创建开发版本
 
@@ -60,6 +60,18 @@ taptap-cli test-qr-code --dev-id <id> --app-id <id> \
 
 - 二维码必须把 PNG 作为图片附件展示给用户；只给路径或只给 URL 都不算交付。
 - 设为资料页主包体不属于本流程，转到 `taptap-app-edit`：先 `taptap-cli app list-packages` 读当前槽位与 `expected`，再 `taptap-cli app select-package` 预览并确认绑定。
+
+## 真机扫码白屏排查清单
+
+开发版上传 `parseStatus=success` 或 `test-qr-code` 成功出码，并不代表包体在真机容器可正常渲染。扫码出现白屏或无法进入时按以下顺序排查：
+
+1. **包体根级入口与结构**：运行 `taptap-cli development build check <build-dir>`，确认无 `game_json_invalid`、`game_js_missing` 等错误；上传 ZIP 时检查 `--dry-run` 输出的 `archive_preflight.warnings`，确认 `game.json` 与非空 `game.js` 直接位于 ZIP 根级（无多余外层目录）。
+2. **开发版本与 `stage=dev` 核对**：确认已用 `package-management +create-mini-app-version` 把产物转成开发版本，且 `test-qr-code` 传入的是 `list-mini-app-packages` 中 `stage=dev` 的 `package_id`（仅上传产物 `artifact_only` 不能自测）。
+3. **测试权限与客户端/运行时版本**：确认扫码的 TapTap 账号具备该小游戏的开发者或测试白名单权限；记录复现设备的系统版本、TapTap 客户端版本与小游戏运行时版本，便于对照兼容基线。
+4. **开启真机调试与拉取反馈日志**：
+   - 运行 `taptap-cli development troubleshoot mini-app-package` 获取完整白屏排查清单与下一步命令。
+   - 运行 `taptap-cli development docs /dev/dev-support/debugging/` 查阅官方真机调试指引（vConsole / 调试面板 / 运行日志），定位首个未捕获报错。
+   - 若已在客户端提交调试反馈，运行 `taptap-cli development troubleshoot debug-feedback --dev-id <id> --app-id <id>` 拉取真机截图与日志文件。
 
 ## 失败处理
 

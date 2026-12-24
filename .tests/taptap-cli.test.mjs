@@ -515,6 +515,22 @@ test('local file arguments are confined by the CLI, rooted at the session workdi
   assert.equal(reply.result.errorCode, 'WORKDIR_REQUIRED');
 });
 
+test('local image paths inside data require a session workdir, while remote URLs do not', async () => {
+  const [localUpload, remoteUrl] = await callWorker([
+    callTool('asset-library ai-image +plan', {
+      cli_path: fakeCli,
+      args: { data: { purpose: 'header', image: './cover.png' } },
+    }),
+    callTool('asset-library ai-image +plan', {
+      cli_path: fakeCli,
+      args: { data: { purpose: 'header', image: 'https://example.test/cover.png' } },
+    }),
+  ]);
+  assert.equal(localUpload.result.ok, false);
+  assert.equal(localUpload.result.errorCode, 'WORKDIR_REQUIRED');
+  assert.equal(remoteUrl.result.ok, true);
+});
+
 test('local file flags in snake_case or kebab-case both require a session workdir', async () => {
   // buildArgv normalizes both spellings to the same --flag; the workdir check
   // must apply to both spellings too, or a kebab-case key can read files from
@@ -1301,7 +1317,8 @@ test('the 2026.11.4 sync keeps H5 creation, level upgrade and qualification boun
   assert.match(creation, /非关卡 H5 游戏在预览和创建时都显式传 `is_level:false`/);
   assert.match(creation, /如果接口不支持明确指定游戏身份，停止创建/);
   assert.match(creation, /H5 \+ APK、H5 \+ Windows、H5 \+ Tap 小游戏均拦截创建/);
-  assert.match(creation, /package_type:"h5", is_level:false/);
+  assert.match(creation, /"package_type": "h5"/);
+  assert.match(creation, /"is_level": false/);
   assert.match(creation, /`package_type_saved:false` 表示类型尚未保存/);
   assert.match(creation, /核对 `declared_package_types` 与创建选择一致/);
   assert.doesNotMatch(creation, /主要在个人主页曝光/, 'H5 exposure wording is no longer the creation boundary');
@@ -1317,8 +1334,8 @@ test('the 2026.11.4 sync keeps H5 creation, level upgrade and qualification boun
 
   // Qualification: the unavailable warning is not an all-clear, must-level is
   // derived from the saved identity, and small-game material is not filed here.
-  assert.match(qualification, /H5、Spark、Tap 小游戏的隐私与 ICP/);
-  assert.match(qualification, /创意工坊升级使用 app-edit 手册的升级隐私流程/);
+  assert.match(qualification, /分别核对客户端、小游戏的隐私、ICP 和防沉迷/);
+  assert.match(qualification, /关卡日常隐私走\[独立声明\]/);
   assert.match(qualDraft, /## 小游戏域材料边界/);
   assert.match(qualDraft, /## 创建类型声明与恢复/);
 
@@ -2291,7 +2308,7 @@ test('the 2026.11.16 sync keeps recovery, image metadata and card plans on the p
   const analysis = read('taptap-suite/references/taptap-qualification/references/qualification-analysis.md');
   assert.match(analysis, /## 资质名称与审核进度/, 'gap output maps subjects to Chinese names');
   assert.match(analysis, /privacy-compliance/, 'the subject map must cover privacy');
-  assert.match(qualification, /也必须在 `aigc_qualification.package_types` 声明适用包体/, 'AI declaration needs package types');
+  assert.match(qualification, /全部未接入且无证明时，明确传 `provide_aigc_service:false`、`package_types:\[\]` 和 `proof_files:\[\]`/, 'AI declaration allows empty package types and proof list when none connected');
   assert.match(handoff, /回执里的 `h5VersionId`/, 'the privacy version id source is named');
 });
 
@@ -2959,4 +2976,122 @@ test('array flags for readiness play-on and preview logs expand as repeated flag
   assert.deepEqual(logs.result.data.envelope.data.echo, [
     'development', 'preview', 'logs', '--level', 'error', '--level', 'exception', '--lines', '50',
   ]);
+});
+
+test('the 2026.12.23 sync adds miniapp ads, sign uploads and qualification/privacy updates', () => {
+  const manualRoot = path.join(root, 'taptap-cli', 'manual');
+  const read = (relative) => fs.readFileSync(path.join(manualRoot, relative), 'utf8');
+  const suite = read('taptap-suite/MANUAL.md');
+  const routing = read('taptap-suite/references/business-routing.md');
+  const interactive = read('taptap-suite/references/interactive-operations-flow.md');
+  const prerequisite = read('taptap-suite/references/prerequisite-recovery.md');
+  const appEdit = read('taptap-suite/references/taptap-app-edit/MANUAL.md');
+  const audit = read('taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md');
+  const analysis = read('taptap-suite/references/taptap-app-edit/references/app-edit-analysis.md');
+  const execRules = read('taptap-suite/references/taptap-app-edit/references/app-edit-execution-rules.md');
+  const fieldMap = read('taptap-suite/references/taptap-app-edit/references/app-edit-field-map.md');
+  const fields = read('taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md');
+  const levelUpgrade = read('taptap-suite/references/taptap-app-edit/references/app-edit-level-upgrade.md');
+  const miniConfig = read('taptap-suite/references/taptap-app-edit/references/mini-app-config.md');
+  const creation = read('taptap-suite/references/taptap-app-edit/references/publish-game-creation.md');
+  const development = read('taptap-suite/references/taptap-development/MANUAL.md');
+  const buildCheck = read('taptap-suite/references/taptap-development/references/build-and-static-check.md');
+  const capability = read('taptap-suite/references/taptap-development/references/capability-matrix.md');
+  const gameService = read('taptap-suite/references/taptap-game-service/MANUAL.md');
+  const adConfig = read('taptap-suite/references/taptap-game-service/references/ad-config.md');
+  const gameSign = read('taptap-suite/references/taptap-game-sign/MANUAL.md');
+  const signRunbook = read('taptap-suite/references/taptap-game-sign/references/game-sign-runbook.md');
+  const codeImport = read('taptap-suite/references/taptap-game-sign/references/code-import.md');
+  const newVersion = read('taptap-suite/references/taptap-new-version/MANUAL.md');
+  const newVersionRunbook = read('taptap-suite/references/taptap-new-version/references/new-version-runbook.md');
+  const giftRunbook = read('taptap-suite/references/taptap-new-version/references/gift-runbook.md');
+  const packages = read('taptap-suite/references/taptap-package-management/MANUAL.md');
+  const h5Upload = read('taptap-suite/references/taptap-package-management/references/h5-directory-upload.md');
+  const miniVersion = read('taptap-suite/references/taptap-package-management/references/mini-app-version-workflow.md');
+  const diagnostics = read('taptap-suite/references/taptap-package-management/references/package-management-diagnostics.md');
+  const qualification = read('taptap-suite/references/taptap-qualification/MANUAL.md');
+  const handoff = read('taptap-suite/references/taptap-qualification/references/material-handoff-resume.md');
+  const qualAnalysis = read('taptap-suite/references/taptap-qualification/references/qualification-analysis.md');
+  const qualDraft = read('taptap-suite/references/taptap-qualification/references/qualification-draft.md');
+  const qualLifecycle = read('taptap-suite/references/taptap-qualification/references/qualification-lifecycle.md');
+  const qualMaterials = read('taptap-suite/references/taptap-qualification/references/qualification-materials.md');
+
+  // Long-manual reading rule stays in the suite entry.
+  assert.match(suite, /先按标题定位需要的章节再读对应段落/);
+
+  // Miniapp ad switch is part of app-edit, with explicit precheck error handling.
+  assert.match(appEdit, /小游戏广告/);
+  assert.match(appEdit, /不主动建议关闭广告/);
+  assert.match(appEdit, /游戏内是否接入生成式 AI 服务/);
+  assert.match(audit, /MINIAPP_AD_CHOICE_REQUIRED/);
+  assert.match(audit, /#### 平台与包体冲突/);
+  assert.match(audit, /各槽位的送审包体/);
+  assert.match(fields, /### 小游戏广告/);
+  assert.match(fields, /miniapp_ad_enabled/);
+  assert.match(fields, /available=false.*clear-package/);
+  assert.match(analysis, /resolve_apk_platform_conflict/);
+  assert.match(fieldMap, /miniapp_ad_enabled/);
+  assert.match(execRules, /接入生成式 AI 服务/);
+  assert.match(execRules, /不主动追问/);
+  assert.match(levelUpgrade, /version_id.*可能为 0|升级后.*version_id/);
+  assert.match(miniConfig, /save-mini-app-no-processing-draft/);
+  assert.match(miniConfig, /get-privacy-progress/);
+
+  // Publish-game creation drops mandatory developer_role and keeps H5 is_level.
+  assert.match(creation, /省略 `developer_role`，默认 `developer`/);
+  assert.match(creation, /## 1\.1 开发和发行分工/);
+  assert.match(creation, /"package_type": "h5"/);
+  assert.match(creation, /created.*true/);
+  assert.match(appEdit, /复用预览时的 `developer_id`/);
+  assert.match(routing, /新版本运营和签到的素材按用途交给对应业务手册上传/);
+  assert.match(interactive, /game-sign upload-image/);
+  assert.match(prerequisite, /查 `qualification get-assessment` 核对包体/);
+
+  // Development adds ad channel routing and H5 update-manager boundaries.
+  assert.match(development, /广告接入渠道/);
+  assert.match(adConfig, /## 广告接入渠道/);
+  assert.match(adConfig, /Dirichlet/);
+  assert.match(buildCheck, /game_js_missing/);
+  assert.match(buildCheck, /h5_update_manager_unsupported/);
+  assert.match(capability, /tap\.getUpdateManager/);
+
+  // Sign and new-version uploads use their own domain commands.
+  assert.match(gameSign, /game-sign upload-image/);
+  assert.match(signRunbook, /## 2\. 本地图片交接/);
+  assert.match(signRunbook, /card_prize/);
+  assert.match(codeImport, /prepare-code-upload/);
+  assert.match(codeImport, /oss_key/);
+  assert.match(newVersion, /上传运营素材/);
+  assert.match(newVersion, /new-version upload-image/);
+  assert.match(newVersionRunbook, /### 上传运营素材/);
+  assert.match(newVersionRunbook, /uploaded_live_video_id/);
+  assert.match(giftRunbook, /purpose=gift/);
+  assert.match(gameService, /本次送审开关由 app-edit 手册查询/);
+
+  // Package and H5 release guidance.
+  assert.match(packages, /H5 发版生效与重启验收步骤/);
+  assert.match(h5Upload, /## H5 发版生效与验证/);
+  assert.match(h5Upload, /完全关闭并清理 TapTap 客户端后台进程后重新启动/);
+  assert.match(miniVersion, /game_js_missing|nested_game_json/);
+  assert.match(miniVersion, /真机扫码白屏排查/);
+  assert.match(diagnostics, /mini_app_uninitialized/);
+  assert.match(diagnostics, /native_package_bound/);
+
+  // Qualification privacy flow, scan-on-demand and AI declaration contract.
+  assert.match(qualification, /预览并确认后直接提审/);
+  assert.match(qualification, /submission_eligibility\.state=eligible/);
+  assert.match(handoff, /### 按需扫描/);
+  assert.match(handoff, /spark_version_code/);
+  assert.match(handoff, /VERSION_NOT_FOUND/);
+  assert.match(handoff, /直接提审只传/);
+  assert.doesNotMatch(handoff, /taptap-cli [a-z]/);
+  assert.match(qualAnalysis, /reviewing_material_summary/);
+  assert.match(qualAnalysis, /privacy_policy_modes/);
+  assert.match(qualDraft, /## 小游戏域材料边界/);
+  assert.match(qualDraft, /客户端隐私政策/);
+  assert.match(qualLifecycle, /review_outcome/);
+  assert.match(qualLifecycle, /partially_restored/);
+  assert.match(qualMaterials, /## 客户端隐私政策/);
+  assert.match(qualMaterials, /## AI 接入声明/);
+  assert.match(qualMaterials, /provide_aigc_service:false.*package_types:\[\]/);
 });

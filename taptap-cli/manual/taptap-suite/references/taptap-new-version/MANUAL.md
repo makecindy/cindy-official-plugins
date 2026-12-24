@@ -25,13 +25,13 @@
 
 ## 配置前的信息收集
 
-CLI 只编辑简体中文页面内容，新建时无需询问语言。已有外语内容可以查看并随整页提审。用户要编辑外语内容时，引导到开发者中心该活动的编辑页。
+CLI 默认编辑简体中文条目，标题和正文可用英文或中英混排，无需询问语言。已有外语条目只读，保存时保留，提审时随整页提交。
 
 目标未定先查游戏版本，让用户从已上线版本、草稿版本或其他版本中选。目标已定直接拟名，建议用对外版本号加版本名，省去游戏名和首尾装饰标点。卖点用一句话突出核心更新。拟文案时用宿主选择控件给 2–3 个候选和推荐理由，无控件用编号选项。每轮只问一项，沿用定稿和明确委托，按授权预览、保存。[基础信息提问示例](taptap-suite/references/taptap-new-version/references/new-version-runbook.md#信息确认与分步提问)
 
 针对具体版本问“[标签怎么选](taptap-suite/references/taptap-new-version/references/new-version-runbook.md#选择版本标签)”时先查草稿。列全 `list-tags` 返回的中文选项，标出已选，单列推荐和理由。
 
-首次整理及补填后，按[尚未填写的必填项](taptap-suite/references/taptap-new-version/references/new-version-guide.md#尚未填写的必填项)主动列全缺项，注明怎么补。必填信息填齐，当轮主动列出[建议补充的内容](taptap-suite/references/taptap-new-version/references/new-version-guide.md#建议补充的内容)。生成推广图和品牌专区图前说明用字限制并写入提示词。用 `taptap-materials` 上传本地图片，再绑定并回读。[内容与素材要求](taptap-suite/references/taptap-new-version/references/new-version-runbook.md#准备内容与素材)
+首次整理及补填后，按[尚未填写的必填项](taptap-suite/references/taptap-new-version/references/new-version-guide.md#尚未填写的必填项)主动列全缺项，注明怎么补。必填信息填齐，当轮主动列出[建议补充的内容](taptap-suite/references/taptap-new-version/references/new-version-guide.md#建议补充的内容)。生成推广图和品牌专区图前说明用字限制并写入提示词。[上传运营素材](taptap-suite/references/taptap-new-version/references/new-version-runbook.md#上传运营素材)用本域的 `new-version upload-image` 和 `new-version +upload-video`，保存后回读。
 
 分别确认预约页展示时间和更新预计上线时间。用户只给了更新日期时，按授权保存已确认的草稿内容，保留已有展示设置。首次提审前，核对用户是否已选过审即展示或定时展示；尚未选择就说明两种安排，等用户选定后再提交。
 

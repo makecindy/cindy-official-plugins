@@ -16,6 +16,8 @@
 
 用 `call_tool(name:"app +readiness", args:{developer_id:"<developerId>", app_id:"<appId>"})` 查看当前资料版本。快速检查展示已经发现的阻塞和资质进度。需要完整预检时加 `with_precheck:true`；有本次拟用的档期时同时传 `release_schedule:"{\"kind\":\"immediate\"}"`。线上生效材料、本次申请、版本审核各自核对。
 
+完整预检还要用 `get-module` 读取 `package`，按[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告)核对同一份资料，已有草稿也要检查。同次预检已读取同版包体模块时直接复用。仅预检时不追问、不保存、不提审。适用时报告「小游戏广告：开启」「小游戏广告：关闭」或「小游戏广告：未选择」。预检不列可选值，已关闭时跳过广告变现提示。未选择时说明缺项和实际阻塞原因，保留其他阻塞项、风险、协议和上线安排。
+
 Windows 资料页另有必填配置时，分别列出预检查到的缺项和资料页补查到的配置。提交阻塞数沿用服务端本次预检。
 
 回答“能不能提审”时，若 `submission.can_submit` 为 `null`，用 `submission.unconfirmed_reason.message` 解释本次缺少的检查，并给出 `next_actions` 中对应的操作。例如只做过快速检查的草稿，可在原调用上加 `with_precheck:true`。完整预检已返回且没有提交阻塞时，即使宣传图预审未通过，也可发起审核，仍应转述具体修改意见。
@@ -61,6 +63,8 @@ call_tool(name:"app +publish-game", args:{
 
 #### 提审前检查
 
+提审时用 `list-packages` 记录本次包体，按[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告)核对适用的广告选择，再复核和预检。即使用户跳过预检，`--yes` 也不能代替广告选择。
+
 《创意工坊内容授权协议》由 `analyze-app-status` 提前暴露，**不要在 precheck 时才处理**：
 
 - 关卡 / TapTap 制造游戏（`isLevel || isTapMaker`）未签署时，`analyze-app-status` 返回 `SCE_AGREEMENT_REQUIRED` blocker（含协议 url）。体检阶段就要引导签约，不要等到提审卡控。
@@ -89,7 +93,20 @@ H5 开通 PC 分发入口时按两阶段执行：
 2. 只使用重读结果继续。仅当 `region_flag_pc` 已实际返回且其 `options` 包含 `4` 时，才以最新 `current_value` 作为 `expected` 写 `region_flag_pc=4`，完成后再次重读。若首次读取已经包含 `PC_OFFICIAL` 且 `region_flag_pc.options` 已含 `4`，可以直接执行本步骤。
 3. 不把 `app_platforms` 与尚不可见的 `region_flag_pc` 放在同一批写入，不硬编码 `4`；任一步返回的字段或 options 不符合上述条件都停止并报告。H5 游戏包继续使用 `package_slots.main`。H5 的 PC 分发不代表可以上传 Windows 包；无论是否为关卡，H5 游戏均不绑定 Windows 槽。若预检仍要求 H5 提供 Windows 包，报告契约冲突并交接核查，不通过上传其它包体绕过。
 
-三步：
+#### 平台与包体冲突
+
+普通 APK 形态的可编辑草稿中，仅当一条 `VALIDATION_ERROR` 的 `field_ids` 恰好是表中同一行的两个字段（顺序不限）时，按该行说明冲突。两条错误可分别命中两行。其他错误按原文说明。提交接口按草稿校验，冲突未解决时返回 422，不会自动过滤包体。
+
+| 字段组合 | 保留包体 | 保持平台不变 |
+| --- | --- | --- |
+| `app_platforms` 和 `package` | 补选手机平台 `MOBILE` | 确认后解绑 `main` 槽的 APK，同时会移除关联的 Tap 小游戏游玩方式 |
+| `app_platforms` 和 `pc_package_id` | 补选电脑端官方下载 `PC_OFFICIAL`，正式包和预下载包都可保留 | 移除冲突的 Windows 正式包（含分支包）和预下载包 |
+
+先确认用户要保留哪些平台和包体。补选平台时保留 `platform-status` 中已有的 `app_platforms` 值。解绑前说明影响并取得确认，按[包体槽位](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#包体槽位)操作。每次写入后读回，处理完再自查。
+
+若保持平台不变，首次解绑前先核实两类 Windows 包及各自的处理权限。用 `list-packages` 核对同一草稿的 `package_slots.windows.expected`。CLI 无法查询或解绑预下载包，需在支持该操作的入口核实。任一绑定或处理条件无法确认时，保留草稿并说明缺少的依据。
+
+两类包都需移除时，先处理预下载包，再重读正式包槽位，核对与已确认的绑定一致后使用最新 `expected` 解绑。任一步失败或结果不明时，停止写入，分别读回两类绑定，说明已完成和待处理项。仅对仍有冲突的绑定重新核对和预览。
 
 #### 步骤 ① `prepare-review-snapshot`
 
@@ -105,6 +122,17 @@ H5 开通 PC 分发入口时按两阶段执行：
 #### 步骤 ② `precheck-review`
 
 传入步骤 ① 确定的 `release_schedule`。沿用草稿设置且未填写该字段时省略 `--data`。
+
+预检的 `blockers` 或保存、提交时的业务错误涉及小游戏广告时，按返回的原因码或说明处理。不主动建议关闭广告，不列出关闭选项。先解决对应问题，再重新复核。CLI 自动预检仅提供提示，最终由提交接口校验。
+
+| 原因码 | 下一步 |
+| --- | --- |
+| `MINIAPP_AD_CHOICE_REQUIRED` | 重读包体模块。未选择且允许开启时，按[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告)指引处理。不可用或查询失败时按下两项提示。 |
+| `MINIAPP_AD_UNAVAILABLE` | 暂无法开启小游戏广告，请前往开发者中心「广告变现」查看。无权限请联系厂商管理员。 |
+| `MINIAPP_AD_STATUS_UNKNOWN` | 暂无法获取广告变现状态，请稍后重试。 |
+| `MINIAPP_AD_GAME_NAME_REQUIRED` | 开启小游戏广告需进行前置广告备案，请修改为正式游戏名称后重新提审。 |
+
+备案受理异常仅提示「暂无法提交前置广告备案，请稍后重试。」未经用户明确选择，不改开关，不重复提交。
 
 ##### 预检结果口径
 
@@ -123,13 +151,14 @@ HTTP 200 只表示 HTTP 请求成功。以顶层 `ok` 判断预检是否执行�
 
 响应缺少 `preaudit_status` 时，说明无法确认机审结论。
 
-按下方返回表向用户解释机审结论、具体阻断原因和风险提示，省去内部字段。存在阻断项时不得声称可提交。用户未明确要求继续时，先处理阻断项。用户了解风险后明确要求继续时，说明服务端仍可能拒绝，按既有前置条件、当前 schema 和授权执行，由提交接口校验。Agent 不自行增加本地硬门禁。
+下表中询问是否继续的步骤仅用于已明确要求提审的场景。只做预检时解释机审结论、具体阻断原因和风险提示，省去内部字段。存在阻断项时不得声称可提交。用户未明确要求继续时，先处理阻断项。用户了解风险后明确要求继续时，说明服务端仍可能拒绝，按既有前置条件、当前 schema 和授权执行，由提交接口校验。Agent 不自行增加本地硬门禁。
 
 资料体检返回的资质缺口（`QUALIFICATION_INCOMPLETE`）按建议性 warning 展示。具体门禁以本次预检和服务端提交结果为准，说明继续提审可能被驳回的风险，由用户明确选择是否继续。
 
 | 返回 | 含义 | 处理 |
 | --- | --- | --- |
-| `blockers` 非空 | 存在阻断项 | 逐项展示阻断原因及提交可能被拒绝的风险，询问是否「强制提交」；用户确认时允许进入步骤 ③ |
+| `blockers` 含[平台与包体冲突](#平台与包体冲突) | 当前草稿会被拒绝 | 列出全部阻断项，先核对要保留的平台和包体，不提供「强制提交」选项 |
+| `blockers` 非空且无平台与包体冲突 | 存在阻断项 | 小游戏广告问题按上表处理。其他问题逐项展示原因和提交可能被拒绝的风险，询问是否「强制提交」，用户确认时允许进入步骤 ③ |
 | `preaudit_status === "rejected"` | 机审未通过 | 展示 `PREAUDIT` warnings，说明「不阻断提交，但提交后可能被审核驳回」；询问是否继续 |
 | `preaudit_status === "unavailable"` | 机审没跑成，没有结论 | 展示 `PREAUDIT_UNAVAILABLE`，说明「本次预检未得出结论，可稍后重试预检，也可直接提交（提交后仍会审核）」；不要求修改资料 |
 | `warnings` 非空 | 有风险提示 | 展示 `warnings`，询问"是否继续提交？" |
@@ -138,6 +167,8 @@ HTTP 200 只表示 HTTP 请求成功。以顶层 `ok` 判断预检是否执行�
 | 顶层 `ok: false` | 工具失败 | 按 `error.type` / `error.subtype` 告知失败，停止；业务成功或状态读取当前 operation 已声明字段 |
 
 #### 步骤 ③ `submit-review`
+
+最终确认时展示[各槽位的送审包体](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md)、适用的小游戏广告选择和上线安排。提交前重新读取并核对。若内容有变，或已选择开启广告但条件不再满足，请用户重新确认。
 
 默认展示步骤 ② 的结果并取得最终提交确认。用户明确要求跳过预检并提交，或了解风险后明确选择继续提交时，按授权执行，由提交接口做最终校验。预检跳过、调用失败或缺少结论时，如实说明当前结论未确认。用户拒绝提交时停在当前阶段。
 
