@@ -1902,12 +1902,12 @@ test('尺寸与安全区和 dev/check-game.cjs 一致', { skip: NEEDS_REPO || (!
 // 发布等完 60 秒检查还没出结果：插件在后台接着查同一份快照，出结果后把卡片改成最终状态
 
 // main.js + 真 worker（跟进记录在临时目录）+ 假的 cindy_scheduler。CLI 是桩：读同目录的 status.json / review.json
-function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, overview, managed = [] } = {}) {
+function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, overview, managed = [], gid = GID, applied: applyResult } = {}) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-follow-main-')));
   const gameDir = path.join(tmp, 'game');
   fs.mkdirSync(gameDir);
   fs.writeFileSync(path.join(gameDir, 'game.json'), JSON.stringify({ title: '弹射球星' }));
-  fs.writeFileSync(path.join(gameDir, '.taptap-play.json'), JSON.stringify({ game: GID }));
+  fs.writeFileSync(path.join(gameDir, '.taptap-play.json'), JSON.stringify({ game: gid }));
   const stub = path.join(tmp, 'stub-cli.mjs');
   fs.writeFileSync(stub, "import fs from 'node:fs';\nconst f = process.argv[2] === 'recommend' ? 'review.json' : 'status.json';\nprocess.stdout.write(fs.readFileSync(new URL(f, import.meta.url)));\n");
   const setStatus = (s, r = { ok: false, error: 'no_application' }) => {
@@ -1974,7 +1974,7 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, ov
         managed.push(params);
         if (params.action === 'overview') return { ok: true, result: { ok: true, dir: gameDir, ...overview } };
         const data = params.action === 'recommend_apply'
-          ? { state: 'queued', application: { id: 9, snapshot: 's2', position: 2, status: 'queued' } } : {};
+          ? applyResult || { state: 'queued', application: { id: 9, snapshot: 's2', position: 2, status: 'queued' } } : {};
         return { ok: true, result: { ok: true, request: params.action, ...data } };
       }
       const result = await worker.request(method, params);
@@ -2021,7 +2021,7 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, ov
         ...(application ? { application } : {}),
         ...(applied !== undefined ? { applied } : {}),
         ...(released !== undefined ? { released } : {}),
-        game: { id: GID, title: '弹射球星', url: 'https://play.example/g/u-abcdefghjk', live: live ? 's2' : 's1', ...game },
+        game: { id: gid, title: '弹射球星', url: 'https://play.example/g/u-abcdefghjk', live: live ? 's2' : 's1', ...game },
         snapshot: { id: 's2', check, live, ...(report ? { report } : {}) },
         testBuild: { snapshot: 's2', url: 'https://play.example/playtest.html#t-s2', expiresAt: '2026-12-24T00:00:00Z' },
       };
@@ -2358,6 +2358,75 @@ test('申请推荐后开始跟进；撤回结束跟进', async () => {
     assert.equal(h.store.get(GID).state, 'ended');
     assert.equal(h.rows.size, 0);
   } finally { await h.close(); }
+});
+
+// 早期作品的编号是短名（如 blast-maze）。申请已到平台后，卡片不能停在提交前
+const legacyCommunity = { snapshot: 's2', channel: 'p', check: 'passed', url: 'https://play.example/p/blast' };
+const acks = h => h.messages.filter(m => m.type === 'card-action-ack').map(m => m.status);
+async function submitLegacy(h) {
+  await h.publish('pub', { check: 'passed', public: true, game: { recommended: true, community: legacyCommunity } });
+  assert.match(h.card('pub').html, /apply_recommend:s2:/);
+  h.setStatus(st('passed', { app: 'reviewing', game: { id: 'blast-maze', recommended: true, community: legacyCommunity } }), discuss('reviewing', 'wait', null, { state: 'reviewing' }));
+  await h.click('pub', 'apply_recommend:s2:', { clickId: 'click-1' });
+  return h.card('pub').html;
+}
+
+test('短名编号的作品在卡片上提交更新评审：卡片进入评审并开始跟进', async () => {
+  const managed = [];
+  const h = followHarness({ managed, gid: 'blast-maze' });
+  try {
+    const html = await submitLegacy(h);
+    assert.deepEqual(managed.map(m => m.action), ['recommend_apply']);
+    assert.deepEqual(acks(h), ['accepted']);
+    assert.doesNotMatch(html, /apply_recommend:|申请未提交/);
+    assert.match(html, /跟进中/);
+    assert.equal(h.store.get('blast-maze').state, 'active');
+    assert.match([...h.rows.values()][0].preRunHook.command, /play-gate\.cjs" blast-maze$/);
+  } finally { await h.close(); }
+});
+
+test('同一版已在评审时再点提交：按已提交更新卡片；平台上是另一条申请时说明没有重复提交', async () => {
+  for (const [app, submitted] of [
+    [{ id: 9, snapshot: 's2', status: 'reviewing' }, true],
+    [{ id: 9, snapshot: 's0', status: 'reviewing' }, false],
+    [{ id: 9, snapshot: 's2', status: 'approved' }, false],
+  ]) {
+    const h = followHarness({ gid: 'blast-maze', applied: { ok: false, error: 'already_applied', message: 'Check the current request.', application: app, game: { id: 'blast-maze', title: '弹射球星', recommended: true, community: legacyCommunity } } });
+    try {
+      const html = await submitLegacy(h);
+      assert.deepEqual(acks(h), ['accepted']);
+      assert.doesNotMatch(html, /申请未提交|Check the current/);
+      assert.equal(/apply_recommend:/.test(html), !submitted);
+      assert.equal(/没有重复提交/.test(html), !submitted);
+      assert.equal(h.rows.size, submitted ? 1 : 0);
+    } finally { await h.close(); }
+  }
+});
+
+test('申请已提交但跟进没开起来：卡片显示已在评审并说明原因，不报成操作失败', async () => {
+  const h = followHarness({ gid: 'blast-maze' });
+  try {
+    fs.mkdirSync(path.join(h.tmp, 'follow'), { recursive: true });
+    fs.writeFileSync(path.join(h.tmp, 'follow', 'starts'), '');
+    const html = await submitLegacy(h);
+    assert.deepEqual(acks(h), ['accepted']);
+    assert.match(html, /申请已提交，自动跟进没开起来/);
+    assert.doesNotMatch(html, /apply_recommend:/);
+  } finally { await h.close(); }
+});
+
+test('跟进记录认平台的两种作品编号，不认设置文件名和能越界的编号', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-follow-id-'));
+  try {
+    const store = F.createStore(dir);
+    store.putSettings({ autoFollow: false });
+    for (const id of [GID, 'blast-maze']) { store.put(id, { state: 'active' }); store.putGate(id, { obs: {} }); }
+    assert.deepEqual(store.list().map(r => r.gameId).sort(), ['blast-maze', GID].sort());
+    for (const id of ['settings', 'u-short', 'gh-x', '../x', 'a.gate', 'a b', 'A-b', 'x', '', undefined, null]) {
+      assert.equal(F.isWorkId(id), false, String(id));
+      assert.throws(() => store.put(id, {}));
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('用户在设置里关掉自动跟进时，不建自动化，社区版送审和单独申请都展示实际状态并露出「跟进」按钮', async () => {
@@ -3398,6 +3467,52 @@ test('试玩快捷入口仅绑定 open_phone，恢复和停止只更新同任务
     await call('stop_preview', 'a5', 'a', { all: true });
     assert.equal(cards.at(-1).sourceCallId, 'a5');
     assert.doesNotMatch(cards.at(-1).html, /data-ghost-task-shortcut/);
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('同一款游戏换文件夹改版：任务快捷入口只指向最新的试玩，旧卡仍可单独打开', async () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-shortcut-copies-')));
+  const worker = startWorker(tmp);
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const cards = new Map();
+  let dispatch;
+  const boot = () => vm.runInNewContext(plugin, { URL, cindy: {
+    request: strictHostRequest,
+    send: async msg => { if (msg.type === 'card-update') cards.set(msg.callId, msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => ({ ok: true, result: await worker.request(method, params) }) },
+  } });
+  const preview = (callId, dir, session_id = 'a') =>
+    dispatch({ type: 'tool-call', tool: 'preview_game', callId, args: { dir, openBrowser: false, session_context: localSessionContext({ workdir: tmp, session_id }) } });
+  const shortcuts = () => [...cards].filter(([, m]) => /data-ghost-task-shortcut=/.test(m.html)).map(([id]) => id).sort();
+  const add = (dir, title, game) => {
+    fs.mkdirSync(path.join(tmp, dir, 'game'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, dir, 'game', 'game.json'), JSON.stringify({ title }));
+    if (game) fs.writeFileSync(path.join(tmp, dir, 'game', '.taptap-play.json'), JSON.stringify({ game }));
+  };
+  try {
+    add('v0', '迷宫'); add('v1', '迷宫', 'blast-maze'); add('v2', '迷宫 3D', 'blast-maze'); add('other', '迷宫', 'u-abcdefghjk');
+    boot();
+    await preview('c0', 'v0/game');
+    await preview('c1', 'v1/game');
+    assert.deepEqual(shortcuts(), ['c1']);
+    await preview('b1', 'v1/game', 'b');
+    boot();
+    await preview('c2', 'v2/game');
+    assert.deepEqual(shortcuts(), ['b1', 'c2']);
+    assert.equal(cards.get('c1').sourceCallId, 'c2');
+    assert.match(cards.get('c1').html, /data-ghost-action="open_phone"/);
+    assert.match(cards.get('c1').html, /有更新的试玩/);
+    // 标题相同但绑定的是另一款作品，两个入口都保留
+    await preview('o1', 'other/game');
+    assert.deepEqual(shortcuts(), ['b1', 'c2', 'o1']);
+    // 回到旧文件夹继续改：入口跟着换回去
+    await preview('c3', 'v1/game');
+    assert.deepEqual(shortcuts(), ['b1', 'c1', 'o1']);
+    assert.doesNotMatch(cards.get('c1').html, /有更新的试玩/);
   } finally {
     await worker.close();
     fs.rmSync(tmp, { recursive: true, force: true });

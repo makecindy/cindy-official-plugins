@@ -269,11 +269,13 @@ function renderPreviewCard(data, _unused, note) {
   const mode = data.runtimeMode === 'mock-sdk' ? L('第一方 SDK 预览', 'First-party SDK preview') : L('开放发布沙盒', 'Open publishing sandbox');
   return card({
     title: data.title || data.gameId,
-    meta: L(`本地预览 · ${mode} · 改代码自动刷新`, `Local preview · ${mode} · reloads when code changes`),
+    meta: data.hasNewer
+      ? L('本地预览 · 这个任务里有更新的试玩', 'Local preview · this task has a newer one')
+      : L(`本地预览 · ${mode} · 改代码自动刷新`, `Local preview · ${mode} · reloads when code changes`),
     actions: [
       btn('open_phone', L('试玩', 'Play'), {
         primary: true, pending: L('正在打开…', 'Opening…'),
-        taskShortcut: { icon: 'gamepad', title: data.title || data.gameId },
+        ...(data.hasNewer ? {} : { taskShortcut: { icon: 'gamepad', title: data.title || data.gameId } }),
       }),
       btn('open_wall', L('5 种尺寸', '5 sizes')),
       btn('stop_server', L('停止预览', 'Stop')),
@@ -1231,9 +1233,16 @@ async function afterManage(callId, args, r, base) {
       data: { game: r.game || { title: meta.title, url: meta.url }, ...(r.game?.community && r.application?.snapshot ? { snapshot: { id: r.application.snapshot, check: 'passed' }, applied: true } : {}), gameDir: meta.gameDir, application: r.application || { status: 'queued' }, state: r.state },
     };
     if (cur.settings.autoFollow !== false) {
-      rec = await startFollow({ gameId: cur.gameId, gameDir: meta.gameDir, title: meta.title, url: meta.url, server: args.server,
-        sessionId: base.sessionId, applicationId: r.application?.id, automatic: 'apply', releasedSnapshot: r.application?.snapshot, reviewOnReady: null, previous: rec });
-      if (rec?.state === 'active') await followCheck(cur.gameId);
+      // 平台已收下申请。跟进没开起来只在卡上说明，不能让卡片停在提交前、引人再点一次
+      try {
+        rec = await startFollow({ gameId: cur.gameId, gameDir: meta.gameDir, title: meta.title, url: meta.url, server: args.server,
+          sessionId: base.sessionId, applicationId: r.application?.id, automatic: 'apply', releasedSnapshot: r.application?.snapshot, reviewOnReady: null, previous: rec });
+        if (rec?.state === 'active') await followCheck(cur.gameId);
+      } catch (e) {
+        const why = e?.message || String(e);
+        st.ui.note = L(`申请已提交，自动跟进没开起来：${why}`, `Submitted, but follow-up could not start: ${why}`);
+        rec = { state: 'failed', error: why };
+      }
     }
     await placeGameCard(callId, st);
     return rec;
@@ -1490,17 +1499,24 @@ async function handleToolCall(msg) {
     if (tool === 'preview_game') {
       // AI 看不到画面，这里说明玩家在 App 里会经过的状态，完整规则在随包指南里。
       const appFlow = '预览就是玩家在 App 里看到的界面：打开先看演示（mode=ai），点画面或「开玩」接手（mode=human），左上角 ✕ 退出后画面停住，可「继续玩」或「看演示」。顶部、底部和右侧由平台按钮占用，操作和文字要放在每次收到的 safe 以内。改完后按这四步走一遍，横竖屏都看。规则见 manage_game 的 guide「What the App shows」。';
-      const { previewCards = [], ...r } = await nodeCall('preview/start', { ...args, workdir, sessionId }, callId, 20000);
+      const { previewCards = [], olderCards = [], ...r } = await nodeCall('preview/start', { ...args, workdir, sessionId }, callId, 20000);
       if (r.gameDir && sessionId) lookSessions.set(r.gameDir, sessionId);
       // 同一任务里的同一款游戏只发一张卡。显式调用预览可以再次打开或切换右侧栏。
       if (args.openBrowser !== false) await openSidebar(r.studioUrl, sessionId);
       const key = `${sessionId}|${r.gameDir}|preview`;
       const existing = liveCards.get(key) || previewCards.at(-1);
       const st = existing && await cardState.load(existing);
+      for (const id of olderCards) {
+        const old = await cardState.load(id);
+        if (old?.kind !== 'preview' || id === existing) continue;
+        old.data = { ...old.data, hasNewer: true };
+        cardState.set(id, old);
+        await sendCard(id, renderPreviewCard(old.data), { sourceCallId: callId });
+      }
       if (st?.kind === 'preview') {
-        const refresh = !liveCards.has(key) || st.data.title !== r.title || st.data.gameId !== r.gameId;
+        const refresh = !liveCards.has(key) || st.data.title !== r.title || st.data.gameId !== r.gameId || st.data.hasNewer;
         liveCards.set(key, existing);
-        st.data = { ...st.data, ...r };
+        st.data = { ...st.data, ...r, hasNewer: false };
         cardState.set(existing, st);
         if (refresh) await sendCard(existing, renderPreviewCard(st.data), { sourceCallId: callId });
         const { qrPngBase64: _o, ...cleanAgain } = r;
@@ -2176,8 +2192,16 @@ async function handleCardAction(msg) {
         if (!gameId || !gameDir || st.ui.pending || cardState.get(callId) !== st || !o.snapshot || ['removed', 'hidden'].includes(o.phase) ||
             o.reviewHandoff === 'refresh' || id !== communityAction(o)) return show(L('版本已变化，请刷新。', 'Version changed. Refresh first.'));
         const request = { action: 'recommend_apply', dir: gameDir, server: st.args?.server, snapshot: o.snapshot, ...(o.replace ? { replace: o.replace } : {}) };
-        const r = await nodeCall('game/manage', { workdir: st.workdir, ...request }, undefined, 120000);
+        let r = await nodeCall('game/manage', { workdir: st.workdir, ...request }, undefined, 120000);
         if (r.execution === 'unknown') return showUnconfirmedWrite(callId, r);
+        if (r.error === 'already_applied') {
+          // 这一版已经在评审（上次点击其实成功了，或在别处提交过）：按已提交更新卡片
+          const app = r.application;
+          if (!['queued', 'reviewing', 'changes_requested'].includes(app?.status) || (app.snapshot !== o.snapshot && app.optimization?.author !== o.snapshot)) {
+            return show(L('没有重复提交：平台上已有这款游戏的推荐申请，请让 AI 查看当前进度。', 'Not submitted again: this game already has a recommendation request. Ask AI to check its status.'));
+          }
+          r = { ...r, ok: true, error: undefined };
+        }
         if (r.ok === false || r.error) { await show(L(`申请未提交：${r.message || r.error || '未知错误'}`, `Not submitted: ${r.message || r.error || 'unknown error'}`)); return; }
         await afterManage(callId, request, r, { workdir: st.workdir, sessionId: sessionId || st.sessionId });
         return;

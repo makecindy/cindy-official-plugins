@@ -1081,6 +1081,12 @@ async function handlePreviewStart(params) {
   };
 }
 
+// 绑定过作品的按作品编号认；有一边还没发布过就按标题认（预览里的 gameId 可能只是文件夹名，不能用）
+function samePreviewGame(a, b) {
+  const [x, y] = [a, b].map(d => ['.taptap-play.json', '.xd-games.json'].map(f => readJsonSafe(path.join(d.gameDir, f))?.game).find(Boolean));
+  return x && y ? x === y : !!a.title && a.title === b.title;
+}
+
 function handlePreviewStop(params) {
   if (params.all) {
     const count = studios.size;
@@ -1253,7 +1259,7 @@ const followStarts = new Map();
 
 // 自动化的前置检查命令：随包的 play-gate.cjs，用户 PATH 上的 node 来跑。路径用双引号包起来；带引号、$ 等的路径不接
 function followHookCommand(gameId) {
-  if (!follow.GAME_ID_RE.test(String(gameId || ''))) throw new Error(`不是游戏 ID：${gameId}`);
+  if (!follow.isWorkId(gameId)) throw new Error(`不是游戏 ID：${gameId}`);
   const gate = path.join(__dirname, 'play-gate.cjs');
   if (/["$`%\r\n]/.test(gate)) throw new Error(`插件安装目录里有不能放进命令的字符：${gate}`);
   return `node "${gate}" ${gameId}`;
@@ -1550,7 +1556,7 @@ async function projectOverview(cwd, server) {
     : !account.available ? { ok: true, game: null, statusAvailable: false, next: account.next || [] }
     : await runProjectCli(['status', '.'], options);
   const id = status.game?.id;
-  const record = follow.GAME_ID_RE.test(id) && followStore.get(id);
+  const record = follow.isWorkId(id) && followStore.get(id);
   const tracking = record && record.gameDir === cwd ? {
     state: record.state, autoFix: record.autoFix !== false, checkedAt: followStore.gate(id)?.checkedAt,
   } : null;
@@ -1560,7 +1566,7 @@ async function projectOverview(cwd, server) {
 
 function manageDirectory(params) {
   const { workdir, dir, action, gameId } = params;
-  if (action === 'pull' && workdir && dir && follow.GAME_ID_RE.test(gameId)) {
+  if (action === 'pull' && workdir && dir && follow.isWorkId(gameId)) {
     const target = resolveGameDir(workdir, dir, { allowEmptyTarget: true });
     if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
     // Recheck the actual destination after creation. Existing content still goes through CLI conflict checks.
@@ -1785,14 +1791,14 @@ rl.on('line', async line => {
         meta = { ...followMeta(key), gameDir: key };
         gameId = meta.gameId;
       }
-      result = { ok: true, gameId: gameId || null, meta, settings: followStore.settings(), ...(follow.GAME_ID_RE.test(String(gameId || '')) ? followOf(gameId) : { follow: null, gate: null }) };
+      result = { ok: true, gameId: gameId || null, meta, settings: followStore.settings(), ...(follow.isWorkId(gameId) ? followOf(gameId) : { follow: null, gate: null }) };
     } else if (req.method === 'follow/put') {
       const rec = followStore.put(p.gameId, p.patch || {});
       if (p.resetGate) followStore.clearGate(p.gameId);
       result = { ok: true, ...followOf(rec.gameId) };
     } else if (req.method === 'follow/take-review') {
       // Share the start lock so a concurrent publish cannot replace the request being consumed.
-      if (!follow.GAME_ID_RE.test(String(p.gameId || ''))) throw new Error('不是游戏 ID');
+      if (!follow.isWorkId(p.gameId)) throw new Error('不是游戏 ID');
       const unlock = follow.holdLock(path.join(FOLLOW_DIR, 'starts', p.gameId));
       result = { ok: true, taken: false };
       if (unlock) try {
@@ -1810,7 +1816,7 @@ rl.on('line', async line => {
     } else if (req.method === 'follow/hook') {
       result = { ok: true, command: followHookCommand(p.gameId) };
     } else if (req.method === 'follow/claim-start') {
-      if (!follow.GAME_ID_RE.test(String(p.gameId || ''))) throw new Error('不是游戏 ID');
+      if (!follow.isWorkId(p.gameId)) throw new Error('不是游戏 ID');
       const release = follow.holdLock(path.join(FOLLOW_DIR, 'starts', p.gameId));
       const token = release ? crypto.randomUUID() : null;
       if (token) followStarts.set(token, release);
@@ -1837,10 +1843,15 @@ rl.on('line', async line => {
     else if (req.method === 'preview/start' || req.method === 'preview/stop') {
       result = req.method === 'preview/start' ? await handlePreviewStart(p) : handlePreviewStop(p);
       if (p.sessionId) {
-        result.previewCards = Object.entries(readPluginState().cards || {})
-          .filter(([, st]) => st.kind === 'preview' && st.sessionId === p.sessionId &&
-            (st.data.gameDir === result.gameDir || (req.method === 'preview/stop' && p.all)))
+        const cards = Object.entries(readPluginState().cards || {})
+          .filter(([, st]) => st.kind === 'preview' && st.sessionId === p.sessionId && st.data?.gameDir);
+        result.previewCards = cards.filter(([, st]) => st.data.gameDir === result.gameDir || (req.method === 'preview/stop' && p.all))
           .map(([id]) => id);
+        // 同一款游戏常换文件夹改下一版。旧文件夹的卡留在对话里，任务的快捷入口只指向最新一张。
+        if (req.method === 'preview/start' && result.gameDir) {
+          result.olderCards = cards.filter(([, st]) => st.data.gameDir !== result.gameDir && !st.data.hasNewer && samePreviewGame(st.data, result))
+            .map(([id]) => id);
+        }
       }
     } else if (req.method === 'game/check') result = await handleCheck(p);
     else if (req.method === 'game/stats') result = await handleStats(p);
