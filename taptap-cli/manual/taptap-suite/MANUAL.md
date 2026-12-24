@@ -81,6 +81,7 @@
 | 创建新游戏、选择游戏类型或包体方向 | `app-edit`(新游戏创建一节) | 先收集并确认创建字段 |
 | 帮我发布游戏、把这个游戏上架到 TapTap | `app-edit`(带包发布) | 已有目标游戏和唯一 H5 构建或 APK 时按[带包发布](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#带包发布)执行 `app +publish-game` |
 | 改资料、素材、主包体、整版提审/撤审/发布 | `app-edit` | 先 read-before-write |
+| 配置小游戏简称、服务器域名、自测白名单、基础库、屏幕方向或送审广告开关 | `app-edit` | 先读模块现状,预览确认后写 |
 | 查整版能否提审、缺哪些资料或资质 | `app-edit`(整版准备情况) | 用 `app +readiness`;完整预检加 `with_precheck:true` |
 | 关卡游戏升级为独立游戏(创意工坊升级) | `app-edit`(level upgrade) | 先查升级条件，隐私声明与升级分别确认 |
 | 本地图片收录到素材库、准备资料视频或上传包体(单个文件或目录/zip 盘点) | `materials`(第一部分) | 先盘点和确认用途,再逐项上传和交接 |
@@ -117,7 +118,7 @@
 - 判断请求是否属于 TapTap 开发者后台;不是就不要强行套插件。复杂流程和写操作先读 references 里的 shared execution。
 - 读取长手册或 reference 时先按标题定位需要的章节再读对应段落，不要把整篇长文档或大段原始 JSON 一次性读入上下文；标为「开始前先读」的共享规范本会话尚未完整读过时先读完整。
 - 先区分调用 scope 与目标资源 ID；跨论坛列表的目标 App 使用 `args.data.forum_app_id`，`args.developer_id` / `args.app_id` 仍用已确认可用的厂商与游戏，详见 [社区管理](taptap-suite/references/taptap-community-management/MANUAL.md)。缺调用 scope 时转 `identity` 手册；多候选让用户选择，不猜 ID，也不复用可能过期的历史 ID。交接调用显式带 `developer_id` 和 `app_id`。
-- 发现命令:`list_tools()` 给顶层命令;`list_tools(category:"<命令路径>")` 下钻某个服务的操作(如 `"asset-library"`);传一个没有子命令的命令路径会返回它接受的 flag。不确定命令名时直接传前缀搜索(如 `category:"up"`)。
+- 发现命令:`list_tools()` 给顶层命令;`list_tools(category:"<命令路径>")` 下钻某个服务的操作(如 `"asset-library"`);传一个没有子命令的命令路径会返回它接受的 flag。不确定命令名时直接传前缀搜索(如 `category:"up"`)。只查服务名用 `call_tool(name:"schema", args:{names:true})`,只查 Skill 名称用 `call_tool(name:"skills", args:{_positional:["list"], names:true})`。
 - 参数不确定时先查目录:`list_tools` 下钻返回 schema 操作的参数 schema 与 use_when/avoid_when;也可以 `call_tool(name:"schema", args:{_positional:["<service>","<method>"]})` 或带资源层级时 `["<service>","<resource>","<method>"]` 查完整输入输出,或对任意命令传 `args._help:true` 查看完整帮助。不猜字段或枚举。
 - 优先使用目录已列出的操作;当前能力缺失时说明 CLI 暂不支持,并给可执行替代路径。
 - 需要用户转到网页继续时,遵循 shared execution 的人工页面交接规范:已知可靠入口必须首轮提供,URL 单独占一行且只展示一次;不要使用 Markdown 链接包装、追加追踪参数或猜测页面路径。

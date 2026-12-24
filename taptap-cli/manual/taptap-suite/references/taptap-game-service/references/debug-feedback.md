@@ -1,6 +1,6 @@
 # 调试反馈资源
 
-可使用对应的 game-service 资源命令（以 `taptap-cli schema game-service <resource> --names` 为准）：
+用 `taptap-cli game-service debug-feedback --help` 查看当前环境已注册的调试反馈命令。
 
 - `taptap-cli game-service debug-feedback list --data '{"limit":3,"status":"unprocessed"}'`
 - `taptap-cli game-service debug-feedback claim --data '{"limit":3}' --idempotency-key "<key>" --yes`
