@@ -385,6 +385,10 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
   .empty{color:var(--fg3);font-size:11.5px;padding:4px 0;}
 
   /* 手机试玩指引 */
+  #saveDialog{border:1px solid var(--line);border-radius:12px;padding:16px;max-width:min(310px,90vw);background:var(--panel);color:var(--fg);}
+  #saveDialog::backdrop{background:rgba(0,0,0,.45);}
+  #saveDialog .grp{margin-top:16px;justify-content:flex-end;}
+  #saveDialog .mini{height:32px;}
   .modal-bg{position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.55);backdrop-filter:blur(2px);display:flex;align-items:center;justify-content:center;padding:16px;}
   .modal{width:min(320px,100%);background:var(--panel);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:12px;box-shadow:0 0 0 1px var(--line2),0 24px 60px rgba(0,0,0,.5);}
   .modal .card-head strong{text-transform:none;letter-spacing:0;font-size:13px;color:var(--fg);}
@@ -633,7 +637,7 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
     <div class="pane" data-pane="save">
       <div class="card">
         <div class="card-head">
-          <strong>云存档</strong>
+          <strong>本地存档</strong>
           <div class="grp">
             <button class="mini" id="clearSaveBtn" type="button">清空</button>
             <button class="mini accent" id="applySaveBtn" type="button">写回游戏</button>
@@ -645,6 +649,13 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
           </div>
           <div class="bar" id="saveBar"><i style="width:0%"></i></div>
         </div>
+        <div class="grp">
+          <button class="mini" id="backupSaveBtn" type="button" disabled>备份当前进度</button>
+          <button class="mini" id="restoreSaveBtn" type="button" disabled>恢复备份</button>
+          <button class="mini" id="removeBackupBtn" type="button" disabled>删除备份</button>
+        </div>
+        <small id="backupTime"></small>
+        <small role="status" id="saveNotice"></small>
         <textarea class="inp" id="saveEditor" placeholder="null" spellcheck="false"></textarea>
       </div>
 
@@ -696,6 +707,15 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
   </div>
 </footer>
 
+<dialog id="saveDialog" aria-labelledby="saveQuestion">
+  <form method="dialog">
+    <strong id="saveQuestion"></strong>
+    <div class="grp">
+      <button class="mini" value="cancel" autofocus>取消操作</button>
+      <button class="mini accent" id="confirmSave" value="ok">确认操作</button>
+    </div>
+  </form>
+</dialog>
 <div class="modal-bg" id="phoneModal" hidden>
   <div class="modal">
     <div class="card-head">
@@ -848,6 +868,7 @@ function layoutWall() {
 }
 
 function mountStage() {
+  resetSaveView();
   const isWall = state.view === 'wall';
   el('viewSingleBtn').classList.toggle('on', !isWall);
   el('viewWallBtn').classList.toggle('on', isWall);
@@ -1044,7 +1065,9 @@ window.addEventListener('message', e => {
     el('saveBytesLabel').textContent = bytes + ' B · ' + pct + '%';
     el('saveBar').classList.toggle('bad', bytes > (data.limit || ${SAVE_MAX_BYTES}) * 0.85);
     el('saveBar').firstElementChild.style.width = pct + '%';
-    el('saveEditor').value = JSON.stringify(data.data ?? null, null, 2);
+    liveSave = data.data ?? null;
+    if (!editingSave) el('saveEditor').value = JSON.stringify(liveSave, null, 2);
+    el('backupSaveBtn').disabled = !validSave(liveSave) || !Object.keys(liveSave).length;
   } else if (kind === 'mock_state' && isMain) {
     state.mock = data;
     renderMockPanels();
@@ -1262,16 +1285,78 @@ el('nickInput').onchange = () => sendCtrl({ cmd: 'setAccount', nickname: el('nic
 el('toggleSignBtn').onclick = () => state.mock && sendCtrl({ cmd: 'setAccount', signedIn: !state.mock.signedIn });
 el('togglePrivBtn').onclick = () => state.mock && sendCtrl({ cmd: 'setAccount', privacyAllowed: !state.mock.privacyAllowed });
 
-// 存档
+// Back up the latest game report, never a half-edited JSON draft.
+let liveSave, editingSave = false;
+const backupKey = () => 'tp:checkpoint:' + GAME_KEY + ':' + state.runtimeMode;
+const saveNotice = text => { el('saveNotice').textContent = text; };
+const validSave = value => value && typeof value === 'object' && !Array.isArray(value)
+  && new TextEncoder().encode(JSON.stringify(value)).length <= ${SAVE_MAX_BYTES};
+function readBackup() {
+  try {
+    const item = JSON.parse(localStorage.getItem(backupKey()));
+    if (item && validSave(item.data) && Number.isFinite(item.at)) return item;
+  } catch { saveNotice('无法读取本地备份'); }
+  return null;
+}
+function showBackup() {
+  const item = readBackup();
+  el('restoreSaveBtn').disabled = el('removeBackupBtn').disabled = !item;
+  el('backupTime').textContent = item ? '备份时间 · ' + new Date(item.at).toLocaleString() : '备份仅保存在当前浏览器和预览地址';
+}
+function confirmSave(question) {
+  const dialog = el('saveDialog');
+  el('saveQuestion').textContent = question;
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    dialog.onclose = () => resolve(dialog.returnValue === 'ok');
+    dialog.showModal();
+  });
+}
+function resetSaveView() {
+  if (el('saveDialog').open) el('saveDialog').close('cancel');
+  liveSave = null;
+  editingSave = false;
+  el('saveEditor').value = '';
+  el('backupSaveBtn').disabled = true;
+  el('saveBytesLabel').textContent = '—';
+  el('saveBar').firstElementChild.style.width = '0%';
+  saveNotice('');
+  showBackup();
+}
+function replaceSave(value) {
+  editingSave = false;
+  saveNotice('');
+  sendCtrl(value === null ? { cmd: 'clearStore' } : { cmd: 'setStore', value });
+}
+el('saveEditor').oninput = () => { editingSave = true; };
+el('backupSaveBtn').onclick = async () => {
+  const checkpoint = liveSave;
+  if (!validSave(checkpoint) || (readBackup() && !await confirmSave('覆盖已有备份？'))) return;
+  try {
+    localStorage.setItem(backupKey(), JSON.stringify({ at: Date.now(), data: checkpoint }));
+    saveNotice('已备份游戏进度');
+    showBackup();
+  } catch { saveNotice('备份失败，请检查浏览器存储空间'); }
+};
+el('restoreSaveBtn').onclick = async () => {
+  const item = readBackup();
+  if (item && await confirmSave('用备份替换当前进度并重新加载？')) replaceSave(item.data);
+};
+el('removeBackupBtn').onclick = async () => {
+  if (!await confirmSave('删除这份备份？当前进度不变。')) return;
+  try { localStorage.removeItem(backupKey()); saveNotice(''); showBackup(); }
+  catch { saveNotice('删除备份失败'); }
+};
 el('applySaveBtn').onclick = () => {
   try {
-    const val = JSON.parse(el('saveEditor').value || 'null');
-    sendCtrl({ cmd: 'setStore', value: val });
-  } catch (e) {
-    pushLog('err', '存档 JSON 格式错误：' + e.message);
-  }
+    const val = JSON.parse(el('saveEditor').value);
+    if (!validSave(val)) return saveNotice('请输入上限内的 JSON 对象，重置请用清空按钮');
+    replaceSave(val);
+  } catch (e) { saveNotice('存档 JSON 格式错误：' + e.message); }
 };
-el('clearSaveBtn').onclick = () => sendCtrl({ cmd: 'clearStore' });
+el('clearSaveBtn').onclick = async () => {
+  if (await confirmSave('清空当前进度并重新加载？备份会保留。')) replaceSave(null);
+};
 
 // 日志过滤
 el('logFilters').addEventListener('click', e => {

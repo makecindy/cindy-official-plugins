@@ -1125,7 +1125,8 @@ test('铁甲车队在 Studio 可恢复 SDK 存档，真人触感进入面板', {
 
     await reload('#reloadBtn');
     assert.equal(await frame.evaluate(() => restored && state.meters >= 350 && best >= 321), true);
-    await reload('#clearSaveBtn');
+    await tab.locator('#clearSaveBtn').click();
+    await reload('#confirmSave');
     assert.equal(await frame.evaluate(() => storage().getItem(saveKey)), null);
     assert.equal(await frame.evaluate(() => restored), false);
   } finally {
@@ -1327,7 +1328,8 @@ test('旧预览卡从绑定的游戏恢复评审墙，并在点击设备打开',
     assert.equal(phone.searchParams.get('cindyView'), 'immersive');
     assert.equal(phone.searchParams.get('cindyTitle'), 'Saved game');
     assert.equal(phone.searchParams.get('cindyPoster'), 'cover.webp');
-    assert.equal(await (await fetch(phone)).text(), '<title>Saved game</title>');
+    const { STUDIO_PREVIEW } = require('../taptap-play/node/policy.cjs');
+    assert.equal(await (await fetch(phone)).text(), STUDIO_PREVIEW + '<title>Saved game</title>');
     assert.equal((await fetch(new URL('../../sdk/i18n.js', phone))).status, 200);
     assert.equal((await fetch(new URL('../../sdk/index.js', phone))).status, 403);
     // game.json 里配置了别的封面时，以配置为准，不再用目录里遗留的旧 cover.webp
@@ -3237,6 +3239,8 @@ test('Studio、命令行和新项目显示同一份创作与发布指南', async
     assert.ok(guide);
     const init = await worker.request('game/init', { ...params, dir: 'demo' });
     assert.ok(init.ok);
+    assert.match(init.previewTools, /xdPreview/);
+    assert.match(guide, /window.xdPreview\?\.panel/);
     assert.equal(guide, fs.readFileSync(path.join(tmp, 'demo/AGENTS.md'), 'utf8'));
     assert.equal(guide, JSON.parse(execFileSync(process.execPath, [cli, 'guide', '--json'], { cwd: tmp })).guide);
     if (REPO) assert.equal(guide, (await fromRepo('tools/cli/lib/assets.mjs')).gameGuide());
@@ -3771,4 +3775,75 @@ test('桌面端点击旧预览卡按钮先刷新实时服务地址再在原会�
     await worker.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('Studio preview tools and local checkpoint survive a reload, without changing source', {
+  skip: NEEDS_REPO || (!BROWSER && 'set TAPTAP_PLAY_STUDIO_BROWSER=1'),
+}, async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-preview-tools-'));
+  const { makePreview } = await fromRepo('tools/brand/preview.mjs');
+  const server = await serveAppShell(t, JSON.stringify({ version: 1, workbench: 1, feed: makePreview(REPO, { studio: true }).feed }));
+  const stub = path.join(tmp, 'cli.mjs');
+  fs.writeFileSync(stub, 'console.log(JSON.stringify({ ok: true }));');
+  const game = path.join(tmp, 'game');
+  fs.mkdirSync(game);
+  fs.writeFileSync(path.join(game, 'game.json'), '{"title":"Checkpoint"}');
+  const html = `<!doctype html><head><meta charset="utf-8"><script>
+    window.first = window.xdPreview?.host;
+    window.level = JSON.parse(window.name || '{}').feedStore?.level || '1';
+    window.xdPreview?.panel({'Level 5': () => {
+      window.level = '5';
+      parent.postMessage({__g:1,type:'store',data:{level:'5'}}, '*');
+    }});
+    parent.postMessage({__g:1,type:'ready'}, '*');
+  </script></head><body>Test</body>`;
+  fs.writeFileSync(path.join(game, 'index.html'), html);
+  const worker = startWorker(tmp, stub, { TAPTAP_PLAY_APP_SHELL_URL: server.url });
+  t.after(async () => { await worker.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+  const preview = await worker.request('preview/start', { workdir: game });
+  assert.match(preview.previewTools, /xdPreview/);
+  const tab = await studioPage(t, { viewport: { width: 1500, height: 1100 } });
+  tab.setDefaultTimeout(8000);
+  await tab.goto(preview.studioUrl);
+  const frame = tab.frameLocator('#mainFrame').frameLocator('iframe.frame').first();
+  const toggle = frame.locator('button[aria-expanded]');
+  await frame.getByText('Test').waitFor();
+  assert.equal(await toggle.count(), 0);
+  await tab.locator('#takeBtn').click();
+  await toggle.click();
+  await frame.getByText('Level 5').click();
+  await tab.locator('[data-tab="save"]').click();
+  await tab.locator('#backupSaveBtn').click();
+  await tab.locator('#saveEditor').fill('[]');
+  await tab.locator('#applySaveBtn').click();
+  assert.match(await tab.locator('#saveNotice').innerText(), /JSON/);
+  await tab.locator('#clearSaveBtn').click();
+  await tab.keyboard.press('Escape');
+  await tab.locator('#saveDialog').waitFor({ state: 'hidden' });
+  assert.equal(await toggle.evaluate(btn => btn.ownerDocument.defaultView.level), '5');
+  await tab.locator('#clearSaveBtn').click();
+  await tab.locator('#confirmSave').click();
+  const level = async want => {
+    await toggle.waitFor();
+    await tab.waitForFunction(v => JSON.parse(document.querySelector('#saveEditor').value || 'null')?.level === (v ?? undefined), want);
+    assert.equal(await toggle.evaluate(btn => btn.ownerDocument.defaultView.level), want || '1');
+  };
+  await level(null);
+  await tab.reload();
+  await tab.locator('[data-tab="save"]').click();
+  await frame.getByText('Test').waitFor();
+  await tab.locator('#restoreSaveBtn').click();
+  await tab.locator('#confirmSave').click();
+  await tab.waitForFunction(() => JSON.parse(document.querySelector('#saveEditor').value || 'null')?.level === '5');
+  await tab.locator('#takeBtn').click();
+  await level('5');
+  await tab.locator('#removeBackupBtn').click();
+  await tab.locator('#confirmSave').click();
+  await tab.locator('#restoreSaveBtn:disabled').waitFor();
+  await tab.goto(preview.mobilePreviewUrl);
+  assert.equal(await tab.evaluate(() => window.first), 'cindy');
+  await tab.locator('button[aria-expanded]').click();
+  await tab.getByText('Level 5').click();
+  assert.equal(await tab.evaluate(() => window.level), '5');
+  assert.equal(fs.readFileSync(path.join(game, 'index.html'), 'utf8'), html);
 });
