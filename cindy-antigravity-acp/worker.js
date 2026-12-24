@@ -291,6 +291,8 @@ const handlers = {
         if (status?.state !== 'signed-in' || status.verification || status.plan === account.GATEWAY_PLAN) return null;
         const report = await readUsageReport({
           ...(accountDir ? { accountDir } : {}),
+          // Only an actual /usage success may clear a pending verification.
+          allowStatusLine: !verificationUrls.has(key),
           ...(preview ? { onUsage(usage) {
             if (usageReads.get(key) === read) reply({ jsonrpc: '2.0', method: 'cindy/harness-usage-preview', params: { requestId, usage } });
           } } : {}),

@@ -24,6 +24,12 @@ Cindy stores the Gateway switch separately for each local profile and plugin sou
 
 When `agy` confirms Enterprise Gateway authentication during an account check, the plugin identifies the account as Enterprise Gateway. When the same check reports the discovery endpoint, the account name includes only its host, for example `Gateway · gateway.example.test`. The plugin omits paths, query strings and credentials and does not present Google subscription quota as a gateway balance. The enterprise configuration used by `agy` still controls the endpoint and key. Switching Google accounts cannot override administrator policy.
 
+## Gemini quota readings
+
+Cindy first asks `agy` for `/usage`. On macOS and Linux, if print mode reports that Antigravity is unavailable in the current location, Cindy can read the same account’s five-hour and weekly Gemini limits from the [CLI status line](https://antigravity.google/docs/cli/statusline/). This requires `/usr/bin/script`, `/usr/bin/mkfifo` and an `agy` version that reports quota in its status line. It does not require an open Gemini window.
+
+This check starts a short-lived local terminal session without sending a prompt or saving CLI settings. Only the quota windows are returned to Cindy. If a reading is missing, it stays unknown. Google sign-in and account verification still use their normal flows.
+
 ## Windows 11: other apps also start to stutter
 
 During long sessions that run many short shell commands, try dragging a window in another app on the Windows machine running `agy`. If dragging or scrolling there also stutters, even when overall CPU and GPU usage look low, the slowdown affects the whole desktop. In a report on Windows 11 build 26300.9974 with `agy` 1.5.20, each `run_command` created a temporary isolated desktop, and Windows Desktop Window Manager (`dwm.exe`) retained composition objects after those desktops closed. [AGY issue #1188 and the Windows 11 report](https://github.com/google-antigravity/antigravity-cli/issues/1188#issuecomment-7307597806)
