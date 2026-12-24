@@ -87,6 +87,17 @@
           "description": "The 8-character dedup_key returned by the submission. One of intake_id or dedup_key."
         }
       }
+    },
+    "misakanet_drafts": {
+      "description": "Manage structured drafts kept on this machine during unattended runs (drafts.json): tool family, error kind, error identifiers and clues only; no raw error or command text; deduplicated by clues, at most 100 items; no network and no external writes. action=list lists pending drafts; discard drops them; mark_ready marks them ready (the latter two take ids). Marking ready is local only, not publication: public submission still requires the misakanet_submit_intake confirmation card and a user click.",
+      "parameters": {
+        "/properties/action": {
+          "description": "list pending drafts (default); discard them; or mark_ready to mark them ready."
+        },
+        "/properties/ids": {
+          "description": "Draft ids to process for discard / mark_ready (from list). Not needed for list."
+        }
+      }
     }
   }
 }

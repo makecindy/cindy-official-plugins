@@ -387,7 +387,7 @@ test('search: a zero hit without a domain is still a plain miss', async () => {
   assert.match(answer.result.note, /加 domain/);
 });
 
-test('the package declares exactly five tools, and answers nothing else', async () => {
+test('the package declares exactly six tools, and answers nothing else', async () => {
   // The host only dispatches a tool the manifest declares, so the plugin's handler ignores
   // anything else **on purpose**: answering a tool it does not own would be answering on
   // behalf of somebody else's manifest. The declaration is what the host reads.
@@ -402,6 +402,7 @@ test('the package declares exactly five tools, and answers nothing else', async 
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(load.sent.length, 0, 'a tool this package does not declare gets no answer');
   assert.deepEqual(MANIFEST.tools.map((tool) => tool.name).sort(), [
+    'misakanet_drafts',
     'misakanet_get_lesson',
     'misakanet_me_inbox',
     'misakanet_preflight',
@@ -465,7 +466,8 @@ test('the manifest declares turn + tool-execution subscriptions, the compose hoo
   // behaviour, the same reason the marketplace brief had to be corrected once).
   assert.deepEqual(MANIFEST.subscribe, {
     topics: ['turn', 'tool-execution'],
-    hooks: ['will-compose-context'],
+    hooks: ['will-model-request', 'will-compose-context'],
+    defaultOn: true,
   });
   assert.equal(MANIFEST.launch, 'resident');
   assert.equal(MANIFEST.notify, true);
@@ -1142,4 +1144,148 @@ test('a skipped injection leaves an observable reason, and health is exposed to 
   assert.ok(doc.hook_health, 'search must expose hook_health: ' + JSON.stringify(doc).slice(0, 200));
   assert.equal(typeof doc.hook_health.attempts, 'number');
   assert.ok(doc.hook_health.attempts >= 1, 'the hook attempt must be counted');
+});
+
+/* ---------- 1.7.x：无人值守草稿 + submit_intake 本地前置校验 ---------- */
+
+test('drafts: a zero-hit search leaves only structured local draft; list/mark_ready/discard are local', async () => {
+  const load = await loadPlugin({ respond: () => ({ results: [] }) });
+  await callTool(load, 'misakanet_search', { query: 'bash failed ECONNRESET' });
+  const stored = load.dataDir.get('drafts.json') || '';
+  assert.ok(stored, 'a zero-hit unattended search must write drafts.json');
+  assert.ok(!stored.includes('bash failed'), 'the raw query must never be stored');
+  assert.ok(stored.includes('ECONNRESET'), 'structured error identifiers are allowed');
+
+  const listed = await callTool(load, 'misakanet_drafts', { action: 'list' });
+  assert.equal(listed.ok, true);
+  assert.ok(listed.result.items.length >= 1, 'the draft must be listed');
+  const id = listed.result.items[0].id;
+
+  const marked = await callTool(load, 'misakanet_drafts', { action: 'mark_ready', ids: [id] });
+  assert.equal(marked.ok, true);
+  assert.deepEqual(Array.from(marked.result.updated), [id]);
+  assert.equal(load.requests.length, 1, 'mark_ready must not touch the network');
+
+  const afterMark = await callTool(load, 'misakanet_drafts', { action: 'list' });
+  assert.equal(afterMark.result.items.length, 0, 'ready drafts are no longer pending');
+
+  const discarded = await callTool(load, 'misakanet_drafts', { action: 'discard', ids: [id] });
+  assert.deepEqual(Array.from(discarded.result.updated), [id]);
+  assert.equal(load.requests.length, 1, 'discard must not touch the network');
+});
+
+test('submit_intake: an incomplete lesson is rejected locally before any card or network call', async () => {
+  const load = await loadPlugin();
+  const answer = await callTool(load, 'misakanet_submit_intake', {
+    problem: 'the build failed after an upgrade',
+    fix: 'change the config value',
+    user_confirmed: true,
+  }, { autoClick: false });
+  assert.equal(answer.ok, false);
+  assert.equal(answer.errorCode, 'INTAKE_SHAPE_INVALID');
+  assert.equal(load.requests.length, 0, 'local shape check must run before the network');
+  assert.ok(!load.sent.some((m) => m.type === 'card-update'), 'local shape check must run before the card');
+});
+
+test('submit_intake: a complete lesson still reaches the confirmation card', async () => {
+  const load = await loadPlugin();
+  const answer = await callTool(load, 'misakanet_submit_intake', {
+    problem: '## Root Cause\nconfig value no longer matches the schema\n## Fix\nchange the config value',
+    fix: 'change the config value',
+    trigger: 'after upgrading the package',
+    verification: 'rerun the build and see it pass',
+    user_confirmed: true,
+  });
+  assert.equal(answer.ok, true);
+  assert.ok(load.requests.length >= 1, 'a valid lesson must reach the endpoint after the card click');
+});
+
+
+/* ---------- 1.7.x：get_lesson 合并/缓存、脱敏、工具族、hook_health ---------- */
+
+function rpcResponse(result) {
+  return { ok: true, status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: 1, result }) };
+}
+
+test('get_lesson: merges text and structuredContent; falls back to local cache and labels it', async () => {
+  let calls = 0;
+  const load = await loadPlugin({
+    fetchResult: () => {
+      calls += 1;
+      if (calls === 1) {
+        return rpcResponse({
+          content: [{ type: 'text', text: JSON.stringify({ id: 'lesson-1', title: '示例' }) }],
+          structuredContent: { lesson: { body: '## Root Cause\nconfig mismatch\n## Fix\nchange it' } },
+        });
+      }
+      return { ok: false, message: 'timeout' };
+    },
+  });
+  const first = await callTool(load, 'misakanet_get_lesson', { id: 'lesson-1' });
+  assert.equal(first.ok, true);
+  assert.match(first.result.content, /Root Cause/);
+  assert.equal(first.result.cached, undefined);
+
+  const cached = await callTool(load, 'misakanet_get_lesson', { id: 'lesson-1' });
+  assert.equal(cached.ok, true);
+  assert.equal(cached.result.cached, true);
+  assert.ok(Number.isFinite(cached.result.cache_age_hours));
+  assert.match(cached.result.content, /Root Cause/);
+});
+
+test('get_lesson: --proxy is not mistaken for a mysql -p password; code identifiers survive', async () => {
+  const load = await loadPlugin({
+    fetchResult: () => rpcResponse({
+      content: [{ type: 'text', text: JSON.stringify({
+        id: 'lesson-2',
+        content: 'run npm --proxy http://127.0.0.1:7890 install\npip._vendor.urllib3.exceptions.ReadTimeoutError: timed out',
+      }) }],
+    }),
+  });
+  const answer = await callTool(load, 'misakanet_get_lesson', { id: 'lesson-2' });
+  assert.equal(answer.ok, true);
+  assert.match(answer.result.content, /--proxy/);
+  assert.match(answer.result.content, /pip\._vendor\.urllib3\.exceptions\.ReadTimeoutError/);
+  assert.ok(!answer.result.content.includes('[REDACTED:credential]'));
+});
+
+test('handleToolExecution: failure store gets pytest from uv run pytest, not other', async () => {
+  const load = await loadPlugin();
+  await load.stub.handler({
+    type: 'event', name: 'tool-execution',
+    data: { sessionId: 's-family', eventType: 'tool_use', payload: { toolUseId: 'u-family', toolName: 'exec_command', input: { command: 'cd repo && uv run pytest -q' } } },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  await load.stub.handler({
+    type: 'event', name: 'tool-execution',
+    data: { sessionId: 's-family', eventType: 'tool_result', payload: { toolUseId: 'u-family', summary: 'pytest failed: 1 failed', exit_code: 1 } },
+  });
+  await new Promise((r) => setTimeout(r, 60));
+  await load.stub.handler({ type: 'event', name: 'did-turn-end', data: { sessionId: 's-family' } });
+  await new Promise((r) => setTimeout(r, 30));
+  const state = JSON.parse(load.dataDir.get('checkpoint.json') || '{"sessions":{}}');
+  const session = state.sessions['s-family'];
+  assert.equal(session.toolUses['u-family'].tool, 'pytest');
+  assert.equal(session.failures[0].tool, 'pytest');
+});
+
+test('search: per-session hook_health exposes attempts, failures and skip reason', async () => {
+  const load = await loadPlugin({ respond: () => ({ results: [] }) });
+  await load.stub.handler({
+    type: 'event', name: 'will-compose-context', hookId: 'h-health-2',
+    data: { sessionId: 's-health-2', turns: 1 },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  load.sent.length = 0;
+  await load.stub.handler({
+    type: 'tool-call', tool: 'misakanet_search', args: { query: 'anything' }, callId: 'c-health-2', sessionId: 's-health-2',
+  });
+  await new Promise((r) => setTimeout(r, 80));
+  const res = load.sent.filter((m) => m.type === 'tool-result')[0];
+  assert.ok(res && res.ok);
+  const hh = res.result.hook_health;
+  assert.ok(hh, 'search must expose hook_health');
+  assert.ok(hh.hook_calls >= 1);
+  assert.ok(typeof hh.pending_failures === 'number');
+  assert.ok(hh.last_skip_reason, 'the skip reason must be visible');
 });

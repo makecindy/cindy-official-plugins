@@ -21,7 +21,7 @@ const FETCH_TIMEOUT_MS = 45000;
 // 它按不可逆外发处理，不确定态只能提示先核对远端状态。
 const READ_TIMEOUT_MS = 20000;
 const READ_RETRY_BACKOFF_MS = 400;
-const PLUGIN_VERSION = '1.7.0';
+const PLUGIN_VERSION = '1.7.1';
 
 /* 客户端标识：每台机器一个稳定 id。
  * 端点会把 X-MisakaNet-Client salt-hash 进 search_signals.client_hint，而 client_hint 是
@@ -129,11 +129,14 @@ const INTAKE_ARGS = [
   'what_tried',
   'fix',
   'verification',
+  'trigger',
+  'root_cause_unknown',
   'matched_lesson_id',
   'contributor',
 ];
 
 const INBOX_ARGS = ['intake_id', 'dedup_key'];
+const DRAFT_ARGS = ['action', 'ids'];
 
 const TOOLS = {
   misakanet_search: 'misakanet_search',
@@ -141,38 +144,84 @@ const TOOLS = {
   misakanet_preflight: 'misakanet_preflight',
   misakanet_submit_intake: 'misakanet_submit_intake',
   misakanet_me_inbox: 'misakanet_me_inbox',
+  misakanet_drafts: 'misakanet_drafts',
 };
 
 /* ---------- 通用工具 ---------- */
 
 /** 钩子健康度：让**调用方**也能看见「插件尝试过注入但失败了」（MisakaNet#6177 建议 2）。 */
 
-/* ---------- 设置层的**最小桩**（官方包原来没有 settings 系统，2026-12-03） ----------
- * 社区版有 settings.html/settings.js 与 settingsCache；官方包没有。
- * failure 模式只需要两个布尔开关（是否注入、是否用本地经验库），这里给默认值，
- * 保证移植过来的代码路径能跑；真要暴露设置项，另开一次改动加 UI。
- */
-const settingsCache = { injectHook: true, localMemory: true };
+/* ---------- 用户设置：启动时从宿主 /kv 读取，失败用默认值 ---------- */
 
-/* ---------- 本地经验库层的**最小桩**（官方包尚未移植，2026-12-03） ----------
- * failure 模式只依赖「记失败 + 注入提醒」，不依赖这份私有经验库。
- * 这里给空实现，保证移植过来的代码路径安全；经验库本体（closed-loop 检测、
- * 私有经验注入）建议单独一次改动再补，别和 failure 模式混在一个 PR 里。
+/*
+ * `/kv` 是宿主代管的一份 JSON（与 settings.html/settings.js 同源）。这里只读取，
+ * 不写任何外部系统。每个字段必须有默认值：`{}` 表示用内置行为，不是把所有开关关掉。
  */
-function pickMemoryEntries() { return []; }
-function formatMemoryEntry() { return ''; }
-function detectClosedLoop() { return null; }
-function noteSessionScope() {}
-function feedMemoryUse() {}
-function feedMemoryResult() {}
+const SETTINGS_DEFAULTS = {
+  injectHook: true,
+  injectTokenBudget: 1200,
+  unattendedDrafts: true,
+  draftAutoSubmit: false,
+  localMemory: true,
+};
+let settingsCache = Object.assign({}, SETTINGS_DEFAULTS);
+
+function normalizeSettings(raw) {
+  const value = raw && typeof raw === 'object' ? raw : {};
+  const budget = Number(value.injectTokenBudget);
+  return {
+    injectHook: value.injectHook !== false,
+    injectTokenBudget: Number.isFinite(budget) && budget > 0
+      ? Math.min(20000, Math.max(100, Math.floor(budget))) : SETTINGS_DEFAULTS.injectTokenBudget,
+    unattendedDrafts: value.unattendedDrafts !== false,
+    draftAutoSubmit: value.draftAutoSubmit === true,
+    localMemory: value.localMemory !== false,
+  };
+}
+
+async function loadSettings() {
+  try {
+    const response = await fetch('/kv');
+    settingsCache = normalizeSettings(await response.json());
+  } catch (error) {
+    settingsCache = Object.assign({}, SETTINGS_DEFAULTS);
+  }
+  return settingsCache;
+}
+
+/* ---------- 会话归属的轻量桩（工具调用本身不带 sessionId）---------- */
 function rememberCallSession() {}
-function rememberToolUse() {}
 function flushPendingDraft() { return Promise.resolve(); }
-function absolutePaths() { return []; }
-function commandTextFrom(payload) {
-  const input = payload && (payload.input || payload.tool_input || payload.toolInput);
-  if (input && typeof input === 'object') return String(input.command || input.cmd || '');
-  return '';
+
+function hookHealthFor(session) {
+  if (!session || typeof session !== 'object') return null;
+  const hookCalls = Number(session.injectAttempts) || 0;
+  const hookInjects = Number(session.injectSuccesses) || 0;
+  const failures = (session.failures || []).length;
+  const pending = failures > 0 && session.agentSearched !== true;
+  let judgement = 'nothing-pending';
+  if (pending) {
+    if (hookCalls === 0) judgement = 'hook-never-called';
+    else if (hookInjects === 0) judgement = 'hook-called-but-nothing-injected';
+    else judgement = 'awaiting-next-turn';
+  }
+  return {
+    // 兼容旧调用方：attempts / failures / lastSkipReason 保留。
+    attempts: hookCalls,
+    failures: Number(session.injectFailures) || 0,
+    lastSkipReason: session.lastSkipReason || null,
+    hook_calls: hookCalls,
+    hook_injects: hookInjects,
+    pending_failures: failures,
+    last_skip_reason: session.lastSkipReason || null,
+    judgement,
+  };
+}
+
+function sessionIdOfToolCall(msg) {
+  const context = msg && msg.args ? msg.args.session_context : null;
+  return asString((msg && (msg.sessionId || msg.session_id))
+    || (context && typeof context === 'object' ? context.session_id : ''));
 }
 
 function hookHealth() {
@@ -367,20 +416,22 @@ async function callHostedTool(toolName, args, callId, options) {
   }
 
   // 端点把业务载荷放在 content[0].text（JSON 字符串），同时给一份 structuredContent。
-  let payload = null;
+  // 两者同时存在时不能二选一：实测 get_lesson 的正文可能只在其中一边。structuredContent 优先，
+  // text 只补 structuredContent 缺失的字段；任何一边都不能因另一边的形状而丢失。
+  let textPayload = null;
   if (text) {
     try {
-      payload = JSON.parse(text);
+      textPayload = JSON.parse(text);
     } catch (error) {
-      payload = null;
+      textPayload = null;
     }
   }
-  if (!payload && rpcResult.structuredContent && typeof rpcResult.structuredContent === 'object') {
-    payload = rpcResult.structuredContent;
-  }
-  if (!payload) {
-    payload = { text };
-  }
+  const structuredPayload = rpcResult.structuredContent && typeof rpcResult.structuredContent === 'object'
+    ? rpcResult.structuredContent : null;
+  let payload = null;
+  if (structuredPayload && textPayload) payload = mergeMissingFields(structuredPayload, textPayload);
+  else if (structuredPayload) payload = structuredPayload;
+  else if (textPayload) payload = textPayload;
   if (payload && payload.error) {
     const message = typeof payload.error === 'string' ? payload.error : asString(payload.error.message);
     const err = new Error(message || '业务错误');
@@ -390,6 +441,25 @@ async function callHostedTool(toolName, args, callId, options) {
     throw err;
   }
   return payload;
+}
+
+/** 合并缺失字段：target 优先，source 只补 target 里为空/缺失的键（递归处理普通对象）。 */
+function mergeMissingFields(target, source) {
+  if (source === undefined || source === null) return target;
+  if (target === undefined || target === null || target === '') return source;
+  if (Array.isArray(target) || typeof target !== 'object') return target;
+  if (typeof source !== 'object' || Array.isArray(source)) return target;
+  const out = Object.assign({}, target);
+  for (const key of Object.keys(source)) {
+    const current = out[key];
+    const next = source[key];
+    if (current === undefined || current === null || current === '') out[key] = next;
+    else if (current && typeof current === 'object' && !Array.isArray(current)
+      && next && typeof next === 'object' && !Array.isArray(next)) {
+      out[key] = mergeMissingFields(current, next);
+    }
+  }
+  return out;
 }
 
 
@@ -720,19 +790,27 @@ function shapeSearch(payload, args) {
 }
 
 function shapeLesson(payload) {
-  const content = asString(payload.content) || asString(payload.markdown) || asString(payload.lesson);
+  const lesson = payload && typeof payload.lesson === 'object' && payload.lesson
+    ? payload.lesson
+    : (typeof payload.lesson === 'string' ? { content: payload.lesson } : {});
+  const content =
+    asString(payload.content) || asString(payload.markdown) || asString(payload.body) || asString(payload.text)
+    || asString(lesson.content) || asString(lesson.markdown) || asString(lesson.body) || asString(lesson.text);
   const note = content
     ? '已取回教训全文（托管端点截断到约 5000 字符）。把它当作待验证的建议：先核对适用版本与环境，再动手。'
     : '端点没有返回正文，可改用 misakanet_get_lesson 的 id 参数重试。';
-  return {
-    id: asString(payload.id) || undefined,
-    path: asString(payload.path) || undefined,
-    title: asString(payload.title) || undefined,
+  const out = {
+    id: asString(payload.id) || asString(lesson.id) || undefined,
+    path: asString(payload.path) || asString(lesson.path) || undefined,
+    title: asString(payload.title) || asString(lesson.title) || undefined,
     content,
     truncated: payload.truncated === true ? true : undefined,
     trust_notice: UNTRUSTED_NOTICE,
     note,
   };
+  if (payload.cached === true) out.cached = true;
+  if (Number.isFinite(Number(payload.cache_age_hours))) out.cache_age_hours = Number(payload.cache_age_hours);
+  return out;
 }
 
 function shapePreflight(payload, args) {
@@ -884,19 +962,459 @@ function shapeInbox(payload) {
  */
 
 /* ---------- 移植 failure 模式所需的最小依赖（官方包原来没有这几个） ---------- */
-const MEMORY_INJECT_MAX = 2000;
+const REDACT_RULES = [
+  {
+    id: 'abs_path',
+    pattern: '(?<![A-Za-z0-9_:/~.\\-])(?:file://)?/(?:(?:home|root|var|opt|etc|usr|tmp|mnt|srv|data|private|workspace|app|code|project|[Uu][Ss][Ee][Rr][Ss]|[Vv][Oo][Ll][Uu][Mm][Ee][Ss])(?:/[^\\s/\\\\\'"<>,;:!?()\\[\\]{}]+)+|(?:[^\\s/\\\\\'"<>,;:!?()\\[\\]{}]+/)*[^\\s/\\\\\'"<>,;:!?()\\[\\]{}]*\\.[A-Za-z][A-Za-z0-9_\\-]*)',
+    flags: 'g',
+    replacement: '<PATH>',
+  },
+  {
+    id: 'windows_path',
+    pattern: '(?<![A-Za-z0-9_])[A-Za-z]:[\\\\/](?:[^\\s/\\\\\'"<>,;:!?()\\[\\]{}]+[\\\\/])*[^\\s/\\\\\'"<>,;:!?()\\[\\]{}]*',
+    flags: 'g',
+    replacement: '<PATH>',
+  },
+  {
+    id: 'bearer_token',
+    pattern: '(?<![A-Za-z0-9])(?:Bearer|Authorization)\\s+[A-Za-z0-9\\-._~+/]{6,}=*',
+    flags: 'gi',
+    replacement: '[REDACTED:bearer_token]',
+  },
+  {
+    id: 'github_token',
+    pattern: '(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9]{10,}',
+    flags: 'g',
+    replacement: '[REDACTED:github_token]',
+  },
+  {
+    id: 'api_key',
+    pattern: '(?<![A-Za-z0-9])(?:sk|pk|rk|ak)[_-][A-Za-z0-9]{10,}',
+    flags: 'g',
+    replacement: '[REDACTED:api_key]',
+  },
+  {
+    id: 'email',
+    pattern: '[A-Za-z0-9._%+\\-]+@[A-Za-z0-9\\-]+(?:\\.[A-Za-z0-9\\-]*)*\\.[A-Za-z]{2,}',
+    flags: 'g',
+    replacement: '<REDACTED:email>',
+  },
+  {
+    id: 'private_ip',
+    pattern: '(?<![0-9.])(?:10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}|169\\.254\\.\\d{1,3}\\.\\d{1,3}|172\\.(?:1[6-9]|2[0-9]|3[01])\\.\\d{1,3}\\.\\d{1,3}|192\\.168\\.\\d{1,3}\\.\\d{1,3}|100\\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.\\d{1,3}\\.\\d{1,3})(?![0-9])',
+    flags: 'g',
+    replacement: '<REDACTED:private_ip>',
+  },
+];
 
-/** 脱敏：把绝对路径/用户名/常见令牌换成占位符（注入的是失败文本，必须先去敏）。 */
-function redact(text) {
+/*
+ * A 层（本地私有经验）专用的**凭据**规则表。
+ *
+ * 为什么另起一张表，而不是直接用 REDACT_RULES：那张表会把**路径**也换成 <PATH>——
+ * 对「发给网络的上报原文」是对的（路径不该出去），对「只留在本机的经验」却是净损失：
+ * 一条经验的灵魂就是「动了哪个文件、跑��哪条命令」。所以这里只换掉**凭据**，
+ * 路径留着（它只在这台机器上，而且 agent 本来就在工具调用里看见它）。
+ *
+ * `credential_arg` 是这张表的关键一条：市场审核的原话是「宿主现有脱敏不能覆盖所有凭据形式
+ * （例如空格分隔的密码参数）」。`--password hunter2` 这种写法在 key=value 那一族规则里
+ * 是看不见的，所以单独加一条。
+ *
+ * ⚠️ **这里的反斜杠必须写两份（`\\s`，不是 `\s`）**，因为它们是普通字符串，不是正则字面量。
+ * 写成单份时 JS 会把 `\s` 当成一个「未知转义」直接降级成字母 `s`：`[\s\S]` 变成 `[sS]`、
+ * `\d{16}` 变成 `d{16}`；`\b` 更坏——它确实是**合法的** JS 转义，所以不会
+ * 掉成字母，而是静默变成退格符 U+0008（一个看不见的控制字符）。而 `new RegExp()` 不会报错，`redactSecrets`
+ * 外面还有 try/catch，于是**整条规则静默失效**——2026-12-03 市场以「SECRET_RULES 的正则写在
+ * 普通字符串中，`\\s`、`\b` 等转义不正确，导致部分规则失效」退回了 1.5.38，实际是这张表的
+ * 11 条 pattern 里有 8 条丢了反斜杠（共 28 处无效转义，另有 2 处 `\b` 静默变成 U+0008，
+ * 合计 30 处需要写成 `\\`），卡号与 `Authorization: Bearer` 因此原样落盘。
+ * `aws_key` / `github_token` / `api_key` 源码里本来就没有反斜杠，从未受影响。
+ * 同文件的 `REDACT_RULES` 与 `SECRET_RESIDUE_RULES` 一直是对的（双反斜杠 / 正则字面量），
+ * 所以这是 #6029 加这张表时的一个单点回归。`workers/misakanet-cindy-plugin.test.mjs` 里有一条
+ * 源码级门禁盯着这个形状；改这里请一起跑。
+ */
+
+const SECRET_RULES = [
+  {
+    id: 'private_key',
+    // END 后面那个空格是必需的：`-----END PRIVATE KEY-----`（无标签的 PKCS#8，最常见的一种）
+    // 没有它匹配不到，而 `-----END RSA PRIVATE KEY-----` 靠分支自带的空格侥幸能中。
+    pattern: '-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\\s\\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----',
+    flags: 'gi',
+    replacement: '[REDACTED:private_key]',
+  },
+  {
+    // 半截私钥（2026-12-08 审核点名）：只有 BEGIN，END 被截断或被后面的内容吞掉了。
+    // 上面那条要求 BEGIN/END 成对，于是这种最危险的形态——整段密钥正文还在——一条都盖不住。
+    // 这里从 BEGIN 吃到文末：宁可能把尾部的普通文本一起丢掉，也不能把密钥正文发出去。
+    id: 'private_key_unterminated',
+    pattern: '-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\\s\\S]*$',
+    flags: 'gi',
+    replacement: '[REDACTED:private_key]',
+  },
+  {
+    id: 'slack_token',
+    pattern: 'xox[bpras]-[a-zA-Z0-9-]{10,}',
+    flags: 'g',
+    replacement: '[REDACTED:slack_token]',
+  },
+  {
+    id: 'aws_key',
+    pattern: '(?:AKIA|ABIA|ACCA|ASIA)[A-Z0-9]{16}',
+    flags: 'g',
+    replacement: '[REDACTED:aws_key]',
+  },
+  {
+    id: 'github_token',
+    pattern: '(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9]{10,}',
+    flags: 'g',
+    replacement: '[REDACTED:github_token]',
+  },
+  {
+    id: 'api_key',
+    pattern: '(?<![A-Za-z0-9])(?:sk|pk|rk|ak)[_-][A-Za-z0-9]{10,}',
+    flags: 'g',
+    replacement: '[REDACTED:api_key]',
+  },
+  {
+    id: 'bearer_token',
+    pattern: '(?<![A-Za-z0-9])(?:Bearer|Authorization)\\s+[A-Za-z0-9\\-._~+/]{6,}=*',
+    flags: 'gi',
+    replacement: '[REDACTED:bearer_token]',
+  },
+  {
+    // Basic 认证头（2026-12-08 审核点名）。它是 base64，不是 Bearer，上一条接不住；
+    // 而 `curl -H "Authorization: Basic <用户名:口令的 base64>"` 是脚本里最常见的一种写法。
+    id: 'basic_auth',
+    pattern: '(?<![A-Za-z0-9])(?:Authorization\\s*:\\s*)?Basic\\s+[A-Za-z0-9+/]{8,}=*',
+    flags: 'gi',
+    replacement: '[REDACTED:basic_auth]',
+  },
+  {
+    // 短凭据（2026-12-08 审核：「补齐短密码等常见形式」）。旧规则要求值至少 4 个字符，
+    // 于是 `password=x`、`--password ab`、`pwd=12` 全部漏过——而它们恰恰是最常见的测试值。
+    // 只覆盖**关键字形态**，不碰 `-p`（那是端口，把 `docker run -p 80:80` 吃掉是另一种破坏）。
+    id: 'short_credential',
+    pattern: '(?<![A-Za-z0-9])(?:password|passwd|pwd|pass|secret|token|api[_-]?key|apikey)\\s*[:=]\\s*(?!\\[REDACTED:)[^\\s"\'`]{1,3}(?![A-Za-z0-9])',
+    flags: 'gi',
+    replacement: '[REDACTED:credential]',
+  },
+  {
+    /*
+     * `mysql -phunter2`：口令**紧贴**在 `-p` 后面、没有空格（第十三轮审核点名）。
+     * 下一个字符不能是数字——`ssh -p22`、`docker -p3306` 是端口，不是口令。
+     * 前一个字符也不能是 `-`，否则 `--proxy` / `--project` 的第二个 `-p` 会被误伤。
+     */
+    id: 'mysql_attached_password',
+    pattern: '(?<![A-Za-z0-9-])-p(?=[^\\s\\d-])\\S{1,}',
+    flags: 'g',
+    replacement: '[REDACTED:credential]',
+  },
+  {
+    id: 'short_credential_arg',
+    pattern: '(?<![A-Za-z0-9])(?:--?(?:password|passwd|pwd|secret|token))\\s+[^\\s"\'`]{1,3}(?![A-Za-z0-9])',
+    flags: 'gi',
+    replacement: '[REDACTED:credential]',
+  },
+  {
+    /*
+     * 环境变量赋值型的凭据（2026-12-08 审核点名的 `MYSQL_PWD=`）。
+     *
+     * 这一类**不能靠枚举键名**接住：`MYSQL_PWD` 之后还有 `PGPASSWORD`、`REDISCLI_AUTH`、
+     * `MONGO_PASSWORD`、`AWS_SECRET_ACCESS_KEY`……审核第七轮就是拿这一条结束「枚举」这条路的。
+     * 所以这里认的是**形状**：全大写（含数字下划线）的变量名，且以
+     * PASSWORD/PASSWD/PWD/SECRET/TOKEN/KEY/AUTH 结尾，紧跟 `=`。
+     * 值至少 4 个字符（`KEY=x` 那种极短值另有 short_credential 一族在管，别在这里抢）。
+     */
+    id: 'env_assignment',
+    // 值可能被引号包起来（`MYSQL_PWD="a b c"`、`PGPASSWORD='x'`）——第八轮审核点名的就是这一种。
+    pattern: '(?<![A-Za-z0-9_])(?:[A-Z][A-Z0-9_]*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|KEY|AUTH))\\s*=\\s*(?:"[^"\\n]{4,}"|\'[^\'\\n]{4,}\'|[^\\s"\'`]{4,})',
+    flags: 'g',
+    replacement: '[REDACTED:env_assignment]',
+  },
+  {
+    /*
+     * 短值的环境变量凭据（第九轮审核：「补测短值及带引号的 MYSQL_PWD、REDISCLI_AUTH」）。
+     *
+     * 上面那条要求值至少 4 个字符（否则 `KEY=x` 这种普通赋值也会被吃掉），于是
+     * `MYSQL_PWD=x` / `REDISCLI_AUTH="ab"` 就漏了。这里只对**这几个具体变量名**收紧到 1 个字符：
+     * 它们是众所周知的「值就是口令」的变量，不存在普通用途。
+     */
+    id: 'short_env_credential',
+    pattern: '(?<![A-Za-z0-9_])(?:MYSQL_PWD|PGPASSWORD|REDISCLI_AUTH|MONGODB_PASSWORD|MSSQL_SA_PASSWORD|MYSQL_ROOT_PASSWORD)\\s*=\\s*(?:"[^"\\n]{1,3}"|\'[^\'\\n]{1,3}\'|[^\\s"\'`]{1,3})(?![^\\s"\'`])',
+    flags: 'g',
+    replacement: '[REDACTED:env_assignment]',
+  },
+  {
+    // Cookie / 会话凭据（2026-12-08 审核点名）。`Cookie: a=b; sid=…` 与 `Set-Cookie:` 整行都吃掉：
+    // 会话标识的键名是**任意**的（`sid`、`PHPSESSID`、`connect.sid`……），按名单枚举必然漏。
+    id: 'cookie_header',
+    pattern: '(?<![A-Za-z0-9])(?:Set-)?Cookie\\s*:\\s*[^\\n]+',
+    flags: 'gi',
+    replacement: '[REDACTED:cookie]',
+  },
+  {
+    id: 'session_token',
+    pattern: '(?<![A-Za-z0-9])(?:session[_-]?id|sessionid|phpsessid|jsessionid|connect\\.sid|csrftoken|xsrf[-_]?token|asp\\.net_sessionid)\\s*=\\s*[^;\\s]{6,}',
+    flags: 'gi',
+    replacement: '[REDACTED:session_token]',
+  },
+  {
+    // 结构化的多词键名（2026-12-08 审核点名 `client_secret` / `refresh_token`）。
+    // 它们里的 `secret` / `token` 前面带了限定词，而旧名单要求键名整条匹配，于是整组漏掉。
+    // 先跑 JSON 形式，再跑 `key=value` / `key: value` 形式；两者替身相同。
+    id: 'structured_credential_json',
+    pattern: '("(?:client[_-]?secret|refresh[_-]?token|access[_-]?token|id[_-]?token|session[_-]?token|auth[_-]?token|private[_-]?token|signing[_-]?key)"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"',
+    flags: 'gi',
+    replacement: '$1"[REDACTED:credential]"',
+  },
+  {
+    id: 'structured_credential',
+    pattern: '(?<![A-Za-z0-9])((?:client[_-]?secret|refresh[_-]?token|access[_-]?token|id[_-]?token|session[_-]?token|auth[_-]?token|private[_-]?token|signing[_-]?key)\\s*[:=]\\s*)\\S+',
+    flags: 'gi',
+    replacement: '$1[REDACTED:credential]',
+  },
+  {
+    id: 'credential_arg',
+    // 2026-12-03 对抗用例抓到：`mysql -p Sup3rSecret` 这种**单横线短选项**脱不掉——
+    // 原表达式后面跟的是关键字名单，`-p` 不在名单里。补一个分支：`-<p|P> <值>`。
+    // 仍故意不盖 `-v` / `-n` 这类无值 flag：那会把正常命令行吃掉，而正常命令是插件的功能本身。
+    // 2026-12-08 审核再抓：带引号的**多词密码**（`--password "a b c"`）旧规则只吃到第一个词。
+    // 现在优先匹配一对完整引号（含空格），没有引号才退回单词形式。
+    pattern: '(?<![A-Za-z0-9_])(?:--?(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[-_]?key|private[-_]?key)|-[pP])(?:[=\\s]+)(?:"[^"\n]{1,200}"|\'[^\'\n]{1,200}\'|[^\\s"\'`]{4,})',
+    flags: 'gi',
+    replacement: '[REDACTED:credential]',
+  },
+  {
+    // 非 JSON 的关键字赋值（第十一轮审核：「非 JSON 的 pass 赋值」「带引号的 pwd」）：
+    // 值可以是一个词，也可以是被引号包起来的一段（含空格）。`pass` 与 `pwd` 都在名单里。
+    id: 'credential_quoted',
+    pattern: '(?<![A-Za-z0-9])(?:password|passwd|pwd|pass|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key)\\s*[:=]\\s*(?:"[^"\\n]{1,}"|\'[^\'\\n]{1,}\')',
+    flags: 'gi',
+    replacement: '[REDACTED:credential]',
+  },
+  {
+    id: 'credential',
+    // `(?!\[REDACTED:)`：已经换成占位符的值不再二次命中。否则 `refresh_token=[REDACTED:credential]`
+    // 会被这条规则以 `token=…` 再吃一次，把键名切出一个 `refresh_` 的残缺文本。
+    // 右侧优先吃一整对引号（`password="a b c"`：2026-12-08 审核点名，旧规则只吃到 `"a`），
+    // 没有引号才退回单词形式。
+    pattern: '(?:password|passwd|secret|token|api[_-]?key|apikey|database[_-]?url)\\s*[:=]\\s*(?!\\[REDACTED:)(?:"[^"\\n]{1,200}"|\'[^\'\\n]{1,200}\'|\\S+)',
+    flags: 'gi',
+    replacement: '[REDACTED:credential]',
+  },
+  {
+    // JSON / 配置里的同名键（2026-12-07 审核点名「补测 JSON 凭据」）。
+    // 上面那条要求键后面紧跟 `:` 或 `=`，而 JSON 里键后面是**引号**：`"password": "hunter2"`
+    // 一个都匹配不到——而配置文件、日志里的凭据绝大多数就是这个形状。
+    // 保留键名、只换值：读的人还知道这里原来是什么字段。
+    id: 'json_credential',
+    // 第十一轮审核点名 `{"pwd": "..."}`：`pwd` / `pass` 也是常见的 JSON 凭据键名。
+    pattern: '("(?:password|passwd|pwd|pass|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|authorization)"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"',
+    flags: 'gi',
+    replacement: '$1"[REDACTED:credential]"',
+  },
+  {
+    id: 'url_credential',
+    // 只吃掉 `user:password@` 这一段。旧版的替身把 `@host` 写死了，配合被吃坏的 `[^s]+`
+    // （停在 `host` 的 s 上）会造出一个并不存在的 `hostst.example.com`——脱敏不该改写事实。
+    pattern: '://[^:@/\\s]+:[^@/\\s]+@',
+    flags: 'g',
+    replacement: '://[REDACTED:url_credential]@',
+  },
+  {
+    id: 'card_number',
+    pattern: '\\b(?:\\d{13,19}|\\d{4}(?:[ -]\\d{4}){3}[ -]\\d{1,3}|\\d{4}(?:[ -]\\d{4}){3}|\\d{4}(?:[ -]\\d{4}){2}[ -]\\d{1,4}|\\d{4}[ -]\\d{6}[ -]\\d{4,5})\\b',
+    flags: 'g',
+    replacement: '[REDACTED:card_number]',
+  },
+  {
+    id: 'email',
+    pattern: '[A-Za-z0-9._%+\\-]+@[A-Za-z0-9\\-]+(?:\\.[A-Za-z0-9\\-]*)*\\.[A-Za-z]{2,}',
+    flags: 'g',
+    replacement: '<REDACTED:email>',
+  },
+];
+
+const COMPILED_SECRET_RULES = SECRET_RULES.map((rule) => ({
+  ...rule,
+  regex: new RegExp(rule.pattern, rule.flags),
+}));
+
+/** 只换掉凭据，路径留着。永不抛错。 */
+function redactSecrets(text) {
   let out = String(text == null ? '' : text);
-  out = out.replace(/[A-Za-z]:\Users\[^\\s]+/g, '<HOME>');
-  out = out.replace(/\/home\/[a-z_][a-z0-9_]*/g, '<HOME>');
-  out = out.replace(/\/mnt\/[A-Za-z]\/Users\/[^\/\s]+/g, '<HOME>');
-  out = out.replace(/ghp_[A-Za-z0-9]+/g, '[redacted]');
-  out = out.replace(/github_pat_[A-Za-z0-9_]+/g, '[redacted]');
-  out = out.replace(/sk-[A-Za-z0-9]{16,}/g, '[redacted]');
+  for (const rule of COMPILED_SECRET_RULES) {
+    try {
+      out = out.replace(rule.regex, rule.replacement);
+    } catch (error) {
+      // 同上：失败即丢弃，不退回原文。
+      return '';
+    }
+  }
   return out;
 }
+
+/*
+ * 脱敏之后**仍然**看着像秘密的东西：宁可整条丢掉，也不能把它存到本机再交给模型。
+ * 规则表能换掉它认识的每一种形式；这一组是给「表没覆盖到的」兜底的。
+ */
+const SECRET_RESIDUE_RULES = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/i,
+  /(?<![A-Za-z0-9_])(?:password|passwd|pwd|pass|secret|token|api[-_]?key|apikey|access[-_]?key|private[-_]?key)\s*[:=]\s*(?:"[^"\n]*"|'[^'\n]*'|\S{4,})/i,
+  /(?<![A-Za-z0-9_])--?(?:password|passwd|pwd|secret|token|api[_-]?key)\s+\S{4,}/i,
+  // 环境变量赋值型（`MYSQL_PWD=…`）。规则表按形状认，这一条是它漏网时的兜底。
+  /(?<![A-Za-z0-9_])(?:[A-Z][A-Z0-9_]*(?:PASSWORD|PASSWD|PWD|SECRET|TOKEN|KEY|AUTH))\s*=\s*(?:"[^"\n]{4,}"|'[^'\n]{4,}'|\S{4,})/,
+  // JSON 形状的残留：规则表若因任何原因没吃到，这里再拦一次（值里还没出现占位符就算秘密）。
+  /"(?:password|passwd|pwd|pass|secret|token|api[-_]?key|apikey|access[-_]?key|private[-_]?key|authorization)"\s*:\s*"(?![^"]*REDACTED)[^"]{4,}"/i,
+  // 多词键名的残留（`client_secret` / `refresh_token` 这一组），JSON 与 key=value 两种都拦。
+  /"(?:client[-_]?secret|refresh[-_]?token|access[-_]?token|id[-_]?token|session[-_]?token|auth[-_]?token|private[-_]?token|signing[-_]?key)"\s*:\s*"(?![^"]*REDACTED)[^"]{4,}"/i,
+  /(?<![A-Za-z0-9])(?:client[-_]?secret|refresh[-_]?token|access[-_]?token|id[-_]?token|session[-_]?token|auth[-_]?token|private[-_]?token|signing[-_]?key)\s*[:=]\s*\S{4,}/i,
+  /*
+   * 一段**不含路径分隔符**的长随机串（base64 风格的密钥）。
+   *
+   * 这里原来把 '/' 也算进去了 —— 于是**一条普通的绝对路径**（如
+   * AppData/Roaming/Cindy/owners/<id>/ghost-fs/…）会被当成密钥，
+   * 整条经验被丢掉（2026-12-01 真机实测：一条本该记下的经验没进库）。
+   * 路径不是凭据，所以 '/' 必须排除。
+   */
+  /\b[A-Za-z0-9+]{32,}={0,2}\b/,
+  // 足够长的十六进制串（sha256 级）。40 位的 git SHA 不是密钥，不该被拦。
+  /\b[0-9a-f]{48,}\b/i,
+];
+
+/**
+ * **无法确认安全**的内容（2026-12-08 审核：不确定就不保存、不发网、不交模型）。
+ *
+ * `looksLikeSecret` 回答的是「看起来像秘密」；这一条回答的是「我说不清它是不是」——
+ * 自动采集的命令 / 报错 / 文件片段里出现一个又长又不像路径、不像哈希的一整串字符时，
+ * 宁可不要这条经验，也不要把一段无法判断的东西留在本机再交给模型。
+ */
+function shannonEntropy(text) {
+  const value = String(text || '');
+  if (!value) return 0;
+  const counts = new Map();
+  for (const ch of value) counts.set(ch, (counts.get(ch) || 0) + 1);
+  let bits = 0;
+  for (const count of counts.values()) {
+    const p = count / value.length;
+    bits -= p * Math.log2(p);
+  }
+  return bits;
+}
+
+/**
+ * 代码标识符不是“说不清的长串”：模块名/异常类名/包路径经常超过 40 字符，
+ * 例如 `pip._vendor.urllib3.exceptions.ReadTimeoutError:`（48 字符）。它们只由
+ * 标识符字符与点/冒号组成，按原逻辑会被当成高风险长串，进而把整篇 lesson 正文
+ * 清空。这里把这种形态放行；真正的 base64/高熵密钥仍由 `looksLikeSecret` 与
+ * 熵阈值拦住。
+ */
+function looksLikeCodeIdentifier(token) {
+  if (!/[.:]/.test(token)) return false;
+  // 每段都以字母/下划线/美元符号开头，后面只允许标识符字符；末尾可带冒号。
+  return /^[A-Za-z_$][A-Za-z0-9_$]*(?:[.:][A-Za-z_$][A-Za-z0-9_$]*)+:?$/.test(token);
+}
+
+function looksUncertain(text) {
+  const value = String(text == null ? '' : text);
+  if (!value) return false;
+  // 一整段没有分隔符的长串（≥40），又不是路径、不是固件版本那种带点的形态。
+  const tokens = value.split(/[\s"'`,;(){}\[\]]+/).filter(Boolean);
+  for (const token of tokens) {
+    if (token.length < 40) continue;
+    if (/[/\\]/.test(token)) continue;          // 路径：A 层的内容，不是秘密
+    if (/^[0-9a-f]{40,}$/i.test(token)) continue; // git SHA / 十六进制：不是凭据
+    if (/^\d+\.\d+/.test(token)) continue;      // 版本号
+    // 点/冒号组成的代码标识符（模块名、异常类名）且不是高熵凭据。
+    if (looksLikeCodeIdentifier(token) && shannonEntropy(token) < 4.8) continue;
+    return true;
+  }
+  return false;
+}
+
+/** 这段文字里还有没有像凭据的东西？有就别存、也别注入。 */
+function looksLikeSecret(text) {
+  const value = String(text == null ? '' : text);
+  for (const rule of SECRET_RESIDUE_RULES) {
+    try {
+      if (rule.test(value)) return true;
+    } catch (error) {
+      /* 一条规则坏了就当它没命中 */
+    }
+  }
+  return false;
+}
+
+const COMPILED_REDACT_RULES = REDACT_RULES.map((rule) => ({
+  ...rule,
+  regex: new RegExp(rule.pattern, rule.flags),
+}));
+
+/**
+ * 换掉认识到的每一种秘密。**两套规则都跑**，永不抛错。
+ *
+ * 2026-12-03 市场第三次驳回的核心：脱敏被加在「各个出口」上，而每个出口用的规则集不同——
+ * `REDACT_RULES`（7 条：路径/邮箱/内网 IP）与 `SECRET_RULES`（11 条：凭据）各自被用在
+ * 不同的地方，于是**每新增一个出口就是一条可能漏掉的路径**。驳回原文点名了三处：
+ * ① 搜索/预检工具的 `query` / `intent` / `context` 原样发往 misakanet.org；
+ * ② 失败文本未经凭据脱敏就注入模型上下文；
+ * ③ 只脱敏了落盘副本。
+ *
+ * 核实全部属实。修法不是再补三个出口，而是**把并集放进 `redact` 本身**——
+ * 这样「用了 redact 就一定是全集」，出口新增时不会再有新的漏点。
+ *
+ * 顺序：先凭据（`SECRET_RULES`，含 PEM/AWS/Slack/卡号/password=），再路径与标识
+ * （`REDACT_RULES`）。两者替身不同、互不命中，顺序不影响结果，但先凭据更安全。
+ */
+function redact(text) {
+  let out = String(text == null ? '' : text);
+  for (const rule of COMPILED_SECRET_RULES.concat(COMPILED_REDACT_RULES)) {
+    try {
+      out = out.replace(rule.regex, rule.replacement);
+    } catch (error) {
+      // 规则表坏了就是脱敏坏了。宁可整段丢掉，也不把原文写下去（2026-12-07 审核要求）。
+      return '';
+    }
+  }
+  return out;
+}
+
+/**
+ * 只脱凭据（`SECRET_RULES`），**保留路径与标识**。
+ *
+ * 为什么需要第二个粒度（2026-12-03 自查抓到）：A 层经验的核心价值就是「上次改的是哪个文件的
+ * 哪几行」——`REDACT_RULES` 会把 `/home/eric/proj/app.py` 替成占位符，A 层的原料就没了。
+ * 把所有东西都过 `redact()`（并集）属于**过度脱敏**，而过度脱敏在任何「没有泄露」的断言里
+ * 都看不出来。
+ *
+ * 分工：
+ *   · 离开本机的文本（发网、注入模型上下文）→ `redact()`（并集，路径也要脱）
+ *   · 只留在本机的原料（A 层滑窗、tool_use 摘要）→ `redactCredentials()`（只脱凭据，路径是内容）
+ */
+function redactCredentials(text) {
+  let out = String(text == null ? '' : text);
+  for (const rule of COMPILED_SECRET_RULES) {
+    try {
+      out = out.replace(rule.regex, rule.replacement);
+    } catch (error) {
+      // 同上：失败即丢弃，不退回原文。
+      return '';
+    }
+  }
+  return out;
+}
+
+/** 公开语料正文：只脱凭据，保留路径/命令/代码标识符；残留秘密或说不清的高熵串才整段丢。 */
+function scrubPublicText(text) {
+  const input = String(text == null ? '' : text);
+  if (!input) return '';
+  const safe = redactCredentials(input);
+  if (looksLikeSecret(safe)) return '';
+  if (looksUncertain(safe)) return '';
+  return safe;
+}
+
+const MEMORY_INJECT_MAX = 2000;
 
 /** 包成注入块：带统一的起始标记，方便在上下文里认出来。 */
 function wrapInjectedContext(text, max) {
@@ -932,6 +1450,8 @@ async function readCheckpointState() {
   } catch (error) {
     /* 读不到就当没有 */
   }
+  // 读取期间钩子可能已经懒初始化了状态：内存是权威，别用旧文件把它覆盖掉。
+  if (checkpointStateCache) return checkpointStateCache;
   checkpointStateCache = parsed || { sessions: {} };
   return checkpointStateCache;
 }
@@ -1008,6 +1528,887 @@ async function handleTurnEnd(msg) {
   }
 }
 
+
+/* ---------- 无人值守结构化草稿（drafts.json）---------- */
+
+const DRAFTS_FILE = 'drafts.json';
+const DRAFTS_MAX = 100;
+const DRAFTS_KIND_LABELS = {
+  'module-missing': '缺模块', 'command-missing': '命令不存在', permission: '权限不足',
+  'port-in-use': '端口占用', syntax: '语法或编译错', type: '类型错', 'test-failed': '测试红',
+  timeout: '超时', network: '网络错', conflict: '冲突', disk: '磁盘或配额',
+  'exit-nonzero': '非零退出', unknown: '一次失败',
+};
+const draftsState = { loaded: false, items: [], degraded: false };
+
+function draftTool(value) {
+  const text = asString(value).trim();
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(text) ? text : 'other';
+}
+
+function draftKind(value) {
+  const text = asString(value).trim();
+  return Object.prototype.hasOwnProperty.call(DRAFTS_KIND_LABELS, text) ? text : 'unknown';
+}
+
+function sanitizeDraft(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const clues = asString(raw.clues).trim().slice(0, 120);
+  const tool = draftTool(raw.tool);
+  const kind = draftKind(raw.kind);
+  const ids = (Array.isArray(raw.ids) ? raw.ids : []).map((id) => asString(id).trim())
+    .filter((id) => id.length >= 4 && id.length <= 40 && /^[A-Za-z0-9_.-]+$/.test(id)).slice(0, 3);
+  if (!clues && !ids.length && kind === 'unknown') return null;
+  const sessionId = asString(raw.sessionId).slice(0, 128);
+  const status = ['pending', 'ready', 'discarded'].indexOf(asString(raw.status)) !== -1
+    ? asString(raw.status) : 'pending';
+  const createdAt = Number(raw.createdAt) > 0 ? Number(raw.createdAt) : Date.now();
+  const source = raw.source === 'closed-loop' ? 'closed-loop' : 'zero-hit';
+  const id = asString(raw.id).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64)
+    || ('d' + Math.abs(hash32([tool, kind, ids.join(','), clues, sessionId].join('|'))));
+  return { id, clues, tool, kind, ids, sessionId, createdAt, status, source };
+}
+
+function draftKeyOf(item) {
+  return [item.tool, item.kind, (item.ids || []).join(','), item.clues || ''].join('|');
+}
+
+function hash32(text) {
+  let hash = 0x811c9dc5;
+  const value = String(text == null ? '' : text);
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+async function loadDrafts() {
+  if (draftsState.loaded) return draftsState;
+  draftsState.loaded = true;
+  try {
+    const read = await cindy.send({ type: 'fs-request', op: 'read', root: 'data', path: DRAFTS_FILE });
+    if (read && read.ok === true && typeof read.content === 'string' && read.content.trim()) {
+      const parsed = JSON.parse(read.content);
+      const items = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.items) ? parsed.items : []);
+      draftsState.items = items.map(sanitizeDraft).filter(Boolean)
+        .sort((a, b) => b.createdAt - a.createdAt).slice(0, DRAFTS_MAX);
+    }
+  } catch (error) {
+    draftsState.degraded = true;
+  }
+  return draftsState;
+}
+
+async function saveDrafts() {
+  if (draftsState.degraded) return;
+  draftsState.items = draftsState.items.filter(Boolean)
+    .sort((a, b) => b.createdAt - a.createdAt).slice(0, DRAFTS_MAX);
+  const content = JSON.stringify({ version: 1, updatedAt: Date.now(), items: draftsState.items });
+  try {
+    await cindy.send({ type: 'fs-request', op: 'write', root: 'data', path: DRAFTS_FILE, content });
+  } catch (error) {
+    /* 写不了就只留在内存里 */
+  }
+}
+
+function isUnattendedSession(session) {
+  return !session || session.userInteractive !== true;
+}
+
+/** 从报错文本里只取结构化形状：错误标识符与类别；不保留原文。 */
+function draftSignalFromText(text) {
+  const value = String(text == null ? '' : text);
+  const ids = [];
+  for (const re of [
+    /\b[A-Z][A-Za-z0-9]{2,30}(?:Error|Exception)\b/g,
+    /\b(?:TS|CS|MSB|NU)\d{3,5}\b/g,
+    /\bE[A-Z]{3,12}\b/g,
+    /\bERR_[A-Z0-9_]{2,40}\b/g,
+  ]) {
+    for (const match of value.matchAll(re)) {
+      if (ids.indexOf(match[0]) === -1) ids.push(match[0]);
+      if (ids.length >= 3) break;
+    }
+    if (ids.length >= 3) break;
+  }
+  let kind = 'unknown';
+  const kinds = [
+    ['module-missing', /\bNo module named\b|\bModuleNotFoundError\b|\bCannot find module\b|\bMODULE_NOT_FOUND\b/],
+    ['command-missing', /\bcommand not found\b|\bENOENT\b/],
+    ['permission', /\bPermission denied\b|\bEACCES\b|\bEPERM\b/],
+    ['port-in-use', /\bEADDRINUSE\b|address already in use/i],
+    ['syntax', /\bSyntaxError\b|\bParseError\b/i],
+    ['type', /\bTypeError\b|\bAttributeError\b/i],
+    ['test-failed', /\b\d+ failed\b|\bFAILED\b|AssertionError/i],
+    ['timeout', /timed out|ETIMEDOUT/i],
+    ['network', /\bECONNREFUSED\b|\bENOTFOUND\b|\bEAI_AGAIN\b|Connection reset/i],
+    ['conflict', /\bmerge conflict\b|\bCONFLICT\b|\bdiverged\b/i],
+    ['disk', /\bENOSPC\b|\bNo space left\b/i],
+  ];
+  for (const [name, re] of kinds) {
+    if (re.test(value)) { kind = name; break; }
+  }
+  const clues = [ids.join(' '), kind !== 'unknown' ? DRAFTS_KIND_LABELS[kind] : ''].filter(Boolean).join(' ');
+  return { tool: 'other', kind, ids, clues };
+}
+
+/** 零命中 / 闭环时只落结构化线索；不保存查询原文，也不触发任何公开提交。 */
+async function queueUnattendedDraft(session, signal, source, sessionId) {
+  if (settingsCache.unattendedDrafts === false) return;
+  if (!isUnattendedSession(session)) return;
+  const info = signal || {};
+  const tool = draftTool(info.tool || 'other');
+  const kind = draftKind(info.kind);
+  const clues = asString(info.clues).trim().slice(0, 120);
+  const ids = (info.ids || []).slice(0, 3);
+  if (!clues && !ids.length && kind === 'unknown') return;
+  await loadDrafts();
+  if (draftsState.degraded) return;
+  const status = settingsCache.draftAutoSubmit === true ? 'ready' : 'pending';
+  const item = sanitizeDraft({ clues, tool, kind, ids, sessionId, source, status, createdAt: Date.now() });
+  if (!item) return;
+  const key = draftKeyOf(item);
+  const existing = draftsState.items.find((row) => draftKeyOf(row) === key && row.status === 'pending');
+  if (existing) {
+    existing.createdAt = Date.now();
+    existing.sessionId = item.sessionId;
+    existing.clues = item.clues;
+    existing.source = item.source;
+  } else {
+    draftsState.items.unshift(item);
+  }
+  await saveDrafts();
+}
+
+async function writeZeroHitDraft(query, msg) {
+  const data = (msg && msg.data) || {};
+  const context = msg && msg.args ? msg.args.session_context : null;
+  const sessionId = asString(
+    (msg && msg.sessionId) || (data && data.sessionId)
+    || (context && typeof context === 'object' ? context.session_id : '')
+  );
+  const session = sessionId && checkpointStateCache && checkpointStateCache.sessions
+    ? checkpointStateCache.sessions[sessionId] : null;
+  await queueUnattendedDraft(session, draftSignalFromText(query), 'zero-hit', sessionId);
+}
+
+async function handleDraftsCall(args, callId) {
+  const action = asString(args.action).trim() || 'list';
+  if (action !== 'list' && action !== 'discard' && action !== 'mark_ready') {
+    return await fail(callId, 'DRAFTS_BAD_ACTION', 'misakanet_drafts 的 action 只能是 list / discard / mark_ready。', 'not_sent');
+  }
+  await loadDrafts();
+  const counts = () => ({
+    pending: draftsState.items.filter((item) => item.status === 'pending').length,
+    ready: draftsState.items.filter((item) => item.status === 'ready').length,
+    discarded: draftsState.items.filter((item) => item.status === 'discarded').length,
+    total: draftsState.items.length,
+  });
+  if (action === 'list') {
+    const pending = draftsState.items.filter((item) => item.status === 'pending')
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((item) => ({
+        id: item.id, clues: item.clues, tool: item.tool, kind: item.kind, ids: item.ids,
+        source: item.source, createdAt: item.createdAt, sessionId: item.sessionId,
+      }));
+    return await sendResult(callId, true, {
+      ok: true,
+      action: 'list',
+      items: pending,
+      counts: counts(),
+      note: pending.length
+        ? '这些是无人值守时自动留下的结构化草稿（不含原文）。可用 action=mark_ready 标记待提交，或 action=discard 丢弃；真正公开提交仍要走 misakanet_submit_intake 的确认卡。'
+        : '没有待处理的草稿。',
+    });
+  }
+  const ids = (Array.isArray(args.ids) ? args.ids : [args.ids]).map((id) => asString(id).trim())
+    .filter((id) => id && /^[A-Za-z0-9_-]{1,64}$/.test(id));
+  if (!ids.length) {
+    return await fail(callId, 'DRAFTS_MISSING_IDS', 'misakanet_drafts 的 ' + action + ' 需要 ids：传一个或多个草稿 id。', 'not_sent');
+  }
+  const status = action === 'discard' ? 'discarded' : 'ready';
+  const updated = [];
+  for (const item of draftsState.items) {
+    if (ids.indexOf(item.id) !== -1) { item.status = status; updated.push(item.id); }
+  }
+  if (updated.length) await saveDrafts();
+  return await sendResult(callId, true, {
+    ok: true,
+    action,
+    updated,
+    missing: ids.filter((id) => updated.indexOf(id) === -1),
+    counts: counts(),
+    note: action === 'discard'
+      ? '已从待处理队列移除（草稿文件里保留 discarded 状态，便于审计）。'
+      : '已标记为待提交；公开提交仍需用户逐条确认。',
+  });
+}
+
+/* ---------- submit_intake 本地前置校验 ---------- */
+
+function problemSectionText(problem, names) {
+  const wanted = (names || []).map((name) => String(name).toLowerCase());
+  const lines = String(problem || '').split(/\r?\n/);
+  let active = false;
+  const out = [];
+  for (const line of lines) {
+    const heading = line.match(/^#{2,3}\s*(.+?)\s*$/);
+    if (heading) {
+      const label = heading[1].toLowerCase();
+      if (active) break;
+      if (wanted.some((name) => label === name || label.indexOf(name) === 0)) { active = true; continue; }
+    }
+    if (active) out.push(line);
+  }
+  return out.join('\n').trim();
+}
+
+const INTAKE_LESSON_MIN_CHARS = 12;
+
+function intakeLessonShapeProblem(intakeArgs) {
+  const args = intakeArgs || {};
+  const kind = asString(args.kind).trim();
+  if (kind === 'question' || kind === 'proposal') return null;
+  const problem = asString(args.problem);
+  if (!problem.trim()) return { missing: ['problem'], message: 'problem 必填。' };
+  const causeFromProblem = problemSectionText(problem, ['root cause', '根因']);
+  const fixFromProblem = problemSectionText(problem, ['fix', '修复']);
+  const fixArg = asString(args.fix).trim();
+  const hasCauseHeading = /^#{2,3}\s*(root cause|根因)/im.test(problem);
+  const hasFixHeading = /^#{2,3}\s*(fix|修复)/im.test(problem);
+  const lessonShaped = Boolean(fixArg) || Boolean(fixFromProblem) || hasCauseHeading || hasFixHeading;
+  // kind 省略时不能替服务端判定它一定是 lesson；只有出现 lesson 形状证据才校验。
+  if (!lessonShaped) return null;
+  const missing = [];
+  if (args.root_cause_unknown !== true) {
+    if (!hasCauseHeading && !causeFromProblem) missing.push('root_cause');
+    else if (causeFromProblem && causeFromProblem.length < INTAKE_LESSON_MIN_CHARS) missing.push('root_cause');
+  }
+  if (fixArg && fixArg.length < INTAKE_LESSON_MIN_CHARS) missing.push('fix');
+  else if (!fixArg && fixFromProblem && fixFromProblem.length < INTAKE_LESSON_MIN_CHARS) missing.push('fix');
+  const trigger = asString(args.trigger).trim();
+  const verification = asString(args.verification).trim();
+  if (trigger.length < INTAKE_LESSON_MIN_CHARS) missing.push('trigger');
+  if (verification.length < INTAKE_LESSON_MIN_CHARS) missing.push('verification');
+  if (!missing.length) return null;
+  return {
+    missing,
+    message: '本地前置校验没有通过：这次上报按端点规则属于 lesson 形状，但缺少或过短：' +
+      missing.join(', ') + '。没有生成确认卡，也没有发任何网络请求。' +
+      '请补上 `## Root Cause`（或 root_cause_unknown:true）、fix、trigger（>=12 字符）和 verification（>=12 字符）后再调用。',
+  };
+}
+
+
+
+/* ---------- lesson 本地缓存（只在本机，不上传）---------- */
+
+const LESSON_CACHE_FILE = 'lesson-cache.json';
+const LESSON_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const LESSON_CACHE_LIMIT = 40;
+let lessonCache = null;
+
+function lessonCacheKey(id, path) {
+  return asString(path).trim() || asString(id).trim();
+}
+
+function lessonCacheContent(value) {
+  const text = scrubPublicText(value);
+  return text && text.length > 5000 ? text.slice(0, 5000) : text;
+}
+
+async function loadLessonCache() {
+  if (lessonCache) return lessonCache;
+  lessonCache = {};
+  try {
+    const read = await cindy.send({ type: 'fs-request', op: 'read', root: 'data', path: LESSON_CACHE_FILE });
+    if (read && read.ok === true && typeof read.content === 'string' && read.content.trim()) {
+      const parsed = JSON.parse(read.content);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [key, item] of Object.entries(parsed)) {
+          if (!item || typeof item !== 'object') continue;
+          const content = lessonCacheContent(item.content);
+          if (!content) continue;
+          lessonCache[key] = {
+            at: Number(item.at) || 0,
+            content,
+            full: {
+              id: asString(item.full && item.full.id) || undefined,
+              path: asString(item.full && item.full.path) || undefined,
+              title: asString(item.full && item.full.title) || undefined,
+              content,
+            },
+          };
+        }
+      }
+    }
+  } catch (error) {
+    /* 读不到就从空缓存开始 */
+  }
+  return lessonCache;
+}
+
+function pruneLessonCache(now) {
+  const live = Object.entries(lessonCache || {})
+    .filter(([, item]) => item && now - Number(item.at || 0) < LESSON_CACHE_TTL_MS);
+  live.sort((a, b) => Number(b[1].at || 0) - Number(a[1].at || 0));
+  lessonCache = {};
+  for (const [key, item] of live.slice(0, LESSON_CACHE_LIMIT)) lessonCache[key] = item;
+}
+
+async function saveLessonCache() {
+  try {
+    await cindy.send({
+      type: 'fs-request', op: 'write', root: 'data', path: LESSON_CACHE_FILE,
+      content: JSON.stringify(lessonCache || {}),
+    });
+  } catch (error) {
+    /* 写不进去就只在内存里缓存 */
+  }
+}
+
+const WRITE_TOOL_RE = /^(edit|write|apply_patch|multi_edit|str_replace|notebook_edit|create_file|update_file|patch)$/i;
+const WRITE_CMD_RE = /\btee\b|\bsed\s+-i\b|\bmv\b|\bcp\b|\bmkdir\b|\btouch\b|\bpatch\b|\bgit\s+(apply|commit)\b|\bSet-Content\b|\bAdd-Content\b|\bOut-File\b|\bNew-Item\b/i;
+const STRONG_VERIFY_RE = /\bpytest\b|\bunittest\b|\bgo\s+(test|build)\b|\bcargo\s+(test|check|build)\b|\bnpm\s+(test|run|build)\b|\byarn\b|\bpnpm\b|\bjest\b|\bvitest\b|\bmocha\b|\btsc\b|\beslint\b|\bruff\b|\bmypy\b|\bnode\s+--check\b|\bdotnet\s+(test|build)\b|\bmvn\b|\bgradle\b|\bgit\s+diff\b|\bgit\s+status\b|\bmake\b|\bcmake\b|--version\b|\bpython\s+[\w./\\-]+\.py\b|\bnode\s+[\w./\\-]+\.m?js\b|\bbash\s+[\w./\\-]+\.sh\b/i;
+const READ_ONLY_CMD_RE = /^\s*(ls|dir|cat|type|grep|rg|find|head|tail|wc|echo|pwd|which|env)\b/i;
+
+function looksLikeWrite(cmd) {
+  const text = String(cmd || '');
+  if (WRITE_CMD_RE.test(text)) return true;
+  // 重定向写文件：> 或 >> 后面跟路径（`2>&1` 这种不是写文件）。
+  return /(^|[\s;&|])(>>?)(?!&)\s*[^\s;&|]+/.test(text);
+}
+
+function looksLikeVerify(cmd) {
+  const text = String(cmd || '');
+  if (!STRONG_VERIFY_RE.test(text)) return false;
+  // 纯只读命令（ls / cat / grep 开头且没有校验词）不算「验证通过」。
+  if (READ_ONLY_CMD_RE.test(text) && !/\bpytest\b|\bgo\s+test\b|\bcargo\s+(test|check)\b|\bnpm\s+(test|run)\b|\bjest\b|\bvitest\b|\btsc\b|\bnode\s+--check\b|\bmvn\b|\bgradle\b|\bgit\s+diff\b|\bgit\s+status\b|\bmake\b/i.test(text)) {
+    return false;
+  }
+  return true;
+}
+
+function classifyToolUse(name, cmd) {
+  if (WRITE_TOOL_RE.test(String(name || ''))) return 'write';
+  if (looksLikeWrite(cmd)) return 'write';
+  if (looksLikeVerify(cmd)) return 'verify';
+  if (READ_ONLY_CMD_RE.test(String(cmd || ''))) return 'read';
+  return 'other';
+}
+
+/**
+ * 工具调用里的命令原文。
+ *
+ * **只在事件发生时用一次**：判定这次调用是「写 / 校验 / 只读」、取出它提到的文件。
+ * 2026-12-08 的市场审核要求「自动采集只保留必要的结构化字段」，所以原文不落任何地方——
+ * 它不进滑窗、不进状态文件、不进经验库，事件处理完就没了。
+ */
+function commandTextFrom(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const input = payload.input || payload.tool_input || payload.toolInput;
+  let text = '';
+  if (input && typeof input === 'object') {
+    for (const key of ['command', 'cmd', 'script', 'code']) {
+      if (typeof input[key] === 'string' && input[key].trim()) {
+        text = input[key];
+        break;
+      }
+    }
+    if (!text && typeof input.file_path === 'string') text = input.file_path;
+    if (!text && typeof input.path === 'string') text = input.path;
+  } else if (typeof input === 'string') {
+    text = input;
+  }
+  return clipFragment(text, 400);
+}
+
+/* ──────────────────────────────────────────────────────────────────────────── *
+ * 结构化字段：A 层**唯一**允许保存、注入、交给模型的东西
+ *
+ * 第七轮审核的原话是「自动采集只保留必要的结构化字段」。前六轮已经证明
+ * 「先采集原文、再想办法脱敏」是一条永远差一个的防线：`MYSQL_PWD=` 之后还有
+ * `PGPASSWORD`、`REDISCLI_AUTH`、`--token-file`，每一轮都能再找到一个真漏点。
+ *
+ * 所以采集这一侧换了方向，只留六种形状：
+ *   工具族    枚举（`TOOL_FAMILIES`，认不出就是 `other`）
+ *   错误类别  枚举（`ERROR_KINDS` 的键，只看报错的形状）
+ *   错误标识  形状受限的标识符（`ModuleNotFoundError` / `TS2345` / `EADDRINUSE` / `ERR_X`）
+ *   退出码    整数（-999999…999999）
+ *   文件      文件名（`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`，不含目录、不含空格）
+ *   改法      两个数字（几处、几行）
+ *
+ * 每个值都在**进入内存之前**按形状校验，不合格的**丢掉**而不是脱敏后保留。于是
+ * 「落盘前 / 注入前 / 交给模型前」要处理的那份原文根本不存在；需要脱敏的只剩外发参数
+ * 那一侧（用户自己写的查询词、预检字段、上报正文），那条路仍走 `scrubExit()`。
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+/** 工具族白名单。命中的 token 才落盘，否则记 `other`——这是一个可枚举的集合。 */
+const TOOL_FAMILIES = new Set([
+  'pytest', 'unittest', 'python', 'python3', 'pip', 'pip3', 'uv', 'poetry', 'conda',
+  'node', 'npm', 'npx', 'yarn', 'pnpm', 'bun', 'deno', 'tsc', 'eslint', 'jest', 'vitest',
+  'mocha', 'webpack', 'vite', 'rollup', 'ruff', 'mypy', 'black', 'flake8', 'pylint',
+  'go', 'cargo', 'rustc', 'make', 'cmake', 'ninja', 'dotnet', 'mvn', 'gradle', 'java',
+  'javac', 'php', 'composer', 'ruby', 'bundle', 'rake', 'rspec', 'gcc', 'g++', 'clang',
+  'git', 'docker', 'kubectl', 'helm', 'terraform', 'ansible',
+  'bash', 'sh', 'zsh', 'pwsh', 'powershell', 'cmd', 'curl', 'ssh', 'grep', 'rg', 'find',
+  'sed', 'awk', 'jq', 'tar', 'zip', 'ffmpeg', 'sqlite3', 'psql', 'mysql', 'redis-cli',
+]);
+
+/** 文件类工具没有「命令首词」，单独一个族。 */
+const FILE_TOOL_FAMILY = 'file-write';
+
+const FAMILY_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
+const FILE_BASENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** 标识符的形状。三条都要能判「是 / 不是」，所以都是锚定的整词模式。 */
+const ERROR_ID_RES = [
+  /\b[A-Z][A-Za-z0-9]{2,30}(?:Error|Exception)\b/,
+  /\b(?:TS|CS|MSB|NU)\d{3,5}\b/,
+  /\bE[A-Z]{3,12}\b/,
+  /\bERR_[A-Z0-9_]{2,40}\b/,
+];
+
+/** 报错类别：键就是落盘的值。顺序即优先级（先命中的先用）。 */
+const ERROR_KINDS = [
+  ['module-missing', /\bNo module named\b|\bModuleNotFoundError\b|\bCannot find module\b|\bMODULE_NOT_FOUND\b/],
+  ['command-missing', /\bcommand not found\b|\bis not recognized as an internal or external command\b|\bENOENT\b/],
+  ['permission', /\bPermission denied\b|\bEACCES\b|\bEPERM\b|\bAccess is denied\b/],
+  ['port-in-use', /\bEADDRINUSE\b|address already in use/i],
+  ['syntax', /\bSyntaxError\b|\bParseError\b|\bunexpected token\b|\bUnexpected end of\b/i],
+  ['type', /\bTypeError\b|\bAttributeError\b|\bmypy\b|\btype mismatch\b/i],
+  ['test-failed', /\b\d+ failed\b|\bFAILED\b|AssertionError/i],
+  ['timeout', /timed out|ETIMEDOUT/i],
+  ['network', /\bECONNREFUSED\b|\bENOTFOUND\b|\bEAI_AGAIN\b|Could not resolve/i],
+  ['conflict', /\bmerge conflict\b|\bCONFLICT\b|\bdiverged\b/i],
+  ['disk', /\bENOSPC\b|\bNo space left\b/i],
+];
+
+/** 类别 → 中文短标签。模板只拼这些固定的词，不拼任何原文。 */
+const ERROR_KIND_LABELS = {
+  'module-missing': '缺模块',
+  'command-missing': '命令不存在',
+  permission: '权限不足',
+  'port-in-use': '端口占用',
+  syntax: '语法或编译错',
+  type: '类型错',
+  'test-failed': '测试红',
+  timeout: '超时',
+  network: '网络错',
+  conflict: '冲突',
+  disk: '磁盘或配额',
+  'exit-nonzero': '非零退出',
+  unknown: '一次失败',
+};
+
+function familyFromToken(token) {
+  const base = String(token || '').split(/[\\/]/).pop().replace(/\.(exe|cmd|bat|ps1)$/i, '').toLowerCase();
+  if (!FAMILY_TOKEN_RE.test(base)) return 'other';
+  return TOOL_FAMILIES.has(base) ? base : 'other';
+}
+
+function familyOfCommand(cmd) {
+  const first = String(cmd || '').trim().split(/\s+/)[0] || '';
+  return familyFromToken(first);
+}
+
+/* P1（1.6.49）：工具族不能只看命令首词。真实命令常见形状有
+ * `uv run pytest` / `poetry run pytest` / `python -m pytest` / `pwsh -Command ...` /
+ * `bash -lc "..."`，以及 cd/export/set/source/变量赋值/sudo/env 等前缀。
+ * 这里按段扫描，跳过前缀与 runner，取第一个真正干活的命令族。 */
+const SHELL_FAMILIES = new Set(['bash', 'sh', 'zsh', 'pwsh', 'powershell', 'cmd']);
+const COMMAND_PREFIXES = new Set(['cd', 'pushd', 'popd', 'export', 'set', 'setx', 'unset', 'source', '.', 'sudo', 'doas', 'env', 'time', 'command', 'builtin', 'exec', 'nohup', 'nice', 'setsid', 'timeout']);
+const COMMAND_RUNNERS = new Set(['uv', 'uvx', 'poetry', 'pipenv', 'pdm', 'rye', 'conda', 'npx', 'pnpx', 'bunx']);
+const MULTI_RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
+const PY_INTERPRETERS = new Set(['python', 'python2', 'python3', 'py']);
+
+function shellTokens(text) {
+  const out = [];
+  const re = /"[^"]*"|'[^']*'|[^\s"'|;&()<>]+/g;
+  let match;
+  while ((match = re.exec(String(text || ''))) !== null) {
+    let token = match[0];
+    if ((token.charAt(0) === '"' && token.charAt(token.length - 1) === '"')
+      || (token.charAt(0) === "'" && token.charAt(token.length - 1) === "'")) {
+      token = token.slice(1, -1);
+    }
+    out.push(token);
+  }
+  return out;
+}
+
+function firstCommandFamily(cmd) {
+  const segments = String(cmd || '').split(/&&|\|\||;|\n/);
+  for (const segment of segments) {
+    const tokens = shellTokens(segment);
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i];
+      if (!token) continue;
+      const lower = token.toLowerCase();
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
+      if (COMMAND_PREFIXES.has(lower)) {
+        // `sudo -u root` / `env VAR=...` / `timeout 30` 的参数一并跳过。
+        while (i + 1 < tokens.length && (/^-/.test(tokens[i + 1]) || /^\d+$/.test(tokens[i + 1]))) i += 1;
+        continue;
+      }
+      if (COMMAND_RUNNERS.has(lower)) {
+        const next = String(tokens[i + 1] || '').toLowerCase();
+        if (next === 'run' || next === 'exec' || next === 'x' || next === 'dlx') {
+          i += 1;
+          continue;
+        }
+        // uvx/npx/bunx 这类 runner 后面直接就是目标命令；其余的（npm test）本身就是一个工具族。
+        if (lower === 'uvx' || lower === 'npx' || lower === 'pnpx' || lower === 'bunx') {
+          continue;
+        }
+        const runnerFamily = familyFromToken(lower);
+        if (runnerFamily !== 'other') return runnerFamily;
+        continue;
+      }
+      if (MULTI_RUNNERS.has(lower)) return familyFromToken(lower);
+      if (PY_INTERPRETERS.has(lower) && String(tokens[i + 1] || '').toLowerCase() === '-m') {
+        const module = familyFromToken(tokens[i + 2] || '');
+        if (module !== 'other') return module;
+        i += 1;
+        continue;
+      }
+      if (SHELL_FAMILIES.has(lower)) {
+        const next = String(tokens[i + 1] || '');
+        if (/^-\w*c\w*$/i.test(next)) {
+          const inner = firstCommandFamily(tokens.slice(i + 2).join(' '));
+          if (inner !== 'other') return inner;
+        }
+        return familyFromToken(lower);
+      }
+      const family = familyFromToken(token);
+      if (family !== 'other') return family;
+    }
+  }
+  return 'other';
+}
+
+function toolFamilyForUse(name, cmd) {
+  const named = familyOfTool(name);
+  // Bash/PowerShell 这类壳工具的名字不是真实命令族：看命令正文。
+  if (named !== 'other' && !SHELL_FAMILIES.has(named)) return named;
+  const fromCommand = firstCommandFamily(cmd);
+  if (fromCommand !== 'other') return fromCommand;
+  return named;
+}
+
+function familyOfTool(name) {
+  const value = String(name || '').trim();
+  if (!value) return 'other';
+  if (WRITE_TOOL_RE.test(value)) return FILE_TOOL_FAMILY;
+  return familyFromToken(value);
+}
+
+/** 报错文本 → 类别（枚举）。认不出就是 `unknown`。 */
+function errorKindFrom(text) {
+  const value = String(text || '');
+  if (!value) return 'unknown';
+  for (const [kind, re] of ERROR_KINDS) if (re.test(value)) return kind;
+  return 'unknown';
+}
+
+/** 报错文本 → 标识符（≤3 个，形状受限）。 */
+function errorIdsFrom(text) {
+  const value = String(text || '');
+  const out = [];
+  for (const re of ERROR_ID_RES) {
+    const scan = new RegExp(re.source, 'g');
+    let match;
+    while ((match = scan.exec(value)) !== null) {
+      const id = match[0];
+      if (id.length < 4 || id.length > 40) continue;
+      if (out.indexOf(id) === -1) out.push(id);
+      if (out.length >= 3) return out;
+    }
+  }
+  return out;
+}
+
+function clampExit(value) {
+  const n = Math.trunc(Number(value));
+  if (!Number.isFinite(n)) return null;
+  return Math.max(-999999, Math.min(999999, n));
+}
+
+/** 退出码：整数，认不出就是 null。 */
+function exitCodeFrom(payload, text) {
+  if (payload && typeof payload === 'object') {
+    for (const key of ['exit_code', 'exitCode', 'returncode', 'returnCode', 'statusCode']) {
+      const value = payload[key];
+      if (typeof value === 'number' && Number.isFinite(value)) return clampExit(value);
+    }
+  }
+  const match = /\bexit code\s*(-?\d{1,6})\b/i.exec(String(text || ''));
+  if (match) return clampExit(Number(match[1]));
+  return null;
+}
+
+/** 一次结构化写操作「改了多少」：只留两个数字，不留内容。 */
+function writeShapeFrom(payload, name) {
+  const input = (payload && (payload.input || payload.tool_input || payload.toolInput)) || null;
+  if (!input || typeof input !== 'object') return null;
+  const tool = String(name || '').toLowerCase();
+  const edits = Array.isArray(input.edits) ? input.edits : null;
+  if (edits && edits.length) {
+    let lines = 0;
+    for (const item of edits.slice(0, 20)) {
+      const row = item && typeof item === 'object' ? item : {};
+      const next = typeof row.newText === 'string' ? row.newText
+        : (typeof row.new_string === 'string' ? row.new_string : '');
+      lines += next ? next.split('\n').length : 1;
+    }
+    return { blocks: edits.length, lines };
+  }
+  if (tool === 'edit') return null;
+  for (const key of ['content', 'file_text', 'patch', 'diff']) {
+    const value = input[key];
+    if (typeof value === 'string' && value.trim()) {
+      return { blocks: 1, lines: value.split('\n').length };
+    }
+  }
+  return null;
+}
+
+/** 这次调用提到的文件：**只取文件名**（目录里可能有用户名，不是这里需要的）。 */
+function basenamesFrom(payload, cmd) {
+  const out = [];
+  const push = (value) => {
+    const base = String(value || '').trim().split(/[\\/]/).pop() || '';
+    if (base.length > 64 || !FILE_BASENAME_RE.test(base)) return;
+    if (out.indexOf(base) === -1) out.push(base);
+  };
+  const input = (payload && (payload.input || payload.tool_input || payload.toolInput)) || null;
+  if (input && typeof input === 'object') {
+    for (const key of ['file_path', 'filePath', 'path', 'notebook_path']) {
+      if (typeof input[key] === 'string' && input[key].trim()) push(input[key]);
+    }
+  }
+  for (const item of absolutePaths(cmd)) {
+    if (looksLikeFilePath(item)) push(item);
+  }
+  return out.slice(0, 5);
+}
+
+/** 有辨识度的词（长度 ≥ 4）：只用来判断「这段文字提到了哪个工具族」。 */
+function significantTokens(text) {
+  const out = new Set();
+  const re = /[A-Za-z_][A-Za-z0-9_.\-]{3,}/g;
+  let match;
+  while ((match = re.exec(String(text || ''))) !== null) out.add(match[0].toLowerCase());
+  return out;
+}
+
+/** 一段**用户写的**文字 → 结构化线索（只取形状，不保留原文）。 */
+function signalsFromText(text) {
+  const value = String(text || '');
+  const families = [];
+  for (const token of significantTokens(value)) {
+    if (TOOL_FAMILIES.has(token) && families.indexOf(token) === -1) families.push(token);
+  }
+  return { ids: errorIdsFrom(value), kind: errorKindFrom(value), families };
+}
+
+/** 每个会话一个滑动窗口（跟着 checkpoint 状态一起活到下一轮）。 */
+function memoryWindow(session) {
+  if (!Array.isArray(session.loopWindow)) session.loopWindow = [];
+  return session.loopWindow;
+}
+
+function feedMemoryUse(session, payload) {
+  // 关掉本地经验就**不再采集滑窗**：开关必须管住「记录」，不只是「不写盘」。
+  if (settingsCache.localMemory === false) return;
+  const name = toolNameFrom(payload);
+  const cmd = commandTextFrom(payload);
+  const id = asString((payload && (payload.toolUseId || payload.tool_use_id || payload.id)) || '');
+  const kind = classifyToolUse(name, cmd);
+  const item = {
+    k: kind,
+    id,
+    tool: toolFamilyForUse(name, cmd),
+    files: basenamesFrom(payload, cmd),
+    ok: false,
+    at: Date.now(),
+  };
+  if (kind === 'write') {
+    const shape = writeShapeFrom(payload, name);
+    if (shape) item.edits = shape;
+  }
+  const window = memoryWindow(session);
+  window.push(item);
+  while (window.length > MEMORY_WINDOW) window.shift();
+}
+
+/**
+ * 结果事件进滑窗。失败那条只留 `{工具族, 类别, 标识符, 退出码, 文件}`——
+ * 原文在这里读出形状就被丢掉，滑窗里从来没有过它。
+ */
+function feedMemoryResult(session, payload, failed, signals, paired) {
+  if (settingsCache.localMemory === false) return;
+  const ids = payload && Array.isArray(payload.toolUseIds)
+    ? payload.toolUseIds
+    : (payload && payload.toolUseId ? [payload.toolUseId] : []);
+  const window = memoryWindow(session);
+  for (const raw of ids) {
+    const id = asString(raw);
+    if (!id) continue;
+    for (const item of window) if (item.id === id) item.ok = !failed;
+  }
+  if (!failed) return;
+  const info = signals || { kind: 'unknown', ids: [], exit: null };
+  window.push({
+    k: 'fail',
+    id: '',
+    tool: (paired && paired.tool) || 'other',
+    files: (paired && paired.files) || [],
+    kind: info.kind || 'unknown',
+    ids: (info.ids || []).slice(0, 3),
+    exit: Number.isInteger(info.exit) ? info.exit : null,
+    ok: false,
+    at: Date.now(),
+  });
+  while (window.length > MEMORY_WINDOW) window.shift();
+}
+
+/**
+ * 写操作与校验命令是不是在说同一件事。三个判据，全部基于结构化字段：
+ * 同一个文件；失败的那条命令被重跑了一遍（同一工具族）；写的就是跑的那个工具。
+ */
+function sameTarget(write, verify, fail) {
+  const files = write.files || [];
+  const verifyFiles = new Set([].concat(verify.files || [], (fail && fail.files) || []));
+  if (files.some((file) => verifyFiles.has(file))) return true;
+  const verifyTool = verify.tool || 'other';
+  if (fail && fail.tool && fail.tool !== 'other' && fail.tool === verifyTool) return true;
+  if (write.tool && write.tool !== 'other' && write.tool === verifyTool) return true;
+  return false;
+}
+
+/** 滑窗里有没有一次闭环：FAIL → 至少一次写 → 一次同类校验通过。 */
+function detectClosedLoop(session) {
+  const window = memoryWindow(session);
+  for (let i = window.length - 1; i >= 0; i -= 1) {
+    if (window[i].k !== 'fail') continue;
+    const fail = window[i];
+    let write = null;
+    let writeIndex = -1;
+    for (let j = i + 1; j < window.length; j += 1) {
+      if (window[j].k === 'write') {
+        write = window[j];
+        writeIndex = j;
+        break;
+      }
+    }
+    if (!write) return null;
+    let verify = null;
+    for (let j = writeIndex + 1; j < window.length; j += 1) {
+      if (window[j].k === 'verify' && window[j].ok) {
+        verify = window[j];
+        break;
+      }
+    }
+    if (!verify || !sameTarget(write, verify, fail)) return null;
+    return { fail, write, verify };
+  }
+  return null;
+}
+
+function rememberToolUse(session, payload) {
+  if (!payload || typeof payload !== "object") return;
+  const id = asString(payload.toolUseId || payload.tool_use_id || payload.id);
+  if (!id) return;
+  const name = toolNameFrom(payload);
+  const cmd = commandTextFrom(payload);   // 用完即弃：只从这里取工具族与文件名
+  session.toolUses = session.toolUses || {};
+  // 配对只需要「这次调用是谁、动了哪些文件」——命令原文在这里就该消失，
+  // 它原来以 excerpt 的形式留在内存和状态文件里，那正是第七轮审核点掉的东西。
+  session.toolUses[id] = {
+    name,
+    tool: toolFamilyForUse(name, cmd),
+    files: basenamesFrom(payload, cmd),
+  };
+  const ids = Object.keys(session.toolUses);
+  if (ids.length > 8) {
+    for (const stale of ids.slice(0, ids.length - 8)) delete session.toolUses[stale];
+  }
+}
+
+/**
+ * 把 tool_result 配上它对应的 tool_use：工具名 + 工具族 + 提到过的文件。
+ * 配不上就返回空——宁可信息少，也不要错配。
+ */
+
+
+/* ---------- 轻量本地经验（每项目最多 60 条，只在本机状态里）---------- */
+
+const MEMORY_MAX_PER_PROJECT = 60;
+const projectMemory = new Map();
+
+function projectKeyFor(session) {
+  return (session && (session.projectKey || session.scopeKey)) || 'default';
+}
+
+function noteSessionScope(session, workdir, paths) {
+  if (!session) return null;
+  if (workdir) session.projectKey = 'p' + hash32(workdir);
+  else if (Array.isArray(paths) && paths.length) session.projectKey = 'p' + hash32(paths[0]);
+  else if (!session.projectKey) session.projectKey = 'p' + hash32('default');
+  return session.projectKey;
+}
+
+function absolutePaths(text) {
+  const value = String(text == null ? '' : text);
+  const out = [];
+  const patterns = [/([A-Za-z]:[\\/][^\s"']+)/g, /(?:^|\s)(\/[^\s"']+)/g];
+  for (const re of patterns) {
+    let match;
+    while ((match = re.exec(value)) !== null) {
+      const found = match[1];
+      if (found && out.indexOf(found) === -1) out.push(found);
+      if (out.length >= 5) break;
+    }
+  }
+  return out;
+}
+
+async function recordMemoryEntry(session, loop, sessionId) {
+  if (!session || !loop || !loop.fail) return;
+  const tool = (loop.fail && loop.fail.tool) || 'other';
+  const kind = (loop.fail && loop.fail.kind) || 'unknown';
+  const files = ((loop.write && loop.write.files) || []).slice(0, 5);
+  const verify = (loop.verify && loop.verify.tool) || 'other';
+  const key = [tool, kind, files.join(',')].join('|');
+  const project = projectKeyFor(session);
+  const entries = projectMemory.get(project) || [];
+  const existing = entries.find((entry) => entry.key === key);
+  if (existing) {
+    existing.at = Date.now();
+    existing.hits = (Number(existing.hits) || 0) + 1;
+  } else {
+    entries.unshift({ key, tool, kind, files, verify, hits: 1, at: Date.now() });
+    projectMemory.set(project, entries.slice(0, MEMORY_MAX_PER_PROJECT));
+  }
+}
+
+function pickMemoryEntries(session) {
+  const entries = projectMemory.get(projectKeyFor(session)) || [];
+  return entries.slice(0, 4);
+}
+
+function formatMemoryEntry(entry) {
+  if (!entry) return '';
+  const kind = DRAFTS_KIND_LABELS[entry.kind] || DRAFTS_KIND_LABELS.unknown;
+  const head = entry.tool && entry.tool !== 'other' ? entry.tool + ' 上' + kind : kind;
+  const files = (entry.files || []).length ? '，动过 ' + entry.files.join('、') : '';
+  const verify = entry.verify && entry.verify !== 'other' ? '，校验：' + entry.verify + ' 通过' : '';
+  return '- 上次踩过：' + head + files + verify;
+}
+
+
 /* ---------- 入口 ---------- */
 
 async function handleToolCall(msg) {
@@ -1024,7 +2425,16 @@ async function handleToolCall(msg) {
       }
       const payload = await callReadTool(TOOLS.misakanet_search, pickArgs(args, SEARCH_ARGS), callId);
       const shaped = shapeSearch(payload, args);
-      const hh = hookHealth();
+      // 零命中：只留结构化线索到本机草稿；不保存查询原文，不触发公开提交。
+      try {
+        if (Number(shaped.count) === 0) await writeZeroHitDraft(asString(args.query), msg);
+      } catch (error) {
+        /* 草稿只是附赠，失败不影响搜索结果 */
+      }
+      const sid = sessionIdOfToolCall(msg);
+      const sessionForHealth = sid && checkpointStateCache && checkpointStateCache.sessions
+        ? checkpointStateCache.sessions[sid] : null;
+      const hh = sessionForHealth ? hookHealthFor(sessionForHealth) : hookHealth();
       if (hh) shaped.hook_health = hh;      // MisakaNet#6177：让调用方看见注入是否健康
       return await sendResult(callId, true, shaped);
     }
@@ -1035,8 +2445,41 @@ async function handleToolCall(msg) {
       if (!id && !path) {
         return await fail(callId, 'MISSING_ID_OR_PATH', 'misakanet_get_lesson 需要 id 或 path（恰好一个）：id 是文件名去后缀，path 是 lessons/ 下的相对路径。');
       }
-      const payload = await callReadTool(TOOLS.misakanet_get_lesson, { id, path }, callId);
-      return await sendResult(callId, true, shapeLesson(payload));
+      const cache = await loadLessonCache();
+      const key = lessonCacheKey(id, path);
+      const cached = cache[key];
+      const now = Date.now();
+      try {
+        const rawLesson = await callReadTool(TOOLS.misakanet_get_lesson, { id, path }, callId);
+        const shaped = shapeLesson(rawLesson);
+        shaped.content = lessonCacheContent(shaped.content);
+        if (!shaped.content) {
+          shaped.note = '端点返回的正文含无法安全处理的凭据，已清空；这不是「没有正文」，请核对端点内容后再试。';
+        } else {
+          cache[key] = {
+            at: now,
+            content: shaped.content,
+            full: { id: shaped.id, path: shaped.path, title: shaped.title, content: shaped.content },
+          };
+          pruneLessonCache(now);
+          void saveLessonCache();
+        }
+        return await sendResult(callId, true, shaped);
+      } catch (error) {
+        // 端点间歇性慢/断，而教训内容低变化：用旧副本比让 agent 干等更划算，但必须标注。
+        if (cached && cached.content) {
+          const hours = Math.max(0, Math.round((now - Number(cached.at || now)) / 3600000));
+          const shaped = shapeLesson(Object.assign({}, cached.full || {}, {
+            content: cached.content, cached: true, cache_age_hours: hours,
+          }));
+          shaped.note = '这次取件失败了（' +
+            (scrubPublicText(asString(error && error.hint)) || '端点没有回应') + '），下面是 ' +
+            hours + ' 小时前的本地缓存副本：内容仍可参考，但它可能已经更新，别把「刚取回来」当成事实。' +
+            (shaped.note ? ' ' + shaped.note : '');
+          return await sendResult(callId, true, shaped);
+        }
+        throw error;
+      }
     }
 
     if (tool === TOOLS.misakanet_preflight) {
@@ -1065,6 +2508,11 @@ async function handleToolCall(msg) {
       // confirm 是本地闸门参数，托管端点的 schema 里没有，不能转发过去。
       delete intakeArgs.confirm;
       intakeArgs.source = 'cindy';
+      // 本地前置校验：按端点规则属于 lesson 形状但不完整时，卡都不出、网络请求也不发。
+      const shapeProblem = intakeLessonShapeProblem(intakeArgs);
+      if (shapeProblem) {
+        return await fail(callId, 'INTAKE_SHAPE_INVALID', shapeProblem.message, 'not_sent');
+      }
       // 交互卡闸门：先把将要公开的内容摆给用户，等他真的点一下「确认提交」。
       // confirm=direct 表示调用方（Agent）明确知道这个会话里按钮不可点（例如用户在手机上远程
       // 操作），这时跳过卡片、但仍然要求 user_confirmed=true，并在结果里注明未经过点击确认。
@@ -1144,7 +2592,11 @@ async function handleToolCall(msg) {
       return await sendResult(callId, true, shapeInbox(payload));
     }
 
-    return await fail(callId, 'UNKNOWN_TOOL', '未知工具 ' + String(tool) + '。本插件只提供 misakanet_search / misakanet_get_lesson / misakanet_preflight / misakanet_submit_intake / misakanet_me_inbox。');
+    if (tool === TOOLS.misakanet_drafts) {
+      return await handleDraftsCall(pickArgs(args, DRAFT_ARGS), callId);
+    }
+
+    return await fail(callId, 'UNKNOWN_TOOL', '未知工具 ' + String(tool) + '。本插件只提供 misakanet_search / misakanet_get_lesson / misakanet_preflight / misakanet_submit_intake / misakanet_me_inbox / misakanet_drafts。');
   } catch (error) {
     const code = (error && error.code) || 'MISAKANET_ERROR';
     const hint = (error && error.hint) || '调用 MisakaNet 失败。';
@@ -1199,7 +2651,7 @@ function rememberFailure(session, tool, text) {
 
 // ---- 移植自 MisakaNet .cindy-plugin/main.js:2401-2424 ----
 function pairWithToolUse(session, payload) {
-  const result = { name: '', text: '' };
+  const result = { name: '', tool: 'other', files: [], text: '' };
   if (!payload || typeof payload !== 'object') return result;
   const ids = Array.isArray(payload.toolUseIds)
     ? payload.toolUseIds
@@ -1210,13 +2662,13 @@ function pairWithToolUse(session, payload) {
     const use = id ? uses[id] : null;
     if (!use) continue;
     result.name = use.name || result.name;
+    result.tool = use.tool || result.tool;
+    result.files = (use.files || []).slice(0, 5);
     const summary = asString(payload.summary).trim();
-    // 顺序很重要：整段失败文本会被 rememberFailure 截到 120 字，**summary 必须排在前面**——
-    // 它是宿主替我们总结的「哪儿错了」；命令行片段放后面，超长就让它先被截掉。
+    // summary 是宿主替我们总结的「哪儿错了」，必须排在失败片段前面，避免被截掉。
     const parts = [];
     if (use.name) parts.push(use.name);
     if (summary) parts.push(summary);
-    if (use.excerpt) parts.push(clipFragment(use.excerpt, 70));
     result.text = parts.join(' | ');
     break;
   }
@@ -1325,9 +2777,13 @@ async function handleToolExecution(msg) {
     || ((eventType === 'tool_result' || eventType === 'tool_result_full') && looksLikeFailure(payload));
   if (failed && text) {
     const paired = pairWithToolUse(session, payload);
+    // 工具族：先认工具名，再扫命令正文里的第一个真实命令（uv run pytest / python -m pytest / pwsh ...）。
+    const family = paired.tool !== 'other'
+      ? paired.tool
+      : toolFamilyForUse(paired.name || toolNameFrom(payload), commandTextFrom(payload));
     rememberFailure(
       session,
-      paired.name || toolNameFrom(payload) || 'tool',
+      family !== 'other' ? family : (paired.name || toolNameFrom(payload) || 'tool'),
       paired.text || text,
     );
     // 把「还有一次失败没人查过」记在会话上：下一轮装配上下文时提醒 agent 自己查。
@@ -1335,9 +2791,13 @@ async function handleToolExecution(msg) {
     session.agentSearched = false;
     // 又失败了一次 → 重新武装提醒（提醒仍然只给一次）。
     session.nudgeInjected = false;
-    feedMemoryResult(session, payload, true, paired.text || text);
+    feedMemoryResult(session, payload, true, {
+      kind: errorKindFrom(text),
+      ids: errorIdsFrom(text),
+      exit: exitCodeFrom(payload, text),
+    }, paired);
   } else if (eventType === 'tool_result' || eventType === 'tool_result_full') {
-    feedMemoryResult(session, payload, false);
+    feedMemoryResult(session, payload, false, null, null);
   }
   // 闭环检测：FAIL → 写 → 校验通过 成立就落一条本地经验（只有这时才写盘）。
   await maybeRecordClosedLoop(session, sessionId);
@@ -1353,30 +2813,6 @@ async function maybeRecordClosedLoop(session, sessionId) {
   const index = window.indexOf(loop.verify);
   if (index !== -1) window.splice(0, index + 1);
   await recordMemoryEntry(session, loop, sessionId);
-}
-
-// ---- 移植自 MisakaNet .cindy-plugin/main.js:1899-1920 ----
-function feedMemoryResult(session, payload, failed, failText) {
-  const ids = payload && Array.isArray(payload.toolUseIds)
-    ? payload.toolUseIds
-    : (payload && payload.toolUseId ? [payload.toolUseId] : []);
-  const window = memoryWindow(session);
-  let failedCmd = '';
-  for (const raw of ids) {
-    const id = asString(raw);
-    if (!id) continue;
-    for (const item of window) {
-      if (item.id === id) {
-        item.ok = !failed;
-        if (failed && !failedCmd) failedCmd = item.cmd || '';
-      }
-    }
-  }
-  if (!failed) return;
-  const text = clipFragment(redact(failText || failureTextFrom(payload)), 300);
-  if (!text) return;
-  window.push({ k: 'fail', id: '', cmd: failedCmd, files: [], text, ok: false, at: Date.now() });
-  while (window.length > MEMORY_WINDOW) window.shift();
 }
 
 // ---- 移植自 MisakaNet .cindy-plugin/main.js:2271-2286 ----
@@ -1410,7 +2846,149 @@ function checkpointDue(session) {
   return { due: true, turn };
 }
 
-// ---- 移植自 MisakaNet .cindy-plugin/main.js:2495-2593 ----
+/* ---------- 注入装配：compose-context 与 model-request 共用同一份素材 ---------- */
+
+const INJECTION_PRIORITY = [
+  'misakanet-turn-checkpoint',
+  'misakanet-failure-nudge',
+  'misakanet-zero-hit-offer',
+  'misakanet-publish-candidate',
+  'misakanet-local-memory',
+];
+
+function injectionBudgetChars() {
+  const tokens = Number(settingsCache.injectTokenBudget);
+  const safe = Number.isFinite(tokens) && tokens > 0
+    ? Math.min(20000, Math.max(100, Math.floor(tokens)))
+    : SETTINGS_DEFAULTS.injectTokenBudget;
+  return safe * 4;
+}
+
+function injectionTurn(session) {
+  return Number(session && session.turns) || 0;
+}
+
+/** 同一 session / 同一 turn 已经注入过的 block 不重复注入。 */
+function wasInjectedThisTurn(session, id) {
+  const record = session && session.lastInjection;
+  return Boolean(record && record.turn === injectionTurn(session)
+    && Array.isArray(record.ids) && record.ids.indexOf(id) !== -1);
+}
+
+function markInjectedThisTurn(session, ids) {
+  if (!session || !ids.length) return;
+  const turn = injectionTurn(session);
+  const record = session.lastInjection;
+  if (record && record.turn === turn && Array.isArray(record.ids)) {
+    for (const id of ids) if (record.ids.indexOf(id) === -1) record.ids.push(id);
+  } else {
+    session.lastInjection = { turn, ids: ids.slice() };
+  }
+}
+
+/**
+ * 组装「值得注入」的素材。**零 await**：钩子只有 1–3 秒预算，超时会熔断钩子能力，
+ * 所以这里只读内存里的 checkpointStateCache，不碰 fs、不联网。
+ * 优先级与 handleComposeContext 原有顺序一致：checkpoint > failure nudge > offer > publish > local memory。
+ */
+function buildInjectionBlocks(sessionId, userText) {
+  if (!sessionId || !checkpointStateCache) return { blocks: [], skip: 'no-session-cache' };
+  if (settingsCache.injectHook === false) return { blocks: [], skip: 'inject-disabled' };
+  const session = checkpointStateCache.sessions && checkpointStateCache.sessions[sessionId];
+  if (!session) return { blocks: [], skip: 'no-session' };
+
+  const failures = session.failures || [];
+  const searchDue = Number(session.searchDue || 0) > 0;
+  const agentSearched = session.agentSearched === true;
+  const offer = session.offer || null;
+  const offerText = offer && !offer.injected ? asString(offer.text).trim() : '';
+  const wantReminder = failures.length > 0 && searchDue && !agentSearched
+    && session.nudgeInjected !== true && session.nudgeInjected !== 'injected';
+  const wantOffer = Boolean(offerText);
+  const checkpoint = checkpointDue(session);
+  const wantCheckpoint = checkpoint.due && session.checkpointPending !== checkpoint.turn;
+  const memoryText = buildMemoryBlock(session, userText);
+  const publishText = session.publishCandidate && !session.publishCandidate.injected
+    ? asString(session.publishCandidate.text).trim() : '';
+  const wantPublish = Boolean(publishText);
+
+  if (!wantReminder && !wantOffer && !wantCheckpoint && !memoryText && !wantPublish) {
+    return { blocks: [], skip: 'nothing-worth-injecting' };
+  }
+
+  if (wantOffer) offer.injected = true;
+  if (wantReminder) session.nudgeInjected = 'injected';
+  if (wantCheckpoint) {
+    session.lastPromptedTurn = checkpoint.turn;
+    session.checkpointPending = checkpoint.turn;
+  }
+  if (wantPublish) session.publishCandidate.injected = true;
+
+  const blocks = [];
+  if (wantCheckpoint) {
+    const lines = [];
+    lines.push('[MisakaNet 检查点] 这个会话已经走得够长了（第 ' + checkpoint.turn + ' 轮）。');
+    lines.push('现在顺手做一次会话沉淀，但**不要打断用户当前的任务**：');
+    lines.push('  1) 挑出本会话里真正值得复用的「失败→根因→修复→验证」；门槛是能泛化、有可跑判据；');
+    lines.push('  2) 先搜一次确认语料里没有重复（有就引用它的 id，别另写一篇）；');
+    lines.push('  3) 确实值得就告诉用户「我这轮有一条值得沉淀的经验，要不要发出去」，');
+    lines.push('     **用户明确同意后**再提交；不值就不提。');
+    blocks.push({ id: 'misakanet-turn-checkpoint', body: lines.join('\n'), limit: MEMORY_INJECT_MAX });
+  }
+  if (wantReminder) {
+    const lines = [];
+    lines.push('[MisakaNet] 上一轮有工具调用失败。在**动手或重试之前**先查一次已有教训（盲目重试就是重复犯错）：');
+    lines.push('  misakanet_search(query=' + JSON.stringify(failures[failures.length - 1].text) +
+      ')  # 查不到就用 misakanet_submit_intake 提一条，别先猜。');
+    const hit = session.hit || null;
+    if (hit && hit.id) {
+      lines.push('  上一轮已经查到：`' + hit.id + '`' + (hit.title ? '（' + hit.title + '）' : '') +
+        ' → 取全文 misakanet_get_lesson(id=' + JSON.stringify(hit.id) + ')。');
+    }
+    blocks.push({ id: 'misakanet-failure-nudge', body: lines.join('\n'), limit: MEMORY_INJECT_MAX });
+  }
+  if (wantOffer) {
+    const lines = [];
+    lines.push('  刚才那次失败**语料里没有命中**——这类失败通常值得沉淀成一条教训。');
+    lines.push('  **要不要沉淀由你来问用户**：把下面这段原文整理成一句问题描述给用户看，');
+    lines.push('  **用户明确同意之后**再调用 misakanet_submit_intake。不要替用户预置确认标记。');
+    lines.push('  失败原文（已脱敏）：' + offerText);
+    blocks.push({ id: 'misakanet-zero-hit-offer', body: lines.join('\n'), limit: MEMORY_INJECT_MAX });
+  }
+  if (wantPublish) {
+    blocks.push({ id: 'misakanet-publish-candidate', body: publishText, limit: MEMORY_INJECT_MAX });
+  }
+  if (memoryText) {
+    blocks.push({ id: 'misakanet-local-memory', body: memoryText, limit: MEMORY_INJECT_MAX + 800 });
+  }
+
+  const fresh = blocks.filter((block) => !wasInjectedThisTurn(session, block.id));
+  if (!fresh.length) return { blocks: [], skip: 'already-injected' };
+  markInjectedThisTurn(session, fresh.map((block) => block.id));
+  return { blocks: fresh };
+}
+
+/** 按优先级渲染，并严格截在总字符预算内（injectTokenBudget × 4）。 */
+function renderInjectionBlocks(blocks, budgetChars) {
+  const order = new Map(INJECTION_PRIORITY.map((id, index) => [id, index]));
+  const ordered = (blocks || []).slice().sort((a, b) =>
+    (order.has(a.id) ? order.get(a.id) : 99) - (order.has(b.id) ? order.get(b.id) : 99));
+  let remaining = Math.max(0, Number(budgetChars) || 0);
+  const out = [];
+  for (const block of ordered) {
+    if (remaining <= 0) break;
+    const text = wrapInjectedContext(block.body, block.limit || MEMORY_INJECT_MAX);
+    if (text.length <= remaining) {
+      out.push({ id: block.id, text });
+      remaining -= text.length;
+    } else {
+      out.push({ id: block.id, text: wrapInjectedContext(String(block.body).slice(0, Math.max(0, remaining - 1)) + '…', remaining) });
+      remaining = 0;
+    }
+  }
+  return out;
+}
+
 function handleComposeContext(msg) {
   const hookId = msg && msg.hookId;
   const answer = (action, blocks, skipReason) => {
@@ -1420,11 +2998,8 @@ function handleComposeContext(msg) {
     const data0 = (msg && msg.data) || {};
     const sid0 = asString(data0.sessionId);
     if (sid0) {
-      // 钩子可能比任何事件都先到（宿主的装配早于 tool-execution）⇒ 这里懒初始化。
       if (!checkpointStateCache) checkpointStateCache = { sessions: {} };
       let s = checkpointStateCache.sessions && checkpointStateCache.sessions[sid0];
-      // 没有 session 也要记：否则「钩子被调用过但压根没 session」这种失败形态一条痕迹都不留
-      // —— 那正是我们要消除的静默（MisakaNet#6177）。
       if (!s && checkpointStateCache.sessions) {
         s = { turns: 0, announced: true };
         checkpointStateCache.sessions[sid0] = s;
@@ -1440,13 +3015,12 @@ function handleComposeContext(msg) {
         } else {
           s.lastSkipReason = null;
           s.lastInjectBlocks = Array.isArray(blocks) ? blocks.length : 0;
+          s.injectSuccesses = (Number(s.injectSuccesses) || 0) + 1;
         }
       }
     }
     if (!hookId) return;
     const payload = { type: 'event-verdict', hookId, action };
-    // 宿主要的是 **blocks**（{id, text} 数组）：只发一个 `context` 字符串，宿主会把它判成
-    // invalid-verdict，资料根本不会进上下文——这个形状错一次，整条 failure 模式就是死的。
     if (Array.isArray(blocks) && blocks.length) payload.blocks = blocks;
     void Promise.resolve(cindy.send(payload)).catch(() => {});
   };
@@ -1458,86 +3032,21 @@ function handleComposeContext(msg) {
       return;
     }
     if (settingsCache.injectHook === false) {
-      // 用户关掉了注入：一次额外请求都不发，直接放行。
       answer('allow', null, 'inject-disabled');
       return;
     }
-    const session = checkpointStateCache.sessions && checkpointStateCache.sessions[sessionId];
-    if (!session) {
-      answer('allow', null, 'no-session');
+    const built = buildInjectionBlocks(sessionId, asString(data.text));
+    if (!built.blocks.length) {
+      answer('allow', null, built.skip || 'nothing-worth-injecting');
       return;
     }
-    const failures = session.failures || [];
-    const searchDue = Number(session.searchDue || 0) > 0;
-    const agentSearched = session.agentSearched === true;
-    const offer = session.offer || null;
-    const offerText = offer && !offer.injected ? asString(offer.text).trim() : '';
-    // **提醒只给一次**：原来只要 agent 没去查过，这条提醒会**一轮一轮重复出现**，
-    // 直到 agent 自己检索过为止——那不是提醒，是噪音（用户反馈：不需要反复出现提示）。
-    // 现在：一次失败提醒一次；**又发生了新的失败**才再提醒。
-    const wantReminder = failures.length > 0 && searchDue && !agentSearched
-      && session.nudgeInjected !== true && session.nudgeInjected !== 'injected';
-    const wantOffer = Boolean(offerText);
-    // 轮次 checkpoint：到点提醒 agent 做一次会话沉淀。受众对——注入的是 agent 上下文，不是 UI。
-    // 只读 session.turns 与 lastPromptedTurn（两个都在轮末落过盘），这里不写盘、不联网。
-    const checkpoint = checkpointDue(session);
-    const wantCheckpoint = checkpoint.due && session.checkpointPending !== checkpoint.turn;
-    const memoryText = buildMemoryBlock(session, asString(data.text));
-    if (!wantReminder && !wantOffer && !wantCheckpoint && !memoryText) {
-      answer('allow', null, 'nothing-worth-injecting');
+    const blocks = renderInjectionBlocks(built.blocks, injectionBudgetChars());
+    if (!blocks.length) {
+      answer('allow', null, 'budget-empty');
       return;
     }
-    if (wantOffer) {
-      // 只读地标记一次。**钩子里不写盘**（宿主给 2 秒，连续 3 次超时会熔断钩子能力）；
-      // 这个标记在内存里，下一次轮末写状态时一起落盘。
-      offer.injected = true;
-    }
-    if (wantReminder) {
-      // 这条失败已经提醒过一次了（新的失败会重新武装它）。同样只改内存，轮末再落盘。
-      session.nudgeInjected = 'injected';   // 三态：none(未尝试) / injected / attempted_failed
-    }
-    if (wantCheckpoint) {
-      // 同上：只改内存。轮末那次 writeCheckpointState 会把水位线带下去。
-      session.lastPromptedTurn = checkpoint.turn;
-      session.checkpointPending = checkpoint.turn;
-    }
-    const blocks = [];
-    const lines = [];
-    const checkpointLines = [];
-    if (wantCheckpoint) {
-      checkpointLines.push('[MisakaNet 检查点] 这个会话已经走得够长了（第 ' + checkpoint.turn + ' 轮）。');
-      checkpointLines.push('现在顺手做一次会话沉淀，但**不要打断用户当前的任务**：');
-      checkpointLines.push('  1) 挑出本会话里真正值得复用的「失败→根因→修复→验证」；门槛是能泛化、有可跑判据；');
-      checkpointLines.push('  2) 先搜一次确认语料里没有重复（有就引用它的 id，别另写一篇）；');
-      checkpointLines.push('  3) 确实值得就告诉用户「我这轮有一条值得沉淀的经验，要不要发出去」，');
-      checkpointLines.push('     **用户明确同意后**再提交；不值就不提。');
-    }
-    if (wantReminder) {
-      lines.push('[MisakaNet] 上一轮有工具调用失败。在**动手或重试之前**先查一次已有教训（盲目重试就是重复犯错）：');
-      lines.push('  misakanet_search(query=' + JSON.stringify(failures[failures.length - 1].text) +
-        ')  # 查不到就用 misakanet_submit_intake 提一条，别先猜。');
-    }
-    if (wantOffer) {
-      lines.push('  刚才那次失败**语料里没有命中**——这类失败通常值得沉淀成一条教训。');
-      lines.push('  **要不要沉淀由你来问用户**：把下面这段原文整理成一句问题描述给用户看，');
-      lines.push('  **用户明确同意之后**再调用 misakanet_submit_intake。不要替用户预置确认标记。');
-      lines.push('  失败原文（已脱敏）：' + offerText);
-    }
-    const hit = session.hit || null;
-    if (hit && hit.id) {
-      lines.push('  上一轮已经查到：`' + hit.id + '`' + (hit.title ? '（' + hit.title + '）' : '') +
-        ' → 取全文 misakanet_get_lesson(id=' + JSON.stringify(hit.id) + ')。');
-    }
-    if (lines.length) blocks.push({ id: 'misakanet-failure-nudge', text: wrapInjectedContext(lines.join('\n')) });
-    if (checkpointLines.length) {
-      blocks.push({ id: 'misakanet-turn-checkpoint', text: wrapInjectedContext(checkpointLines.join('\n')) });
-    }
-    // A 层：你自己上次的排障经验（本地私有，不上传）。
-    if (memoryText) blocks.push({ id: 'misakanet-local-memory', text: wrapInjectedContext(memoryText, MEMORY_INJECT_MAX + 800) });
     answer('context', blocks);
   } catch (error) {
-    // 任何异常都不能变成「不回裁决」——那就是一次熔断计数。
-    // 但也不能像社区版那样静默：把原因记下来（MisakaNet#6177）。
     try {
       const datax = (msg && msg.data) || {};
       const sx = checkpointStateCache && checkpointStateCache.sessions
@@ -1551,6 +3060,79 @@ function handleComposeContext(msg) {
   }
 }
 
+/** 请求正文是否是能安全识别的形状（只认 Anthropic system / OpenAI messages / instructions）。 */
+function requestSupportsContext(request) {
+  if (!request || typeof request !== 'object') return false;
+  if (typeof request.system === 'string' || Array.isArray(request.system)) return true;
+  if (Array.isArray(request.messages)) return true;
+  return typeof request.instructions === 'string';
+}
+
+/** 把上下文追加到 system / instructions / 首条 system(developer) 消息上；识别不了就返回 null。 */
+function injectContextIntoRequest(request, text) {
+  if (!requestSupportsContext(request) || !text) return null;
+  const out = Object.assign({}, request);
+  const appendText = (value) => {
+    if (typeof value === 'string') return value ? value + '\n\n' + text : text;
+    if (Array.isArray(value)) return value.concat([{ type: 'text', text }]);
+    return value;
+  };
+  if (typeof out.system === 'string' || Array.isArray(out.system)) {
+    out.system = appendText(out.system);
+  } else if (Array.isArray(out.messages)) {
+    const messages = out.messages.slice();
+    const first = messages[0];
+    if (first && typeof first === 'object' && (first.role === 'system' || first.role === 'developer')) {
+      messages[0] = Object.assign({}, first, { content: appendText(first.content) });
+    } else {
+      messages.unshift({ role: 'system', content: text });
+    }
+    out.messages = messages;
+  } else if (typeof out.instructions === 'string') {
+    out.instructions = out.instructions ? out.instructions + '\n\n' + text : text;
+  } else {
+    return null;
+  }
+  try {
+    if (JSON.stringify(out).length > 4194304) return null;
+  } catch (error) {
+    return null;
+  }
+  return out;
+}
+
+/**
+ * `will-model-request`（payload 阶段）：把同一份注入素材写进模型请求。
+ * select 阶段与无法识别的请求形状一律 allow；不读取、不记录原始请求正文。
+ */
+function handleModelRequest(msg) {
+  const hookId = msg && msg.hookId;
+  const answer = (action, extra) => {
+    if (!hookId) return;
+    const payload = Object.assign({ type: 'event-verdict', hookId, action }, extra || {});
+    void Promise.resolve(cindy.send(payload)).catch(() => {});
+  };
+  try {
+    const data = (msg && msg.data) || {};
+    if (data.phase !== 'payload') { answer('allow'); return; }
+    if (settingsCache.injectHook === false) { answer('allow'); return; }
+    const sessionId = asString(data.sessionId);
+    if (!sessionId || !checkpointStateCache || !requestSupportsContext(data.request)) {
+      answer('allow');
+      return;
+    }
+    const built = buildInjectionBlocks(sessionId, '');
+    if (!built.blocks.length) { answer('allow'); return; }
+    const rendered = renderInjectionBlocks(built.blocks, injectionBudgetChars());
+    if (!rendered.length) { answer('allow'); return; }
+    const text = rendered.map((block) => block.text).join('\n');
+    const request = injectContextIntoRequest(data.request, text);
+    if (!request) { answer('allow'); return; }
+    answer('transform', { request });
+  } catch (error) {
+    answer('allow');
+  }
+}
 
 cindy.onHostMessage(function (msg) {
   if (!msg) return;
@@ -1574,8 +3156,16 @@ cindy.onHostMessage(function (msg) {
     void handleToolExecution(msg).catch(() => {});
     return;
   }
+  if (msg.type === 'event' && msg.name === 'will-model-request') {
+    handleModelRequest(msg);
+    return;
+  }
   if (msg.type === 'event' && msg.name === 'will-compose-context') {
     handleComposeContext(msg);
     return;
   }
 });
+
+// 启动时加载设置与 checkpoint 状态：钩子只有 1–3 秒，不能在里面等 fs。
+void loadSettings();
+void readCheckpointState();

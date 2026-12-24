@@ -1,12 +1,12 @@
 {
   "schemaVersion": 3,
-  "minCindyVersion": "0.1.64",
+  "minCindyVersion": "0.1.144",
   "id": "misakanet",
   "name": "MisakaNet 故障记忆",
   "description": "把 MisakaNet 公开故障教训库接进对话：报错、CI 失败、构建或工具崩溃前，先查别人踩过并写清修法。四个查询工具匿名只读，只访问 misakanet.org，无凭证；misakanet_submit_intake 在用户明确确认后，把故障或提问写成公开仓库 Ikalus1988/MisakaNet 的 GitHub issue（公开可见，提交前脱敏），me_inbox 可回头查答复。装上后首轮有轻提示，每 20 轮提醒沉淀；不发你的文件、对话与凭证。发给端点的只有查询词与自报标签（客户端名、版本、系统、随机客户端 id，用于统计独立客户端）；按会话的轮次计数只留本地不上传。",
   "whenToUse": "遇到报错、异常、CI 失败、构建失败、工具崩溃或环境诡异行为时找我，先查这个坑是否已有公开教训；也想查某个技术栈、工具或平台的既往故障与修法时找我；用户之前提过问题、想知道维护者答没答时找我；执行迁移、批量导入等高风险操作之前，也可以找我做一次只读风险预检。",
-  "version": "1.7.0",
-  "releaseNotes": "补齐 failure 模式（两条通道现在同源）：工具调用失败后，下一轮装配上下文时注入「动手或重试之前先查有没有别人踩过」——官方通道此前完全没有这个能力，旧注释说「Cindy 没有工具层事件源」已过时（`tool-execution` topic + `will-compose-context` hook 就是）。同时修掉社区通道暴露的可观测性缺口（MisakaNet#6177）：注入的每次尝试都记账——`injectAttempts` / `injectFailures` / `lastSkipReason`，并在 `misakanet_search` 返回里带 `hook_health`，让调用方也能发现「failure 模式静默失效」。轮次沉淀提醒不变（第 1 轮公告、第 20 轮起每 10 轮）。",
+  "version": "1.7.1",
+  "releaseNotes": "1.7.1 官方通道发布前收口。全局默认注入：通过 will-model-request 的 payload 阶段，把失败后先查提醒、轮次检查点、零命中沉淀提示与本机经验写入 OpenAI messages / Anthropic system / instructions，无法识别的请求形状一律放行；单次注入预算 injectTokenBudget 默认 1200 tokens，按 checkpoint、失败提醒、零命中提示、待公开候选、本地经验的优先级截断，不记录也不上传原始请求正文。新增无人值守结构化草稿 drafts.json 与 misakanet_drafts 工具（list / discard / mark_ready，只含工具族、错误类别、错误标识符与线索，去重、最多 100 条，默认开启，绝不自动公开提交）。submit_intake 在生成确认卡前做 lesson 形状本地校验，缺项返回 INTAKE_SHAPE_INVALID，不发网络、不出卡；kind 省略不会误判为 lesson。get_lesson 合并 text 与 structuredContent，补 7 天本地缓存兜底；公开正文按 credentials 粒度脱敏，放行点号/冒号代码标识符并修正 mysql -p 误伤 --proxy/--project。工具族支持 uv run pytest、python -m pytest、pwsh、powershell、bash -lc 及 cd/export/sudo/env 前缀，failure 记录落到 pytest 而非 other，每项目最多 60 条本地经验。misakanet_search 增加 per-session hook_health。新增 settings 页，暴露注入开关、注入预算、无人值守草稿与草稿自动提交开关。",
   "author": "Ikalus1988",
   "entry": "main.js",
   "command": "misakanet",
@@ -19,8 +19,10 @@
       "tool-execution"
     ],
     "hooks": [
+      "will-model-request",
       "will-compose-context"
-    ]
+    ],
+    "defaultOn": true
   },
   "icon": "assets/icon.png",
   "locales": {
@@ -190,12 +192,48 @@
               "direct"
             ],
             "description": "确认方式：card（默认）先在聊天里供一张确认卡，用户点「确认提交」才外发；direct 表示当前会话里卡片按钮点不动（手机/远程会话已知如此），直接按 user_confirmed 外发，结果里会注明未经过点击确认。"
+          },
+          "trigger": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "可选：什么情况下会再次遇到这个问题（lesson 形状要求至少 12 字符）。"
+          },
+          "root_cause_unknown": {
+            "type": "boolean",
+            "description": "可选：确实无法确定根因时传 true，替代 ## Root Cause 段落。"
           }
         },
         "required": [
           "problem",
           "user_confirmed"
         ]
+      }
+    },
+    {
+      "name": "misakanet_drafts",
+      "description": "管理无人值守时自动留在本机的结构化草稿（drafts.json）：只含工具族、错误类别、错误标识符与线索，不含报错/命令原文，按线索去重、最多 100 条，不联网、不写任何外部系统。action=list 列出待处理草稿；discard 丢弃；mark_ready 标记为待提交（后两者带 ids）。标记待提交只改本地状态，不等于公开；真正公开仍必须走 misakanet_submit_intake 的确认卡并由用户点击。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "discard",
+              "mark_ready"
+            ],
+            "description": "list 列出待处理草稿（默认）；discard 丢弃；mark_ready 标记为待提交。"
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "maxItems": 100,
+            "description": "discard / mark_ready 要处理的草稿 id（来自 list）。list 时不用。"
+          }
+        }
       }
     },
     {
@@ -218,5 +256,6 @@
       }
     }
   ],
-  "card": {}
+  "card": {},
+  "settingsHtml": "settings.html"
 }

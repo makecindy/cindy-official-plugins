@@ -87,6 +87,17 @@
           "description": "上报时返回的 8 位 dedup_key。与 intake_id 二选一。"
         }
       }
+    },
+    "misakanet_drafts": {
+      "description": "管理无人值守时自动留在本机的结构化草稿（drafts.json）：只含工具族、错误类别、错误标识符与线索，不含报错/命令原文，按线索去重、最多 100 条，不联网、不写任何外部系统。action=list 列出待处理草稿；discard 丢弃；mark_ready 标记为待提交（后两者带 ids）。标记待提交只改本地状态，不等于公开；真正公开仍必须走 misakanet_submit_intake 的确认卡并由用户点击。",
+      "parameters": {
+        "/properties/action": {
+          "description": "list 列出待处理草稿（默认）；discard 丢弃；mark_ready 标记为待提交。"
+        },
+        "/properties/ids": {
+          "description": "discard / mark_ready 要处理的草稿 id（来自 list）。list 时不用。"
+        }
+      }
     }
   }
 }

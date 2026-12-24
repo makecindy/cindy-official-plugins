@@ -17,6 +17,17 @@
     },
     "misakanet_me_inbox": {
       "description": "送信した 1 件の現状を確認します。保守者が回答したか、lesson になったかを調べます。intake_id（例 issue-4238 や 4238）か dedup_key（8 文字）のどちらか一方を渡してください。確認のために元の problem を再送しないでください（それは submit_intake の再確認経路です）。接続先は misakanet.org のみ、読み取り専用、認証情報なし、外部システムへの書き込みなし。端点が詳細を見つけられるのは質問・教訓・重複排除ストアの範囲だけです。proposal は status=unknown（判別できない ≠ 起きなかった）として返るため、GitHub で issue を確認してください。"
+    },
+    "misakanet_drafts": {
+      "description": "無人運用中にこの端末へ自動保存された構造化ドラフト（drafts.json）を管理します。ツール種別・エラー分類・エラー識別子・手がかりのみを保持し、生のエラー文やコマンド文は保存しません。手がかりで重複排除し最大 100 件、ネットワーク接続や外部書き込みは行いません。action=list で未処理ドラフトを一覧、discard で破棄、mark_ready で提出待ちにします。提出待ちはローカル状態のみで公開ではなく、公開には misakanet_submit_intake の確認カードとユーザーのクリックが必須です。",
+      "parameters": {
+        "/properties/action": {
+          "description": "list は未処理ドラフトの一覧（既定）、discard は破棄、mark_ready は提出待ちへの変更。"
+        },
+        "/properties/ids": {
+          "description": "discard / mark_ready の対象となるドラフト id（list で取得）。list では不要。"
+        }
+      }
     }
   }
 }

@@ -17,6 +17,17 @@
     },
     "misakanet_me_inbox": {
       "description": "보낸 보고 한 건의 상태를 확인합니다. 유지자가 답변했는지, 교훈이 되었는지 봅니다. intake_id(예 issue-4238 또는 4238)나 dedup_key(8자) 중 하나만 넘기세요. 확인을 위해 원래 problem을 다시 보내지 마세요(그건 submit_intake의 재확인 경로입니다). 연결 대상은 misakanet.org 하나뿐이며 읽기 전용, 자격 증명 없음, 외부 시스템에 쓰지 않습니다. 엔드포인트가 상세를 찾는 범위는 질문, 교훈, 중복 제거 저장소뿐입니다. proposal은 status=unknown(확인 불가 ≠ 발생하지 않음)으로 돌아오므로 GitHub에서 해당 이슈를 확인하세요."
+    },
+    "misakanet_drafts": {
+      "description": "무인 실행 중 이 컴퓨터에 자동으로 남긴 구조화 초안(drafts.json)을 관리합니다. 도구 계열, 오류 종류, 오류 식별자와 단서만 저장하며 원본 오류/명령 텍스트는 저장하지 않습니다. 단서 기준으로 중복을 제거하고 최대 100개, 네트워크 연결이나 외부 쓰기는 없습니다. action=list 는 대기 초안 목록, discard 는 폐기, mark_ready 는 제출 대기 표시입니다. 제출 대기 표시는 로컬 상태일 뿐 공개가 아니며, 공개는 misakanet_submit_intake 확인 카드와 사용자 클릭이 있어야 합니다.",
+      "parameters": {
+        "/properties/action": {
+          "description": "list 는 대기 초안 목록(기본), discard 는 폐기, mark_ready 는 제출 대기 표시."
+        },
+        "/properties/ids": {
+          "description": "discard / mark_ready 에 처리할 초안 id(list 에서 확인). list 에서는 필요 없음."
+        }
+      }
     }
   }
 }

@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<body style="margin:0;padding:12px;font-size:13px;line-height:1.6">
+  <div style="font-weight:600;margin-bottom:2px">失败后注入上下文</div>
+  <div style="color:var(--text-secondary,#6b6b6b);font-size:12px;margin-bottom:6px">
+    默认对所有本机任务生效：下一轮动手前，把「先查一次语料」的提示注入给 agent。关掉后插件只剩纯工具，不再主动提醒。
+  </div>
+  <label style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+    <input id="injectHook" type="checkbox" style="width:16px;height:16px">
+    启用（关掉后不订阅注入钩子）
+  </label>
+
+  <div style="font-weight:600;margin-bottom:2px">单次注入预算</div>
+  <div style="color:var(--text-secondary,#6b6b6b);font-size:12px;margin-bottom:6px">
+    每次模型请求最多注入多少 token（默认 1200，约 4800 字符）。优先级：轮次检查点 &gt; 失败提醒 &gt; 零命中提醒 &gt; 本地经验；超出会截断。
+  </div>
+  <input id="injectTokenBudget" type="number" min="100" max="20000" step="100" value="1200"
+    style="width:120px;box-sizing:border-box;padding:4px 6px;margin-bottom:14px;background:var(--surface,#fff);color:inherit;border:1px solid var(--border-default,#e4e4e0);border-radius:6px">
+
+  <div style="font-weight:600;margin-bottom:2px">无人值守草稿</div>
+  <div style="color:var(--text-secondary,#6b6b6b);font-size:12px;margin-bottom:6px">
+    当前会话没有可观测的用户交互时，把零命中 / 闭环只留结构化线索到本机草稿（不含原文，最多 100 条）。
+    公开提交仍需用户逐条确认。
+  </div>
+  <label style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+    <input id="unattendedDrafts" type="checkbox" style="width:16px;height:16px">
+    启用无人值守草稿（默认开）
+  </label>
+  <label style="display:flex;align-items:flex-start;gap:8px;margin-bottom:14px">
+    <input id="draftAutoSubmit" type="checkbox" style="width:16px;height:16px;margin-top:2px">
+    <span>草稿自动提交（默认关）<br>
+      <span style="color:var(--text-secondary,#6b6b6b);font-size:12px">
+      仅对无人在场的会话生效；开启后仍只提交结构化线索，不发送原文，也不绕过 misakanet_submit_intake 的确认卡。
+      </span></span>
+  </label>
+
+  <div style="display:flex;align-items:center;gap:10px">
+    <button id="save" style="padding:6px 14px;border-radius:6px;border:1px solid var(--border-default,#e4e4e0);background:var(--surface,#fff);color:inherit;cursor:pointer">保存</button>
+    <span id="status" style="font-size:12px;color:var(--text-secondary,#6b6b6b)"></span>
+  </div>
+
+  <script src="/settings.js"></script>
+</body>
