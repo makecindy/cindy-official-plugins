@@ -1467,10 +1467,10 @@ async function handleFollowCheck(gameId, ack = false) {
   return { ok: r.exit !== 1, observationId: r.observationId, autoFix: r.autoFix, ...(r.busy ? { busy: true } : {}), message: r.exit === 1 ? r.lines.join(' ') : undefined, ...followOf(gameId) };
 }
 
-async function runProjectCli(args, options, budgetMs = options.timeoutMs, minimumCliMs = 15000) {
+async function runProjectLocked(cwd, budgetMs, minimumWorkMs, fn) {
   const startedAt = Date.now();
-  const waitMs = Math.min(120000, Math.max(0, budgetMs - minimumCliMs));
-  const lock = follow.dirLock(FOLLOW_DIR, options.cwd);
+  const waitMs = Math.min(120000, Math.max(0, budgetMs - minimumWorkMs));
+  const lock = follow.dirLock(FOLLOW_DIR, cwd);
   const deadline = Date.now() + waitMs;
   let release = follow.holdLock(lock);
   while (!release && Date.now() < deadline) {
@@ -1479,11 +1479,17 @@ async function runProjectCli(args, options, budgetMs = options.timeoutMs, minimu
   }
   if (!release) return { ok: false, error: 'game_busy', execution: 'not_executed', message: '游戏正在发布或查询，这次操作没有执行，请稍后重试。' };
   try {
-    const remaining = Math.min(options.timeoutMs, budgetMs - (Date.now() - startedAt));
-    return await runCli(args, { ...options, timeoutMs: remaining });
+    return await fn(() => Math.max(0, budgetMs - (Date.now() - startedAt)));
   } finally {
     release();
   }
+}
+
+async function runProjectCli(args, options, budgetMs = options.timeoutMs, minimumCliMs = 15000) {
+  return runProjectLocked(options.cwd, budgetMs, minimumCliMs, remainingMs => {
+    const remaining = Math.min(options.timeoutMs, remainingMs());
+    return runCli(args, { ...options, timeoutMs: remaining });
+  });
 }
 
 async function handlePublish(params) {
@@ -1619,29 +1625,47 @@ async function handleManage(params) {
     if (!project?.game) {
       return { ok: true, request: 'sync', dir: cwd, bound: false, synced: false, behind: false, reason: 'not_bound' };
     }
-    const syncOpts = { cwd, server: params.server, timeoutMs: 60000 };
-    const st = await runProjectCli(['status', '.'], syncOpts, 55000);
-    if (st.ok === false || st.error) {
-      if ((st.error === 'authorization_pending' || st.status === 'pending') && st.verifyUrl) {
-        st.qrAuthPngBase64 = makeQrBase64(st.verifyUrl);
+    const totalBudgetMs = 105000;
+    const minPullMs = 15000;
+    return await runProjectLocked(cwd, totalBudgetMs, 35000, async remainingMs => {
+      const statusTimeout = Math.min(45000, Math.max(15000, remainingMs() - minPullMs));
+      const st = await runCli(['status', '.'], { cwd, server: params.server, timeoutMs: statusTimeout });
+      if (st.ok === false || st.error) {
+        if ((st.error === 'authorization_pending' || st.status === 'pending') && st.verifyUrl) {
+          st.qrAuthPngBase64 = makeQrBase64(st.verifyUrl);
+        }
+        return { ...st, request: 'sync', dir: cwd };
       }
-      return { ...st, request: 'sync', dir: cwd };
-    }
-    if (!st.sync?.behind) {
-      return { ok: true, request: 'sync', dir: cwd, bound: true, game: st.game, sync: st.sync, synced: false, upToDate: true };
-    }
-    const pullArgs = ['pull', '.'];
-    if (params.source && ['auto', 'live', 'author'].includes(params.source)) pullArgs.push('--source', params.source);
-    if (params.force) pullArgs.push('--force');
-    const pulled = await runProjectCli(pullArgs, syncOpts, 55000);
-    return {
-      ...pulled,
-      request: 'sync',
-      dir: cwd,
-      bound: true,
-      synced: pulled.ok !== false && !pulled.error,
-      previousSync: st.sync,
-    };
+      if (!st.sync?.behind) {
+        return { ok: true, request: 'sync', dir: cwd, bound: true, game: st.game, sync: st.sync, synced: false, upToDate: true };
+      }
+      const pullTimeout = remainingMs();
+      if (pullTimeout < minPullMs) {
+        return {
+          ok: false,
+          error: 'sync_timeout',
+          execution: 'not_executed',
+          request: 'sync',
+          dir: cwd,
+          message: '同步超时：检查线上状态耗时过长，未开始写入本地文件，请重试。',
+        };
+      }
+      const pullArgs = ['pull', '.'];
+      if (params.source && ['auto', 'live', 'author'].includes(params.source)) pullArgs.push('--source', params.source);
+      if (params.force) pullArgs.push('--force');
+      const pulled = await runCli(pullArgs, { cwd, server: params.server, timeoutMs: pullTimeout });
+      if ((pulled.error === 'authorization_pending' || pulled.status === 'pending') && pulled.verifyUrl) {
+        pulled.qrAuthPngBase64 = makeQrBase64(pulled.verifyUrl);
+      }
+      return {
+        ...pulled,
+        request: 'sync',
+        dir: cwd,
+        bound: true,
+        synced: pulled.ok !== false && !pulled.error,
+        previousSync: st.sync,
+      };
+    });
   }
   let args;
   let timeoutMs = 60000;

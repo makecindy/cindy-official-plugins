@@ -6360,13 +6360,28 @@ async function pull(dir, opts, ctx){
     const abs = onDisk.get(f.path);
     const cur = local.get(f.path) || (fs.existsSync(abs) ? { sha256: sha256(fs.readFileSync(abs)), abs } : null);
     if (cur && cur.sha256 === f.sha256) continue;
-    const baseSha = baseFiles.get(f.path) ?? null;
-    // 本地未改动（与基准一致或原本不存在）→ 直接采用远端版本
-    if (!cur || (baseSha && cur.sha256 === baseSha)) {
+    if (opts.force) {
       plannedWrites.set(f.path, { remote: f });
       continue;
     }
-    if (opts.force) {
+    const baseSha = baseFiles.get(f.path) ?? null;
+    if (!cur) {
+      if (canThreeWay && baseSha) {
+        // 本地删除了基准中存在的文件：远端未改则保留本地删除；远端也改过则报冲突，不静默恢复。
+        if (f.sha256 === baseSha) {
+          keptLocal.push(f.path);
+          continue;
+        }
+        const remoteBuf = await client.download(game, m.snapshot, f.sha256);
+        conflictRows.push({ path: f.path, reason: 'deleted_locally', remoteBuf });
+        continue;
+      }
+      // 远端新增文件或非三方模式 → 直接采用远端版本
+      plannedWrites.set(f.path, { remote: f });
+      continue;
+    }
+    // 本地未改动（与基准一致）→ 直接采用远端版本
+    if (baseSha && cur.sha256 === baseSha) {
       plannedWrites.set(f.path, { remote: f });
       continue;
     }
@@ -6418,15 +6433,29 @@ async function pull(dir, opts, ctx){
 
   if (legacyConflicts.length && !opts.force) throw new CliError('local_changes', { files: legacyConflicts });
   if (conflictRows.length) {
-    const incomingRel = path.join('.taptap-play', 'incoming', m.snapshot);
-    const incomingDir = path.join(target, incomingRel);
+    const snapSeg = typeof m.snapshot === 'string' && /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(m.snapshot) && !m.snapshot.endsWith('.') ? m.snapshot : null;
+    const incomingRel = snapSeg ? path.join('.taptap-play', 'incoming', snapSeg) : null;
+    const incomingDir = incomingRel ? path.resolve(target, incomingRel) : null;
+    const targetRoot = path.resolve(target) + path.sep;
+    const incomingWrites = [];
+    if (incomingDir && incomingDir.startsWith(targetRoot)) {
+      for (const c of conflictRows) {
+        if (!c.remoteBuf) continue;
+        const dest = insideDir(incomingDir, c.path);
+        if (!dest || !dest.startsWith(targetRoot)) {
+          throw new CliError('usage', { message: `Refusing to write incoming copy for unsafe path: ${c.path}` });
+        }
+        const link = symlinkOnPath(target, dest);
+        if (link) {
+          throw new CliError('usage', { message: `Refusing to write incoming copy for ${c.path}: ${path.relative(target, link).split(path.sep).join('/')} is a symbolic link. Remove the link or pull into an empty folder with --out.` });
+        }
+        incomingWrites.push({ dest, buf: c.remoteBuf });
+      }
+    }
     let savedAny = false;
-    for (const c of conflictRows) {
-      if (!c.remoteBuf) continue;
-      const dest = insideDir(incomingDir, c.path);
-      if (!dest) continue;
+    for (const { dest, buf } of incomingWrites) {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, c.remoteBuf);
+      fs.writeFileSync(dest, buf);
       savedAny = true;
     }
     throw new CliError('local_changes', {
