@@ -158,7 +158,41 @@ function loadOptionalAchievements(gameDir) {
   return [];
 }
 
-function resolveGameDir(workdir, dirArg, { allowEmptyTarget = false } = {}) {
+// Cindy 的任务常在项目的 git worktree 里跑，游戏却放在主目录（如 repos/<游戏>）。返回工作区在主目录里对应的文件夹。
+// 只认登记在主仓 .git/worktrees 下、且反向指回本工作区的 worktree，手写的 .git 文件骗不过。
+function mainProjectRoot(root) {
+  try {
+    let top = root;
+    while (!fs.lstatSync(path.join(top, '.git'), { throwIfNoEntry: false })) {
+      if (path.dirname(top) === top) return null;
+      top = path.dirname(top);
+    }
+    const link = path.join(top, '.git');
+    if (!fs.lstatSync(link).isFile()) return null;
+    const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(link, 'utf8'));
+    if (!pointer) return null;
+    const gitDir = fs.realpathSync(path.resolve(top, pointer[1]));
+    const commonDir = path.dirname(path.dirname(gitDir));
+    if (path.basename(path.dirname(gitDir)) !== 'worktrees' || path.basename(commonDir) !== '.git') return null;
+    if (fs.realpathSync(fs.readFileSync(path.join(gitDir, 'gitdir'), 'utf8').trim()) !== link) return null;
+    if (fs.realpathSync(path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim())) !== commonDir) return null;
+    // 主目录里对应的文件夹若是指向项目外的链接，不能借它放行项目外目录。
+    const mainTop = fs.realpathSync(path.dirname(commonDir));
+    const mapped = fs.realpathSync(path.join(mainTop, path.relative(top, root)));
+    return isInsideRoot(mainTop, mapped) ? mapped : null;
+  } catch {
+    return null;
+  }
+}
+
+function isInsideProject(root, target) {
+  if (isInsideRoot(root, target)) return true;
+  const main = mainProjectRoot(root);
+  return main !== null && isInsideRoot(main, target);
+}
+
+// projectExisting：目标已存在时，同一项目主目录里的文件夹也认。创建新游戏（init）传 false，只认工作区；更新已有游戏（pull）传 true。
+function resolveGameDir(workdir, dirArg, { allowEmptyTarget = false, projectExisting = !allowEmptyTarget } = {}) {
   // 宿主没给会话工作目录时（远程会话、部分 Agent 引擎），接受绝对路径；有工作目录时仍限定在工作区内
   if (!workdir && dirArg && path.isAbsolute(String(dirArg).trim())) {
     const target = path.resolve(String(dirArg).trim());
@@ -166,10 +200,7 @@ function resolveGameDir(workdir, dirArg, { allowEmptyTarget = false } = {}) {
     return target;
   }
   const root = fs.realpathSync(workdir || process.cwd());
-  const inside = target => {
-    const rel = path.relative(root, target);
-    return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`);
-  };
+  const inside = target => isInsideRoot(root, target);
   if (dirArg && String(dirArg).trim()) {
     const target = path.resolve(root, String(dirArg).trim());
     let parent = target;
@@ -180,8 +211,9 @@ function resolveGameDir(workdir, dirArg, { allowEmptyTarget = false } = {}) {
     let resolved;
     try { resolved = path.resolve(fs.realpathSync(parent), path.relative(parent, target)); }
     catch { throw new Error(`找不到游戏目录：${dirArg}`); }
-    if (!inside(resolved)) {
-      throw new Error(`目录越界：${dirArg} 不在当前工作区内`);
+    // 同一项目里已有的游戏可以直接用；初始化（含主目录里已有的空文件夹）只在当前工作区
+    if (!(projectExisting && parent === target ? isInsideProject(root, resolved) : inside(resolved))) {
+      throw new Error(`目录越界：${dirArg} 不在当前项目内`);
     }
     return resolved;
   }
@@ -483,7 +515,7 @@ function resolveSessionGameDir(params) {
       try {
         const realSaved = fs.realpathSync(saved);
         if (realSaved === saved && fs.statSync(path.join(realSaved, 'game.json')).isFile()
-          && (!params.workdir || isInsideRoot(fs.realpathSync(params.workdir), realSaved))) {
+          && (!params.workdir || isInsideProject(fs.realpathSync(params.workdir), realSaved))) {
           return realSaved;
         }
       } catch {}
@@ -1612,7 +1644,7 @@ async function projectOverview(cwd, server) {
 function manageDirectory(params) {
   const { workdir, dir, action, gameId } = params;
   if (action === 'pull' && workdir && dir && follow.isWorkId(gameId)) {
-    const target = resolveGameDir(workdir, dir, { allowEmptyTarget: true });
+    const target = resolveGameDir(workdir, dir, { allowEmptyTarget: true, projectExisting: true });
     if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
     // Recheck the actual destination after creation. Existing content still goes through CLI conflict checks.
   }

@@ -29,11 +29,11 @@
       }
     },
     "preview_game": {
-      "description": "在 Cindy 侧栏打开实时预览。用 wall 并排看评审尺寸，点卡片上的「试玩」在手机上玩。",
+      "description": "在 Cindy 侧栏打开实时预览。用 wall 并排看评审尺寸，点卡片上的「试玩」在手机上玩。要给作者试玩就用它，不用自己起服务。",
       "parameters": {
         "/properties/dir": {
           "title": "游戏目录",
-          "description": "工作区内的相对游戏目录路径；省略则自动识别。"
+          "description": "游戏目录，可以在工作区内，也可以在同一项目的其他位置。相对路径从工作区算起，省略则在工作区内自动识别。"
         },
         "/properties/view": {
           "title": "工作台视图",
