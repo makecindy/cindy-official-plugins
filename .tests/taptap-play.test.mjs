@@ -949,6 +949,18 @@ test('任务在 worktree 里时，同一项目主目录里的游戏可以试玩�
     fs.writeFileSync(path.join(fake, 'gitdir'), `${path.join(forged, '.git')}\n`);
     fs.writeFileSync(path.join(fake, 'commondir'), `${path.join(project, '.git')}\n`);
     await assert.rejects(worker.request('preview/start', { workdir: forged, dir: game }), /目录越界/);
+
+    // 主目录里已有的空文件夹：初始化仍只认工作区
+    fs.mkdirSync(path.join(project, 'repos', 'empty'));
+    await assert.rejects(worker.request('game/init', { workdir, dir: '../../repos/empty' }), /目录越界/);
+
+    // 主目录里与工作区子目录同名的链接指向项目外时，不能把项目外当成项目内
+    const sub = path.join(workdir, 'sub');
+    fs.mkdirSync(sub);
+    fs.symlinkSync(path.dirname(outside), path.join(project, 'sub'), 'junction');
+    for (const dir of [outside, '../../../../outside/demo']) {
+      await assert.rejects(worker.request('preview/start', { workdir: sub, dir }), /目录越界/);
+    }
   } finally {
     await worker.close();
     fs.rmSync(tmp, { recursive: true, force: true });

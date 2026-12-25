@@ -176,7 +176,10 @@ function mainProjectRoot(root) {
     if (path.basename(path.dirname(gitDir)) !== 'worktrees' || path.basename(commonDir) !== '.git') return null;
     if (fs.realpathSync(fs.readFileSync(path.join(gitDir, 'gitdir'), 'utf8').trim()) !== link) return null;
     if (fs.realpathSync(path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim())) !== commonDir) return null;
-    return fs.realpathSync(path.join(path.dirname(commonDir), path.relative(top, root)));
+    // 主目录里对应的文件夹若是指向项目外的链接，不能借它放行项目外目录。
+    const mainTop = fs.realpathSync(path.dirname(commonDir));
+    const mapped = fs.realpathSync(path.join(mainTop, path.relative(top, root)));
+    return isInsideRoot(mainTop, mapped) ? mapped : null;
   } catch {
     return null;
   }
@@ -207,8 +210,8 @@ function resolveGameDir(workdir, dirArg, { allowEmptyTarget = false } = {}) {
     let resolved;
     try { resolved = path.resolve(fs.realpathSync(parent), path.relative(parent, target)); }
     catch { throw new Error(`找不到游戏目录：${dirArg}`); }
-    // 同一项目里已有的游戏可以直接用；新目录只建在当前工作区
-    if (!(parent === target ? isInsideProject(root, resolved) : inside(resolved))) {
+    // 同一项目里已有的游戏可以直接用；初始化（含主目录里已有的空文件夹）只在当前工作区
+    if (!(!allowEmptyTarget && parent === target ? isInsideProject(root, resolved) : inside(resolved))) {
       throw new Error(`目录越界：${dirArg} 不在当前项目内`);
     }
     return resolved;
