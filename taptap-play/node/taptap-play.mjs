@@ -3476,7 +3476,7 @@ const TABLE = {
       message: `Local edits conflict with snapshot ${d.snapshot || 'latest'} in ${list.length || (d.files?.length || 0)} file(s): ${(list.length ? list : (d.files || [])).join(', ')}. Your local files were NOT overwritten.`,
       next: [
         ...(d.incomingDir ? [`The incoming version of each conflicting file was saved under ${d.incomingDir} for comparison.`] : []),
-        'Merge the conflicting keys/lines manually into your local files, then run: taptap-play rebase && taptap-play pull',
+        'Merge the conflicting keys/lines manually into your local files, then run: taptap-play rebase && taptap-play publish',
         'Or discard your local edits in those files and take the remote version: taptap-play pull --force',
       ],
     };
@@ -3596,7 +3596,7 @@ const TABLE = {
         message: `Local edits conflict with snapshot ${d.snapshot || 'latest'} in ${list.length} file(s): ${list.join(', ')}. Your local files were NOT overwritten.`,
         next: [
           ...(d.incomingDir ? [`The incoming version of each conflicting file was saved under ${d.incomingDir} for comparison.`] : []),
-          'Merge the conflicting changes manually, then run: taptap-play rebase && taptap-play pull',
+          'Merge the conflicting changes manually, then run: taptap-play rebase && taptap-play publish',
           'Or pull into another folder: taptap-play pull --out ../live-copy',
           'Or overwrite your local edits: taptap-play pull --force',
         ],
@@ -4169,8 +4169,8 @@ function mergeJsonObject(base, author, platform, prefix, conflicts, depth){
       if (inA) out[k] = av;
     } else if (inA === inP && (!inA || jsonEqual(av, pv))) {
       if (inA) out[k] = av;
-    } else if (inA && inP && isPlainObject(av) && isPlainObject(pv)) {
-      out[k] = mergeJsonObject(inB && isPlainObject(bv) ? bv : {}, av, pv, keyPath, conflicts, depth + 1);
+    } else if (inA && inP && isPlainObject(av) && isPlainObject(pv) && (!inB || isPlainObject(bv))) {
+      out[k] = mergeJsonObject(inB ? bv : {}, av, pv, keyPath, conflicts, depth + 1);
     } else {
       conflicts.push(keyPath);
     }
@@ -6138,7 +6138,7 @@ async function publish(dir, opts, ctx){
   try {
     begin = await client.call('open.push.begin', { game: proj.game, base: proj.base ?? null, force: !!opts.force, files: activeManifest, snapshot: activeCheck.snapshot });
   } catch (err) {
-    if (err?.code === 'stale_base' && opts.autoSync && !opts.force) {
+    if (err?.code === 'stale_base' && opts.autoSync && !opts.force && !opts.confirmWish && !retryTerms) {
       ctx.log(`Remote snapshot ${err.data?.current?.snapshot || ''} is ahead; syncing and merging locally before publishing…`);
       syncedBeforePublish = await pull(dir, { game: proj.game }, ctx);
       proj = projectFor(dir, client.apiUrl);

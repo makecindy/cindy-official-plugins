@@ -4341,8 +4341,33 @@ test('three-way pull preserves local deletions, flags delete/modify conflicts, a
   assert.equal(resDelConflict.json.error, 'local_changes');
   assert.equal(resDelConflict.json.conflicts?.[0]?.path, 'locales/en.json');
   assert.equal(resDelConflict.json.conflicts?.[0]?.reason, 'deleted_locally');
+  assert.ok((resDelConflict.json.next || []).some(n => n.includes('taptap-play rebase && taptap-play publish')));
   assert.equal(fs.existsSync(path.join(dirDelConflict, 'locales/en.json')), false);
   assert.ok(fs.existsSync(path.join(dirDelConflict, resDelConflict.json.incomingDir, 'locales/en.json')));
+
+  // 2b. Replacing a non-object JSON key with different objects on both sides conflicts instead of unioning
+  const objSnap = '33333333333333333333';
+  manifests[objSnap] = manifestOf(objSnap, {
+    ...baseFiles,
+    'locales/en.json': Buffer.from('{"play":{"ja":"プレイ"},"score":"Score"}\n'),
+  });
+  const dirTypeConflict = setupGame('type-conflict');
+  fs.writeFileSync(path.join(dirTypeConflict, 'locales/en.json'), '{"play":{"en":"Start"},"score":"Score"}\n');
+  const resTypeConflict = await new Promise((resolve, reject) => {
+    execFile(process.execPath, [cli, 'pull', '.', '--snapshot', objSnap, '--json', '--server', apiUrl], {
+      cwd: dirTypeConflict,
+      encoding: 'utf8',
+      env: { ...process.env, TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') },
+    }, (err, stdout) => {
+      try {
+        resolve({ status: err ? (typeof err.code === 'number' ? err.code : 1) : 0, json: JSON.parse(String(stdout || '').trim()) });
+      } catch (e) { reject(new Error(`Invalid CLI JSON: ${stdout}`)); }
+    });
+  });
+  assert.notEqual(resTypeConflict.status, 0);
+  assert.equal(resTypeConflict.json.error, 'local_changes');
+  assert.equal(resTypeConflict.json.conflicts?.[0]?.reason, 'json_key_conflict');
+  assert.deepEqual(resTypeConflict.json.conflicts?.[0]?.keys, ['play']);
 
   // 3. Symlink on .taptap-play or .taptap-play/incoming refuses conflict copy write and never writes outside
   const dirSymlink = setupGame('symlink-escape');
