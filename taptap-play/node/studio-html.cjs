@@ -1445,7 +1445,7 @@ function renderQuality(r) {
   if (!browserUsed && r.browser && r.browser.reason) html += '<div class="hint">' + esc(r.browser.reason) + '</div>';
   if (r.transfer) {
     const t = r.transfer;
-    html += '<div class="hint">首屏估算 ' + fmtB(t.estimatedBytes) + ' / ' + fmtB(t.limitBytes) + (t.over ? '，超过上限，发布会被拦下。' : '。') + '</div>';
+    html += '<div class="hint">首屏估算 ' + fmtB(t.estimatedBytes) + ' / ' + fmtB(t.limitBytes) + (t.over ? '，超过推荐上限（申请推荐会被退回，不影响直发 /p/ 链接）。' : '。') + '</div>';
   }
   if (r.check && r.check.blocking) html += '<div class="row bad"><div><strong>静态检查有 ' + r.check.blocking + ' 项会拦发布</strong><small>' + esc((r.check.blockingIds || []).join(', ')) + '</small></div></div>';
   const sp = r.sincePrevious;

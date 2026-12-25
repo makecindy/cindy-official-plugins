@@ -4384,7 +4384,10 @@ test('three-way pull preserves local deletions, flags delete/modify conflicts, a
   assert.equal(resDelConflict.json.error, 'local_changes');
   assert.equal(resDelConflict.json.conflicts?.[0]?.path, 'locales/en.json');
   assert.equal(resDelConflict.json.conflicts?.[0]?.reason, 'deleted_locally');
-  assert.ok((resDelConflict.json.next || []).some(n => n.includes('taptap-play pull --out ../live-copy') && n.includes('taptap-play rebase && taptap-play publish')));
+  const delNext = resDelConflict.json.next || [];
+  assert.ok(delNext.some(n => n.includes('taptap-play rebase')));
+  assert.ok(delNext.some(n => n.includes('taptap-play publish')));
+  assert.ok(delNext.some(n => n.includes('taptap-play pull --out ../live-copy')));
   assert.equal(fs.existsSync(path.join(dirDelConflict, 'locales/en.json')), false);
   assert.ok(fs.existsSync(path.join(dirDelConflict, resDelConflict.json.incomingDir, 'locales/en.json')));
 

@@ -191,9 +191,9 @@ const GAME_SIZE_LIMITS = Object.freeze({
 
 // 运行时试玩与首屏预算阈值：GitHub CI（check-game / judge-check）、命令行预估（transfer.mjs）与推荐评审共用。
 const GAME_RUNTIME_LIMITS = Object.freeze({
-  initialTransferHardLimitBytes: 4 * MiB,
-  initialTransferWarnBytes: 2 * MiB,
-  initialTransferSuggestedBytes: 3 * MiB,
+  initialTransferHardLimitBytes: Math.round(1.5 * MiB),
+  initialTransferWarnBytes: 1 * MiB,
+  initialTransferSuggestedBytes: 1 * MiB,
   legacyBugfixGrowthToleranceBytes: 32 * 1024,
   readyTimeoutMs: 9000,
   lazyStartTimeoutMs: 30000,
@@ -232,10 +232,14 @@ const GAME_RECOMMEND_LIMITS = Object.freeze({
     downloadBps: Math.round(1.6 * 1000 * 1000 / 8),
     uploadBps: Math.round(750 * 1000 / 8),
     latencyMs: 150,
-    aiReadyWarnMs: 6000,
-    aiReadyBlockMs: 9000,
-    lazyReadyWarnMs: 12000,
-    lazyReadyBlockMs: 20000,
+    aiReadyWarnMs: 4000,
+    aiReadyBlockMs: 6000,
+    // 弱网首帧可见（First Visible Frame）：经 15 款代表性 2D/3D 样本无显卡 Fast 3G 校准，
+    // 提醒线保持 3000 ms，硬阻断由 5000 ms 校准至 6000 ms（避免误杀 300–650 KB 正常 3D 首帧，同时硬拦黑屏/假早发 ready）。
+    firstVisibleWarnMs: 3000,
+    firstVisibleBlockMs: 6000,
+    lazyReadyWarnMs: 8000,
+    lazyReadyBlockMs: 12000,
   }),
   lowEnd: Object.freeze({
     cpuRate: 4,
@@ -245,13 +249,13 @@ const GAME_RECOMMEND_LIMITS = Object.freeze({
     maxRafGapBlockMs2d: 500,
     maxRafGapWarnMs2d: 250,
     longTaskWarnMs: 500,
-    tierSmoothMaxBytes: Math.round(1.5 * MiB),
-    tierSmoothAiWeakNetMs: 3500,
-    tierSmoothLazyWeakNetMs: 7000,
+    tierSmoothMaxBytes: 1 * MiB,
+    tierSmoothAiWeakNetMs: 3000,
+    tierSmoothLazyWeakNetMs: 5000,
     tierSmoothMinFps: 45,
     tierSmoothMaxP95Ms: 28,
     tierSmoothMaxRafGapMs: 120,
-    tierHeavyMinBytes: 2 * MiB,
+    tierHeavyMinBytes: Math.round(1.5 * MiB),
     tierHeavyFps: 25,
     tierHeavyP95Ms: 50,
   }),
@@ -377,6 +381,7 @@ function sanitizeGamePerf(raw){
   if (finiteIn(bytes, 0, 256 * MiB)) out.initialBytes = Math.round(bytes);
   if (finiteIn(raw.coldStartMs, 0, 120_000)) out.coldStartMs = Math.round(raw.coldStartMs);
   if (finiteIn(raw.weakNetReadyMs, 0, 120_000)) out.weakNetReadyMs = Math.round(raw.weakNetReadyMs);
+  if (finiteIn(raw.weakNetFirstVisibleMs, 0, 120_000)) out.weakNetFirstVisibleMs = Math.round(raw.weakNetFirstVisibleMs);
   if (finiteIn(raw.lowEndFps, 0, 240)) out.lowEndFps = Math.round(raw.lowEndFps * 10) / 10;
   if (finiteIn(raw.p95FrameMs, 0, 10_000)) out.p95FrameMs = Math.round(raw.p95FrameMs * 10) / 10;
   if (typeof raw.tier === 'string' && GAME_PERF_TIERS.includes(raw.tier)) out.tier = raw.tier;

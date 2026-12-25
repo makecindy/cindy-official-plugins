@@ -101,7 +101,7 @@ const PAIRS = [
   ["' 秒'", "' s'"],
   ["' · 只是建议，不拦发布'", "' · advice only, never blocks publishing'"],
   ["'<div class=\"hint\">首屏估算 '", "'<div class=\"hint\">First-load estimate '"],
-  ["(t.over ? '，超过上限，发布会被拦下。' : '。')", "(t.over ? ', over the limit; publishing will be blocked.' : '.')"],
+  ["(t.over ? '，超过推荐上限（申请推荐会被退回，不影响直发 /p/ 链接）。' : '。')", "(t.over ? ', over the recommendation limit (recommendation review will send it back; direct /p/ publishing is unaffected).' : '.')"],
   ["'<div class=\"row bad\"><div><strong>静态检查有 ' + r.check.blocking + ' 项会拦发布</strong>", "'<div class=\"row bad\"><div><strong>' + r.check.blocking + ' static check(s) will block publishing</strong>"],
   ["'<div class=\"hint\">已修好：' + sp.resolved.map(esc).join('、')", "'<div class=\"hint\">Fixed: ' + sp.resolved.map(esc).join(', ')"],
   ['和上一次比', 'Since last time'],
