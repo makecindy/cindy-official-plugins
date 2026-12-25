@@ -160,6 +160,7 @@ test('main.js reports model probing, then ready, so the settings page can explai
   assert.equal(published.available, true);
   assert.equal(published.reportsUsage, true);
   assert.equal(published.remoteWorkspace, true);
+  assert.equal(Object.hasOwn(published, 'guestWorkspace'), false);
   assert.deepEqual(published.models.map((m) => m.id), ['kimi-k3', 'deepseek-3.2']);
 });
 
@@ -681,7 +682,7 @@ test('settings.js shows and saves the engine mode for new tasks without affectin
   assert.equal(elements.engineTitle.textContent, 'Engine mode');
   assert.equal(elements.engineStatus.textContent, 'New tasks only');
   assert.equal(elements.engineOptionAuto.textContent, 'Auto (prefer v3)');
-  assert.match(elements.engineHelp.textContent, /Remote and guest workspaces require v3/);
+  assert.match(elements.engineHelp.textContent, /Remote workspaces require v3/);
 
   const initial = {
     ok: true,

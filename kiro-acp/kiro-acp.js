@@ -191,7 +191,7 @@ function run(kiroPath, account) {
   const engineMode = readEngineMode();
   if (isRemoteWorkspace && engineMode === 'v2') {
     exitAfterStderr(
-      '[kiro-acp] Engine mode "v2" is not supported for isolated remote or guest workspaces; select Auto or v3 in plugin settings.',
+      '[kiro-acp] Engine mode "v2" is not supported for isolated remote workspaces; select Auto or v3 in plugin settings.',
       REMOTE_WORKSPACE_EXIT_CODE,
     );
     return;
@@ -509,7 +509,12 @@ function run(kiroPath, account) {
   });
 }
 
-if (isHostToolsOnly) {
+if (isGuestWorkspace) {
+  exitAfterStderr(
+    '[kiro-acp] Cross-account guest workspaces are temporarily disabled until Kiro credentials can be delivered without copying them. Kiro CLI was not started.',
+    REMOTE_WORKSPACE_EXIT_CODE,
+  );
+} else if (isHostToolsOnly) {
   exitAfterStderr(
     '[kiro-acp] Host-tools-only workspaces are not enabled for Kiro Harness yet. Kiro CLI was not started.',
     REMOTE_WORKSPACE_EXIT_CODE,
