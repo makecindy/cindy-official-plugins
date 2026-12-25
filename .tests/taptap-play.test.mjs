@@ -4231,6 +4231,49 @@ test('publish_game stale_base shows sync recovery card, merges then retries publ
   assert.equal(authRun.syncCount, 2);
   assert.equal(authRun.publishCount, 2);
   assert.match(authRun.messages.filter(m => m.type === 'card-update').map(m => m.html).join('\n'), /example\.test\/p\//);
+
+  // Wish confirmation + stale_base path: sync clears pre-sync wishChoice so publish re-confirms against post-sync snapshot instead of failing with wish_changed
+  const wishMsgs = [];
+  const wishPubCalls = [];
+  let wishDispatch;
+  const wishSaved = new Map();
+  const wishCindy = {
+    request: strictHostRequest,
+    send: async msg => { wishMsgs.push(msg); return { ok: true }; },
+    onHostMessage: fn => { wishDispatch = fn; },
+    node: { request: async req => {
+      const { method, params } = req;
+      if (method === 'game/publish') {
+        wishPubCalls.push(params);
+        if (wishPubCalls.length === 1) {
+          return { ok: true, result: { ok: false, error: 'wish_confirmation_required', gameDir: '/workspace/game-a', wishConfirmation: { id: '42', confirm: 'a'.repeat(64), canSkip: false } } };
+        }
+        if (wishPubCalls.length === 2) {
+          return { ok: true, result: { ok: false, error: 'stale_base', game: { id: GID, title: '弹射球星' }, gameDir: '/workspace/game-a', current: { snapshot: 's2', reason: 'platform_optimization', optimization: { reason: '优化翻译', changedFiles: ['locales/en.json'] } } } };
+        }
+        if (wishPubCalls.length === 3) {
+          assert.equal(params.wishChoice, undefined);
+          return { ok: true, result: { ok: false, error: 'wish_confirmation_required', gameDir: '/workspace/game-a', wishConfirmation: { id: '42', confirm: 'b'.repeat(64), canSkip: false } } };
+        }
+        assert.equal(params.wishChoice?.confirm, 'b'.repeat(64));
+        return { ok: true, result: { ok: true, snapshot: { id: 's3', check: 'passed' }, game: { id: GID, title: '弹射球星', status: 'live', community: { snapshot: 's3', channel: 'p', check: 'passed', url: 'https://example.test/p/' + GID } }, gameDir: '/workspace/game-a' } };
+      }
+      if (method === 'game/manage' && params.action === 'sync') return { ok: true, result: { ok: true, synced: true, snapshot: 's2' } };
+      if (method === 'card/save') wishSaved.set(params.callId, params.state);
+      if (method === 'card/delete') wishSaved.delete(params.callId);
+      if (method === 'card/get') return { ok: true, result: { state: wishSaved.get(params.callId) } };
+      return { ok: true, result: {} };
+    } },
+  };
+  vm.runInNewContext(plugin, { cindy: wishCindy });
+  await wishDispatch({ type: 'tool-call', tool: 'publish_game', callId: 'wish-stale-1', args: { dir: 'game-a', public: true, autoSync: true, session_context: localSessionContext() } });
+  await wishDispatch({ type: 'event', name: 'card-action', actionId: 'wish_link', callId: 'wish-stale-1' });
+  assert.match(wishMsgs.filter(m => m.type === 'card-update').at(-1).html, /sync_and_publish/);
+  await wishDispatch({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'wish-stale-1' });
+  assert.match(wishMsgs.filter(m => m.type === 'card-update').at(-1).html, /wish_link/);
+  await wishDispatch({ type: 'event', name: 'card-action', actionId: 'wish_link', callId: 'wish-stale-1' });
+  assert.equal(wishPubCalls.length, 4);
+  assert.match(wishMsgs.filter(m => m.type === 'card-update').map(m => m.html).join('\n'), /example\.test\/p\//);
 });
 
 test('three-way pull preserves local deletions, flags delete/modify conflicts, and blocks symlink escapes on conflict copies', async t => {
@@ -4341,7 +4384,7 @@ test('three-way pull preserves local deletions, flags delete/modify conflicts, a
   assert.equal(resDelConflict.json.error, 'local_changes');
   assert.equal(resDelConflict.json.conflicts?.[0]?.path, 'locales/en.json');
   assert.equal(resDelConflict.json.conflicts?.[0]?.reason, 'deleted_locally');
-  assert.ok((resDelConflict.json.next || []).some(n => n.includes('taptap-play rebase && taptap-play publish')));
+  assert.ok((resDelConflict.json.next || []).some(n => n.includes('taptap-play pull --out ../live-copy') && n.includes('taptap-play rebase && taptap-play publish')));
   assert.equal(fs.existsSync(path.join(dirDelConflict, 'locales/en.json')), false);
   assert.ok(fs.existsSync(path.join(dirDelConflict, resDelConflict.json.incomingDir, 'locales/en.json')));
 

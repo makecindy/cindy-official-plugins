@@ -2084,6 +2084,8 @@ async function runSyncAndPublish(callId, st, sessionId, gameDir) {
       }));
       return;
     }
+    // Sync mutated local files, so any wish confirmation hash pinned to the pre-sync snapshot must be re-confirmed.
+    if (synced.synced && st.wishChoice) st.wishChoice = undefined;
     st.kind = 'publishing';
     cardState.set(callId, st);
     await sendCard(callId, card({

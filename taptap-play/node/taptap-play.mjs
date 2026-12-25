@@ -3476,7 +3476,7 @@ const TABLE = {
       message: `Local edits conflict with snapshot ${d.snapshot || 'latest'} in ${list.length || (d.files?.length || 0)} file(s): ${(list.length ? list : (d.files || [])).join(', ')}. Your local files were NOT overwritten.`,
       next: [
         ...(d.incomingDir ? [`The incoming version of each conflicting file was saved under ${d.incomingDir} for comparison.`] : []),
-        'Merge the conflicting keys/lines manually into your local files, then run: taptap-play rebase && taptap-play publish',
+        'Pull the full remote snapshot into another folder (taptap-play pull --out ../live-copy), merge all remote changes you want to keep into this folder, then run: taptap-play rebase && taptap-play publish',
         'Or discard your local edits in those files and take the remote version: taptap-play pull --force',
       ],
     };
@@ -3596,8 +3596,7 @@ const TABLE = {
         message: `Local edits conflict with snapshot ${d.snapshot || 'latest'} in ${list.length} file(s): ${list.join(', ')}. Your local files were NOT overwritten.`,
         next: [
           ...(d.incomingDir ? [`The incoming version of each conflicting file was saved under ${d.incomingDir} for comparison.`] : []),
-          'Merge the conflicting changes manually, then run: taptap-play rebase && taptap-play publish',
-          'Or pull into another folder: taptap-play pull --out ../live-copy',
+          'Pull the full remote snapshot into another folder (taptap-play pull --out ../live-copy), merge all remote changes you want to keep into this folder, then run: taptap-play rebase && taptap-play publish',
           'Or overwrite your local edits: taptap-play pull --force',
         ],
       };
