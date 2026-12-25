@@ -2066,6 +2066,7 @@ async function api(opts) {
       rateLimitBucket: meta.bucket,
       retryAt: meta.retryAt,
     };
+    if (opts.memoryOnly) errOut.rateLimitMeta = meta;
     if (authStale || requestAuthGen !== authCacheGen) errOut.authStale = true;
     return errOut;
   }
@@ -2109,6 +2110,7 @@ async function gql(query, variables, callId, memoryOnly) {
       rateLimitBucket: r.rateLimitBucket || 'graphql',
       retryAt: r.retryAt || null,
     };
+    if (memoryOnly) gqlErr.rateLimitMeta = r.rateLimitMeta;
     if (r.authStale || requestAuthGen !== authCacheGen) gqlErr.authStale = true;
     return gqlErr;
   }
@@ -2162,15 +2164,18 @@ async function gql(query, variables, callId, memoryOnly) {
       retryAt: retryAt,
     };
     if (hasData) failure.data = d.data;
+    // An INTERNAL error can spend the final request just like a successful page.
+    if (memoryOnly) failure.rateLimitMeta = r.rateLimitMeta;
     if (memoryOnly && isAuthError && (samlGql || d.errors.some(e =>
         /^(FORBIDDEN|INSUFFICIENT_SCOPES)$/i.test(e?.type || e?.extensions?.code)))) failure.accessDenied = true;
     if (r.authStale || requestAuthGen !== authCacheGen) failure.authStale = true;
     return failure;
   }
-  if (!d || d.data === undefined) {
-    return (r.authStale || requestAuthGen !== authCacheGen)
-      ? { err: t('graphqlNoData'), authStale: true }
-      : { err: t('graphqlNoData') };
+  if (!d || d.data === undefined || (memoryOnly && d.data === null)) {
+    var noData = { err: t('graphqlNoData') };
+    if (memoryOnly) noData.rateLimitMeta = r.rateLimitMeta;
+    if (r.authStale || requestAuthGen !== authCacheGen) noData.authStale = true;
+    return noData;
   }
   var authStale = Boolean(r.authStale) || requestAuthGen !== authCacheGen;
   var viewerSwitched = false;
@@ -3043,8 +3048,18 @@ function contributionItem(data, repo, viewer, delegated) {
     title: data.title.slice(0, 120), updated_at: data.updated_at,
     html_url: 'https://github.com/' + repo + (pull ? '/pull/' : '/issues/') + data.number,
     author: data.user.login, delegated, nodeId: data.node_id,
-    assigned: data.assignees?.some(user => user.id === viewer.id) === true,
+    assigned: Array.isArray(data.assignees) && data.assignees.every(u => Number.isSafeInteger(u?.id) && u.id > 0)
+      ? data.assignees.some(u => u.id === viewer.id) : null,
   };
+}
+
+// Explicit references bypass GitHub's search filters. Apply the same inclusive
+// UTC boundary and distinguish an older item from a missing closure timestamp.
+function contributionWindow(row, since) {
+  if (row.state === 'open') return 'included';
+  const closed = typeof row.closed_at === 'string' ? Date.parse(row.closed_at) : NaN;
+  if (!Number.isFinite(closed)) return 'unknown';
+  return closed >= Date.parse(since) ? 'included' : 'expired';
 }
 
 // Keep the search and detail budgets independent. Every gap disqualifies
@@ -3067,7 +3082,7 @@ async function readContributionSearch(ctx, repo, state) {
     for (const row of reply.items) {
       const item = contributionItem(row, repo, ctx.viewer, false);
       if (!item || row.state !== state || ctx.items.has(item.key)) return ctx.warn(repo, 'inconsistent_search');
-      if (state === 'closed' && !(Date.parse(row.closed_at) >= Date.parse(ctx.scope.closed_since))) {
+      if (contributionWindow(row, ctx.scope.closed_since) !== 'included') {
         return ctx.warn(repo, 'inconsistent_search');
       }
       if (ctx.items.size >= 60) return ctx.warn(repo, 'item_limit');
@@ -3259,8 +3274,10 @@ async function getContributionBrief(args, callId) {
     const data = await read('rest', ref, () => OPS.get_issue.run({ owner, repo, issue_number: Number(number) }, callId, true));
     if (!data) continue;
     const item = contributionItem(data, name, viewer, true);
-    if (!item || item.key !== ref) warn(ref, 'unverified_reference');
-    else items.set(ref, item);
+    if (!item || item.key !== ref) { warn(ref, 'unverified_reference'); continue; }
+    const windowStatus = contributionWindow(data, scope.closed_since);
+    if (windowStatus === 'unknown') warn(ref, 'unverified_reference');
+    if (windowStatus === 'included') items.set(ref, item);
   }
   const entries = [...items.values()];
   const open = entries.filter(i => !i.delegated && i.kind === 'pr' && i.state === 'open');

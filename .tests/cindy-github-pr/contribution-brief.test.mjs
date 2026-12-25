@@ -514,6 +514,85 @@ test('brief: a throttled permission check stops before delegated and PR details'
   assert.equal(requests.some(c => c.pathname.endsWith('/79')), false);
 });
 
+for (const [label, status, payload] of [
+  ['partial data', 200, { data: { viewer: { databaseId: viewer.id, login: viewer.login } }, errors: [{ type: 'INTERNAL' }] }],
+  ['absent data', 200, {}],
+  ['null data', 200, { data: null }],
+  ['HTTP failure', 503, { message: 'unavailable' }],
+]) {
+  test('brief: exhausted GraphQL quota after ' + label + ' prevents the second batch', async () => {
+    const rows = Array.from({ length: 7 }, (_, i) => pull(i + 1));
+    const reset = Math.floor(Date.now() / 1000) + 120;
+    const { data, requests, reductions } = await run({ rows, intercept: c => c.vars && response(payload, status,
+      { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(reset) }) });
+    partial(data);
+    assert.deepEqual(requests.filter(c => c.vars).map(c => c.vars.ids.length), [6]);
+    assert.ok(data.warnings.some(w => w.code === 'rate_limited' && w.retry_at === reset * 1000));
+    assert.equal(reductions.length, 0);
+  });
+}
+
+test('brief: a non-2xx REST response can exhaust search or core independently', async () => {
+  for (const hit of [c => c.q, c => c.pathname.startsWith('/repos/')]) {
+    const reset = Math.floor(Date.now() / 1000) + 120;
+    const { data, requests } = await run({ intercept: c => hit(c) && response({}, 503,
+      { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(reset) }) });
+    partial(data);
+    assert.equal(requests.filter(hit).length, 1);
+    assert.ok(data.warnings.some(w => w.code === 'rate_limited' && w.retry_at === reset * 1000));
+  }
+});
+
+test('brief: stale and untraceable approvals need verification, only current approvals count', async () => {
+  const reviews = [review('APPROVED', 'User', prior), { ...review('APPROVED'), commit: null },
+    review('APPROVED', 'Bot', prior), review('APPROVED'), review('APPROVED', 'Bot')];
+  const { data } = await run({ rows: reviews.map((_, i) => pull(i + 1)),
+    pr: row => details(row, { reviews: [reviews[row.number - 1]], reviewDecision: 'APPROVED' }) });
+  assert.deepEqual(data.verify.map(i => i.key), [1, 2, 3].map(n => engine + '#' + n));
+  for (const item of data.verify) {
+    assert.deepEqual(item.reasons, ['check_review_head']);
+    assert.equal(item.next, 'verify_evidence');
+    assert.equal(item.reviews.human_approvals + item.reviews.bot_approvals, 0);
+  }
+  assert.deepEqual(data.waiting.map(i => [i.reviews.human_approvals, i.reviews.bot_approvals]), [[1, 0], [0, 1]]);
+});
+
+test('brief: missing assignees cannot turn a previously assigned issue into a waiting item', async () => {
+  const initial = (await run({ rows: [issue(7, engine, { assignees: [viewer] })] })).data;
+  const args = { ...scope, previous: initial.snapshot };
+  for (const assignees of [undefined, null, [null], [{}], {}]) {
+    const { data } = await run({ args, rows: [issue(7, engine, { assignee: viewer, assignees })] });
+    partial(data);
+    assert.deepEqual(data.verify.map(i => i.key), [engine + '#7']);
+    assert.deepEqual(data.verify[0].reasons, ['assignees_unavailable']);
+    assert.deepEqual(data.waiting, []);
+    assert.deepEqual(data.needs_me, []);
+  }
+  const { data } = await run({ args, rows: [issue(7, engine, { assignee: null, assignees: [] })] });
+  assert.equal(data.complete, true);
+  assert.deepEqual(data.changes.map(i => [i.from, i.to]), [['needs_me', 'waiting']]);
+});
+
+test('brief: delegated closures respect the UTC cutoff and missing dates prevent a baseline', async () => {
+  const args = { ...scope, delegated: [editor + '#2'] };
+  for (const factory of [issue, pull]) {
+    const delegated = closed_at => factory(2, editor, { user: other, state: 'closed', closed_at });
+    for (const closed_at of ['2026-09-30T23:59:59Z', '2026-10-01T07:59:59+08:00']) {
+      const { data } = await run({ args, rows: [delegated(closed_at)] });
+      assert.deepEqual(data.delegated, []);
+      assert.equal(data.snapshot.count, 0);
+    }
+    const { data } = await run({ args, rows: [delegated('2026-10-01T00:00:00Z')] });
+    assert.equal(data.snapshot.count, 1);
+    assert.deepEqual(data.delegated.map(i => i.key), args.delegated);
+    for (const closed_at of [undefined, null, 'invalid']) {
+      const { data: missing } = await run({ args: { ...args, previous: data.snapshot }, rows: [delegated(closed_at)] });
+      partial(missing);
+      assert.deepEqual(missing.delegated, []);
+    }
+  }
+});
+
 test('brief: the last successful search can spend its final request without exhausting core REST', async () => {
   const args = { ...scope, repos: [engine] };
   const { data, requests } = await run({ args, rows: [issue(1)], intercept: c => {

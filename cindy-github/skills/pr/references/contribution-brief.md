@@ -25,7 +25,9 @@ and an issue explicitly identified by the user as filed on their behalf:
   changes the window or repository set, start a new baseline.
 - `delegated` accepts up to 10 exact in-scope references supplied by the user.
   These are user-attributed, not verified authorship. Show the actual author.
-  A directly authored match appears once, in its ordinary group.
+  A directly authored match appears once, in its ordinary group. Apply the
+  same inclusive UTC cutoff to delegated closures. Exclude earlier closures.
+  A missing or invalid closure time prevents a new comparison baseline.
 - For a comparison, pass the last complete `data.snapshot` available in this
   same private conversation as `args.previous`. Never synthesize a snapshot or
   save one to disk, settings or memory. Do not share private results outside
@@ -53,6 +55,9 @@ next step. Keep the snapshot out of the displayed text.
 3. **Verify** — inspect ambiguous failures, cancellations, stale reviews,
    active unanswered or outdated threads, drafts or missing evidence. A
    cancellation in the same run as a failure is not another root cause.
+   Verify approvals on an old or unknown commit before relying on them.
+   If assignees are unavailable, check the issue's assignee list before
+   claiming that it is unassigned.
 4. **Waiting on others or CI** — pending checks, review, replies or merge.
    Distinguish bot approvals from human approvals. Never infer readiness or
    merge from a green check, resolved thread or approval.
@@ -69,4 +74,11 @@ automatically. On `missing_items`, retain the last complete baseline. Describe
 `partial_access` as a visibility gap and `identity_unverified` as an account
 that could not be verified. Only `identity_changed` means a switch was
 observed. Discard earlier account context on a switch. If no viewer was
-returned, give the reason only and omit the status groups.
+returned, omit status groups, earlier item identifiers and titles. Explain
+the reason and offer one next step:
+
+- For `identity_unverified` or 401, check the signed-in GitHub account and
+  reconnect the plugin if the session has expired. Never ask for a token.
+- For `partial_access` or 403, verify read access to the named repositories,
+  issues and PRs. If the organization enforces SSO, check its SSO authorization
+  for the current GitHub connection. Do not assume SSO caused every denial.

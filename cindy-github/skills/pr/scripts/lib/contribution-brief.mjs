@@ -39,13 +39,13 @@ function checksForHead(nodes) {
 function pullFacts(item, pr, viewer) {
   const { summary: ci, fingerprint: checks } = checksForHead(pr.checks);
   const reviews = { human_approvals: 0, bot_approvals: 0, changes_requested: 0 };
-  let oldRequest = false;
+  let unverifiedReviewHead = false;
   let botRequest = false;
   for (const review of pr.reviews) {
     const actor = review.author;
     if (sameLogin(actor?.login, viewer.login) || review.state === 'DISMISSED') continue;
     if (review.commit?.oid !== pr.headRefOid) {
-      if (review.state === 'CHANGES_REQUESTED') oldRequest = true;
+      if (review.state === 'CHANGES_REQUESTED' || review.state === 'APPROVED') unverifiedReviewHead = true;
       continue;
     }
     const human = actor?.__typename === 'User' && actor.login && !/\[bot\]$/i.test(actor.login);
@@ -71,7 +71,7 @@ function pullFacts(item, pr, viewer) {
   if (active.length > answered.length) verify.push('unresolved_threads');
   if (threads.outdated) verify.push('outdated_threads');
   if (botRequest) verify.push('automated_request');
-  if (oldRequest || (pr.reviewDecision === 'CHANGES_REQUESTED' && !reviews.changes_requested && !botRequest)) verify.push('check_review_head');
+  if (unverifiedReviewHead || (pr.reviewDecision === 'CHANGES_REQUESTED' && !reviews.changes_requested && !botRequest)) verify.push('check_review_head');
   if (ci.failed) verify.push('check_failure');
   if (ci.cancelled > ci.cancelled_with_failure) verify.push('cancelled');
   if (ci.stale) verify.push('stale_check');
@@ -93,7 +93,7 @@ function pullFacts(item, pr, viewer) {
   };
 }
 
-function classify(item, source, viewer) {
+function classify(item, source, viewer, warnings) {
   if (source.delegated) {
     item.author = source.author;
     item.reasons = ['explicit_reference'];
@@ -106,6 +106,14 @@ function classify(item, source, viewer) {
     return { group: 'ended' };
   }
   if (item.kind === 'issue') {
+    // The legacy singular assignee is not a complete list. Only an explicit
+    // list can establish that an assignment to the viewer has been removed.
+    if (typeof source.assigned !== 'boolean') {
+      warnings.push({ where: item.key, code: 'assignees_unavailable' });
+      item.reasons = ['assignees_unavailable'];
+      item.next = 'verify_evidence';
+      return { group: 'verify' };
+    }
     item.reasons = [source.assigned ? 'assigned_to_me' : 'open_issue'];
     item.next = source.assigned ? 'check_assignment' : 'wait';
     return { group: source.assigned ? 'needs_me' : 'waiting' };
@@ -155,13 +163,14 @@ function compare(previous, current, changes, delegated) {
   return 'compared';
 }
 
-export function contributionBrief({ viewer, scope, items, warnings, previous }) {
+export function contributionBrief({ viewer, scope, items, warnings: readWarnings, previous }) {
+  const warnings = [...readWarnings];
   const groups = { needs_me: [], verify: [], waiting: [], ended: [] };
   const delegated = [], rows = [];
   for (const source of items) {
     const { key, kind, title, state, updated_at, html_url } = source;
     const item = { key, kind, title, state, updated_at, html_url };
-    const facts = classify(item, source, viewer);
+    const facts = classify(item, source, viewer, warnings);
     if (facts.group === 'delegated') delegated.push(item);
     else groups[facts.group].push(item);
     rows.push({ key, kind, state, updated_at, ...facts });
