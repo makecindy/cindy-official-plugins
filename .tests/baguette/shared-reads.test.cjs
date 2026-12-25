@@ -243,20 +243,20 @@ test('a tap by coordinates on a foldable is planned on the panel that is lit now
 
 // viewer.cjs with fake processes: who owns the shared server, and when it stops.
 function viewerContext(){
- const launched=[],timers=[];
+ const launched=[],timers=[],saved=[],controllable=new Set();
  const context={module:{exports:{}},__dirname:node,process:{stderr:{write(){}}},Date,
   setTimeout:(fn,ms)=>{const t={fn,ms,cleared:false,unref(){}};timers.push(t);if(ms<1000)setImmediate(()=>{if(!t.cleared){t.cleared=true;fn();}});return t;},
   clearTimeout:t=>{if(t)t.cleared=true;},
   require(name){
-   if(name==='node:fs')return {readFileSync:()=>{throw Error('no saved session');},mkdirSync(){},writeFileSync(){},renameSync(){},rmSync(){}};
-   if(name==='./clipboard.cjs')return {createClipboard:async()=>({devices:new Set(),base:'http://127.0.0.1:1',fragment:'c',session:{port:1,token:'t'},viewers:()=>0,close(){}})};
+   if(name==='node:fs')return {readFileSync:()=>{throw Error('no saved session');},mkdirSync(){},writeFileSync:file=>{saved.push(file);},renameSync(){},rmSync(){}};
+   if(name==='./clipboard.cjs')return {createClipboard:async()=>({devices:controllable,base:'http://127.0.0.1:1',fragment:'c',session:{port:1,token:'t'},viewers:()=>0,close(){}})};
    if(name==='node:child_process')return {execFileSync:()=>'',spawn(_f,args){const child=new EventEmitter();child.args=args;child.stdout=new EventEmitter();child.stderr=new EventEmitter();child.exitCode=null;child.signalCode=null;child.kill=signal=>{child.signalCode=signal;setImmediate(()=>child.emit('close',null,signal));};launched.push(child);return child;}};
    if(name==='node:http')return {get(_u,_o,callback){const request=new EventEmitter(),response=new EventEmitter();response.statusCode=200;response.resume=()=>{};setImmediate(()=>{callback(response);response.emit('end');});return request;}};
    return require(name.startsWith('./')?path.join(node,name):name);
   }};
  vm.runInNewContext(fs.readFileSync(path.join(node,'viewer.cjs'),'utf8'),context);
  const children=new Set(),viewer=context.module.exports;
- return {viewer,launched,children,acquire:()=>viewer.acquireReads('/bag','/set',children,async()=>{}),
+ return {viewer,launched,children,saved,controllable,acquire:()=>viewer.acquireReads('/bag','/set',children,async()=>{}),
   idle:()=>timers.filter(t=>!t.cleared&&t.ms===120000),fire(){for(const t of this.idle()){t.cleared=true;t.fn();}}};
 }
 test('concurrent reads start one server, which stops once they have paused',async()=>{
@@ -331,4 +331,38 @@ test('a stale hung-server probe from a replaced or recycled reads server does no
  lease3.release();
  assert.equal(await v.viewer.retireReads(currentToken),true);
  assert.equal(v.launched[2].signalCode,'SIGTERM');
+});
+// The worker as core.cjs really wires it, around the viewer above; only commands and Android are fake.
+async function workerRuntime(t,viewer,state){
+ const home=fs.mkdtempSync(path.join(os.tmpdir(),'task-page-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+ let runtime;
+ const simulators=JSON.stringify({devices:{'com.apple.CoreSimulator.SimRuntime.iOS-27-0':[{udid:A,name:'iPhone',state,isAvailable:true}]}});
+ const fakes={
+  './viewer.cjs':viewer,
+  './runtime.cjs':{createRuntime:options=>runtime={...require(path.join(node,'runtime.cjs')).createRuntime(options),checkReclamation:async()=>{}}},
+  './android/index.cjs':{createAndroid:()=>({configure(){},owns:async()=>false,pending:()=>null,runningFor:()=>null,installing:()=>false,viewer:{viewing:()=>false,wanted:()=>false,existing:()=>null,forget(){}},dispatch:async()=>({devices:[]})})},
+  'node:os':{...os,homedir:()=>home},'node:readline':{createInterface:()=>({on(){}})},
+  'node:child_process':{execFile(file,args,_options,done){const out=args[0]==='simctl'?simulators:path.basename(file)==='sw_vers'?'27.0':null;setImmediate(()=>out?done(null,out,''):done(Error('not used'),'',''));return {stdin:{on(){},end(){}}};}},
+ };
+ const context={module:{exports:{}},__dirname:node,Buffer,Date,URL,setTimeout,clearTimeout,setInterval:()=>({unref(){}}),clearInterval(){},
+  process:{platform:'darwin',arch:'arm64',env:{},pid:1,stdin:{},stdout:{write(){}},stderr:{write(){}},on(){}},
+  require:name=>fakes[name]||require(name.startsWith('./')?path.join(node,name):name)};
+ vm.runInNewContext(fs.readFileSync(path.join(node,'core.cjs'),'utf8'),context);
+ context.module.exports.startWorker();
+ return runtime;
+}
+test('refreshing the task page of a stopped simulator does not keep the reads’ server or open it for control',async t=>{
+ const v=viewerContext(),runtime=await workerRuntime(t,v.viewer,'Shutdown');
+ await runtime.request('task_bind',{_task:'task-1',udid:A});
+ (await v.acquire()).release();
+ const page=await runtime.request('task_state',{_task:'task-1'});
+ assert.equal(page.device.state,'Shutdown');assert.equal(page.viewerClosed,false);assert.equal(page.viewer,null);
+ assert.equal(v.saved.length,0,'no viewer session is saved');assert.equal(v.controllable.size,0,'the simulator is not made controllable');
+ v.fire();await until(()=>!v.children.size);assert.equal(v.launched[0].signalCode,'SIGTERM','the server still stops when reads pause');
+});
+test('refreshing the task page of a running simulator still hands out the server that is there',async t=>{
+ const v=viewerContext(),runtime=await workerRuntime(t,v.viewer,'Booted');
+ (await v.acquire()).release();
+ const page=await runtime.request('task_bind',{_task:'task-1',udid:A});
+ assert.match(page.viewer.url,/^http:\/\/127\.0\.0\.1:1\/control/);assert.ok(v.controllable.has(A));assert.equal(v.launched.length,1);
 });

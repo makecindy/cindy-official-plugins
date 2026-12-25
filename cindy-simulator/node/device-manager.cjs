@@ -2,7 +2,7 @@
 const {randomUUID}=require('node:crypto');
 const fs=require('node:fs/promises');
 const path=require('node:path');
-const {deviceId}=require('./device-id.cjs');
+const {deviceId,confirmedDevice}=require('./device-id.cjs');
 const {readJsonRecord,recordUpdate}=require('./json-record.cjs');
 const {platform}=require('./control-model.js');
 // Device changes run through the same runtime lock as Agent tools and shutdown.
@@ -40,11 +40,15 @@ function createDeviceManager({dispatch,exclusive,assertEnabled,touch,contextFile
   catch{throw fail('APP_CONTEXT_UNSAVED','The App was removed, but its recent-app record could not be cleared. Check storage before switching devices.','executed');}
  });
  async function selection(p){
-  const devices=(await dispatch('devices')).devices;
-  const source=devices.find(d=>deviceId(d.udid)===deviceId(p.udid)),target=devices.find(d=>deviceId(d.udid)===deviceId(p.targetUdid));
+  // Only the target is saved, so only it must come from this read. The device being left may be a
+  // phone known from an earlier read: a slow phone list must not block switching to a simulator.
+  const listed=await dispatch('devices',{_need:[p.udid],_confirm:[p.targetUdid]});
+  const target=confirmedDevice(listed,p.targetUdid);
+  const source=listed.devices.find(d=>deviceId(d.udid)===deviceId(p.udid))||confirmedDevice(listed,p.udid);
   if(!source||!target)throw fail('DEVICE_NOT_OWNED','Select a device from this plugin.');
   if(!target.isAvailable)throw fail('DEVICE_UNAVAILABLE','The selected runtime is unavailable.');
-  if(!['Booted','Shutdown'].includes(source.state)||!['Booted','Shutdown'].includes(target.state))throw fail('BUSY','Wait for the device state change to complete.');
+  // An earlier read cannot tell what the device being left is doing now, and nothing is done to it.
+  if((!source.stale&&!['Booted','Shutdown'].includes(source.state))||!['Booted','Shutdown'].includes(target.state))throw fail('BUSY','Wait for the device state change to complete.');
   return {source,target};
  }
  async function start(p){

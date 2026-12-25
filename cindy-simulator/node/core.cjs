@@ -208,6 +208,13 @@ let androidImpl;
 function android(){return androidImpl||(androidImpl=require('./android/index.cjs').createAndroid({root:ROOT,run,children}));}
 let physicalImpl;
 function physical(){return physicalImpl||(physicalImpl=require('./physical/index.cjs').createPhysical({root:ROOT,run,children}));}
+// How long a device list waits for the phones once it has asked for them (normally well under a second).
+const PHONE_WAIT_MS=2000;
+// Every simulator has a directory in this plugin's own set, so its operations never read the phone list.
+async function simulatorExists(udid){
+  if(typeof udid!=='string'||!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(udid))return false;
+  try{await fs.access(path.join(DEVICE_SET,deviceId(udid),'device.plist'));return true;}catch{return false;}
+}
 const appleHost=process.platform==='darwin'&&process.arch==='arm64';
 async function dispatch(method,p={},deadline=Date.now()+110000) {
   if (method === 'screenshot' && Number.isFinite(p._observationBudgetMs)) deadline=Math.min(deadline,Date.now()+Math.max(1,Math.min(12000,p._observationBudgetMs)));
@@ -222,8 +229,19 @@ async function dispatch(method,p={},deadline=Date.now()+110000) {
       runtimes:[...(apple?.runtimes||[]).map(r=>({...r,platform:'ios'})),...(other?.runtimes||[])],deviceTypes:[...(apple?.deviceTypes||[]).map(d=>({...d,platform:'ios'})),...(other?.deviceTypes||[])],note:'Choose an installed runtime and model from this catalog. Android setup is available in the plugin; iOS runtimes are installed through Xcode.'};
   }
   if(method==='devices'){
-    const results=await Promise.allSettled([appleHost?appleDispatch('devices',p,deadline):Promise.resolve({devices:[]}),android().dispatch('devices',p),physical().dispatch('devices',p)]);
+    const results=await Promise.allSettled([appleHost?appleDispatch('devices',p,deadline):Promise.resolve({devices:[]}),android().dispatch('devices',p),physical().dispatch('devices',{...p,_wait:PHONE_WAIT_MS})]);
+    // Simulators do not wait for a slow phone list. The full wait is only for a caller whose device
+    // is not here yet (`_need`: an earlier read will do; `_confirm`: this read must have it), or
+    // when there is nothing at all to show, not even a phone from an earlier read.
+    const listed=()=>results.flatMap(r=>r.status==='fulfilled'?r.value.devices:[]);
+    const lacks=(ids,rows)=>(ids||[]).some(id=>id&&!rows.some(d=>deviceId(d.udid)===deviceId(id)));
+    const missing=()=>!listed().length||lacks(p._need,listed())||lacks(p._confirm,listed().filter(d=>!d.stale));
+    // Look once more either way: the phones may have arrived while the simulators were being read.
+    const more=results[2].value?.more;
+    if(more)results[2]={status:'fulfilled',value:await more(missing()?undefined:0)};
+    const phoneError=results[2].value?.error;
     const errors=results.flatMap((r,i)=>r.status==='rejected'?[{platform:['ios','android','physical'][i],code:r.reason.code,message:r.reason.message}]:[]);
+    if(phoneError)errors.push({platform:'physical',code:phoneError.code,message:phoneError.message});
     return {deviceSet:DEVICE_SET,devices:[...(results[0].status==='fulfilled'?results[0].value.devices.map(d=>({...d,platform:'ios'})):[]),...(results[1].status==='fulfilled'?results[1].value.devices:[]),...(results[2].status==='fulfilled'?results[2].value.devices:[])],...(errors.length?{platformErrors:errors}:{})};
   }
   if(method==='close_viewer'){await Promise.all([stopViewer(),android().viewer.close(),physical().dispatch('close_viewer',p)]);return {execution:'executed'};}
@@ -234,9 +252,18 @@ async function dispatch(method,p={},deadline=Date.now()+110000) {
     if(method==='boot'&&p.memoryMode!==undefined)throw new Failure('UNSUPPORTED_MEMORY_MODE','Memory modes are only supported for iOS simulators. Omit memoryMode for Android.');
     return android().dispatch(method,p);
   }
-  if(await physical().owns(p.udid,p).catch(()=>false))return physical().dispatch(method,p);
+  let phonesUnread=false;
+  if(!await simulatorExists(p.udid)){
+    const phone=await physical().owns(p.udid,p).catch(()=>{phonesUnread=true;return false;});
+    if(phone)return physical().dispatch(method,p);
+  }
   if(method==='gesture'&&p.phase)throw new Failure('UNSUPPORTED_GESTURE','Phased touch currently requires a physical iPhone/iPad.');
-  return appleDispatch(method,p,deadline);
+  try{return await appleDispatch(method,p,deadline);}
+  catch(error){
+    // Not a simulator, and the phones could not be read: do not claim that it is nobody's device.
+    if(phonesUnread&&error.code==='DEVICE_NOT_OWNED')throw new Failure('DEVICE_LIST_UNAVAILABLE','没能读取真机列表，无法确认这个设备 ID 是不是一台真机；操作未执行。请稍后用 devices 刷新后重试。');
+    throw error;
+  }
 }
 async function appleDispatch(method,p={},deadline=Date.now()+110000) {
   // Core owns the request deadline, including preflight. Nested observation
@@ -619,6 +646,7 @@ function startWorker() {
     pendingJob:udid=>android().runningFor(udid)||appsImpl?.runningFor(udid),
     viewerWanted:()=>require('./viewer.cjs').hasSession(DEVICE_SET)||android().viewer.wanted(),
     tasks, rotationOf:udid=>live.rotation(udid),
+    phoneViewerOpen:udid=>!!physical().viewer.existing(udid),
     existingViewerUrl:async(udid,locale)=>physical().viewer.existing(udid,locale)||(await android().owns(udid)?android().viewer.existing(udid,locale):require('./viewer.cjs').existingViewerUrl(udid,locale))});
   configureControls(runtime);
   android().configure(runtime);

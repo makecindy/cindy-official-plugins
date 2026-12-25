@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs/promises');
 const {validSession} = require('./tasks.cjs');
-const {deviceId} = require('./device-id.cjs');
+const {deviceId, confirmedDevice} = require('./device-id.cjs');
 const {commandBudget} = require('./budget.cjs');
 const {readJsonRecord,recordUpdate} = require('./json-record.cjs');
 const path = require('node:path');
@@ -15,7 +15,7 @@ const {createDeviceLifecycle,planReclamation}=require('./device-lifecycle.cjs');
 // recycling of on-demand workers.
 const HOLD_MS = 100000, HOLD_POLL_MS = 10000;
 function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () => {}, now = Date.now, inUse = async () => false, viewing = () => false, forgetViewer = () => {},
-  tasks = null, rotationOf = () => undefined, existingViewerUrl = () => null, pendingOperation = () => null, pendingJob = () => null, viewerWanted = () => true,
+  tasks = null, rotationOf = () => undefined, existingViewerUrl = () => null, phoneViewerOpen = () => false, pendingOperation = () => null, pendingJob = () => null, viewerWanted = () => true,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), holdMs = HOLD_MS, holdPollMs = HOLD_POLL_MS}) {
   const lifecycle=createDeviceLifecycle(settingsFile+'.devices.json',now);
   const activeReads=new Map();
@@ -165,7 +165,13 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
   // but must not start this computer's viewer or count as someone watching here.
   async function taskState(session, locale, {viewer:wantViewer=true}={}) {
     if (!tasks || !validSession(session)) throw failure('INVALID_ARGUMENT', 'Unknown task.');
-    const devices = await annotate((await dispatch('devices', {includeMemoryModes:true})).devices, session);
+    const bound = (await tasks.get(session))?.udid;
+    // An earlier read is enough to show a phone, but opening its screen needs this read to confirm it.
+    // Wait for that when there is no screen yet: a list that is always slow but succeeds would
+    // otherwise be found unfinished by every refresh, and the screen would never open.
+    // Only ask here: existingViewerUrl hands the screen out, which keeps its server running.
+    const opening = wantViewer && bound && !viewerClosed && !phoneViewerOpen(bound);
+    const devices = await annotate((await dispatch('devices', {includeMemoryModes:true, [opening ? '_confirm' : '_need']:[bound]})).devices, session);
     const binding = await tasks.get(session);
     const device = binding ? devices.find(d => deviceId(d.udid) === deviceId(binding.udid)) || null : null;
     let settings;
@@ -176,7 +182,7 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       // Reuse a running viewer without taking the runtime lock, so a page refresh
       // never makes an Agent tool call fail with BUSY.
       let url = await existingViewerUrl(device.udid, locale);
-      if (!url && !restarting) {
+      if (!url && !restarting && !device.stale) {
         try { url = (await request('open_viewer', {udid:device.udid, _locale:locale}))?.url || null; }
         catch (error) { if (error.code === 'BUSY') waiting = true; else throw error; }
       }
@@ -220,8 +226,8 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       const session=sessionOf(params);
       if (!tasks || !validSession(session)) throw failure('INVALID_ARGUMENT','Device activity requires the calling task session context.');
       if (method==='device_activity') await assertEnabled();
-      const listed=(await dispatch('devices',{},deadline)).devices;
-      if (!listed.some(d=>deviceId(d.udid)===params.udid)) throw failure('DEVICE_NOT_OWNED','Select an exact device from devices.');
+      const listed=await dispatch('devices',{_confirm:[params.udid]},deadline);
+      if (!confirmedDevice(listed,params.udid)) throw failure('DEVICE_NOT_OWNED','Select an exact device from devices.');
       if (method==='device_release') {tasks.release(session,params.udid);if(!tasks.usage(params.udid,session,now()).activeTasks)await lifecycle.release(params.udid);}
       else {await lifecycle.use(params.udid);tasks.activity(session,params.udid,now());touch();}
       return {ok:true,udid:params.udid,execution:'executed',...tasks.usage(params.udid,session,now()),
@@ -265,8 +271,11 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       activeReads.set(params.udid,(activeReads.get(params.udid)||0)+1);
       try {
       if (!tasks || !validSession(params._task)) throw failure('INVALID_ARGUMENT', 'Unknown task.');
-      const listed = (await dispatch('devices')).devices;
-      if (!listed.some(d => deviceId(d.udid) === params.udid)) throw failure('INVALID_ARGUMENT', 'Unknown device. Refresh the list.');
+      const listed = await dispatch('devices', {_confirm:[params.udid]});
+      const chosen = confirmedDevice(listed, params.udid);
+      if (!chosen) throw failure('INVALID_ARGUMENT', 'Unknown device. Refresh the list.');
+      // The page may have offered a phone from an earlier read that has since disconnected.
+      if (chosen.kind === 'physical' && !chosen.isAvailable) throw failure('DEVICE_UNAVAILABLE', 'This phone is not connected. Connect it and try again.');
       await lifecycle.use(params.udid);
       await tasks.bind(params._task, params.udid);
       if (!params._remote) viewerClosed = false;
