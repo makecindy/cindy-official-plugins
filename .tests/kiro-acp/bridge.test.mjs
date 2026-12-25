@@ -1442,9 +1442,10 @@ test('resolveWorktreeGitDirs accepts valid linked git worktree and rejects forge
   const common = path.join(tmp, 'repo.git');
   const wtGitDir = path.join(common, 'worktrees', 'feat');
   const wtDir = path.join(tmp, 'wt-feat');
+  const nestedDir = path.join(wtDir, 'packages', 'app');
   fs.mkdirSync(path.join(common, 'objects'), { recursive: true });
   fs.mkdirSync(wtGitDir, { recursive: true });
-  fs.mkdirSync(wtDir, { recursive: true });
+  fs.mkdirSync(nestedDir, { recursive: true });
   fs.writeFileSync(path.join(common, 'HEAD'), 'ref: refs/heads/main\n');
   const dotGit = path.join(wtDir, '.git');
   fs.writeFileSync(dotGit, `gitdir: ${wtGitDir}\n`);
@@ -1452,6 +1453,12 @@ test('resolveWorktreeGitDirs accepts valid linked git worktree and rejects forge
   fs.writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n');
 
   assert.deepEqual(bridge.resolveWorktreeGitDirs(wtDir), [fs.realpathSync(common)]);
+  // A cwd inside a subdirectory of the worktree still finds the worktree root.
+  assert.deepEqual(bridge.resolveWorktreeGitDirs(nestedDir), [fs.realpathSync(common)]);
+  // A plain directory without any .git ancestor returns nothing.
+  const plainDir = path.join(tmp, 'plain', 'nested');
+  fs.mkdirSync(plainDir, { recursive: true });
+  assert.deepEqual(bridge.resolveWorktreeGitDirs(plainDir), []);
 
   // session/new/load/resume attach verified common dirs without dropping existing fields or _meta.
   const st = bridge.createBridgeState(() => {});
@@ -1471,14 +1478,14 @@ test('resolveWorktreeGitDirs accepts valid linked git worktree and rejects forge
   assert.deepEqual(open.forward.params.futureParam, { keep: true });
   assert.deepEqual(open.forward.params._meta, { cindy: { futureFlag: true } });
 
-  // Repeating session/load does not duplicate the common dir.
+  // session/load from a worktree subdirectory finds the root and does not duplicate the common dir.
   const load = st.handleClientMessage({
     jsonrpc: '2.0',
     id: 3,
     method: 'session/load',
     params: {
       sessionId: 's1',
-      cwd: wtDir,
+      cwd: nestedDir,
       additionalDirectories: [fs.realpathSync(common)],
     },
   });

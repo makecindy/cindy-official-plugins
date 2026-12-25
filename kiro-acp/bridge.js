@@ -201,10 +201,16 @@ function resolveWorktreeGitDirs(cwd) {
   }
   for (let depth = 0; depth < MAX_WORKTREE_DEPTH; depth += 1) {
     const dotGit = path.join(dir, '.git');
+    let st = null;
     try {
-      const st = fs.lstatSync(dotGit);
+      st = fs.lstatSync(dotGit);
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') return [];
+    }
+    if (st) {
       if (st.isDirectory()) return [];
-      if (st.isFile()) {
+      if (!st.isFile()) return [];
+      try {
         const content = fs.readFileSync(dotGit, 'utf8').trim();
         const match = content.match(/^gitdir:\s*(.+)$/i);
         if (!match) return [];
@@ -233,9 +239,9 @@ function resolveWorktreeGitDirs(cwd) {
           return [];
         }
         return [resolvedCommon];
+      } catch {
+        return [];
       }
-    } catch {
-      return [];
     }
     const parent = path.dirname(dir);
     if (parent === dir) break;
