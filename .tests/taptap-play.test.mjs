@@ -154,6 +154,13 @@ function startWorker(tmp, stub, overrides = {}) {
 
 const GID = 'u-abcdefghjk';
 
+function setTestDevModel(gameDir, devModel = 'Claude Opus 4.6') {
+  const file = path.join(gameDir, 'game.json');
+  const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  cfg.devModel = devModel;
+  fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n');
+}
+
 // taptap-play status 的返回：最新快照 s2；live 时线上就是 s2
 const st = (check, extra = {}) => ({
   ok: true,
@@ -541,6 +548,7 @@ test('首次发布在建档后断线时返回结果未知并提示回查', async
     execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp, stdio: 'ignore' });
     assert.equal(fs.existsSync(path.join(tmp, 'game/cover.webp')), false);
     fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
+    setTestDevModel(path.join(tmp, 'game'));
     const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, public: true };
     const result = await worker.request('game/publish', params);
     assert.equal(creates, 1);
@@ -606,6 +614,7 @@ test('愿望从 CLI 进入发布卡，作者确认前不写平台、不丢本地
     assert.ok((await manage('brief')).questions.length);
     assert.equal((await manage('wishes_save', { wishId: '123' })).saved, true);
     fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
+    setTestDevModel(path.join(tmp, 'game'));
     const pending = await worker.request('game/publish', params);
     assert.equal(pending.error, 'wish_confirmation_required');
     assert.equal(pending.execution, 'not_executed');
@@ -726,6 +735,7 @@ test('首次发布带愿望：补授权前已建作品，授权后重新确认�
     await worker.request('game/init', { workdir: tmp, dir: 'game', example: 'play' });
     assert.equal((await worker.request('game/manage', { ...params, action: 'wishes_save', wishId: '123' })).saved, true);
     fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
+    setTestDevModel(path.join(tmp, 'game'));
     assert.equal(saved().game, undefined);
     const messages = [];
     let dispatch;
@@ -811,6 +821,7 @@ test('跟进查询先发出时，同目录发布等查询收尾并保留新的�
     assert.equal(fs.existsSync(path.join(tmp, 'game/cover.webp')), false);
     fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
     const gameDir = path.join(tmp, 'game');
+    setTestDevModel(gameDir);
     const project = path.join(gameDir, '.taptap-play.json');
     fs.writeFileSync(project, JSON.stringify({ game: game.id, base, pending: older }));
     const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, public: true };
@@ -1574,6 +1585,7 @@ test('创作者协议可在远程卡上阅读，只有原会话的明确点击�
     const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, autoFollow: false, public: true };
     await worker.request('game/init', { workdir: tmp, dir: 'game', example: 'play' });
     fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
+    setTestDevModel(path.join(tmp, 'game'));
     const { confirm } = (await worker.request('game/publish', params)).termsConfirmation;
     let dispatch;
     const cindy = {
@@ -3452,7 +3464,7 @@ test('Studio、命令行和新项目显示同一份创作与发布指南', async
     assert.ok(init.ok);
     assert.match(init.previewTools, /xdPreview/);
     assert.match(guide, /window.xdPreview\?\.panel/);
-    assert.match(guide, /By default when publishing or updating, also fill development model and token usage metadata.*devModel.*modelCredits.*never blocks publishing or recommendation/);
+    assert.match(guide, /\*\*`devModel` is required in `game\.json`\*\*.*human-only.*undisclosed.*modelCredits.*never block publishing or recommendation/);
     assert.equal(guide, fs.readFileSync(path.join(tmp, 'demo/AGENTS.md'), 'utf8'));
     assert.equal(guide, JSON.parse(execFileSync(process.execPath, [cli, 'guide', '--json'], { cwd: tmp })).guide);
     if (REPO) assert.equal(guide, (await fromRepo('tools/cli/lib/assets.mjs')).gameGuide());
@@ -3502,7 +3514,7 @@ test('保留 /play，按需提供独立的创作和审核运维手册，不注�
   assert.doesNotMatch(studio, /private test build|Safe to use during development|safe during development/i);
   assert.match(studio, /manage_game.*action: "guide"/);
   assert.match(studio, /set_cover/);
-  assert.match(studio, /14 platform languages.*devModel.*modelCredits.*get_session_runtime/);
+  assert.match(studio, /required `devModel`.*get_session_runtime.*human-only.*undisclosed.*14 platform languages.*modelCredits/);
   assert.doesNotMatch(studio, /play_required|replace it with final art/i);
   const manage = ghost.tools.find(t => t.name === 'manage_game').parameters.properties;
   for (const action of ['guide', 'brief', 'wishes_list', 'wishes_show', 'wishes_save']) {
@@ -3538,15 +3550,35 @@ test('开发期实测引导：preview/check/verify 返回 devPlayHint，指向�
 
     const coverRes = await worker.request('game/check', params);
     assert.equal(coverRes.ok, false);
-    assert.deepEqual(coverRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.cover']);
+    assert.deepEqual(coverRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.cover', 'config.devModel']);
     assert.match(coverRes.devPlayHint, /set_cover/);
     assert.doesNotMatch(coverRes.devPlayHint, /publish_game/);
     assert.deepEqual(coverRes.next, cliNext());
 
     const noCover = await worker.request('game/verify', params);
-    assert.deepEqual(noCover.check.blockingIds, ['config.cover']);
+    assert.deepEqual(noCover.check.blockingIds, ['config.cover', 'config.devModel']);
     const coverPath = path.join(tmp, 'game', 'cover.webp');
     fs.writeFileSync(coverPath, TEST_COVER);
+    const missingModelRes = await worker.request('game/check', params);
+    assert.equal(missingModelRes.ok, false);
+    assert.deepEqual(missingModelRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.devModel']);
+    assert.equal(missingModelRes.devPlayHint, undefined);
+    assert.match(missingModelRes.issues.find(issue => issue.id === 'config.devModel').fix, /human-only.*undisclosed/);
+
+    setTestDevModel(path.join(tmp, 'game'), '不愿意告知');
+    const gentleRes = await worker.request('game/check', params);
+    assert.equal(gentleRes.ok, false);
+    assert.deepEqual(gentleRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.devModel']);
+    assert.match(gentleRes.issues.find(issue => issue.id === 'config.devModel').message, /undisclosed/);
+
+    for (const special of ['undisclosed', 'human-only']) {
+      setTestDevModel(path.join(tmp, 'game'), special);
+      const specialRes = await worker.request('game/check', params);
+      assert.equal(specialRes.ok, true);
+      assert.equal(specialRes.devPlayHint, preview.devPlayHint);
+    }
+
+    setTestDevModel(path.join(tmp, 'game'));
     const okRes = await worker.request('game/check', params);
     assert.equal(okRes.ok, true);
     assert.equal(okRes.devPlayHint, preview.devPlayHint);
