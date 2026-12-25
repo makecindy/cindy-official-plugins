@@ -1,128 +1,193 @@
 'use strict';
 // A phone list (devicectl) that is slow or never answers must not hold up simulators, must not be
-// started again for every caller, and must never be shown as "there are no phones".
-// The real core, runtime and phone modules run here on a clock 20 times faster, with fake commands.
+// started again for every caller, must never be shown as "there are no phones", and phones of an
+// earlier read must never be saved as a choice.
+// The real core, runtime, task and phone modules run here with fake commands on a virtual clock:
+// time moves only when no file operation is under way, so a busy computer cannot change a result.
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),vm=require('node:vm');
 const {createRequire}=require('node:module');
-const node=path.resolve('cindy-simulator/node'),SPEED=20;
+const node=path.resolve('cindy-simulator/node');
 const sim='00000000-0000-4000-8000-0000000000AA',phone='00000000-0000-4000-8000-000000000001',other='00000000-0000-4000-8000-0000000000FF';
-const row=()=>({identifier:phone,properties:{hardware:{reality:'physical',deviceType:'iPhone',udid:'00008160-0000000000000001'},state:{name:'Test phone',developerModeStatus:'enabled'},software:{osVersionNumber:{stringValue:'27.2'}},connection:{state:'connected',tunnelIPAddress:'fd00::1',transportType:'wired'}}});
+const session='task-1';
+const row=(state='connected')=>({identifier:phone,properties:{hardware:{reality:'physical',deviceType:'iPhone',udid:'00008160-0000000000000001'},state:{name:'Test phone',developerModeStatus:'enabled'},software:{osVersionNumber:{stringValue:'27.2'}},connection:{state,tunnelIPAddress:'fd00::1',transportType:'wired'}}});
 
-// `phoneMs()`: how long devicectl takes this time; Infinity never answers and is killed at its time limit.
-function setup(t,{phoneMs,simMs=100,simulators=[sim]}){
+function virtualClock(){
+  let now=1_800_000_000_000,busy=0,ids=0;const timers=new Map();
+  const add=(fn,ms,every)=>{const timer={id:++ids,at:now+Math.max(0,Number(ms)||0),fn,every,unref(){return timer;},ref(){return timer;}};timers.set(timer.id,timer);return timer;};
+  const clear=timer=>{if(timer)timers.delete(timer.id);};
+  const counted=api=>new Proxy(api,{get(target,name){
+    const value=target[name];
+    return typeof value!=='function'?value:(...args)=>{busy++;return value.apply(target,args).finally(()=>{busy--;});};
+  }});
+  class VirtualDate extends Date{constructor(...args){super(...(args.length?args:[now]));}static now(){return now;}}
+  // Runs until `promise` settles: let everything that can happen now happen, then go to the next timer.
+  async function settle(promise){
+    let done=false;const watched=Promise.resolve(promise).finally(()=>{done=true;});watched.catch(()=>{});
+    for(;;){
+      await new Promise(setImmediate);
+      if(done)return watched;
+      if(busy)continue;
+      const next=[...timers.values()].sort((a,b)=>a.at-b.at||a.id-b.id)[0];
+      assert.ok(next,'waiting for something that will never happen');
+      now=Math.max(now,next.at);if(next.every)next.at=now+next.every;else timers.delete(next.id);
+      next.fn();
+    }
+  }
+  return {settle,counted,now:()=>now,wait:ms=>settle(new Promise(r=>add(r,ms))),
+    globals:{Date:VirtualDate,setTimeout:(fn,ms)=>add(fn,ms),clearTimeout:clear,setInterval:(fn,ms)=>add(fn,ms,ms),clearInterval:clear}};
+}
+// `list()`: what devicectl does this time, {ms, rows}. Infinity never answers and is killed at its limit.
+function setup(t,{list,simMs=100,simulators=[sim]}){
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'phone-list-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
-  const start=Date.now(),now=()=>start+(Date.now()-start)*SPEED,later=(fn,ms)=>setTimeout(fn,ms/SPEED);
-  class FastDate extends Date{static now(){return now();}}
-  const launches=[],modules=new Map();
+  const clock=virtualClock(),{setTimeout:later}=clock.globals,launches=[],modules=new Map();
   const execFile=(file,args,opts,done)=>{
     const tool=args[0]==='devicectl'?'devicectl':args[0]==='simctl'?'simctl':path.basename(file);launches.push(tool);
     const finish=(error,out='')=>done(error,out,'');
-    if(tool==='devicectl'){
-      const ms=phoneMs();
-      if(ms>opts.timeout)later(()=>finish(Error('killed')),opts.timeout);
-      else later(()=>{fs.writeFileSync(args[args.indexOf('--json-output')+1],JSON.stringify({info:{outcome:'success'},result:{devices:[row()]}}));finish(null);},ms);
-    }else later(()=>finish(null,tool==='sw_vers'?'27.0':JSON.stringify({devices:{'com.apple.CoreSimulator.SimRuntime.iOS-27-0':simulators.map(udid=>({udid,name:'iPhone',state:'Booted',isAvailable:true}))}})),tool==='simctl'?simMs:100);
+    const {ms,rows=[row()]}=tool==='devicectl'?list():{ms:tool==='simctl'?simMs:100};
+    if(ms>opts.timeout)later(()=>finish(Error('killed')),opts.timeout);
+    else later(()=>{
+      if(tool==='devicectl')fs.writeFileSync(args[args.indexOf('--json-output')+1],JSON.stringify({info:{outcome:'success'},result:{devices:rows}}));
+      finish(null,tool==='sw_vers'?'27.0':tool==='simctl'?JSON.stringify({devices:{'com.apple.CoreSimulator.SimRuntime.iOS-27-0':simulators.map(udid=>({udid,name:'iPhone',state:'Booted',isAvailable:true}))}}):'');
+    },ms);
     return {stdin:{on(){},end(){}}};
   };
   const fakes={
     'node:child_process':{execFile,spawn(){throw Error('not used');}},
     'node:os':{...os,homedir:()=>home},
-    './viewer.cjs':{viewing:()=>false},
-    './memory-mode.cjs':{createMemoryModes:()=>({verify:async()=>({mode:'saving'})})},
-    './android/index.cjs':{createAndroid:()=>({owns:async()=>false,dispatch:async()=>({devices:[]})})},
-    './agent.cjs':{createAgent:()=>({describe:async d=>({udid:d.udid,elements:[]}),screenshot:async d=>({udid:d.udid}),tap:async d=>({udid:d.udid,execution:'executed'})})},
+    'node:fs/promises':clock.counted(fs.promises),
+    [path.join(node,'viewer.cjs')]:{viewing:()=>false},
+    [path.join(node,'memory-mode.cjs')]:{createMemoryModes:()=>({verify:async()=>({mode:'saving'})})},
+    [path.join(node,'android/index.cjs')]:{createAndroid:()=>({owns:async()=>false,dispatch:async()=>({devices:[]})})},
+    [path.join(node,'agent.cjs')]:{createAgent:()=>({describe:async d=>({udid:d.udid,elements:[]}),screenshot:async d=>({udid:d.udid}),tap:async d=>({udid:d.udid,execution:'executed'})})},
   };
-  const real=new Set(['core.cjs','budget.cjs','physical/index.cjs','physical/devices.cjs'].map(f=>path.join(node,f)));
+  const given={...clock.globals,process:{platform:'darwin',arch:'arm64',env:{}}};
+  // Same realm as the test; only the clock, the platform and the fakes above differ.
   function load(file){
     if(modules.has(file))return modules.get(file).exports;
     const module={exports:{}},required=createRequire(file);modules.set(file,module);
-    vm.runInNewContext(fs.readFileSync(file,'utf8'),{module,exports:module.exports,__dirname:path.dirname(file),__filename:file,Buffer,URL,Error,Promise,
-      process:{platform:'darwin',arch:'arm64',env:{}},Date:FastDate,setTimeout:later,clearTimeout,setInterval,clearInterval,
-      require(name){
-        if(path.dirname(file)===node&&fakes[name]||name.startsWith('node:')&&fakes[name])return fakes[name];
-        const target=name.startsWith('.')?required.resolve(name):null;
-        return target&&real.has(target)?load(target):required(name);
-      }},{filename:file});
+    const find=name=>{
+      if(fakes[name])return fakes[name];
+      if(!name.startsWith('.'))return required(name);
+      const target=required.resolve(name);
+      return fakes[target]||(target.endsWith('.cjs')&&target.startsWith(node+path.sep)?load(target):required(name));
+    };
+    vm.compileFunction(fs.readFileSync(file,'utf8'),['module','exports','require','__dirname','__filename',...Object.keys(given)],{filename:file})(module,module.exports,find,path.dirname(file),file,...Object.values(given));
     return module.exports;
   }
   const {dispatch,DEVICE_SET}=load(path.join(node,'core.cjs'));
   for(const udid of simulators){fs.mkdirSync(path.join(DEVICE_SET,udid),{recursive:true});fs.writeFileSync(path.join(DEVICE_SET,udid,'device.plist'),'');}
-  const tasks={bound:null,async get(){return this.bound?{udid:this.bound}:null;},async counts(){return {};},async bind(session,udid){this.bound=udid;}};
-  const runtime=require('../../cindy-simulator/node/runtime.cjs').createRuntime({dispatch,settingsFile:path.join(home,'settings.json'),now,tasks});
-  const timed=async(method,params)=>{const from=now();const result=await runtime.request(method,params,now()+110000);return {result,ms:Math.round(now()-from)};};
-  return {timed,runtime,launches,tasks,dispatch,now,phoneReads:()=>launches.filter(l=>l==='devicectl').length};
+  const {createTaskBindings}=load(path.join(node,'tasks.cjs')),bindings=path.join(home,'bindings.json');
+  const runtime=load(path.join(node,'runtime.cjs')).createRuntime({dispatch,settingsFile:path.join(home,'settings.json'),tasks:createTaskBindings(bindings)});
+  const request=(method,params={})=>clock.settle(runtime.request(method,params));
+  return {request,wait:clock.wait,dispatch:(method,params)=>clock.settle(dispatch(method,params)),
+    together:(...methods)=>clock.settle(Promise.all(methods.map(method=>runtime.request(method,{})))),
+    timed:async(method,params)=>{const from=clock.now();const result=await request(method,params);return {result,ms:clock.now()-from};},
+    saved:()=>JSON.parse(fs.readFileSync(bindings,'utf8')).bindings[session]?.udid,
+    phoneReads:()=>launches.filter(l=>l==='devicectl').length};
 }
+const never=()=>({ms:Infinity}),after=ms=>()=>({ms});
 const phones=r=>r.devices.filter(d=>d.kind==='physical');
 const phoneError=r=>r.platformErrors?.find(e=>e.platform==='physical');
 
 test('a phone list that never answers holds up neither the device list nor simulator operations',async t=>{
-  const s=setup(t,{phoneMs:()=>Infinity}),ms={},lists=[];
+  const s=setup(t,{list:never}),ms={},lists=[];
   for(const [method,params] of [['devices',{}],['describe_ui',{udid:sim}],['screenshot',{udid:sim}],['tap',{udid:sim,x:1,y:1}],['devices',{}]]){
     const {result,ms:took}=await s.timed(method,params);(ms[method]||=[]).push(took);
     if(method==='devices')lists.push(result);else assert.equal(result.udid,sim);
   }
-  t.diagnostic(`simulated ms with a stalled phone list: ${JSON.stringify(ms)}`);
-  assert.ok(Math.max(...ms.devices)<8000,`devices ${ms.devices}`);
-  for(const method of ['describe_ui','screenshot','tap'])assert.ok(ms[method][0]<8000,`${method} ${ms[method]}`);
+  t.diagnostic(`virtual ms with a stalled phone list: ${JSON.stringify(ms)}`);
+  assert.deepEqual(ms,{devices:[2000,2000],describe_ui:[200],screenshot:[200],tap:[200]});
   for(const list of lists){
-    assert.equal(list.devices.map(d=>d.udid).join(),sim);
+    assert.deepEqual(list.devices.map(d=>d.udid),[sim]);
     assert.equal(phoneError(list).code,'DEVICE_LIST_PENDING');assert.match(phoneError(list).message,/不代表没有真机/);
   }
 });
 test('simulator operations never start the phone list',async t=>{
-  const s=setup(t,{phoneMs:()=>100});
-  for(const method of ['describe_ui','screenshot','tap'])await s.timed(method,{udid:sim,x:1,y:1});
+  const s=setup(t,{list:after(100)});
+  for(const method of ['describe_ui','screenshot','tap'])await s.request(method,{udid:sim,x:1,y:1});
   assert.equal(s.phoneReads(),0);
 });
 test('callers share one read; a late answer is kept for the next list',async t=>{
-  let slow=5000;const s=setup(t,{phoneMs:()=>slow});
-  const [a,b]=await Promise.all([s.timed('devices',{}),s.timed('devices',{})]);
-  for(const {result} of [a,b]){assert.equal(phones(result).length,0);assert.equal(phoneError(result).code,'DEVICE_LIST_PENDING');}
+  let ms=5000;const s=setup(t,{list:()=>({ms})});
+  for(const result of await s.together('devices','devices')){assert.equal(phones(result).length,0);assert.equal(phoneError(result).code,'DEVICE_LIST_PENDING');}
   assert.equal(s.phoneReads(),1);
-  await new Promise(r=>setTimeout(r,10000/SPEED));
+  await s.wait(5000);
   // The next read stalls too: the phone found meanwhile is still shown, marked as not current.
-  slow=Infinity;const {result}=await s.timed('devices',{});
+  ms=Infinity;const result=await s.request('devices');
   assert.equal(phones(result)[0].udid,phone);assert.equal(phones(result)[0].stale,true);assert.equal(phoneError(result).code,'DEVICE_LIST_PENDING');
   assert.equal(phones(result)[0].tunnelAddress,undefined);
 });
 test('an attached phone is listed as current when the list answers normally',async t=>{
-  const s=setup(t,{phoneMs:()=>400}),{result}=await s.timed('devices',{});
+  const result=await setup(t,{list:after(400)}).request('devices');
   assert.equal(phones(result)[0].state,'Booted');assert.equal(phones(result)[0].stale,undefined);assert.equal(result.platformErrors,undefined);
 });
-test('without any simulator the list waits for the phones instead of looking empty',async t=>{
-  const s=setup(t,{phoneMs:()=>6000,simulators:[]});
-  assert.equal(phones((await s.timed('devices',{})).result)[0].udid,phone);
-  const failed=await setup(t,{phoneMs:()=>Infinity,simulators:[]}).timed('devices',{});
-  assert.equal(failed.result.devices.length,0);assert.equal(phoneError(failed.result).code,'COMMAND_FAILED');
+test('with nothing to show the list waits for the phones; an earlier phone is shown at once, with the error',async t=>{
+  let ms=6000;const s=setup(t,{list:()=>({ms}),simulators:[]});
+  assert.equal(phones(await s.request('devices'))[0].udid,phone);
+  ms=Infinity;const {result,ms:took}=await s.timed('devices');
+  assert.equal(took,2000);assert.equal(phones(result)[0].stale,true);assert.equal(phoneError(result).code,'DEVICE_LIST_PENDING');
+  const failed=await setup(t,{list:never,simulators:[]}).request('devices');
+  assert.equal(failed.devices.length,0);assert.equal(phoneError(failed).code,'COMMAND_FAILED');
 });
 test('phones that arrive while the simulators are still being read are included, from the same read',async t=>{
   for(const simulators of [[sim],[]]){
-    const s=setup(t,{phoneMs:()=>3000,simMs:4500,simulators}),{result}=await s.timed('devices',{});
+    const s=setup(t,{list:after(3000),simMs:4500,simulators}),result=await s.request('devices');
     assert.equal(phones(result)[0]?.udid,phone);assert.equal(result.platformErrors,undefined);assert.equal(s.phoneReads(),1);
   }
 });
 test('choosing a phone waits for it, choosing a simulator does not',async t=>{
-  const session='task-1',s=setup(t,{phoneMs:()=>6000});
-  const chosen=await s.runtime.request('task_bind',{_task:session,udid:phone,_remote:true});
-  assert.equal(chosen.ok,true);assert.equal(chosen.device.udid,phone);
-  const q=setup(t,{phoneMs:()=>Infinity}),from=q.now();
-  assert.equal((await q.runtime.request('task_bind',{_task:session,udid:sim,_remote:true})).device.udid,sim);
-  assert.ok(q.now()-from<9000);
+  const s=setup(t,{list:after(6000)}),chosen=await s.request('task_bind',{_task:session,udid:phone,_remote:true});
+  assert.equal(chosen.ok,true);assert.equal(chosen.device.udid,phone);assert.equal(s.saved(),phone);
+  const q=setup(t,{list:never}),{result,ms}=await q.timed('task_bind',{_task:session,udid:sim,_remote:true});
+  assert.equal(result.device.udid,sim);assert.equal(ms,4000);
+});
+// Every case: the task uses the simulator, the phone was seen by an earlier read, then `next` happens.
+async function chosenSimulator(t,next){
+  let answer={ms:100};const s=setup(t,{list:()=>answer});
+  await s.request('task_bind',{_task:session,udid:sim,_remote:true});
+  assert.equal(phones(await s.request('devices'))[0].stale,undefined);
+  answer=next;return s;
+}
+const switchTo=s=>s.request('viewer_switch',{udid:sim,targetUdid:phone,task:session});
+const bindTo=s=>s.request('task_bind',{_task:session,udid:phone,_remote:true});
+const activity=method=>s=>s.request(method,{udid:phone,session_context:{session_id:session}});
+test('switching to a phone that turns out to be unavailable keeps the saved choice',async t=>{
+  const s=await chosenSimulator(t,{ms:6500,rows:[row('unavailable')]});
+  await assert.rejects(switchTo(s),e=>e.code==='DEVICE_UNAVAILABLE'&&e.execution==='not_executed');
+  assert.equal(s.saved(),sim);
+});
+test('choosing a phone that turns out to be gone keeps the saved choice',async t=>{
+  const s=await chosenSimulator(t,{ms:6500,rows:[]});
+  await assert.rejects(bindTo(s),e=>e.code==='INVALID_ARGUMENT'&&e.execution==='not_executed');
+  assert.equal(s.saved(),sim);
+});
+test('a phone known only from an earlier read cannot be chosen, and is not called missing',async t=>{
+  for(const choose of [switchTo,bindTo,activity('device_activity'),activity('device_release')]){
+    const s=await chosenSimulator(t,{ms:Infinity});
+    await assert.rejects(choose(s),e=>e.code==='DEVICE_UNCONFIRMED'&&e.execution==='not_executed'&&/Retry/.test(e.message));
+    assert.equal(s.saved(),sim);
+  }
+});
+test('a task on a phone keeps showing it while the list stalls, and can still switch to a simulator',async t=>{
+  let answer={ms:100};const s=setup(t,{list:()=>answer});
+  await bindTo(s);answer={ms:Infinity};
+  const state=await s.request('remote_task_state',{_task:session});
+  assert.equal(state.device.udid,phone);assert.equal(state.device.stale,true);assert.equal(s.saved(),phone);
+  const {result,ms}=await s.timed('viewer_switch',{udid:phone,targetUdid:sim,task:session});
+  assert.equal(result.state,'done');assert.equal(s.saved(),sim);assert.equal(ms,4000);
 });
 test('an unknown ID is not called foreign while the phones cannot be read',async t=>{
-  const s=setup(t,{phoneMs:()=>Infinity});
-  await assert.rejects(s.dispatch('tap',{udid:other,x:1,y:1}),e=>e.code==='DEVICE_LIST_UNAVAILABLE'&&e.execution==='not_executed');
-  await assert.rejects(setup(t,{phoneMs:()=>100}).dispatch('tap',{udid:other,x:1,y:1}),e=>e.code==='DEVICE_NOT_OWNED');
+  await assert.rejects(setup(t,{list:never}).dispatch('tap',{udid:other,x:1,y:1}),e=>e.code==='DEVICE_LIST_UNAVAILABLE'&&e.execution==='not_executed');
+  await assert.rejects(setup(t,{list:after(100)}).dispatch('tap',{udid:other,x:1,y:1}),e=>e.code==='DEVICE_NOT_OWNED');
 });
 test('an older read that ends late does not replace a newer one',async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'phone-order-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const gates=[];let calls=0;
   const devices=require('../../cindy-simulator/node/physical/devices.cjs').createDevices({root,host:'darwin',run:async(file,args)=>{
     const call=calls++;if(call<2)await new Promise(r=>{gates[call]=r;});else throw Error('devicectl failed');
-    const r=row();r.properties.connection.state=call?'connected':'unavailable';
-    fs.writeFileSync(args[args.indexOf('--json-output')+1],JSON.stringify({info:{outcome:'success'},result:{devices:[r]}}));return {stdout:''};
+    fs.writeFileSync(args[args.indexOf('--json-output')+1],JSON.stringify({info:{outcome:'success'},result:{devices:[row(call?'connected':'unavailable')]}}));return {stdout:''};
   }});
   const until=async n=>{while(!gates[n])await new Promise(r=>setImmediate(r));};
   const old=devices.list({});await until(0);const fresh=devices.list({},{fresh:true});await until(1);

@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs/promises');
 const {validSession} = require('./tasks.cjs');
-const {deviceId} = require('./device-id.cjs');
+const {deviceId, confirmedDevice} = require('./device-id.cjs');
 const {commandBudget} = require('./budget.cjs');
 const {readJsonRecord,recordUpdate} = require('./json-record.cjs');
 const path = require('node:path');
@@ -221,8 +221,8 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       const session=sessionOf(params);
       if (!tasks || !validSession(session)) throw failure('INVALID_ARGUMENT','Device activity requires the calling task session context.');
       if (method==='device_activity') await assertEnabled();
-      const listed=(await dispatch('devices',{_need:[params.udid]},deadline)).devices;
-      if (!listed.some(d=>deviceId(d.udid)===params.udid)) throw failure('DEVICE_NOT_OWNED','Select an exact device from devices.');
+      const listed=await dispatch('devices',{_confirm:[params.udid]},deadline);
+      if (!confirmedDevice(listed,params.udid)) throw failure('DEVICE_NOT_OWNED','Select an exact device from devices.');
       if (method==='device_release') {tasks.release(session,params.udid);if(!tasks.usage(params.udid,session,now()).activeTasks)await lifecycle.release(params.udid);}
       else {await lifecycle.use(params.udid);tasks.activity(session,params.udid,now());touch();}
       return {ok:true,udid:params.udid,execution:'executed',...tasks.usage(params.udid,session,now()),
@@ -266,8 +266,8 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       activeReads.set(params.udid,(activeReads.get(params.udid)||0)+1);
       try {
       if (!tasks || !validSession(params._task)) throw failure('INVALID_ARGUMENT', 'Unknown task.');
-      const listed = (await dispatch('devices', {_need:[params.udid]})).devices;
-      if (!listed.some(d => deviceId(d.udid) === params.udid)) throw failure('INVALID_ARGUMENT', 'Unknown device. Refresh the list.');
+      const listed = await dispatch('devices', {_confirm:[params.udid]});
+      if (!confirmedDevice(listed, params.udid)) throw failure('INVALID_ARGUMENT', 'Unknown device. Refresh the list.');
       await lifecycle.use(params.udid);
       await tasks.bind(params._task, params.udid);
       if (!params._remote) viewerClosed = false;

@@ -230,10 +230,12 @@ async function dispatch(method,p={},deadline=Date.now()+110000) {
   }
   if(method==='devices'){
     const results=await Promise.allSettled([appleHost?appleDispatch('devices',p,deadline):Promise.resolve({devices:[]}),android().dispatch('devices',p),physical().dispatch('devices',{...p,_wait:PHONE_WAIT_MS})]);
-    // Simulators do not wait for a slow phone list, unless the caller needs a device that is not
-    // here yet, or the answer would otherwise look like "no devices at all".
+    // Simulators do not wait for a slow phone list. The full wait is only for a caller whose device
+    // is not here yet (`_need`: an earlier read will do; `_confirm`: this read must have it), or
+    // when there is nothing at all to show, not even a phone from an earlier read.
     const listed=()=>results.flatMap(r=>r.status==='fulfilled'?r.value.devices:[]);
-    const missing=()=>!listed().length||(p._need||[]).some(id=>id&&!listed().some(d=>deviceId(d.udid)===deviceId(id)));
+    const lacks=(ids,rows)=>(ids||[]).some(id=>id&&!rows.some(d=>deviceId(d.udid)===deviceId(id)));
+    const missing=()=>!listed().length||lacks(p._need,listed())||lacks(p._confirm,listed().filter(d=>!d.stale));
     // Look once more either way: the phones may have arrived while the simulators were being read.
     const more=results[2].value?.more;
     if(more)results[2]={status:'fulfilled',value:await more(missing()?undefined:0)};
