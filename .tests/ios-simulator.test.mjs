@@ -234,18 +234,10 @@ test('logic entry cannot proxy simulator control or read Host state', () => {
   assert.match(source, /stay inside|remain inside Cindy Host/i);
 });
 
-test('icon is a compact PNG and staged rollout is explicit', () => {
+test('icon is a compact PNG', () => {
   const iconPath = path.join(pluginRoot, manifest.icon);
   const icon = fs.readFileSync(iconPath);
   assert.deepEqual([...icon.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
   assert.ok(icon.byteLength > 1024, 'icon is unexpectedly small');
   assert.ok(icon.byteLength < 512 * 1024, 'icon is unexpectedly large');
-
-  const provisioning = JSON.parse(
-    fs.readFileSync(path.join(root, 'provisioning.json'), 'utf8'),
-  );
-  assert.deepEqual(provisioning.ghosts['ios-simulator'], {
-    audience: { emails: [] },
-    tier: 'builtin',
-  });
 });

@@ -89,19 +89,21 @@ Actions 时，为已确认的临时故障提供有限恢复途径。
 1. **想法**——先对照上表确认不重叠。同一服务商的产品家族（Gmail / Drive /
    Calendar）、同一协议的不同服务商（163 / iCloud / QQ 邮箱）属合理共存，但重复的
    通用能力（如又一个通用网页搜索）不予接受。
-2. **对照标准**——准入与受众见
-   [`.greptile/rules.md`](.greptile/rules.md#4-新插件准入受众与查重)。符合标准无需
+2. **对照标准**——准入标准见
+   [`.greptile/rules.md`](.greptile/rules.md#4-新插件准入与查重)。符合标准无需
    事先批准，[提案 issue](https://github.com/makecindy/cindy-official-plugins/issues/new?template=new_plugin_proposal.yml)
-   纯属可选。`all` 只给多数用户受益且无需自备密钥/账号的插件；有用但小众或需自备
-   密钥/账号的按自选接受（`{ "emails": [] }`）。`author` 必须是真实作者。
+   纯属可选。原仓库级 `provisioning.json` / `audience` 默认下发能力**已下线**，
+   合入上架的插件默认仅在市场由用户自选安装；如需默认分发，请单独提
+   [Issue](https://github.com/makecindy/cindy-official-plugins/issues/new)。
+   `author` 必须是真实作者。
 3. **开发**——在任意 coding Agent 或开发环境中按照
    [工具无关的快速路径](#工具无关的快速路径)操作，不要求 Cindy 专用制作工具。
 4. **提交 PR**——标题 `feat(<目录名>): …`；填写初始 `ghost.json.version`
    （存量插件日常修复不再强制手工 bump patch，打包时会自动按 `main` 历史单调递增）；
-   补 `provisioning.json` 条目；四语言 locale（`zh-CN` / `en` / `ja` / `ko`）齐全；
+   四语言 locale（`zh-CN` / `en` / `ja` / `ko`）齐全；
    每个 commit 带签名（`git commit -s`，[DCO](./DCO)）。细节见
    [`CONTRIBUTING.zh-CN.md`](./CONTRIBUTING.zh-CN.md)。
-5. **审查**——CI 在本仓校验 manifest、交付限制、本地化、provisioning、改动插件单测
+5. **审查**——CI 在本仓校验 manifest、交付限制、本地化、改动插件单测
    与试打包；自动审查（Greptile + Codex）负责守住安全红线与确认的 P0/P1 缺陷。
    已有插件的常规迭代（L1）在 CI 全绿且自动审查通过后即可直接合并，不把人工实机测试
    作为合并门禁。
@@ -120,7 +122,7 @@ Actions 时，为已确认的临时故障提供有限恢复途径。
   测试与可追溯依赖维护（尤其由 [`.github/plugin-owners.json`](./.github/plugin-owners.json)
   登记的维护者或插件 Owner 提交且未扩大边界），在 CI 全绿 + Greptile APPROVED +
   Codex 无 P0/P1 时直接合并。
-- **L2 边界变更**：新插件入仓、`provisioning.json` 扩大到 `all`、新增/扩大权限、
+- **L2 边界变更**：新插件入仓、新增/扩大权限、
   凭证、自主域名或子进程，或变更第三方 OAuth scope / 依赖未就绪的宿主授权，需核对边界
   （涉及未获批 OAuth 授权时待平台批准后合并）。
 - **L3 仓库基座**：`.github/workflows/**`、`.greptile/**`、`AGENTS.md`、
@@ -147,7 +149,7 @@ Actions 时，为已确认的临时故障提供有限恢复途径。
 - [ ] 自主域名、`node` 入口与子进程边界最小化
 - [ ] 不可逆外部副作用失败路径区分「未执行 / 已执行 / 不确定」
 - [ ] 四语言 locale 通过 `node --test .tests/localization.test.mjs`
-- [ ] `ghost.json.version` 未降级（日常 patch 无需手工 bump）；涉及时同步 `provisioning.json` 与 `THIRD-PARTY-LICENSES.txt`
+- [ ] `ghost.json.version` 未降级（日常 patch 无需手工 bump）；涉及时同步 `THIRD-PARTY-LICENSES.txt`
 - [ ] 若改动第三方 OAuth scope 或依赖未就绪宿主授权，已在 PR 说明写清状态
 - [ ] 每个 commit 带 DCO 签名（`git commit -s`）
 
@@ -170,8 +172,10 @@ cindy-art/
 └── settings.html   # 插件自有的图片/视频模型设置
 ```
 
-根目录的 `provisioning.json` 按插件声明哪些受众会把它作为内置插件装上。每个插件目录
-都有对应条目，因此新增插件时也要同步加一行。
+> **关于默认分发（`provisioning.json` / `audience`）的下线说明：**
+> 仓库根目录原有的 `provisioning.json`（`audience`）默认内置下发能力**已下线**。
+> 新增或更新插件无需再维护该文件，合入上架后默认仅在市场供用户自选安装；
+> 如需为某个插件申请默认分发，请单独提 [Issue](https://github.com/makecindy/cindy-official-plugins/issues/new)。
 
 `.tests/` 目录存放插件行为测试；`*.test.mjs` 用 Node 内置 test runner 运行
 （`node --test .tests/<文件>.test.mjs`），同时支撑 PR 校验 Workflow 与发布门禁。
@@ -351,7 +355,7 @@ unzip -Z1 /tmp/my-plugin-1.0.0.cindy
 官方仓插件走上文的 PR 流程；客户端社区投稿和 `intent: 'publish'` 组织发布是其它目标。
 迁移步骤、完整声明示例与 PR 验证包下载见[依赖接入指南](docs/binary-dependencies.zh-CN.md)。
 
-提交到官方仓库前，还必须补充 `provisioning.json` 条目，并在 Manifest 中声明恰好
+提交到官方仓库前，还必须在 Manifest 中声明恰好
 `zh-CN`、`en`、`ja`、`ko` 四份 locale 文件，完整覆盖插件文案和全部工具描述；随后
 按 [`CONTRIBUTING.zh-CN.md`](./CONTRIBUTING.zh-CN.md) 自查。可以先开 PR 从 CI 取得
 测试包；自动化测试与 CI 试打包是合并门禁，人工实机测试推荐用于全新插件首发或重大

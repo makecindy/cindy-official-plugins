@@ -259,7 +259,7 @@ Establish stable/Beta release evidence before relying on the hidden card or sett
 
 - `defaultInstall`, `installAudience`, and `visibilityAudience` are server and platform policy fields, not `ghost.json` fields. If written into a manifest they are kept as unknown extensions, but they do not trigger default installation or change visibility.
 - A first release defaults to `defaultInstall=false`. Public-market default installation is configured by operators with `plugin.write`; organization plugins are configured by organization admins for members, departments, and other conditions. The package only supplies versions and capabilities and cannot decide whether it is installed by default.
-- The official repository's built-in audience is declared in the root `provisioning.json`. Add or update that entry with the plugin, as described in the README.
+- Repository-level default distribution via root `provisioning.json` (`audience`) has been **retired**. Official plugins merged to this repository are listed on the marketplace as opt-in installs by default; if a plugin needs default distribution, please open a separate [issue](https://github.com/makecindy/cindy-official-plugins/issues/new).
 - First installation lists the plugin's declared permissions for user confirmation. An update asks again only when permissions grow; market updates without new permissions may install silently. Local `.cindy` packages do not auto-update. Trusted `defaultInstall` delivery does not ask the first-install confirmation.
 
 ## Runtime interfaces: choose the execution boundary first
