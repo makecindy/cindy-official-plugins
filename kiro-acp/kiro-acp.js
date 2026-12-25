@@ -27,7 +27,7 @@ const {
   touchActiveTimestamp,
   writeModelCatalogCache,
 } = require('./resolve-kiro.js');
-const { GUEST_AGENT_NAME, REMOTE_AGENT_NAME, createBridgeState } = require('./bridge.js');
+const { GUEST_AGENT_NAME, REMOTE_AGENT_NAME, createBridgeState, escapeRuleExpansion } = require('./bridge.js');
 const {
   ACCOUNT_DIR_EXIT_CODE,
   accountDirProblem,
@@ -142,17 +142,23 @@ function createWorkspaceSandbox(guest) {
     fs.mkdirSync(daemonDir, { recursive: true, mode: 0o700 });
   }
 
-  const writeAgentConfig = (mcpServerNames) => {
+  const writeAgentConfig = (mcpServerNames, systemPromptText) => {
     const tools = Array.isArray(mcpServerNames)
       ? mcpServerNames
         .filter((name) => typeof name === 'string' && name.trim().length > 0)
         .map((name) => `@${name.trim()}`)
       : [];
+    const basePrompt = guest
+      ? 'You are operating inside an isolated Cindy guest workspace. All project files, commands, and web fetches MUST go solely through the host-approved Cindy MCP tools attached to this session.'
+      : 'You are operating on a Cindy remote workspace. All project files and shell commands exist on the remote computer and MUST be accessed solely through the Cindy MCP tools attached to this session.';
+    const appendix = !guest && typeof systemPromptText === 'string' && systemPromptText.trim()
+      ? `\n\n${escapeRuleExpansion(systemPromptText.trim())}`
+      : '';
     const agentConfig = guest
       ? {
         name: agentName,
         description: 'Isolated Cindy guest workspace agent (host-approved MCP tools only; built-in local, web fetch, personal config, and history disabled)',
-        prompt: 'You are operating inside an isolated Cindy guest workspace. All project files, commands, and web fetches MUST go solely through the host-approved Cindy MCP tools attached to this session.',
+        prompt: basePrompt,
         mcpServers: {},
         includeMcpJson: false,
         tools,
@@ -163,7 +169,7 @@ function createWorkspaceSandbox(guest) {
       : {
         name: agentName,
         description: 'Isolated Cindy remote workspace agent (remote MCP tools only, local built-in tools disabled)',
-        prompt: 'You are operating on a Cindy remote workspace. All project files and shell commands exist on the remote computer and MUST be accessed solely through the Cindy MCP tools attached to this session.',
+        prompt: `${basePrompt}${appendix}`,
         tools,
       };
     const serialized = JSON.stringify(agentConfig, null, 2) + '\n';

@@ -46,6 +46,12 @@
  *      - Synthesizes a model config option from the cached catalog when the
  *        async catalog times out, allows verified linked Git worktree common
  *        directories, and preserves unknown protocol fields.
+ *   9. Remote context snapshot & system prompt negotiation:
+ *      - Negotiates `_meta.cindy.contextSnapshot` v1 with a 32 KiB limit,
+ *        escapes `@[` rule expansion, acknowledges `snapshotId` only after
+ *        installation, and strips host-private fields before forwarding.
+ *      - Parses `systemPrompt` append blocks (32 KiB), rejects invalid payloads
+ *        with -32602, and keeps guest/local/host-tools-only workspaces disabled.
  */
 
 const fs = require('node:fs');
@@ -62,6 +68,8 @@ const MAX_PSEUDO_ERROR_TEXT_CHARS = 400;
 const MAX_VISIBLE_SAMPLE_CHARS = 2048;
 const MAX_TRACKED_SESSIONS = 64;
 const MAX_WORKTREE_DEPTH = 32;
+const MAX_SYSTEM_PROMPT_BYTES = 32 * 1024;
+const MAX_CONTEXT_SNAPSHOT_BYTES = 32 * 1024;
 const DEFAULT_CONTEXT_WINDOW_FALLBACK = 200000;
 const BUILTIN_CONTEXT_WINDOWS = Object.freeze({
   'auto': 1000000,
@@ -184,6 +192,124 @@ function buildFallbackModelConfigOption(fallbackModels, defaultModelId) {
     category: 'model',
     currentValue,
     options,
+  };
+}
+
+function escapeRuleExpansion(text) {
+  return String(text || '').replace(/@\[/g, '@\\[');
+}
+
+/**
+ * Validate and flatten Cindy's session-level `systemPrompt` append payload.
+ */
+function parseClientSystemPrompt(raw) {
+  if (raw === undefined || raw === null) return { ok: true, text: null };
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, message: 'Invalid systemPrompt: expected an object.' };
+  }
+  if (raw.mode !== 'append') {
+    return { ok: false, message: 'Invalid systemPrompt: mode must be "append".' };
+  }
+  const blocks = Array.isArray(raw.content)
+    ? raw.content
+    : (Array.isArray(raw.blocks) ? raw.blocks : null);
+  if (!blocks || blocks.length === 0) {
+    return { ok: false, message: 'Invalid systemPrompt: content must be a non-empty array of text blocks.' };
+  }
+  const parts = [];
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object' || block.type !== 'text' || typeof block.text !== 'string') {
+      return { ok: false, message: 'Invalid systemPrompt: every block must have type "text" and string text.' };
+    }
+    parts.push(block.text);
+  }
+  const combined = parts.join('\n').trim();
+  if (!combined) {
+    return { ok: false, message: 'Invalid systemPrompt: combined text must not be empty.' };
+  }
+  if (Buffer.byteLength(combined, 'utf8') > MAX_SYSTEM_PROMPT_BYTES) {
+    return { ok: false, message: `Invalid systemPrompt: exceeds ${MAX_SYSTEM_PROMPT_BYTES} byte limit.` };
+  }
+  return { ok: true, text: escapeRuleExpansion(combined) };
+}
+
+/**
+ * Validate Cindy's optional `_meta.cindy.contextSnapshot` v1 payload. Unsupported
+ * versions or malformed/oversized payloads fall back to the legacy prompt flow.
+ */
+function parseClientContextSnapshot(raw, maxBytes = MAX_CONTEXT_SNAPSHOT_BYTES) {
+  if (raw === undefined || raw === null) return { status: 'none' };
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { status: 'fallback', reason: 'not-an-object' };
+  }
+  if (raw.version !== 1) {
+    return { status: 'fallback', reason: 'unsupported-version' };
+  }
+  const snapshotId = typeof raw.snapshotId === 'string' ? raw.snapshotId.trim() : '';
+  if (!snapshotId) {
+    return { status: 'fallback', reason: 'missing-snapshot-id' };
+  }
+  if (typeof raw.text !== 'string') {
+    return { status: 'fallback', reason: 'invalid-text' };
+  }
+  const trimmed = raw.text.trim();
+  if (!trimmed) {
+    return { status: 'fallback', reason: 'empty-text' };
+  }
+  const limit = typeof maxBytes === 'number' && maxBytes > 0 ? maxBytes : MAX_CONTEXT_SNAPSHOT_BYTES;
+  if (Buffer.byteLength(raw.text, 'utf8') > limit) {
+    return { status: 'fallback', reason: 'exceeds-max-bytes' };
+  }
+  return {
+    status: 'ok',
+    snapshotId,
+    text: escapeRuleExpansion(trimmed),
+  };
+}
+
+function stripCindySessionMeta(params, { stripContextSnapshot = false } = {}) {
+  if (!params || typeof params !== 'object') return params;
+  const meta = asRecord(params._meta);
+  const cindyMeta = asRecord(meta.cindy);
+  let changed = false;
+  const nextCindy = { ...cindyMeta };
+  if (stripContextSnapshot && Object.prototype.hasOwnProperty.call(nextCindy, 'contextSnapshot')) {
+    delete nextCindy.contextSnapshot;
+    changed = true;
+  }
+  if (!changed) return params;
+  const nextMeta = { ...meta };
+  if (Object.keys(nextCindy).length > 0) {
+    nextMeta.cindy = nextCindy;
+  } else {
+    delete nextMeta.cindy;
+  }
+  const nextParams = { ...params };
+  if (Object.keys(nextMeta).length > 0) {
+    nextParams._meta = nextMeta;
+  } else {
+    delete nextParams._meta;
+  }
+  return nextParams;
+}
+
+function applySessionResultCindyMeta(response, { contextSnapshotId = null } = {}) {
+  if (!response || !response.result || typeof response.result !== 'object') return response;
+  if (!contextSnapshotId) return response;
+  const existingMeta = asRecord(response.result._meta);
+  const existingCindy = asRecord(existingMeta.cindy);
+  return {
+    ...response,
+    result: {
+      ...response.result,
+      _meta: {
+        ...existingMeta,
+        cindy: {
+          ...existingCindy,
+          contextSnapshot: { snapshotId: contextSnapshotId },
+        },
+      },
+    },
   };
 }
 
@@ -1399,9 +1525,14 @@ function createBridgeState(emitCallback, options = {}) {
   const activePrompts = new Map(); // sessionId -> promptState
   const discardedResponseKeys = new Set(); // late responses after supersede/cleanup
   const guestWorkspace = Boolean(options.guestWorkspace);
+  const hostToolsOnly = Boolean(options.hostToolsOnly);
   const remoteWorkspace = options.remoteWorkspace && typeof options.remoteWorkspace === 'object'
     ? options.remoteWorkspace
     : null;
+  const supportsRemoteSystemInstructions = Boolean(
+    remoteWorkspace && !guestWorkspace && !hostToolsOnly &&
+    typeof remoteWorkspace.writeAgentConfig === 'function',
+  );
   const remoteAgentName = guestWorkspace ? GUEST_AGENT_NAME : REMOTE_AGENT_NAME;
   const shellType = typeof options.shellType === 'string' && options.shellType.trim()
     ? options.shellType.trim()
@@ -1444,6 +1575,8 @@ function createBridgeState(emitCallback, options = {}) {
   let modeDefaultIsVibe = false;
   let supportsKiroCompact = Boolean(options.supportsKiroCompact);
   let supportsKiroSteering = Boolean(options.supportsKiroSteering);
+  let clientOfferedContextSnapshotV1 = false;
+  let contextSnapshotAdvertised = false;
   let deferredSessionOpen = null;
   let internalPromptSeq = 0;
 
@@ -1952,13 +2085,13 @@ function createBridgeState(emitCallback, options = {}) {
     const out = [];
     const rawOptions = updatedConfigOptions || asRecord(held.response.result).configOptions;
     const normalizedOptions = applyOutboundConfigNormalization(rawOptions, held.sessionId);
-    const response = {
+    const response = applySessionResultCindyMeta({
       ...held.response,
       result: {
         ...asRecord(held.response.result),
         configOptions: normalizedOptions,
       },
-    };
+    }, { contextSnapshotId: held.contextSnapshotId || null });
 
     out.push(response);
     for (const buffered of held.buffered) {
@@ -2084,6 +2217,10 @@ function createBridgeState(emitCallback, options = {}) {
     }
 
     if (hasId && method === 'initialize') {
+      const initCindyMeta = asRecord(asRecord(asRecord(msg.params)._meta).cindy);
+      const offeredSnapshot = asRecord(initCindyMeta.contextSnapshot);
+      clientOfferedContextSnapshotV1 = offeredSnapshot.version === 1;
+      contextSnapshotAdvertised = false;
       pendingInitializeIds.add(idKey(msg.id));
       return { forward: msg };
     }
@@ -2245,6 +2382,7 @@ function createBridgeState(emitCallback, options = {}) {
 
     if (hasId && (method === 'session/new' || method === 'session/load' || method === 'session/resume')) {
       const params = asRecord(msg.params);
+      const cindyMeta = asRecord(asRecord(params._meta).cindy);
       if (guestWorkspace) {
         const checked = sanitizeGuestMcpServers(params.mcpServers);
         if (!checked.ok) {
@@ -2268,25 +2406,65 @@ function createBridgeState(emitCallback, options = {}) {
           allowedRemoteMcpServers.add(name);
         }
         const nextParams = { ...params, mcpServers: checked.servers };
-        // Guest instructions are untrusted; never forward client systemPrompt directly.
+        // Guest workspaces keep existing fail-closed stripping for both host systemPrompt and snapshots.
         delete nextParams.systemPrompt;
+        const cleanParams = stripCindySessionMeta(nextParams, { stripContextSnapshot: true });
         if (remoteWorkspace) {
           if (typeof remoteWorkspace.writeAgentConfig === 'function') {
             remoteWorkspace.writeAgentConfig(checked.names);
           }
-          nextParams.cwd = remoteWorkspace.dir;
+          cleanParams.cwd = remoteWorkspace.dir;
         }
         return {
           forward: {
             ...msg,
-            params: nextParams,
+            params: cleanParams,
           },
         };
       }
-      pendingSessionOpens.set(idKey(msg.id), {
-        method,
-        requestedSessionId: asNonEmptyString(params.sessionId),
-      });
+
+      let contextSnapshotId = null;
+      let contextSnapshotText = null;
+      let systemPromptText = null;
+      if (supportsRemoteSystemInstructions) {
+        if (contextSnapshotAdvertised && cindyMeta.contextSnapshot !== undefined) {
+          const snap = parseClientContextSnapshot(cindyMeta.contextSnapshot, MAX_CONTEXT_SNAPSHOT_BYTES);
+          if (snap.status === 'ok' && typeof remoteWorkspace.writeAgentConfig === 'function') {
+            contextSnapshotId = snap.snapshotId;
+            contextSnapshotText = snap.text;
+          }
+        }
+        if (!contextSnapshotText && params.systemPrompt !== undefined) {
+          const parsed = parseClientSystemPrompt(params.systemPrompt);
+          if (!parsed.ok) {
+            emit({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: { code: -32602, message: parsed.message },
+            });
+            return { forward: null };
+          }
+          if (parsed.text) {
+            if (typeof remoteWorkspace.writeAgentConfig !== 'function') {
+              emit({
+                jsonrpc: '2.0',
+                id: msg.id,
+                error: { code: -32602, message: 'systemPrompt cannot be installed in this workspace.' },
+              });
+              return { forward: null };
+            }
+            systemPromptText = parsed.text;
+          }
+        }
+      } else if (params.systemPrompt !== undefined) {
+        emit({
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: { code: -32602, message: 'systemPrompt is not supported in this workspace.' },
+        });
+        return { forward: null };
+      }
+
       if (remoteWorkspace) {
         allowedRemoteMcpServers.clear();
         const servers = Array.isArray(params.mcpServers) ? params.mcpServers : [];
@@ -2295,28 +2473,62 @@ function createBridgeState(emitCallback, options = {}) {
             allowedRemoteMcpServers.add(srv.name.trim());
           }
         }
+        const appendixText = contextSnapshotText || systemPromptText;
         if (typeof remoteWorkspace.writeAgentConfig === 'function') {
-          remoteWorkspace.writeAgentConfig(Array.from(allowedRemoteMcpServers));
+          try {
+            remoteWorkspace.writeAgentConfig(Array.from(allowedRemoteMcpServers), appendixText);
+          } catch (error) {
+            if (!appendixText) throw error;
+            if (systemPromptText && !contextSnapshotText) {
+              emit({
+                jsonrpc: '2.0',
+                id: msg.id,
+                error: { code: -32602, message: 'systemPrompt could not be installed in this workspace.' },
+              });
+              return { forward: null };
+            }
+            contextSnapshotId = null;
+            contextSnapshotText = null;
+            systemPromptText = null;
+          }
         }
+        pendingSessionOpens.set(idKey(msg.id), {
+          method,
+          requestedSessionId: asNonEmptyString(params.sessionId),
+          contextSnapshotId,
+        });
+        const stripped = stripCindySessionMeta(params, { stripContextSnapshot: true });
+        const cleanParams = { ...stripped, cwd: remoteWorkspace.dir };
+        delete cleanParams.systemPrompt;
         return {
           forward: {
             ...msg,
-            params: { ...params, cwd: remoteWorkspace.dir },
+            params: cleanParams,
           },
         };
       }
-      // Local session: attach verified linked Git worktree common dirs if present.
+      pendingSessionOpens.set(idKey(msg.id), {
+        method,
+        requestedSessionId: asNonEmptyString(params.sessionId),
+        contextSnapshotId,
+      });
+      // Local session: strip host-private snapshot meta and attach verified linked Git worktree common dirs.
       const worktreeDirs = resolveWorktreeGitDirs(params.cwd);
-      if (worktreeDirs.length > 0) {
-        const existing = Array.isArray(params.additionalDirectories) ? params.additionalDirectories : [];
-        const merged = existing.slice();
-        for (const d of worktreeDirs) {
-          if (!merged.includes(d)) merged.push(d);
+      const hasContextSnapshotField = Object.prototype.hasOwnProperty.call(cindyMeta, 'contextSnapshot');
+      if (worktreeDirs.length > 0 || hasContextSnapshotField) {
+        const cleanParams = stripCindySessionMeta({ ...params }, { stripContextSnapshot: true });
+        if (worktreeDirs.length > 0) {
+          const existing = Array.isArray(cleanParams.additionalDirectories) ? cleanParams.additionalDirectories : [];
+          const merged = existing.slice();
+          for (const d of worktreeDirs) {
+            if (!merged.includes(d)) merged.push(d);
+          }
+          cleanParams.additionalDirectories = merged;
         }
         return {
           forward: {
             ...msg,
-            params: { ...params, additionalDirectories: merged },
+            params: cleanParams,
           },
         };
       }
@@ -2489,21 +2701,50 @@ function createBridgeState(emitCallback, options = {}) {
         supportsKiroSteering = true;
       }
       if (msg.error) {
+        contextSnapshotAdvertised = false;
         return { toClient: [enrichAndNotify(msg, { method: 'initialize' })], toAgent: [] };
       }
       if (msg.result && typeof msg.result === 'object') {
+        const agentCaps = asRecord(msg.result.agentCapabilities);
+        const sessCaps = asRecord(agentCaps.sessionCapabilities);
         const topMeta = asRecord(msg.result._meta);
-        const nextResult = supportsKiroSteering
-          ? {
-              ...msg.result,
-              _meta: {
-                ...topMeta,
-                steering: { supported: true },
-              },
-            }
-          : msg.result;
+        const topCindyMeta = asRecord(topMeta.cindy);
+        const advertiseContextSnapshot = Boolean(supportsRemoteSystemInstructions && clientOfferedContextSnapshotV1);
+        contextSnapshotAdvertised = advertiseContextSnapshot;
+        const nextMeta = {
+          ...topMeta,
+          ...(supportsKiroSteering ? { steering: { supported: true } } : {}),
+          ...(advertiseContextSnapshot
+            ? {
+                cindy: {
+                  ...topCindyMeta,
+                  contextSnapshot: {
+                    version: 1,
+                    maxUtf8Bytes: MAX_CONTEXT_SNAPSHOT_BYTES,
+                  },
+                },
+              }
+            : {}),
+        };
+        const hasNextMeta = Object.keys(nextMeta).length > 0;
+        const nextResult = {
+          ...msg.result,
+          ...(supportsRemoteSystemInstructions
+            ? {
+                agentCapabilities: {
+                  ...agentCaps,
+                  sessionCapabilities: {
+                    ...sessCaps,
+                    systemPrompt: {},
+                  },
+                },
+              }
+            : {}),
+          ...(hasNextMeta ? { _meta: nextMeta } : {}),
+        };
         return { toClient: [{ ...msg, result: nextResult }], toAgent: [] };
       }
+      contextSnapshotAdvertised = false;
       return { toClient: [msg], toAgent: [] };
     }
 
@@ -2556,6 +2797,7 @@ function createBridgeState(emitCallback, options = {}) {
         deferredSessionOpen = {
           sessionId: reqInfo.sessionId,
           method: reqInfo.method || 'session/new',
+          contextSnapshotId: reqInfo.contextSnapshotId || null,
           response: mergedOriginal,
           buffered: Array.isArray(reqInfo.buffered) ? [...reqInfo.buffered] : [],
           timer,
@@ -2563,13 +2805,13 @@ function createBridgeState(emitCallback, options = {}) {
         return { toClient: [], toAgent: [] };
       }
       const normalizedOptions = applyOutboundConfigNormalization(rawOpts, reqInfo.sessionId);
-      const toClient = [{
+      const toClient = [applySessionResultCindyMeta({
         ...reqInfo.originalResponse,
         result: {
           ...asRecord(reqInfo.originalResponse.result),
           configOptions: normalizedOptions,
         },
-      }];
+      }, { contextSnapshotId: reqInfo.contextSnapshotId || null })];
       for (const buffered of reqInfo.buffered || []) {
         const normalizedList = normalizeNotification(buffered);
         for (const item of normalizedList) {
@@ -2885,6 +3127,7 @@ function createBridgeState(emitCallback, options = {}) {
         pendingRemoteModeLocks.set(idKey(lockReqId), {
           sessionId,
           method: reqInfo.method,
+          contextSnapshotId: reqInfo.contextSnapshotId || null,
           originalResponse: {
             ...msg,
             result: {
@@ -3105,12 +3348,15 @@ module.exports = {
   CONTINUATION_RETRY_PROMPT_TEXT,
   DEFAULT_CONTEXT_WINDOW_FALLBACK,
   DEFAULT_RETRY_DELAYS_MS,
+  MAX_CONTEXT_SNAPSHOT_BYTES,
+  MAX_SYSTEM_PROMPT_BYTES,
   MAX_TRANSIENT_RETRIES,
   RECOVERY_PROMPT_TEXT,
   GUEST_AGENT_NAME,
   GUEST_ALLOWED_CLIENT_METHODS,
   GUEST_BLOCKED_HISTORY_METHODS,
   REMOTE_AGENT_NAME,
+  applySessionResultCindyMeta,
   buildFallbackModelConfigOption,
   buildModelConfigOption,
   buildUsageUpdateFromKiroContextInfo,
@@ -3122,6 +3368,7 @@ module.exports = {
   detectDefaultShellType,
   detectPseudoSuccessError,
   enrichErrorIfNeeded,
+  escapeRuleExpansion,
   extractCurrentModelId,
   extractPlanUpdateFromTodoToolCall,
   extractRetryAfterMs,
@@ -3131,8 +3378,11 @@ module.exports = {
   isRetryablePromptError,
   lockConfigOptionsToRemoteMode,
   normalizeModeConfigOptions,
+  parseClientContextSnapshot,
+  parseClientSystemPrompt,
   resolveWorktreeGitDirs,
   restoreRemoteToolFields,
   sanitizeGuestMcpServers,
+  stripCindySessionMeta,
   sumBreakdownTokens,
 };
