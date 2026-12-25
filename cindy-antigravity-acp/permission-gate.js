@@ -31,9 +31,11 @@
  *  - Since agy 1.5.25 a hook that fails lets the tool run, so the hook command prints a fixed `deny`
  *    whenever this process cannot be reached or does not answer in time.
  *  - Support is declared only when the hooks are in place and agy is at least the version below.
- *  - The hook files are written again before each restricted turn, and a restricted turn in which
- *    agy shows model activity without having run the hooks, or completes a call it did not ask the
- *    hook about, ends the task.
+ *  - A command the user allowed can replace anything in the hook directory. So before each turn the
+ *    hooks and the socket are put back unless they are the ones made here, and while the socket is
+ *    not, every call that still arrives is denied.
+ *  - A restricted turn in which agy shows model activity without having run the hooks, or completes
+ *    a call without having asked Cindy, ends the task.
  */
 
 const fs = require('node:fs');
@@ -62,10 +64,17 @@ const ASK_BODY = JSON.stringify({ decision: 'force_ask', reason: ASK_REASON });
 const DENY_BODY = JSON.stringify({ decision: 'deny', reason: DENY_REASON });
 /** Updates only a model call produces. Slash commands answer with message text and call no model. */
 const MODEL_ACTIVITY = new Set(['agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan']);
+/** The message never reached agy: sending it again is safe. */
+const NOT_SENT_MESSAGE =
+  '无法为这条消息启用逐次确认，消息没有发送，任务已停止。请重新发送。\n\n'
+  + 'The per-call confirmation this message requires could not be set up, so the message was not sent and the task was stopped. '
+  + 'Send it again.';
+/** agy was already working: a tool may have run, so the message must not simply be sent again. */
 const UNPROTECTED_MESSAGE =
-  'Antigravity 没有执行 Cindy 为这条消息设置的逐次确认，任务已停止。请更新 Antigravity CLI 后重试，或换一个模型。\n\n'
+  'Antigravity 没有执行 Cindy 为这条消息设置的逐次确认，任务已停止。停止前可能已有工具执行，结果未知：'
+  + '请先核对文件、已发送的内容和远端状态，不要直接重发这条消息。\n\n'
   + 'Antigravity did not apply the per-call confirmation Cindy requires for this message, so the task was stopped. '
-  + 'Update the Antigravity CLI and try again, or choose another model.';
+  + 'A tool may already have run and its outcome is unknown: check files, sent content and remote state first, and do not simply send the message again.';
 
 function remember(map, key, value) {
   if (map.size >= MAX_TRACKED && !map.has(key)) map.delete(map.keys().next().value);
@@ -84,7 +93,7 @@ function withCommandFields(toolCall) {
 
 /** Which turn each tool call belongs to, and whether it has to ask. No I/O. */
 function createTurnTracker() {
-  /** sessionId -> { turn, watching, conversations: Map<id, turn>, calls: Map<toolCallId, turn> } */
+  /** sessionId -> { turn, watching, conversations: Map<id, turn>, calls: Map<toolCallId, { turn, ask, asked }> } */
   const sessions = new Map();
   let restrictedSeen = false;
 
@@ -118,16 +127,21 @@ function createTurnTracker() {
     // Not attributable to a turn: only safe while this process has never had a restricted one.
     if (!turn) return restrictedSeen ? DENY_BODY : '';
     const { id } = payload.toolCall;
-    if (typeof id === 'string' && id) remember(session.calls, isRoot ? id : `${conversation}:${id}`, turn);
-    else if (turn.restricted) return DENY_BODY;
-    return turn.restricted || session.turn.restricted ? ASK_BODY : '';
+    const ask = turn.restricted || session.turn.restricted;
+    if (typeof id === 'string' && id) remember(session.calls, isRoot ? id : `${conversation}:${id}`, { turn, ask, asked: false });
+    else if (ask) return DENY_BODY;
+    return ask ? ASK_BODY : '';
   }
 
-  function turnOf(sessionId, toolCallId) {
+  /** The turn a permission request belongs to; notes that agy asked about the call. */
+  function requested(sessionId, toolCallId) {
     const session = sessions.get(sessionId);
     if (!session) return null;
     const call = session.calls.get(toolCallId);
-    if (call) return call;
+    if (call) {
+      call.asked = true;
+      return call.turn;
+    }
     const separator = typeof toolCallId === 'string' ? toolCallId.indexOf(':') : -1;
     return (separator > 0 && session.conversations.get(toolCallId.slice(0, separator))) || session.turn;
   }
@@ -137,14 +151,15 @@ function createTurnTracker() {
     const session = sessions.get(sessionId);
     if (!session?.watching || !MODEL_ACTIVITY.has(update?.sessionUpdate)) return false;
     // A call the hook has seen, possibly one of an earlier turn that ends only now.
-    if (session.calls.has(update.toolCallId)) return false;
+    const call = session.calls.get(update.toolCallId);
+    if (call) return update.status === 'completed' && call.ask && !call.asked;
     return !session.turn.hooked || update.status === 'completed';
   }
 
   return {
     startTurn,
     hook,
-    turnOf,
+    requested,
     unprotected,
     /** History replayed while a session is loaded again is not work of the last turn. */
     stopWatching(sessionId) {
@@ -203,12 +218,38 @@ function createHookServer(decide) {
 function createPermissionGate(hookDir, { platform = process.platform, runner = detectReadGateRunner({ platform }) } = {}) {
   if (!hookDir || !runner || platform === 'win32') return null;
   const agentsDir = path.join(hookDir, '.agents');
+  const socketFile = path.join(hookDir, SOCKET_FILE);
   const tracker = createTurnTracker();
-  const server = createHookServer(tracker.hook);
   const commands = hookCommands(runner);
-  let listening = false;
+  let server = null;
+  let socket = null;
   let declared = false;
 
+  /** Whether the hooks still reach this process: the socket file is the one made here. */
+  function ownSocket() {
+    const now = fs.lstatSync(socketFile, { bigint: true, throwIfNoEntry: false });
+    return Boolean(socket && now && now.isSocket() && now.dev === socket.dev && now.ino === socket.ino);
+  }
+
+  function close() {
+    if (!server) return;
+    server.close();
+    server.closeAllConnections();
+    server = null;
+  }
+
+  function listen() {
+    close();
+    fs.rmSync(socketFile, { recursive: true, force: true });
+    server = createHookServer((payload) => (ownSocket() ? tracker.hook(payload) : DENY_BODY));
+    server.on('error', () => {});
+    // Listening on a path takes effect at once; only the event comes later.
+    server.listen(socketFile);
+    if (!server.listening) throw new Error('Cannot listen on the hook socket');
+    socket = fs.lstatSync(socketFile, { bigint: true });
+  }
+
+  /** Puts the hooks and the socket back unless they are the ones made here. */
   function install() {
     fs.mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
     const handler = (command) => ({ type: 'command', command, timeout: HOOK_TIMEOUT_SECONDS });
@@ -223,26 +264,21 @@ function createPermissionGate(hookDir, { platform = process.platform, runner = d
     if (!fs.existsSync(hooksFile) || fs.readFileSync(hooksFile, 'utf8') !== hooks) {
       fs.writeFileSync(hooksFile, hooks, { encoding: 'utf8', mode: 0o600 });
     }
+    if (!ownSocket()) listen();
   }
 
   try {
     install();
   } catch {
+    close();
     return null;
   }
-  // Until the socket is there, and after it is gone, every tool call is denied.
-  const ready = new Promise((resolve) => {
-    server.once('listening', () => { listening = true; resolve(); });
-    server.on('error', resolve);
-    server.listen(path.join(hookDir, SOCKET_FILE));
-  });
 
   return {
-    ready,
-    close: () => { server.close(); server.closeAllConnections(); },
+    close,
 
     completeInitializeResult(result) {
-      if (!listening || !isObject(result) || !versionAtLeast(result.agentInfo?.version, PERMISSION_GATE_MIN_VERSION)) return result;
+      if (!isObject(result) || !versionAtLeast(result.agentInfo?.version, PERMISSION_GATE_MIN_VERSION)) return result;
       declared = true;
       const meta = isObject(result._meta) ? result._meta : {};
       return { ...result, _meta: { ...meta, permissionGate: { supported: true } } };
@@ -260,12 +296,11 @@ function createPermissionGate(hookDir, { platform = process.platform, runner = d
       if (method === 'session/load' || method === 'session/resume') tracker.stopWatching(params?.sessionId);
       const turn = method === 'session/prompt' ? params?._meta?.permissionGate : null;
       if (!isObject(turn) || typeof turn.turnId !== 'string') return null;
-      if (turn.scope === RESTRICTED_SCOPE) {
-        try {
-          install();
-        } catch {
-          return UNPROTECTED_MESSAGE;
-        }
+      try {
+        install();
+      } catch {
+        // An ordinary turn goes on: calls whose hook gets no answer are denied.
+        if (turn.scope === RESTRICTED_SCOPE) return NOT_SENT_MESSAGE;
       }
       tracker.startTurn(params.sessionId, turn);
       return null;
@@ -276,7 +311,7 @@ function createPermissionGate(hookDir, { platform = process.platform, runner = d
       const { params } = message;
       if (message.method === 'session/update') return tracker.unprotected(params?.sessionId, params?.update) ? null : message;
       if (message.method !== 'session/request_permission' || !isObject(params)) return message;
-      const turn = tracker.turnOf(params.sessionId, params.toolCall?.toolCallId);
+      const turn = tracker.requested(params.sessionId, params.toolCall?.toolCallId);
       if (!turn) return message;
       return {
         ...message,
@@ -290,4 +325,4 @@ function createPermissionGate(hookDir, { platform = process.platform, runner = d
   };
 }
 
-module.exports = { PERMISSION_GATE_MIN_VERSION, UNPROTECTED_MESSAGE, createPermissionGate, createTurnTracker };
+module.exports = { NOT_SENT_MESSAGE, PERMISSION_GATE_MIN_VERSION, UNPROTECTED_MESSAGE, createPermissionGate, createTurnTracker };

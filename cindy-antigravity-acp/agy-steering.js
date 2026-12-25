@@ -724,11 +724,11 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
   }
 
   /** Answers the running prompt with the reason, then stops agy before it does anything else. */
-  function endUnprotectedTurn(sessionId) {
+  function endUnprotectedTurn(sessionId, message) {
     if (unprotected) return;
     unprotected = true;
     const id = steering.activePromptId(sessionId);
-    if (id !== undefined) pushToClient(makeError(id, UNPROTECTED_MESSAGE));
+    if (id !== undefined) pushToClient(makeError(id, message));
     stop();
   }
 
@@ -763,7 +763,7 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
       if (message.id !== undefined) steering.handleAgentRequest(message);
       const gated = isAntigravity && permissionGate ? permissionGate.agentMessage(message) : message;
       if (gated === null) {
-        endUnprotectedTurn(message.params.sessionId);
+        endUnprotectedTurn(message.params.sessionId, UNPROTECTED_MESSAGE);
         return null;
       }
       const normalized = isAntigravity ? normalizeToolMessage(gated) : undefined;
@@ -934,7 +934,7 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
     }
     const refused = permissionGate?.clientRequest(outgoing);
     if (refused) {
-      endUnprotectedTurn(params.sessionId);
+      endUnprotectedTurn(params.sessionId, refused);
       return null;
     }
     errorRelay?.request(outgoing);
