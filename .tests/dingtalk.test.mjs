@@ -61,8 +61,6 @@ test('the manifest acts as the user through one OAuth account scoped to DingTalk
     assert.deepEqual(manifest.mcpApps.ui.tools[tool].visibility, ['app'], tool);
   }
   assert.deepEqual(Object.keys(manifest.locales).sort(), ['en', 'ja', 'ko', 'zh-CN']);
-  const provisioning = JSON.parse(read('../provisioning.json'));
-  assert.deepEqual(provisioning.ghosts.dingtalk, { audience: { emails: [] } });
   for (const readme of ['../README.md', '../README.zh-CN.md']) assert.match(read(readme), /\[`dingtalk`\]\(\.\/dingtalk\)/);
 });
 

@@ -51,8 +51,6 @@ test('the public plugin uses only the scoped credentials, sandbox and shared con
   assert.equal(manifest.mcpApps.ui.tools.help_send, undefined);
   assert.equal(manifest.mcpApps.ui.tools.help_search_people, undefined);
   assert.deepEqual(Object.keys(manifest.locales).sort(), ['en', 'ja', 'ko', 'zh-CN']);
-  const provisioning = JSON.parse(read('../provisioning.json'));
-  assert.deepEqual(provisioning.ghosts.wecom, { audience: { emails: [] } });
 });
 
 test('the Node entry listens when the Cindy launcher requires it as a module', () => {

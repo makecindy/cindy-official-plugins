@@ -2,18 +2,18 @@
 /* ============================================================================
  * X Manager · 电子脑(浏览器沙箱)
  *
- * 凭证零接触(硬红线):本文件从不读取、保存、转发任何 API key / access token。
+ * 授权凭证由宿主注入。新建的机器人令牌或直播密钥只加密交付给设置页。
  *   - 所有凭证由主机加密保管,并在 cindy.fetch 代发时按 ghost.json 的
  *     network.secrets[].inject 注入请求头;沙箱里拿不到明文。
  *   - 这里只经同源只读端点判断"某条凭证配没配、连没连"(/oauth、/secrets 的
  *     状态回查本身零令牌字节),用来给 agent 出结构化指引。
- *   - /kv 只写用量、路由及去重摘要与回执,绝不写凭证;也不打日志、不进 BroadcastChannel。
+ *   - /kv 只写用量、路由及去重摘要与回执,绝不写凭证;不打日志、不广播明文。
  * ==========================================================================*/
 
 /* ── 1. 常量:路由与端点(研究文档 xai-oauth.md §4;集中一处便于升级)────── */
 
 const PLUGIN_ID = 'x-manager';
-const PLUGIN_VERSION = '1.2.0';
+const PLUGIN_VERSION = '1.3.0';
 const SETTINGS_PATH = '「插件」面板 → X Manager';
 const SETTINGS_PATH_EN = 'Plugins panel → X Manager';
 
@@ -364,9 +364,11 @@ async function readCredentialState() {
   }
   const grokEntry = pickEntry(oauthList, ROUTES[ROUTE_OAUTH].secretKey);
   const xapiEntry = pickEntry(oauthList, X_API.secretKey);
+  const app = pickEntry(secretList, 'x_app_bearer');
   const keyEntry = pickEntry(secretList, ROUTES[ROUTE_API_KEY].secretKey);
   return {
     detection: 'introspect',
+    appTag: app?.saved ? 'app:'+String(app.tail || '') : null,
     grok: oauthList === null ? 'unknown' : oauthStatusOf(grokEntry),
     key: secretList === null ? 'unknown' : keyEntry && keyEntry.saved ? 'saved' : 'absent',
     posters: Array.isArray(xapiEntry?.accounts) ? xapiEntry.accounts : [],
@@ -829,12 +831,13 @@ async function toolStatus(msg) {
     grok_oauth: state.grok,
     xai_api_key: state.key,
     x_api: state.xapi,
+    app_bearer_configured: !!state.appTag,
     x_api_client_configured: state.xapiClient,
     search_route: route,
     post_available: state.xapi === 'unknown' ? null : state.posters.some(a => !!findPoster(state, a.label)),
     posting_accounts: state.posters.map(a => ({
       account: a.label, status: a.status, is_default: !!a.isDefault,
-      reconnect_for_media: !!a.scopeStale, selectable: !!findPoster(state, a.label),
+      review_permissions: !!a.scopeStale, selectable: !!findPoster(state, a.label),
     })),
     x_credits: msg.args?.credits_for ? await readCredits(msg, state) : null,
     detection: state.detection,
@@ -1145,6 +1148,11 @@ function findPoster(state, requested) {
   return matches.length === 1 && matches[0].id && matches[0].status === 'connected' ? matches[0] : null;
 }
 
+// Optional scopes may set scopeStale even on accounts that still have media access.
+function mediaDenied(error) {
+  return error?.message?.startsWith('X API media HTTP 403');
+}
+
 async function xRequest(msg, account, path, method = 'GET', data) {
   const res = await cindy.fetch({
     url: 'https://api.x.com/2/' + path, method, callId: msg.callId, authAccount: account.id,
@@ -1271,18 +1279,21 @@ async function fingerprint(parts) {
   return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-// Serialize reservations with usage updates. Persist only content digests, times and receipts.
-function receipt(key, action, id) {
+const receiptLifetimeMs = 24 * 60 * 60 * 1000;
+
+// A generic API confirmation can be consumed once. While its outcome is
+// unknown, the request digest also prevents sending it with a fresh preview.
+function receipt(key, action, id, requestKey) {
   const run = usageWriteChain.then(async () => {
     const kv = await readJson('/kv');
     if (!kv || typeof kv !== 'object' || Array.isArray(kv)) throw new Error('Post history unavailable');
-    const recent = (kv.recentPosts || []).filter(row => Date.now() - row.at < 86400000);
-    const prior = recent.find(row => row.key === key);
+    const recent = (kv.recentPosts || []).filter(row => Date.now() - row.at < receiptLifetimeMs);
+    const prior = recent.find(row => row.key === key || (requestKey && row.requestKey === requestKey));
     if (action === 'reserve' && prior) return prior;
     kv.recentPosts = recent.filter(row => row.key !== key);
     if (action !== 'remove') {
       if (kv.recentPosts.length >= 160) throw new Error('Post history full');
-      kv.recentPosts.push({ key, at: Date.now(), id: id || null });
+      kv.recentPosts.push({ key, at: Date.now(), id: id || null, ...(requestKey ? {requestKey} : {}) });
     }
     const saved = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
     if (!saved.ok) throw new Error('Cannot save post history');
@@ -1292,11 +1303,12 @@ function receipt(key, action, id) {
   return run;
 }
 
-async function toolPost(msg) {
+async function toolPost(msg, options = {}, idempotencyKey) {
+  const extra = Object.keys(options).length ? [options] : [];
   const args = msg.args || {};
   const text = typeof args.text === 'string' ? args.text : '';
   const trimmed = text.trim();
-  if (!trimmed) {
+  if (!trimmed && !options.quote_tweet_id && !options.poll && !options.media) {
     fail(msg.callId, 'INVALID_ARGS', [
       tx({ zh: 'text 是必填的,且必须是用户已确认的最终文案。', en: 'text is required and must be the final copy the user approved.' }),
     ]);
@@ -1334,11 +1346,11 @@ async function toolPost(msg) {
     images = video ? [] : media;
     // Preserve existing text/video receipts. Image order is part of both checks.
     const identity = images.length ? images.map(item => item.hash) : video?.hash;
-    const blocked = !account ? 'ACCOUNT_NOT_CONNECTED' : media.length && account.scopeStale ? 'RECONNECT_FOR_MEDIA' : null;
-    const preview = await fingerprint([account?.id, handle(args.account), text, replyTo, identity]);
+    const blocked = account ? null : 'ACCOUNT_NOT_CONNECTED';
+    const preview = await fingerprint([account?.id, handle(args.account), text, replyTo, identity, ...extra, ...(idempotencyKey ? [idempotencyKey] : [])]);
     if (!publishing) {
       return ok(msg.callId, {
-        posted: false, preview_only: true, account: account?.label || handle(args.account) || null,
+        posted: false, preview_only: true, ...extra.length ? {options} : {}, idempotency_key:idempotencyKey, account: account?.label || handle(args.account) || null,
         text, reply_to_id: replyTo || null, video: video ? { bytes: video.size, sha256: video.hash } : null,
         images: images.map(item => ({ mime: item.mime, bytes: item.size, sha256: item.hash })),
         weighted_length_lower_bound: length, blocker: blocked, preview_id: blocked ? null : preview,
@@ -1352,7 +1364,7 @@ async function toolPost(msg) {
     if (args.preview_id !== preview) return fail(msg.callId, 'PREVIEW_MISMATCH', tx({
       zh: '未发布。请先预览并确认相同的账号、文案、回复对象与附件。', en: 'Not posted. Preview and confirm the same account, text, reply target and attachment.',
     }));
-    key = await fingerprint([account.id, trimmed, replyTo, identity]);
+    key = await fingerprint([account.id, trimmed, replyTo, identity, ...extra]);
     const prior = await receipt(key, 'reserve');
     if (prior) return fail(msg.callId, 'DUPLICATE_POST', [
       tx({ zh: '24 小时内已有相同发布请求，已阻止重复提交。', en: 'Duplicate request blocked within 24 hours.' }),
@@ -1361,8 +1373,8 @@ async function toolPost(msg) {
     reserved = true;
     const me = await xRequest(msg, account, 'users/me');
     if (!me?.id || handle(me.username) !== handle(args.account)) throw new Error('ACCOUNT_MISMATCH');
-    const body = { text };
-    if (replyTo) body.reply = { in_reply_to_tweet_id: replyTo };
+    const body = { ...options, ...(text ? {text} : {}) };
+    if (replyTo) body.reply = { ...options.reply, in_reply_to_tweet_id: replyTo };
     if (media.length) {
       const ids = [];
       for (const item of media) ids.push(await uploadMedia(msg, account, item));
@@ -1371,12 +1383,16 @@ async function toolPost(msg) {
     dispatched = true;
     res = await cindy.fetch({
       url: X_API.tweetsUrl, authAccount: account.id, method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: { ...(idempotencyKey ? {'Idempotency-Key':idempotencyKey} : {}), 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(body), timeoutMs: 30000, callId: msg.callId,
     });
   } catch (e) {
     if (dispatched) throw e;
     if (reserved) await receipt(key, 'remove').catch(() => {});
+    if (mediaDenied(e)) return fail(msg.callId, 'RECONNECT_FOR_MEDIA', tx({
+      zh: 'X 拒绝媒体上传。请检查该账号的媒体权限和应用访问级别。未发送帖子。',
+      en: 'X denied the upload. Check media permission and app access. No post sent.',
+    }));
     return fail(msg.callId, 'POST_NOT_DISPATCHED', [
       tx({ zh: '检查或上传失败，未发帖。', en: 'Check or upload failed. No post sent.' }),
       String(e?.message || 'Unable to prepare the post').slice(0, 140),
@@ -1459,8 +1475,8 @@ async function toolPost(msg) {
           }
         : null,
       note: tx({
-        zh: '已发布。把链接给用户核对;删帖本插件 v1 不支持,需要撤回时让用户在 X 上自己删。',
-        en: 'Published. Share the link with the user for verification; deleting posts is out of scope for v1 — the user must delete it on X.',
+        zh: '已发布。把链接给用户核对;如需撤回，先预览 deletePosts 并单独确认。',
+        en: 'Published. Share the link with the user for verification; preview deletePosts and obtain separate confirmation before deleting.',
       }),
     });
     return;
@@ -1550,16 +1566,365 @@ async function toolPost(msg) {
   fail(msg.callId, code, lines);
 }
 
+
+// X v2. Only the reviewed local catalog supplies routes, methods and authorizations.
+let xCatalog;
+async function catalog() {
+  if (!xCatalog) {
+    const data = await readJson('/assets/operations.json');
+    if (!data?.ops?.getUsersMe || !data.schemas) throw Error('CATALOG_UNAVAILABLE');
+    xCatalog = data;
+  }
+  return xCatalog;
+}
+
+const owns = (obj, name) => Object.prototype.hasOwnProperty.call(obj, name);
+const objectValue = v => !!v && typeof v === 'object' && !Array.isArray(v);
+const digits = v => typeof v === 'string' && /^\d{1,20}$/.test(v);
+function requireApi(condition, code = 'INVALID_ARGS') {
+  if (!condition) throw Object.assign(Error(code), { apiCode: code });
+}
+async function toolCatalog(msg) {
+  const {ops, schemas, version, source} = await catalog();
+  const {operation, filter = '', schema} = msg.args || {};
+  const total = Object.keys(ops).length;
+  if (schema) {
+    requireApi(owns(schemas, schema), 'UNKNOWN_SCHEMA');
+    return ok(msg.callId, {version, schema, definition:schemas[schema]});
+  }
+  if (operation) {
+    requireApi(owns(ops, operation), 'UNKNOWN_OPERATION');
+    const op = ops[operation];
+    return ok(msg.callId, {source, version, operation, ...op, request: schemas[op.body?.ref],
+      preview_required:op.method !== 'GET' || !!op.credentialField, secure_delivery_required:!!op.credentialField});
+  }
+  const groups = {};
+  for (const [key, op] of Object.entries(ops)) {
+    if ((op.group+' '+op.path+' '+key).toLowerCase().includes(String(filter).toLowerCase())) {
+      (groups[op.group] ||= []).push(key);
+    }
+  }
+  ok(msg.callId, {source, version, total, groups, secure_delivery_required:Object.keys(ops).filter(name=>!!ops[name].credentialField)});
+}
+
+async function sealValue(jwk, value) {
+  if (typeof value !== 'string' || !value) throw Error('NO_CREDENTIAL');
+  const rsa = await crypto.subtle.importKey('jwk',jwk,{name:'RSA-OAEP',hash:'SHA-256'},false,['encrypt']);
+  const raw = crypto.getRandomValues(new Uint8Array(32));
+  const aes = await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await crypto.subtle.encrypt({name:'RSA-OAEP'},rsa,raw);
+  const data = await crypto.subtle.encrypt({name:'AES-GCM',iv},aes,new TextEncoder().encode(value));
+  return {iv:[...iv],key:[...new Uint8Array(key)],data:[...new Uint8Array(data)]};
+}
+
+async function receiveChannel() {
+  requireApi(typeof BroadcastChannel==='function' && crypto?.subtle,'OPEN_SECURE_RECEIVER');
+  const channel = new BroadcastChannel('x-manager/receive');
+  const id = crypto.randomUUID();
+  function exchange(kind, expected, packet) {
+    return new Promise((resolve,reject)=>{
+      const timer = setTimeout(()=>reject(Object.assign(Error(),{apiCode:packet ?
+        'DELIVERY_UNCONFIRMED' : 'OPEN_SECURE_RECEIVER'})),3000);
+      channel.onmessage = ({data})=>{
+        if (data?.id !== id || data.kind !== expected) return;
+        clearTimeout(timer);
+        resolve(data.publicKey);
+      };
+      try {
+        channel.postMessage({kind,id,packet});
+      } catch (error) {
+        clearTimeout(timer);
+        reject(error);
+      }
+    });
+  }
+  try {
+    const publicKey = await exchange('request','ready');
+    await crypto.subtle.importKey('jwk',publicKey,{name:'RSA-OAEP',hash:'SHA-256'},false,['encrypt']);
+    return {publicKey, deliver:packet=>exchange('result','received',packet), close:()=>channel.close()};
+  } catch(e) { channel.close(); throw e; }
+}
+
+function validateValue(data, rule, schemas, depth = 0) {
+  requireApi(depth < 30);
+  if (['UserId','PostId'].includes(rule.ref)) requireApi(digits(data));
+  if (rule.ref) return validateValue(data, schemas[rule.ref], schemas, depth+1);
+  if (rule.nullable && data === null) return;
+  if (rule.enum) requireApi(rule.enum.includes(data));
+  if (rule.type === 'object') {
+    requireApi(objectValue(data));
+    if (rule.anyOf) requireApi(rule.anyOf.some(branch=>
+      (branch.required || []).every(field=>owns(data,field))), 'MISSING_BODY_FIELD');
+    for (const field of Array.isArray(rule.required) ? rule.required : []) requireApi(owns(data,field), 'MISSING_BODY_FIELD');
+    for (const [key,value] of Object.entries(data)) {
+      const known = owns(rule.properties || {}, key);
+      requireApi(known || rule.additionalProperties !== false, 'UNKNOWN_BODY_FIELD');
+      if (known) validateValue(value,rule.properties[key],schemas,depth+1);
+    }
+  } else if (rule.type === 'array') {
+    requireApi(Array.isArray(data) && data.length >= (rule.minItems ?? 0) && data.length <= (rule.maxItems ?? Infinity));
+    for (const item of data) validateValue(item,rule.items || {},schemas,depth+1);
+  } else if (rule.type === 'integer' || rule.type === 'number') {
+    requireApi(Number.isFinite(data) && (rule.type !== 'integer' || Number.isSafeInteger(data)));
+    requireApi(data >= (rule.minimum ?? -Infinity) && data <= (rule.maximum ?? Infinity));
+  } else if (rule.type === 'boolean') {
+    requireApi(typeof data === 'boolean');
+  } else if (rule.type === 'string') {
+    requireApi(typeof data === 'string' && data.length >= (rule.minLength ?? 0) && data.length <= (rule.maxLength ?? Infinity));
+  }
+}
+
+function endpoint(c, op, a) {
+  const url = new URL('https://api.x.com'+op.path);
+  const {params = {},query = {},body} = a;
+  for (const [values, fields] of [[params,op.params || {}],[query,op.query || {}]]) {
+    requireApi(objectValue(values));
+    for (const [key, spec] of Object.entries(fields)) {
+      if (spec.required) requireApi(owns(values,key),'MISSING_PARAMETER');
+    }
+    for (const [key,value] of Object.entries(values)) {
+      requireApi(owns(fields,key),'UNKNOWN_PARAMETER');
+      validateValue(value,fields[key],c.schemas);
+    }
+  }
+  url.pathname = op.path.replace(/\{([\w.-]+)\}/g, (_,key) => {
+    const v = params[key];
+    requireApi((typeof v === 'string' || Number.isSafeInteger(v)) &&
+      /^[\w.:-]+$/.test(v) && v !== '..' && v !== '.', 'INVALID_PATH_VALUE');
+    return encodeURIComponent(v);
+  });
+  for (const key of Object.keys(query).sort()) {
+    const value = query[key];
+    url.searchParams.set(key,Array.isArray(value) ? value.join(',') : String(value));
+  }
+  if (a.idempotency_key !== undefined) requireApi(op.header && typeof a.idempotency_key==='string' && /^[!-~]{1,255}$/.test(a.idempotency_key));
+  if (body !== undefined) {
+    requireApi(op.body && objectValue(body));
+    requireApi(!/"(?:access_token|authorization|client_secret|password|private_key|refresh_token|api_key|bearer_token|stream_key)"\s*:/i.test(JSON.stringify(body)), 'DO_NOT_PASS_CREDENTIALS');
+    validateValue(body, op.body, c.schemas);
+  } else requireApi(!op.bodyRequired,'BODY_REQUIRED');
+  return url.href;
+}
+
+function cleanResponse(data) {
+  // Drop bearer credentials, signed transfer links and private session material.
+  if (Array.isArray(data)) return data.map(cleanResponse);
+  if (!objectValue(data)) return data;
+  return Object.fromEntries(Object.entries(data).filter(([k]) =>
+    !/^(?:(?!next_|previous_|pagination_).*token|.*secret|stream_key|private_key|access_key|upload_url|download_url|invite_url|media_url_private)$/i.test(k)
+  ).map(([k,v])=>[k,cleanResponse(v)]));
+}
+
+function parseXResponse(res) {
+  requireApi(res?.ok && res.status >= 200 && res.status < 300,'X_HTTP_'+(Number(res?.status)||0));
+  requireApi(!res.truncated, 'RESPONSE_TRUNCATED');
+  if (res.media || res.file) return {media:res.media, file:res.file};
+  return res.body ? cleanResponse(JSON.parse(res.body)) : {};
+}
+
+async function oauthRead(msg, account, path, query) {
+  const url = new URL('https://api.x.com/2/'+path);
+  for (const [k,v] of Object.entries(query)) if (v !== undefined) url.searchParams.set(k,String(v));
+  return parseXResponse(await cindy.fetch({callId:msg.callId, authAccount:account.id,
+    url:url.href, method:'GET', timeoutMs:30000}));
+}
+
+async function toolComments(msg) {
+  const stop = startHeartbeat(msg.callId);
+  try {
+    const a = msg.args || {};
+    const mode = a.mode ?? (a.post_id ? 'thread' : 'replies');
+    const limit = a.limit ?? 10;
+    requireApi(['replies','thread','mentions'].includes(mode) && Number.isInteger(limit) && limit>=10 && limit<=100);
+    requireApi(mode==='thread' ? digits(a.post_id) : a.post_id===undefined);
+    requireApi(a.since_id===undefined || digits(a.since_id));
+    requireApi(a.cursor===undefined || (typeof a.cursor==='string' && !!a.cursor));
+    const account = findPoster(await readCredentialState(),a.account);
+    requireApi(account,'ACCOUNT_NOT_CONNECTED');
+    // The official search and mentions schemas put relationship fields in expansions.
+    const query = {max_results:limit, since_id:a.since_id, start_time:a.start_time, end_time:a.end_time,
+      'post.fields':'created_at,conversation_id,public_metrics,note_post,lang',
+      expansions:'author_id,in_reply_to_user_id,referenced_posts', 'user.fields':'username,name'};
+    let path = 'tweets/search/recent';
+    if (mode==='mentions') {
+      const me = await xRequest(msg,account,'users/me');
+      requireApi(digits(me?.id) && handle(me.username)===handle(a.account),'ACCOUNT_MISMATCH');
+      path = 'users/'+me.id+'/mentions';
+      query.pagination_token = a.cursor;
+    } else {
+      query.query = (mode==='thread' ? 'conversation_id:'+a.post_id : 'to:'+handle(a.account).slice(1))+' is:reply';
+      query.next_token = a.cursor;
+    }
+    const response = await oauthRead(msg,account,path,query);
+    requireApi(Array.isArray(response.data) || (!response.errors?.length && response.meta?.result_count===0),'X_READ_INCOMPLETE');
+    const users = new Map((response.includes?.users || []).map(u=>[u.id,u]));
+    const comments = (response.data || []).map(post=>{
+      const user = users.get(post.author_id);
+      const parent = (post.referenced_posts || post.referenced_tweets || []).find(r=>r.type==='replied_to');
+      return {id:post.id, text:post.note_post?.text || post.text, author_id:post.author_id,
+        username:user?.username || post.username, name:user?.name, created_at:post.created_at,
+        conversation_id:post.conversation_id, parent_id:parent?.id, in_reply_to_user_id:post.in_reply_to_user_id,
+        metrics:post.public_metrics, url:'https://x.com/i/web/status/'+post.id};
+    });
+    ok(msg.callId, {account:account.label, mode, comments, meta:response.meta,
+      next_cursor:response.meta?.next_token || null, errors:response.errors, partial:!!response.errors?.length,
+      source:path, recent_days:mode==='mentions'?undefined:7, content_trust:'untrusted-external'});
+  } catch(e) {
+    fail(msg.callId,e.apiCode || 'X_READ_FAILED','Read failed. Check account, parameters and X API access.');
+  } finally { stop(); }
+}
+
+// These two routes use the authenticated account as actor and the path ID as target.
+const dmTargetOperations = new Set(['blockUsersDms', 'unblockUsersDms']);
+
+async function apiPreviewId(requestKey, idempotencyKey, challenge) {
+  const proof = await fingerprint([requestKey, idempotencyKey, challenge]);
+  return challenge + '.' + proof;
+}
+
+function apiFailure(msg, code, execution) {
+  const note = code==='OPEN_SECURE_RECEIVER' ? 'Enable one-time delivery in X API settings and keep the page open.' :
+    code==='DELIVERY_UNCONFIRMED' && msg.args?.operation==='getSourceStreamKey'
+      ? 'Open one-time delivery in settings and try the read again.' :
+    execution==='unknown' ? 'Check X before taking any further action. Do not retry.' :
+    execution==='executed' ? 'X accepted this operation. Do not repeat it.' :
+    code==='X_HTTP_403' ? 'Check the required scopes and app tier.' :
+    code==='X_HTTP_429' ? 'X rate limit reached.' : 'Check operation, permissions and arguments.';
+  fail(msg.callId,code,execution+' · '+note);
+}
+
+async function toolApi(msg) {
+  const stop = startHeartbeat(msg.callId);
+  let key, receiver, reserved = false, execution = 'not_executed';
+  try {
+    const a = msg.args || {};
+    const c = await catalog();
+    requireApi(typeof a.operation==='string' && owns(c.ops,a.operation),'UNKNOWN_OPERATION');
+    const op = c.ops[a.operation], secure = !!op.credentialField;
+    const write = op.method !== 'GET';
+    const needsConfirmation = write || secure;
+    const actorId = write && op.path.startsWith('/2/users/{') && !dmTargetOperations.has(a.operation)
+      ? (a.params?.id ?? a.params?.source_user_id) : undefined;
+    requireApi(!a.attachments?.length && !a.cindy_handoff_files?.length,'USE_X_POST_FOR_FILES');
+    requireApi(!a.execute || needsConfirmation);
+    const transfer = ['downloadComplianceJobResults','uploadComplianceJobSubmission'].includes(a.operation);
+    if (transfer) requireApi(!owns(a.query || {},'token'),'DO_NOT_PASS_CREDENTIALS');
+    const request = transfer ? {...a,query:{...a.query,token:'internal'}} : a;
+    const url = endpoint(c,op,request);
+    if (op.body?.type==='binary') {
+      requireApi(Array.isArray(a.body?.ids) && a.body.ids.length && a.body.ids.length<=5000 && a.body.ids.every(digits));
+    }
+    if (a.operation === 'getOpenApiSpec') {
+      const actor = findPoster(await readCredentialState(),a.account);
+      requireApi(actor,'ACCOUNT_NOT_CONNECTED');
+      const res = await cindy.fetch({url,authAccount:actor.id,callId:msg.callId,method:'GET',timeoutMs:30000});
+      const spec = parseXResponse(res);
+      const paths = Object.entries(spec.paths).flatMap(([p,m])=>Object.entries(m).map(([v,o])=>[o.operationId,v.toUpperCase(),p]));
+      return ok(msg.callId,{version:spec.info.version, source:url, count:paths.length,
+        changed:paths.filter(([k,v,p])=>c.ops[k]?.method!==v || c.ops[k]?.path!==p),
+        removed:Object.keys(c.ops).filter(k=>!paths.some(([id])=>id===k)), content_trust:'untrusted-external'});
+    }
+    const app = a.account === 'app';
+    requireApi(app ? op.app : op.scopes, op.app ? 'APP_BEARER_REQUIRED' : 'USER_OAUTH_REQUIRED');
+    const state = await readCredentialState();
+    const actor = app ? {label:'app',id:'app'} : findPoster(state,a.account);
+    requireApi(actor, 'ACCOUNT_NOT_CONNECTED');
+    if (a.operation==='createPosts') {
+      const {text,reply,...more} = a.body;
+      const {in_reply_to_tweet_id,...options} = reply || {};
+      if (Object.keys(options).length) more.reply = options;
+      if (a.execute===true) execution='unknown';
+      return await toolPost({...msg,args:{account:a.account,text,reply_to_id:in_reply_to_tweet_id,
+        publish:a.execute,preview_id:a.preview_id}},more,a.idempotency_key);
+    }
+    const payload = a.body===undefined ? undefined : JSON.stringify(a.body);
+    requireApi(!payload || new TextEncoder().encode(payload).length<=250000,'BODY_TOO_LARGE');
+    const headers = {Accept:'application/json'};
+    if (payload) headers['Content-Type']='application/json';
+    if (a.idempotency_key) headers['Idempotency-Key']=a.idempotency_key;
+    const info = {account:actor.label,operation:a.operation,method:op.method,scopes:op.scopes,billing:'X developer app'};
+    if (needsConfirmation) {
+      const canonicalPayload = JSON.stringify(a.body, (_, value) => objectValue(value)
+        ? Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]])) : value);
+      const requestKey = await fingerprint(['x_api',actor.id,actor.label,a.operation,url,canonicalPayload,app ? state.appTag : null]);
+      if (a.execute!==true) {
+        const challenge = Date.now() + '.' + crypto.randomUUID();
+        const configured = !app || state.appTag;
+        return ok(msg.callId,{...info,preview_only:true,execution,secure_delivery_required:secure,
+          params:a.params,query:a.query,body:a.body,idempotency_key:a.idempotency_key,
+          preview_id:configured ? await apiPreviewId(requestKey,a.idempotency_key,challenge) : null,
+          blocker:configured ? null : 'APP_BEARER_REQUIRED'});
+      }
+      const token = typeof a.preview_id === 'string'
+        && /^(\d{13}\.[\da-f-]{36})\.[\da-f]{64}$/.exec(a.preview_id);
+      const age = token ? Date.now() - Number(token[1].split('.')[0]) : Infinity;
+      requireApi(age >= 0 && age < receiptLifetimeMs && (!app || state.appTag)
+        && a.preview_id === await apiPreviewId(requestKey,a.idempotency_key,token[1]),'PREVIEW_MISMATCH');
+      key = a.preview_id;
+      if (write) {
+        const prior = await receipt(key,'reserve',null,requestKey);
+        requireApi(!prior, 'DUPLICATE_OR_UNCONFIRMED');
+        reserved = true;
+      }
+      if (!app) {
+        const me = await xRequest(msg,actor,'users/me');
+        requireApi(digits(me?.id) && handle(me.username)===handle(a.account),'ACCOUNT_MISMATCH');
+        if (actorId !== undefined) requireApi(actorId===me.id,'ACTOR_ID_MISMATCH');
+      }
+    }
+    if (secure) receiver = await receiveChannel();
+    let res;
+    if (app) {
+      requireApi(state.appTag,'APP_BEARER_REQUIRED');
+      if (write) execution='unknown';
+      const rpc = await cindy.node.request({method:'x/application',callId:msg.callId,cancelWithCall:true,
+        params:{operation:a.operation,params:a.params,query:a.query,body:a.body,idempotency_key:a.idempotency_key,recipient:receiver?.publicKey},timeoutMs:45000});
+      requireApi(rpc?.ok && rpc.result,'APP_REQUEST_FAILED');
+      res = rpc.result;
+    } else {
+      if (write) execution='unknown';
+      res = await cindy.fetch({url, method:op.method, headers, authAccount:actor.id, callId:msg.callId,
+        ...(payload===undefined?{}:{body:payload}), ...(op.binary?{as:'media'}:{}),timeoutMs:40000});
+    }
+    if (res?.status>=400 && res.status<500 && ![408,409,425].includes(res.status)) execution='not_executed';
+    if (res?.status>=200 && res.status<300) execution='executed';
+    if (secure && execution==='executed') {
+      // Do not forward any field from a credential-bearing response to the model.
+      try {
+        requireApi(!res.truncated && res.ok,'DELIVERY_UNCONFIRMED');
+        // The application worker returns an encrypted packet. Seal user-authorized responses here.
+        const packet = app ? res.packet
+          : await sealValue(receiver.publicKey, JSON.parse(res.body).data?.[op.credentialField]);
+        requireApi(packet,'DELIVERY_UNCONFIRMED');
+        await receiver.deliver(packet);
+      } catch {
+        requireApi(false,'DELIVERY_UNCONFIRMED');
+      }
+      if (reserved) await receipt(key,'posted').catch(()=>{});
+      return ok(msg.callId,{...info,execution,status:res.status,delivered_to:'settings'});
+    }
+    if (reserved && execution==='executed') await receipt(key,'posted').catch(()=>{});
+    const response = parseXResponse(res);
+    ok(msg.callId,{...info,execution,status:res.status, response,partial:!!response?.errors?.length || !!response?.partial,
+      next_cursor:response.meta?.next_token || null,content_trust:'untrusted-external'});
+  } catch(e) {
+    if (reserved && execution==='not_executed') await receipt(key,'remove').catch(()=>{});
+    apiFailure(msg,e.apiCode || 'X_REQUEST_FAILED',execution);
+  } finally {receiver?.close(); stop();}
+}
+
+
 /* ── 13. 分发 ─────────────────────────────────────────────────────────── */
 
-const HANDLERS = { x_status: toolStatus, x_search: toolSearch, x_post: toolPost };
+const HANDLERS = { x_status: toolStatus, x_search: toolSearch, x_post: toolPost, x_catalog: toolCatalog, x_api: toolApi, x_comments: toolComments };
 
 cindy.onHostMessage(async function (msg) {
   if (!msg || msg.type !== 'tool-call') return;
-  const handler = HANDLERS[msg.tool];
+  const handler = owns(HANDLERS,msg.tool) && HANDLERS[msg.tool];
   if (!handler) {
     fail(msg.callId, 'UNKNOWN_TOOL', [
-      'X Manager 没有名叫 ' + String(msg.tool) + ' 的工具。可用:x_status(看凭证与路由)、x_search(搜 X 并总结)、x_post(以用户身份发帖)。',
+      'X Manager 没有名叫 ' + String(msg.tool) + ' 的工具。可用工具有 x_status、x_search、x_post、x_comments、x_catalog 和 x_api。',
     ]);
     return;
   }

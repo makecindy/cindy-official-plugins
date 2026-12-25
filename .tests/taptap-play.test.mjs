@@ -3310,6 +3310,7 @@ test('Studio、命令行和新项目显示同一份创作与发布指南', async
     assert.ok(init.ok);
     assert.match(init.previewTools, /xdPreview/);
     assert.match(guide, /window.xdPreview\?\.panel/);
+    assert.match(guide, /By default when publishing or updating, also fill development model and token usage metadata.*devModel.*modelCredits.*never blocks publishing or recommendation/);
     assert.equal(guide, fs.readFileSync(path.join(tmp, 'demo/AGENTS.md'), 'utf8'));
     assert.equal(guide, JSON.parse(execFileSync(process.execPath, [cli, 'guide', '--json'], { cwd: tmp })).guide);
     if (REPO) assert.equal(guide, (await fromRepo('tools/cli/lib/assets.mjs')).gameGuide());
@@ -3359,6 +3360,7 @@ test('保留 /play，按需提供独立的创作和审核运维手册，不注�
   assert.doesNotMatch(studio, /private test build|Safe to use during development|safe during development/i);
   assert.match(studio, /manage_game.*action: "guide"/);
   assert.match(studio, /set_cover/);
+  assert.match(studio, /14 platform languages.*devModel.*modelCredits.*get_session_runtime/);
   assert.doesNotMatch(studio, /play_required|replace it with final art/i);
   const manage = ghost.tools.find(t => t.name === 'manage_game').parameters.properties;
   for (const action of ['guide', 'brief', 'wishes_list', 'wishes_show', 'wishes_save']) {

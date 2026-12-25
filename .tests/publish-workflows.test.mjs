@@ -1221,7 +1221,6 @@ test('eval-bank sync workflow stays least-privilege, pinned, validates auth befo
     writeRepoFile('eval-lab/test/core.test.cjs', '// stub\n');
     writeRepoFile('.tests/plugin-contract.test.mjs', '// stub\n');
     writeRepoFile('.tests/localization.test.mjs', '// stub\n');
-    writeRepoFile('.tests/provisioning.test.mjs', '// stub\n');
     writeRepoFile('.tests/publish-workflows.test.mjs', '// stub\n');
     writeRepoFile('.github/scripts/check-source-size.mjs', '// stub\n');
     writeRepoFile('.github/scripts/check-frozen-plugins.mjs', '// stub\n');

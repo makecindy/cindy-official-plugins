@@ -130,8 +130,8 @@ body {
 }
 
 .pill.on {
-  border-color: #2e9e5b;
-  color: #2e9e5b;
+  border-color: #197344;
+  color: #197344;
 }
 
 .pill.warn {
@@ -168,7 +168,7 @@ body {
 }
 
 .feedback.ok {
-  color: #2e9e5b;
+  color: #197344;
   opacity: 1;
 }
 
@@ -381,3 +381,23 @@ body {
 .console-link:hover {
   opacity: 1;
 }
+
+#scope-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 4px 8px;
+}
+#scope-options label {
+  min-height: 28px;
+  cursor: pointer;
+}
+#scope-options input { margin: 0; }
+
+@media (prefers-color-scheme: dark) {
+  .pill.on, .feedback.ok { color: #86e5ac; }
+  .feedback.err { color: #ffaaa2; }
+  .pill.on { border-color: #64b887; }
+}
+#panel-posting .note { font-size: 12px; opacity: .82; }
+#panel-posting .console-link { overflow-wrap: anywhere; }
+#panel-posting [hidden] { display: none; }
