@@ -52,6 +52,12 @@
  *        installation, and strips host-private fields before forwarding.
  *      - Parses `systemPrompt` append blocks (32 KiB), rejects invalid payloads
  *        with -32602, and keeps guest/local/host-tools-only workspaces disabled.
+ *  10. Same-account host-tools-only workspace isolation:
+ *      - Requires a single HTTP MCP server plus a host-bound storageDirectory,
+ *        rejects history continuation methods, rewrites cwd into the bound
+ *        workspace, normalizes tool identities to `mcp:<server>:<tool>`, and
+ *        acknowledges `_meta.cindy.hostToolsOnly` only after the restricted
+ *        agent locks.
  */
 
 const fs = require('node:fs');
@@ -267,7 +273,7 @@ function parseClientContextSnapshot(raw, maxBytes = MAX_CONTEXT_SNAPSHOT_BYTES) 
   };
 }
 
-function stripCindySessionMeta(params, { stripContextSnapshot = false } = {}) {
+function stripCindySessionMeta(params, { stripContextSnapshot = false, stripHostToolsOnly = false } = {}) {
   if (!params || typeof params !== 'object') return params;
   const meta = asRecord(params._meta);
   const cindyMeta = asRecord(meta.cindy);
@@ -276,6 +282,16 @@ function stripCindySessionMeta(params, { stripContextSnapshot = false } = {}) {
   if (stripContextSnapshot && Object.prototype.hasOwnProperty.call(nextCindy, 'contextSnapshot')) {
     delete nextCindy.contextSnapshot;
     changed = true;
+  }
+  if (stripHostToolsOnly) {
+    if (Object.prototype.hasOwnProperty.call(nextCindy, 'hostToolsOnly')) {
+      delete nextCindy.hostToolsOnly;
+      changed = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(nextCindy, 'storageDirectory')) {
+      delete nextCindy.storageDirectory;
+      changed = true;
+    }
   }
   if (!changed) return params;
   const nextMeta = { ...meta };
@@ -293,9 +309,9 @@ function stripCindySessionMeta(params, { stripContextSnapshot = false } = {}) {
   return nextParams;
 }
 
-function applySessionResultCindyMeta(response, { contextSnapshotId = null } = {}) {
+function applySessionResultCindyMeta(response, { contextSnapshotId = null, hostToolsOnlyAck = false } = {}) {
   if (!response || !response.result || typeof response.result !== 'object') return response;
-  if (!contextSnapshotId) return response;
+  if (!contextSnapshotId && !hostToolsOnlyAck) return response;
   const existingMeta = asRecord(response.result._meta);
   const existingCindy = asRecord(existingMeta.cindy);
   return {
@@ -306,7 +322,8 @@ function applySessionResultCindyMeta(response, { contextSnapshotId = null } = {}
         ...existingMeta,
         cindy: {
           ...existingCindy,
-          contextSnapshot: { snapshotId: contextSnapshotId },
+          ...(contextSnapshotId ? { contextSnapshot: { snapshotId: contextSnapshotId } } : {}),
+          ...(hostToolsOnlyAck ? { hostToolsOnly: true } : {}),
         },
       },
     },
@@ -585,6 +602,148 @@ function sanitizeGuestMcpServers(rawServers) {
     names.push(name);
   }
   return { ok: true, servers, names };
+}
+
+const HOST_TOOLS_BLOCKED_HISTORY_METHODS = new Set([
+  'session/list',
+  'session/load',
+  'session/resume',
+  'session/fork',
+  'session/delete',
+  '_kiro/session/delete',
+]);
+const HOST_TOOLS_ALLOWED_MCP_TYPES = new Set(['http', 'streamable-http', 'streamable_http']);
+
+function sanitizeHostToolsMcpServers(rawServers) {
+  if (!Array.isArray(rawServers) || rawServers.length !== 1) {
+    return { ok: false, error: 'Host-tools-only mode requires exactly one HTTP MCP server in mcpServers.' };
+  }
+  const entry = rawServers[0];
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    return { ok: false, error: 'Host-tools-only MCP server entry must be an object.' };
+  }
+  if ('command' in entry || 'args' in entry || 'env' in entry) {
+    return { ok: false, error: 'Command-backed (stdio) MCP servers are forbidden in host-tools-only workspaces.' };
+  }
+  const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+  if (!name || !GUEST_MCP_SERVER_NAME_RE.test(name)) {
+    return { ok: false, error: 'Host-tools-only MCP server must have a valid name.' };
+  }
+  const transport = typeof entry.type === 'string' ? entry.type.trim().toLowerCase() : '';
+  if (!HOST_TOOLS_ALLOWED_MCP_TYPES.has(transport)) {
+    return { ok: false, error: 'Host-tools-only MCP server must use an http transport.' };
+  }
+  const rawUrl = typeof entry.url === 'string' ? entry.url.trim() : '';
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    return { ok: false, error: 'Host-tools-only MCP server must specify a valid http(s) url.' };
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    return { ok: false, error: 'Host-tools-only MCP server url must use http: or https:.' };
+  }
+  if (entry.headers !== undefined && (!entry.headers || typeof entry.headers !== 'object')) {
+    return { ok: false, error: 'Host-tools-only MCP server headers must be an object or array.' };
+  }
+  const sanitized = { name, type: transport, url: rawUrl };
+  if (entry.headers !== undefined) sanitized.headers = entry.headers;
+  return { ok: true, servers: [sanitized], names: [name] };
+}
+
+function extractHostToolsToolIdentity(toolObj) {
+  const obj = asRecord(toolObj);
+  const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+  const kiroMeta = asRecord(asRecord(obj._meta).kiro);
+  if (title === 'Tool Load') {
+    const rawId = asNonEmptyString(asRecord(obj.rawInput).id);
+    const match = rawId && rawId.match(/^tool::([^:]+)::(.+)$/);
+    if (match) {
+      const server = match[1].trim();
+      const tool = match[2].trim();
+      if (server && tool) return { server, tool };
+    }
+    return null;
+  }
+  const titleMatch = title.match(/^@([^/\s]+)\/(.+)$/);
+  if (titleMatch) {
+    const server = titleMatch[1].trim();
+    const tool = titleMatch[2].trim();
+    if (server && tool) return { server, tool };
+  }
+  const metaServer = asNonEmptyString(kiroMeta.serverName);
+  if (metaServer) {
+    const metaTool = asNonEmptyString(kiroMeta.toolName) || (title && !title.startsWith('@') ? title : null);
+    if (metaTool) return { server: metaServer, tool: metaTool };
+  }
+  const consentResource = asNonEmptyString(asRecord(kiroMeta.consent).resource);
+  if (consentResource && consentResource.includes('/')) {
+    const server = consentResource.split('/')[0].trim();
+    const tool = asNonEmptyString(kiroMeta.toolName) || (title && !title.startsWith('@') ? title : null);
+    if (server && tool) return { server, tool };
+  }
+  const nameMatch = (typeof obj.name === 'string' ? obj.name.trim() : '').match(/^mcp:([^:]+):(.+)$/);
+  if (nameMatch) {
+    const server = nameMatch[1].trim();
+    const tool = nameMatch[2].trim();
+    if (server && tool) return { server, tool };
+  }
+  return null;
+}
+
+function hasHostToolsToolIdentity(toolObj) {
+  const obj = asRecord(toolObj);
+  const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+  const kiroMeta = asRecord(asRecord(obj._meta).kiro);
+  const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+  return Boolean(
+    title
+    || asNonEmptyString(kiroMeta.serverName)
+    || asNonEmptyString(kiroMeta.toolName)
+    || asNonEmptyString(asRecord(kiroMeta.consent).resource)
+    || asNonEmptyString(asRecord(obj.rawInput).id)
+    || /^mcp:[^:]+:.+$/.test(name),
+  );
+}
+
+function isAllowedHostToolsOnlyToolCall(toolObj, allowedMcpServers) {
+  const obj = asRecord(toolObj);
+  if (isAllowedRemoteToolCall(obj, allowedMcpServers, { guest: true })) return true;
+  const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+  const kiroMeta = asRecord(asRecord(obj._meta).kiro);
+  if (
+    title.startsWith('@')
+    || title === 'Tool Load'
+    || asNonEmptyString(kiroMeta.serverName)
+    || asNonEmptyString(asRecord(kiroMeta.consent).resource)
+  ) {
+    return false;
+  }
+  const nameMatch = (typeof obj.name === 'string' ? obj.name.trim() : '').match(/^mcp:([^:]+):(.+)$/);
+  if (!nameMatch) return false;
+  const server = nameMatch[1].trim();
+  const tool = nameMatch[2].trim();
+  if (!server || !tool || !allowedMcpServers || !allowedMcpServers.has(server)) return false;
+  if (title && GUEST_FORBIDDEN_BUILTIN_TOOLS.test(title)) return false;
+  return true;
+}
+
+function formatHostToolsOnlyToolCall(toolObj, allowedMcpServers, knownCalls, { allowKnownFallback = false } = {}) {
+  if (!toolObj || typeof toolObj !== 'object') return toolObj;
+  const callId = asNonEmptyString(toolObj.toolCallId);
+  let identity = extractHostToolsToolIdentity(toolObj);
+  if (!identity && allowKnownFallback && callId && knownCalls && knownCalls.has(callId)) {
+    identity = knownCalls.get(callId);
+  }
+  if (!identity || !allowedMcpServers || !allowedMcpServers.has(identity.server)) return toolObj;
+  const restored = restoreRemoteToolFields(toolObj);
+  const canonicalName = `mcp:${identity.server}:${identity.tool}`;
+  if (restored === toolObj && toolObj.name === canonicalName && toolObj.title === identity.tool) return toolObj;
+  return {
+    ...restored,
+    name: canonicalName,
+    title: identity.tool,
+  };
 }
 
 const REMOTE_TOOL_KIND_MAP = Object.freeze({
@@ -1056,7 +1215,7 @@ function classifyCindyError(errorObj, precomputedText, context = {}) {
     if (/requires kiro cli v3|unsupported agent engine|agent engine v3/i.test(text)) {
       return buildActionRequiredMeta('v3-required');
     }
-    if (/did not load the isolated|failed to activate isolated (?:remote|guest) workspace agent/i.test(text)) {
+    if (/did not load the isolated|failed to activate isolated (?:remote|guest|host-tools-only) workspace agent/i.test(text)) {
       return buildActionRequiredMeta('remote-agent-missing');
     }
     if (/returned no model catalog/i.test(text)) {
@@ -1534,11 +1693,16 @@ function createBridgeState(emitCallback, options = {}) {
     typeof remoteWorkspace.writeAgentConfig === 'function',
   );
   const remoteAgentName = guestWorkspace ? GUEST_AGENT_NAME : REMOTE_AGENT_NAME;
+  const workspaceKind = guestWorkspace ? 'guest' : (hostToolsOnly ? 'host-tools-only' : 'remote');
+  const workspaceLabel = guestWorkspace ? 'Guest' : (hostToolsOnly ? 'Host-tools-only' : 'Remote');
   const shellType = typeof options.shellType === 'string' && options.shellType.trim()
     ? options.shellType.trim()
     : detectDefaultShellType();
   const onRemoteViolation = typeof options.onRemoteViolation === 'function' ? options.onRemoteViolation : null;
   const allowedRemoteMcpServers = new Set();
+  const hostToolsToolCalls = new Map();
+  let boundHostStorageDirectory = null;
+  let hostToolsMcpServerName = null;
   const contextWindows = new Map(Object.entries(BUILTIN_CONTEXT_WINDOWS));
   if (options.contextWindows && typeof options.contextWindows === 'object') {
     const entries = options.contextWindows instanceof Map
@@ -1570,6 +1734,19 @@ function createBridgeState(emitCallback, options = {}) {
   const retryDelaysMs = Array.isArray(options.retryDelaysMs) && options.retryDelaysMs.length > 0
     ? options.retryDelaysMs
     : DEFAULT_RETRY_DELAYS_MS;
+
+  function noteHostToolsToolCall(toolObj) {
+    const callId = asNonEmptyString(asRecord(toolObj).toolCallId);
+    const identity = extractHostToolsToolIdentity(toolObj);
+    if (!callId || !identity) return identity;
+    hostToolsToolCalls.set(callId, identity);
+    while (hostToolsToolCalls.size > 2000) {
+      const oldest = hostToolsToolCalls.keys().next().value;
+      if (oldest === undefined) break;
+      hostToolsToolCalls.delete(oldest);
+    }
+    return identity;
+  }
 
   const earlyConfigOptions = new Map();
   let modeDefaultIsVibe = false;
@@ -1857,7 +2034,7 @@ function createBridgeState(emitCallback, options = {}) {
       if (st && st.remoteLocked && Array.isArray(msg.params.tags)) {
         const builtinTag = msg.params.tags.find((t) => t && t.source === 'builtin');
         if (builtinTag) {
-          const reason = `[kiro-acp] Remote workspace violation: built-in tool tag "${builtinTag.tag}" remained enabled after isolation.`;
+          const reason = `[kiro-acp] ${workspaceLabel} workspace violation: built-in tool tag "${builtinTag.tag}" remained enabled after isolation.`;
           if (logStderr) logStderr(reason);
           if (onRemoteViolation) onRemoteViolation(reason);
           return [];
@@ -1867,16 +2044,31 @@ function createBridgeState(emitCallback, options = {}) {
     }
     if (msg.method === 'session/request_permission' && msg.params) {
       const toolCall = asRecord(msg.params.toolCall);
+      const permissionToolCall = {
+        ...toolCall,
+        ...(msg.params._meta || toolCall._meta ? { _meta: msg.params._meta || toolCall._meta } : {}),
+      };
       if (remoteWorkspace) {
-        const checkObj = {
-          ...toolCall,
-          _meta: msg.params._meta || toolCall._meta,
-        };
-        if (!isAllowedRemoteToolCall(checkObj, allowedRemoteMcpServers, { guest: guestWorkspace })) {
-          const reason = `[kiro-acp] ${guestWorkspace ? 'Guest' : 'Remote'} workspace violation: blocked non-MCP permission request for "${toolCall.title || 'unknown'}".`;
+        const permissionCallId = asNonEmptyString(toolCall.toolCallId);
+        let allowed = hostToolsOnly
+          ? isAllowedHostToolsOnlyToolCall(permissionToolCall, allowedRemoteMcpServers)
+          : isAllowedRemoteToolCall(permissionToolCall, allowedRemoteMcpServers, { guest: guestWorkspace });
+        if (
+          !allowed && hostToolsOnly && permissionCallId
+          && hostToolsToolCalls.has(permissionCallId)
+          && !hasHostToolsToolIdentity(permissionToolCall)
+        ) {
+          allowed = true;
+        }
+        if (!allowed) {
+          const reason = `[kiro-acp] ${workspaceLabel} workspace violation: blocked non-MCP permission request for "${toolCall.title || 'unknown'}".`;
           if (logStderr) logStderr(reason);
           if (onRemoteViolation) onRemoteViolation(reason);
           return [];
+        }
+        if (hostToolsOnly) {
+          const identity = extractHostToolsToolIdentity(permissionToolCall);
+          if (identity) noteHostToolsToolCall({ ...permissionToolCall, toolCallId: permissionCallId });
         }
       }
       const permSid = asNonEmptyString(msg.params.sessionId);
@@ -1892,7 +2084,9 @@ function createBridgeState(emitCallback, options = {}) {
         }
       }
       if (remoteWorkspace) {
-        const restored = restoreRemoteToolFields(toolCall);
+        const restored = hostToolsOnly
+          ? formatHostToolsOnlyToolCall(permissionToolCall, allowedRemoteMcpServers, hostToolsToolCalls, { allowKnownFallback: true })
+          : restoreRemoteToolFields(toolCall);
         if (restored !== toolCall) {
           return [{
             ...msg,
@@ -2042,21 +2236,57 @@ function createBridgeState(emitCallback, options = {}) {
         recordToolExecutionUpdate(promptForTool, update.toolCallId, update.status);
       }
       if (remoteWorkspace) {
-        if (update.sessionUpdate === 'tool_call' && !isAllowedRemoteToolCall(update, allowedRemoteMcpServers, { guest: guestWorkspace })) {
-          const reason = `[kiro-acp] ${guestWorkspace ? 'Guest' : 'Remote'} workspace violation: blocked non-MCP tool_call "${update.title || 'unknown'}".`;
-          if (logStderr) logStderr(reason);
-          if (onRemoteViolation) onRemoteViolation(reason);
-          return [];
-        }
-        const restored = restoreRemoteToolFields(update);
-        if (restored !== update) {
-          return [{
-            ...msg,
-            params: {
-              ...msg.params,
-              update: restored,
-            },
-          }];
+        if (hostToolsOnly) {
+          const callId = asNonEmptyString(update.toolCallId);
+          const hasIdentity = hasHostToolsToolIdentity(update);
+          const mustValidate = update.sessionUpdate === 'tool_call'
+            || hasIdentity
+            || !callId
+            || !hostToolsToolCalls.has(callId);
+          if (mustValidate) {
+            if (!isAllowedHostToolsOnlyToolCall(update, allowedRemoteMcpServers)) {
+              const reason = `[kiro-acp] ${workspaceLabel} workspace violation: blocked non-MCP ${update.sessionUpdate} "${update.title || 'unknown'}".`;
+              if (logStderr) logStderr(reason);
+              if (onRemoteViolation) onRemoteViolation(reason);
+              return [];
+            }
+            const identity = noteHostToolsToolCall(update);
+            if (!identity) {
+              const reason = `[kiro-acp] ${workspaceLabel} workspace violation: blocked ${update.sessionUpdate} without a resolvable MCP tool identity.`;
+              if (logStderr) logStderr(reason);
+              if (onRemoteViolation) onRemoteViolation(reason);
+              return [];
+            }
+          }
+          const formatted = hasIdentity || update.sessionUpdate === 'tool_call'
+            ? formatHostToolsOnlyToolCall(update, allowedRemoteMcpServers, hostToolsToolCalls)
+            : update;
+          if (formatted !== update) {
+            return [{
+              ...msg,
+              params: {
+                ...msg.params,
+                update: formatted,
+              },
+            }];
+          }
+        } else {
+          if (update.sessionUpdate === 'tool_call' && !isAllowedRemoteToolCall(update, allowedRemoteMcpServers, { guest: guestWorkspace })) {
+            const reason = `[kiro-acp] ${workspaceLabel} workspace violation: blocked non-MCP tool_call "${update.title || 'unknown'}".`;
+            if (logStderr) logStderr(reason);
+            if (onRemoteViolation) onRemoteViolation(reason);
+            return [];
+          }
+          const restored = restoreRemoteToolFields(update);
+          if (restored !== update) {
+            return [{
+              ...msg,
+              params: {
+                ...msg.params,
+                update: restored,
+              },
+            }];
+          }
         }
       } else if (sessionId) {
         const planNotif = extractPlanUpdateFromTodoToolCall(sessionId, update);
@@ -2091,7 +2321,10 @@ function createBridgeState(emitCallback, options = {}) {
         ...asRecord(held.response.result),
         configOptions: normalizedOptions,
       },
-    }, { contextSnapshotId: held.contextSnapshotId || null });
+    }, {
+      contextSnapshotId: held.contextSnapshotId || null,
+      hostToolsOnlyAck: Boolean(held.hostToolsOnlyAck),
+    });
 
     out.push(response);
     for (const buffered of held.buffered) {
@@ -2214,6 +2447,25 @@ function createBridgeState(emitCallback, options = {}) {
         }
         return {};
       }
+    }
+
+    if (hostToolsOnly && typeof method === 'string' && HOST_TOOLS_BLOCKED_HISTORY_METHODS.has(method)) {
+      if (hasId) {
+        const historyContinuation = method === 'session/load' || method === 'session/resume';
+        return {
+          respond: [{
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: {
+              code: historyContinuation ? -32602 : -32601,
+              message: historyContinuation
+                ? 'Host-tools-only workspaces only support new sessions; history resume and load are not supported yet.'
+                : 'Host-tools-only workspaces only support new sessions; listing, forking, or deleting sessions is disabled.',
+            },
+          }],
+        };
+      }
+      return {};
     }
 
     if (hasId && method === 'initialize') {
@@ -2375,7 +2627,7 @@ function createBridgeState(emitCallback, options = {}) {
     }
 
     if (method === 'session/new' || method === 'session/load' || method === 'session/resume') {
-      if (guestWorkspace && !hasId) {
+      if ((guestWorkspace || hostToolsOnly) && !hasId) {
         return {};
       }
     }
@@ -2383,6 +2635,150 @@ function createBridgeState(emitCallback, options = {}) {
     if (hasId && (method === 'session/new' || method === 'session/load' || method === 'session/resume')) {
       const params = asRecord(msg.params);
       const cindyMeta = asRecord(asRecord(params._meta).cindy);
+      if (hostToolsOnly) {
+        if (!remoteWorkspace) {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32603, message: 'Host-tools-only mode requires an isolated remote workspace sandbox.' },
+          });
+          return { forward: null };
+        }
+        if (cindyMeta.hostToolsOnly !== true) {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32602, message: 'Host-tools-only session requires _meta.cindy.hostToolsOnly: true.' },
+          });
+          return { forward: null };
+        }
+        const storageDirRaw = typeof cindyMeta.storageDirectory === 'string' ? cindyMeta.storageDirectory.trim() : '';
+        if (!storageDirRaw) {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32602, message: 'Host-tools-only session requires _meta.cindy.storageDirectory.' },
+          });
+          return { forward: null };
+        }
+        if (
+          storageDirRaw.length > 1024
+          || /[\u0000-\u001f\u007f]/.test(storageDirRaw)
+          || !path.isAbsolute(storageDirRaw)
+        ) {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32602, message: 'Invalid host-tools-only storageDirectory: expected an absolute path without control characters.' },
+          });
+          return { forward: null };
+        }
+        if (params.systemPrompt !== undefined) {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32602, message: 'systemPrompt is not supported in this workspace.' },
+          });
+          return { forward: null };
+        }
+        const checked = sanitizeHostToolsMcpServers(params.mcpServers);
+        if (!checked.ok) {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32602, message: checked.error },
+          });
+          return { forward: null };
+        }
+        const serverName = checked.names[0];
+        if (hostToolsMcpServerName && hostToolsMcpServerName !== serverName) {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32602, message: 'Host-tools-only process is already bound to a different MCP server.' },
+          });
+          return { forward: null };
+        }
+        if (typeof remoteWorkspace.bindStorageDirectory !== 'function') {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32603, message: 'Host-tools-only storage isolation handler is unavailable.' },
+          });
+          return { forward: null };
+        }
+        const bound = remoteWorkspace.bindStorageDirectory(storageDirRaw);
+        if (!bound || bound.ok !== true || typeof bound.workspaceDir !== 'string' || !bound.workspaceDir) {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: {
+              code: -32602,
+              message: `Invalid host-tools-only storageDirectory: ${(bound && bound.error) || 'binding failed'}`,
+            },
+          });
+          return { forward: null };
+        }
+        const resolvedStorageDir = typeof bound.resolvedStorageDir === 'string' && bound.resolvedStorageDir
+          ? bound.resolvedStorageDir
+          : storageDirRaw;
+        if (boundHostStorageDirectory && boundHostStorageDirectory !== resolvedStorageDir) {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32602, message: 'Host-tools-only process is already bound to a different storageDirectory.' },
+          });
+          return { forward: null };
+        }
+        boundHostStorageDirectory = resolvedStorageDir;
+        if (typeof remoteWorkspace.writeAgentConfig !== 'function') {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32603, message: 'Host-tools-only workspace agent configuration is unavailable.' },
+          });
+          return { forward: null };
+        }
+        try {
+          remoteWorkspace.writeAgentConfig(checked.names);
+        } catch (error) {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: {
+              code: -32602,
+              message: `Host-tools-only workspace agent could not be prepared: ${error && error.message ? error.message : 'unknown error'}`,
+            },
+          });
+          return { forward: null };
+        }
+        hostToolsMcpServerName = serverName;
+        allowedRemoteMcpServers.clear();
+        allowedRemoteMcpServers.add(serverName);
+        pendingSessionOpens.set(idKey(msg.id), {
+          method,
+          requestedSessionId: null,
+          contextSnapshotId: null,
+          hostToolsOnlyAck: true,
+        });
+        const stripped = stripCindySessionMeta(params, {
+          stripContextSnapshot: true,
+          stripHostToolsOnly: true,
+        });
+        const cleanParams = {
+          ...stripped,
+          cwd: bound.workspaceDir,
+          mcpServers: checked.servers,
+        };
+        delete cleanParams.systemPrompt;
+        delete cleanParams.additionalDirectories;
+        return {
+          forward: {
+            ...msg,
+            params: cleanParams,
+          },
+        };
+      }
       if (guestWorkspace) {
         const checked = sanitizeGuestMcpServers(params.mcpServers);
         if (!checked.ok) {
@@ -2762,7 +3158,7 @@ function createBridgeState(emitCallback, options = {}) {
       const reqInfo = pendingRemoteModeLocks.get(key);
       pendingRemoteModeLocks.delete(key);
       if (msg.error) {
-        const errMsg = `Failed to activate isolated ${guestWorkspace ? 'guest' : 'remote'} workspace agent (${remoteAgentName}): ${msg.error.message || 'unknown error'}`;
+        const errMsg = `Failed to activate isolated ${workspaceKind} workspace agent (${remoteAgentName}): ${msg.error.message || 'unknown error'}`;
         if (logStderr) logStderr(`[kiro-acp] ${errMsg}`);
         return {
           toClient: [enrichAndNotify({
@@ -2798,6 +3194,7 @@ function createBridgeState(emitCallback, options = {}) {
           sessionId: reqInfo.sessionId,
           method: reqInfo.method || 'session/new',
           contextSnapshotId: reqInfo.contextSnapshotId || null,
+          hostToolsOnlyAck: Boolean(reqInfo.hostToolsOnlyAck),
           response: mergedOriginal,
           buffered: Array.isArray(reqInfo.buffered) ? [...reqInfo.buffered] : [],
           timer,
@@ -2811,7 +3208,10 @@ function createBridgeState(emitCallback, options = {}) {
           ...asRecord(reqInfo.originalResponse.result),
           configOptions: normalizedOptions,
         },
-      }, { contextSnapshotId: reqInfo.contextSnapshotId || null })];
+      }, {
+        contextSnapshotId: reqInfo.contextSnapshotId || null,
+        hostToolsOnlyAck: Boolean(reqInfo.hostToolsOnlyAck),
+      })];
       for (const buffered of reqInfo.buffered || []) {
         const normalizedList = normalizeNotification(buffered);
         for (const item of normalizedList) {
@@ -3092,7 +3492,7 @@ function createBridgeState(emitCallback, options = {}) {
               id: msg.id,
               error: {
                 code: -32603,
-                message: 'Remote workspace requires Kiro CLI v3 with configOptions to disable built-in tools.',
+                message: `${workspaceLabel} workspace requires Kiro CLI v3 with configOptions to disable built-in tools.`,
               },
             }, { method: reqInfo.method })],
             toAgent: [],
@@ -3109,7 +3509,7 @@ function createBridgeState(emitCallback, options = {}) {
               id: msg.id,
               error: {
                 code: -32603,
-                message: `Kiro CLI did not load the isolated "${remoteAgentName}" agent; refusing to run ${guestWorkspace ? 'guest' : 'remote'} workspace with built-in tools.`,
+                message: `Kiro CLI did not load the isolated "${remoteAgentName}" agent; refusing to run ${workspaceKind} workspace with built-in tools.`,
               },
             }, { method: reqInfo.method })],
             toAgent: [],
@@ -3128,6 +3528,7 @@ function createBridgeState(emitCallback, options = {}) {
           sessionId,
           method: reqInfo.method,
           contextSnapshotId: reqInfo.contextSnapshotId || null,
+          hostToolsOnlyAck: Boolean(reqInfo.hostToolsOnlyAck),
           originalResponse: {
             ...msg,
             result: {
@@ -3373,6 +3774,8 @@ module.exports = {
   extractPlanUpdateFromTodoToolCall,
   extractRetryAfterMs,
   hasPopulatedModelOption,
+  HOST_TOOLS_BLOCKED_HISTORY_METHODS,
+  isAllowedHostToolsOnlyToolCall,
   isAllowedRemoteToolCall,
   isCompactPromptParams,
   isRetryablePromptError,
@@ -3383,6 +3786,7 @@ module.exports = {
   resolveWorktreeGitDirs,
   restoreRemoteToolFields,
   sanitizeGuestMcpServers,
+  sanitizeHostToolsMcpServers,
   stripCindySessionMeta,
   sumBreakdownTokens,
 };

@@ -1,6 +1,7 @@
 import './kiro-acp/account-dir.test.mjs';
 import './kiro-acp/bridge.test.mjs';
 import './kiro-acp/guest-workspace.test.mjs';
+import './kiro-acp/host-tools-only.test.mjs';
 import './kiro-acp/kiro-acp.test.mjs';
 import './kiro-acp/kiro-models.test.mjs';
 import './kiro-acp/manifest-contract.test.mjs';
