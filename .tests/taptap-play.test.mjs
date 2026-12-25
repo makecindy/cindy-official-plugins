@@ -1346,6 +1346,65 @@ test('旧预览卡从绑定的游戏恢复评审墙，并在点击设备打开',
   }
 });
 
+test('工作区被收起时点试玩说明怎么恢复，恢复后带上首包大小打开', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-idle-workspace-'));
+  const workdir = path.join(tmp, 'workspace');
+  const gameDir = path.join(workdir, 'game');
+  const writeGame = () => {
+    fs.mkdirSync(path.join(gameDir, 'packs'), { recursive: true });
+    fs.writeFileSync(path.join(gameDir, 'game.json'), '{"title":"Idle game"}');
+    fs.writeFileSync(path.join(gameDir, 'index.html'), '<title>Idle game</title>');
+    fs.writeFileSync(path.join(gameDir, 'game.js'), 'play();'.repeat(10000));
+    fs.writeFileSync(path.join(gameDir, 'art.png'), Buffer.alloc(20000, 1));
+    fs.writeFileSync(path.join(gameDir, 'packs', 'later.bin'), Buffer.alloc(900000, 1));
+    fs.writeFileSync(path.join(gameDir, 'NOTES.md'), 'n'.repeat(50000));
+  };
+  const worker = startWorker(tmp);
+  const opened = [], cards = [];
+  let result = { ok: true }, dispatch;
+  const state = { kind: 'preview', workdir, data: { gameDir, title: 'Idle game', preset: 'iphone' } };
+  const cindy = {
+    request: async () => ({ ok: true, context: { uiLocale: 'zh-CN' } }),
+    preview: async params => { opened.push(params); return result; },
+    send: async msg => { if (msg.html) cards.push(msg.html); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => {
+      try {
+        return { ok: true, result: method === 'card/get' ? { state: structuredClone(state) } : await worker.request(method, params) };
+      } catch (error) { return { ok: false, message: error.message }; }
+    } },
+  };
+  const tap = () => dispatch({ type: 'event', name: 'card-action', actionId: 'open_phone', callId: 'idle', mobilePageId: 'phone' });
+  try {
+    vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy, URL });
+    await tap();
+    assert.equal(opened.length, 0);
+    assert.match(cards.at(-1), /工作区被收起了。在任务里发条消息/);
+    assert.match(cards.at(-1), /Idle game/);
+    assert.doesNotMatch(cards.at(-1), /ENOENT|更新到最新版/);
+
+    fs.mkdirSync(workdir);
+    await tap();
+    assert.match(cards.at(-1), /找不到这款游戏的文件夹/);
+
+    writeGame();
+    await tap();
+    const bytes = Number(new URL(opened[0].url).searchParams.get('cindyBytes'));
+    assert.ok(bytes > 20000 && bytes < 25000, String(bytes));
+    assert.match(cards.at(-1), /已在你点按钮的设备上打开/);
+
+    result = { ok: false, errorCode: 'RATE_LIMITED', message: 'slow down' };
+    await tap();
+    assert.match(cards.at(-1), /等 5 秒再点一次/);
+    result = { ok: false, errorCode: 'URL_NOT_ALLOWED' };
+    await tap();
+    assert.match(cards.at(-1), /URL_NOT_ALLOWED/);
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('session_context 透传 sessionId 并按 workdir_is_local 与 workdir_is_read_only 守门', async () => {
   const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
   const opened = [];
