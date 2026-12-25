@@ -81,7 +81,7 @@ function setup(t,{list,simMs=100,simulators=[sim],openViewer=null}){
   const {dispatch,DEVICE_SET}=load(path.join(node,'core.cjs'));
   for(const udid of simulators){fs.mkdirSync(path.join(DEVICE_SET,udid),{recursive:true});fs.writeFileSync(path.join(DEVICE_SET,udid,'device.plist'),'');}
   const {createTaskBindings}=load(path.join(node,'tasks.cjs')),bindings=path.join(home,'bindings.json');
-  const runtime=load(path.join(node,'runtime.cjs')).createRuntime({dispatch,settingsFile:path.join(home,'settings.json'),tasks:createTaskBindings(bindings),existingViewerUrl:()=>openViewer});
+  const runtime=load(path.join(node,'runtime.cjs')).createRuntime({dispatch,settingsFile:path.join(home,'settings.json'),tasks:createTaskBindings(bindings),existingViewerUrl:()=>openViewer,phoneViewerOpen:()=>!!openViewer});
   const request=(method,params={})=>clock.settle(runtime.request(method,params));
   return {request,wait:clock.wait,dispatch:(method,params)=>clock.settle(dispatch(method,params)),
     together:(...methods)=>clock.settle(Promise.all(methods.map(method=>runtime.request(method,{})))),

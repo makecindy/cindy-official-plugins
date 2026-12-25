@@ -15,7 +15,7 @@ const {createDeviceLifecycle,planReclamation}=require('./device-lifecycle.cjs');
 // recycling of on-demand workers.
 const HOLD_MS = 100000, HOLD_POLL_MS = 10000;
 function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () => {}, now = Date.now, inUse = async () => false, viewing = () => false, forgetViewer = () => {},
-  tasks = null, rotationOf = () => undefined, existingViewerUrl = () => null, pendingOperation = () => null, pendingJob = () => null, viewerWanted = () => true,
+  tasks = null, rotationOf = () => undefined, existingViewerUrl = () => null, phoneViewerOpen = () => false, pendingOperation = () => null, pendingJob = () => null, viewerWanted = () => true,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), holdMs = HOLD_MS, holdPollMs = HOLD_POLL_MS}) {
   const lifecycle=createDeviceLifecycle(settingsFile+'.devices.json',now);
   const activeReads=new Map();
@@ -169,7 +169,8 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
     // An earlier read is enough to show a phone, but opening its screen needs this read to confirm it.
     // Wait for that when there is no screen yet: a list that is always slow but succeeds would
     // otherwise be found unfinished by every refresh, and the screen would never open.
-    const opening = wantViewer && bound && !viewerClosed && !await existingViewerUrl(bound, locale);
+    // Only ask here: existingViewerUrl hands the screen out, which keeps its server running.
+    const opening = wantViewer && bound && !viewerClosed && !phoneViewerOpen(bound);
     const devices = await annotate((await dispatch('devices', {includeMemoryModes:true, [opening ? '_confirm' : '_need']:[bound]})).devices, session);
     const binding = await tasks.get(session);
     const device = binding ? devices.find(d => deviceId(d.udid) === deviceId(binding.udid)) || null : null;
