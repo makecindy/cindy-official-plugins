@@ -1234,7 +1234,7 @@ function devTestHintForCheck(res) {
     return DEV_PLAY_HINT;
   }
   const blocks = Array.isArray(res?.issues) ? res.issues.filter(i => i && i.level === 'block') : [];
-  if (blocks.length > 0 && blocks.every(i => i.id === 'config.cover')) {
+  if (blocks.some(i => i.id === 'config.cover') && blocks.every(i => i.id === 'config.cover' || i.id === 'config.devModel')) {
     return '可用 verify_game 的实机截图或现有图片调用 set_cover，再查看外观。';
   }
   return '';
