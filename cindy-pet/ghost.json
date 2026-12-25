@@ -3,12 +3,13 @@
   "id": "cindy-pet",
   "name": "Cindy Pet",
   "icon": "assets/icon.png",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "minCindyVersion": "0.1.184",
   "description": "Customize and name a cat in the plugin details, then show it beside supported chat composers.",
   "entry": "main.js",
   "settingsHtml": "settings.html",
   "whenToUse": "Use when a user wants to customize the chat cat or name it.",
+  "releaseNotes": "小猫变成 3D 了：会转头看你的鼠标，打盹、被拎起来和落地时，身体和尾巴也会跟着动。\n装扮页换成 3D 展示，可以左右拖动转着看，也可以把猫拎起来。\n白色和浅色的奶牛猫现在能看清花纹了。\n名字、装扮和小猫待的位置都会保留。电脑不支持 3D 显示时，会自动换回原来的平面小猫。",
   "mcpApps": {
     "ui": {
       "resources": [
