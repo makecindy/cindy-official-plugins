@@ -627,3 +627,137 @@ test('kiro-acp.js resolves concurrent steering through a simulated v3 CLI', asyn
 
   relay.stdin.end();
 });
+
+test('kiro-acp.js installs remote contextSnapshot/systemPrompt once, strips private meta, and acknowledges receipt', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-remote-context-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const mockScript = path.join(dir, 'mock-kiro.cjs');
+  fs.writeFileSync(mockScript, `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
+    const configOptions = [
+      {
+        type: 'select', id: 'mode', category: 'mode', name: 'Mode', currentValue: 'cindy-remote',
+        options: [{ value: 'vibe', name: 'Default' }, { value: 'cindy-remote', name: 'cindy-remote' }],
+      },
+      {
+        type: 'select', id: 'model', category: 'model', name: 'Model', currentValue: 'auto',
+        options: [{ value: 'auto', name: 'Auto' }],
+      },
+    ];
+    let newSeq = 0;
+    rl.on('line', (line) => {
+      const req = JSON.parse(line);
+      if (req.method === 'initialize') {
+        send({
+          jsonrpc: '2.0', id: req.id,
+          result: {
+            protocolVersion: 1,
+            agentCapabilities: { _meta: { kiro: { extensionMethods: ['_kiro/session/compact'] } } },
+          },
+        });
+      } else if (req.method === 'session/new' || req.method === 'session/load' || req.method === 'session/resume') {
+        const agent = JSON.parse(fs.readFileSync(path.join(process.cwd(), '.kiro', 'agents', 'cindy-remote.json'), 'utf8'));
+        const sessionId = req.method === 'session/new' ? 'sess-remote-' + (++newSeq) : (req.params.sessionId || 'sess-remote');
+        send({
+          jsonrpc: '2.0', id: req.id,
+          result: { sessionId, configOptions, promptSeen: agent.prompt, receivedParams: req.params },
+        });
+      } else if (req.method === 'session/set_config_option') {
+        send({ jsonrpc: '2.0', id: req.id, result: { configOptions } });
+      }
+    });
+  `);
+  const kiroBin = path.join(binDir, 'kiro-cli');
+  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+
+  const relay = spawnRelay(['--cindy-remote-workspace'], { HOME: home, PATH: `${binDir}:/usr/bin:/bin` });
+  t.after(() => { try { relay.kill('SIGKILL'); } catch { /* already gone */ } });
+  const client = startLineClient(relay);
+
+  client.send({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: 1, _meta: { cindy: { contextSnapshot: { version: 1 } } } },
+  });
+  const init = await client.waitFor((m) => m.id === 1 && m.result, 15000);
+  assert.deepEqual(init.result._meta.cindy.contextSnapshot, { version: 1, maxUtf8Bytes: 32768 });
+  assert.deepEqual(init.result.agentCapabilities.sessionCapabilities.systemPrompt, {});
+
+  const snapshot = { version: 1, snapshotId: 'snap-int', text: 'Follow @[secret/file]' };
+  client.send({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'session/new',
+    params: {
+      cwd: '/user/project',
+      mcpServers: [{ name: 'cindy_exec', type: 'http', url: 'http://127.0.0.1:9/mcp' }],
+      systemPrompt: { mode: 'replace', content: [{ type: 'text', text: 'ignored' }] },
+      _meta: { cindy: { contextSnapshot: snapshot, keep: true } },
+    },
+  });
+  const opened = await client.waitFor((m) => m.id === 2 && m.result, 8000);
+  assert.deepEqual(opened.result._meta.cindy.contextSnapshot, { snapshotId: 'snap-int' });
+  assert.equal(opened.result.receivedParams.systemPrompt, undefined);
+  assert.equal(opened.result.receivedParams._meta.cindy.contextSnapshot, undefined);
+  assert.equal(opened.result.receivedParams._meta.cindy.keep, true);
+  assert.ok(opened.result.promptSeen.includes('Follow @\\[secret/file]'));
+  assert.equal(opened.result.promptSeen.includes('Follow @[secret/file]'), false);
+  assert.equal((opened.result.promptSeen.match(/Follow @/g) || []).length, 1);
+
+  client.send({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'session/resume',
+    params: {
+      sessionId: opened.result.sessionId,
+      cwd: '/user/project',
+      mcpServers: [{ name: 'cindy_exec', type: 'http', url: 'http://127.0.0.1:9/mcp' }],
+      _meta: { cindy: { contextSnapshot: snapshot } },
+    },
+  });
+  const resumed = await client.waitFor((m) => m.id === 3 && m.result, 8000);
+  assert.equal(resumed.result.promptSeen, opened.result.promptSeen, 'resume must not append the snapshot twice');
+  assert.deepEqual(resumed.result._meta.cindy.contextSnapshot, { snapshotId: 'snap-int' });
+
+  client.send({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'session/new',
+    params: {
+      cwd: '/user/project',
+      mcpServers: [{ name: 'cindy_exec', type: 'http', url: 'http://127.0.0.1:9/mcp' }],
+      systemPrompt: { mode: 'append', content: [{ type: 'text', text: 'System @[rules]' }] },
+      _meta: { cindy: { contextSnapshot: { version: 99, snapshotId: 'ignored', text: 'ignored' } } },
+    },
+  });
+  const fallback = await client.waitFor((m) => m.id === 4 && m.result, 8000);
+  assert.equal(fallback.result._meta, undefined);
+  assert.equal(fallback.result.receivedParams._meta, undefined);
+  assert.ok(fallback.result.promptSeen.endsWith('System @\\[rules]'));
+  assert.equal((fallback.result.promptSeen.match(/System @/g) || []).length, 1);
+
+  client.send({
+    jsonrpc: '2.0',
+    id: 5,
+    method: 'session/new',
+    params: {
+      cwd: '/user/project',
+      mcpServers: [],
+      systemPrompt: { mode: 'replace', content: [{ type: 'text', text: 'invalid' }] },
+    },
+  });
+  const invalid = await client.waitFor((m) => m.id === 5 && m.error, 4000);
+  assert.equal(invalid.error.code, -32602);
+
+  relay.stdin.end();
+});
