@@ -1,0 +1,49 @@
+{
+  "name": "軽量 Android エミュレーター",
+  "description": "Android SDK なしでブラウザ上で arm64 APK をテストできます。初回は約 1.29 GB のダウンロードが必要です。",
+  "whenToUse": "軽量 Android、Wasm、wasmdroid の指定時に使用。まず devices で確認。通常の AVD、Apple、実機はデバイスシミュレーターを使用。",
+  "tools": {
+    "environment": {
+      "description": "環境とダウンロード状況を確認します。"
+    },
+    "devices": {
+      "description": "軽量端末と状態を一覧表示し、udid を確認します。"
+    },
+    "device": {
+      "description": "create 以外は udid 必須。既存端末を優先し、削除は明示的な依頼時のみ。 既定のブラウザで開きます。"
+    },
+    "viewer": {
+      "description": "端末画面を開きます。使用中はタブを開いたままにしてください。 既定のブラウザで開きます。"
+    },
+    "app": {
+      "description": "install は arm64 APK の絶対パス appPath、open_url は url、その他はパッケージ名 bundleId を指定。info で確認。"
+    },
+    "screenshot": {
+      "description": "画面を画像として取得します。 原寸 PNG は fullResolution で取得します。"
+    },
+    "describe_ui": {
+      "description": "UI 要素と中心座標を取得します。"
+    },
+    "tap": {
+      "description": "画像座標 x/y または text、id、role でタップします。 縮小画像の座標には imageWidth を指定します。"
+    },
+    "swipe": {
+      "description": "[x,y] 間をスワイプします。時間は秒単位。 縮小画像の座標には imageWidth を指定します。"
+    },
+    "press": {
+      "description": "Android のシステムキーを押します。"
+    },
+    "type_text": {
+      "description": "選択中の入力欄に入力します。"
+    },
+    "logs": {
+      "description": "プロセスや時間などで Android ログを絞り込みます。"
+    },
+    "wait_for": {
+      "description": "起動、UI 要素、ログを待ちます。時間は秒単位。"
+    },
+    "import_media": {
+      "description": "絶対パスから画像または動画を取り込みます。"
+    }
+  }
+}

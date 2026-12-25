@@ -1,0 +1,49 @@
+{
+  "name": "Lightweight Android",
+  "description": "Run and test arm64 APKs in a browser without the Android SDK, with a one-time runtime download of about 1.29 GB.",
+  "whenToUse": "Use for explicit Lightweight Android, Wasm or wasmdroid requests. Call devices first. Use Device Simulator for native AVD, Apple simulators and physical devices.",
+  "tools": {
+    "environment": {
+      "description": "Check runtime, download progress and memory without downloading."
+    },
+    "devices": {
+      "description": "List lightweight devices and their states. Use the exact udid for actions."
+    },
+    "device": {
+      "description": "Manage lightweight devices. Optional name on create. All other actions need udid. Reuse devices. Delete only on explicit request. Opens in the system browser by default."
+    },
+    "viewer": {
+      "description": "Open or reconnect the viewer. Keep its tab open while using the device. Opens in the system browser by default."
+    },
+    "app": {
+      "description": "For install use an absolute arm64 APK appPath. For open_url use url. Otherwise pass package name as bundleId. Verify installation with info."
+    },
+    "screenshot": {
+      "description": "Capture the current screen as an image. Use fullResolution for an original PNG instead of a thumbnail."
+    },
+    "describe_ui": {
+      "description": "Read Android UI elements and their center coordinates."
+    },
+    "tap": {
+      "description": "Tap by screenshot pixels x/y or by text, id or role. For thumbnail coordinates pass imageWidth. UI tree coordinates are unscaled."
+    },
+    "swipe": {
+      "description": "Swipe between [x,y] points. Duration in seconds. For thumbnail coordinates pass imageWidth. UI tree coordinates are unscaled."
+    },
+    "press": {
+      "description": "Press an Android system button."
+    },
+    "type_text": {
+      "description": "Type into the focused field."
+    },
+    "logs": {
+      "description": "Filter Android logs by process, level, time and regular expression."
+    },
+    "wait_for": {
+      "description": "Wait for boot, a UI element or a log match. Timeout in seconds."
+    },
+    "import_media": {
+      "description": "Import an image or video from an absolute path."
+    }
+  }
+}
