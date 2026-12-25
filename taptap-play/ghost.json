@@ -8,7 +8,7 @@
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
   "version": "0.15.1",
   "author": "zqchris",
-  "releaseNotes": "Tasks running in a Git worktree can now preview, check and publish games kept elsewhere in the same project, such as repos/<game>. New games are still created in the task's own workspace, and folders outside the project stay blocked. The preview tool now tells Agents to use the Play card for phone tests instead of starting their own server.",
+  "releaseNotes": "Play, 5 sizes and Studio on game cards now restore a task workspace that Cindy put away while idle, then continue the same tap. This needs a Cindy version that supports it; older versions still explain how to restore the workspace.\nOn cards sent before this update, the first tap may still show those instructions. Tap again to restore.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
