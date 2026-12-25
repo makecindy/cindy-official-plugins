@@ -241,6 +241,11 @@ process.stdin.on('data', (chunk) => {
         },
       });
     } else if (method === 'authenticate') {
+      if (logFile && process.env.FAKE_ONBOARDING) {
+        const listener = require('node:net').createServer();
+        listener.listen(0, '127.0.0.1', () => fs.appendFileSync(logFile, 'I1217 12:00:00.123456      84 manager.go:1220] Opening browser for Google sign-in: '
+          + 'http://127.0.0.1:' + listener.address().port + '/onboarding?login=true&acpOnboarding=1\\n'));
+      }
       if (process.env.FAKE_LOGIN_HANG === '1') continue;
       const spec = saveSignIn();
       afterGate(process.env.FAKE_AUTH_GATE, () => send({ id, result: { _meta: { antigravity: { tier: { name: spec.tier } } } } }));
@@ -995,6 +1000,33 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     const primary = (await worker.call('listModels', {})).result;
     assert.equal(primary.error, 'list-failed');
     assert.equal(primary.models, undefined);
+  });
+
+  test('agy 1.5.32 offers one private recovery for a pending login and invalidates it on cancel', {
+    skip: !fs.existsSync(process.platform === 'darwin' ? '/usr/sbin/lsof' : '/usr/bin/lsof'),
+  }, async t => {
+    const fx = makeMultiFixture(t, {
+      FAKE_LOGIN_HANG: '1', FAKE_AGY_VERSION: '1.5.32',
+      FAKE_ONBOARDING: '1',
+    });
+    const accountDir = path.join(fx.dir, 'added');
+    fs.mkdirSync(accountDir);
+    const worker = startWorker(fx.env);
+    t.after(() => worker.close());
+    const params = { harnessId: 'agy', methodId: 'oauth-personal', accountDir };
+    const pending = worker.call('accountLogin', params);
+    const offers = () => worker.notifications.filter(n => n.method === 'login-recovery');
+    await waitFor(() => offers().length > 0, 8_000, 'recovery offered');
+    const { id } = offers()[0].params;
+    assert.equal(typeof id, 'string');
+    assert.deepEqual(offers()[0].params, { id });
+    assert.doesNotMatch(JSON.stringify(offers()), /127\.0|onboarding/);
+    assert.equal((await worker.call('accountLogin', params)).result.error, 'busy');
+    assert.equal((await worker.call('recoverLogin', { id: 'stale' })).result.ok, false);
+    await worker.call('accountLoginCancel', { harnessId: 'agy', accountDir });
+    assert.equal((await pending).result.error, 'cancelled');
+    assert.equal((await worker.call('recoverLogin', { id })).result.ok, false);
+    assert.equal(offers().length, 1);
   });
 
   test('agy 1.6 opens Google via CLI login with the default or isolated home, then reads each account over ACP', async t => {

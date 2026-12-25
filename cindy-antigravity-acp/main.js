@@ -698,6 +698,22 @@
 
   cindy.onHostMessage(function (message) {
     if (handleCliProgress(message)) return;
+    if (message?.type === 'event' && message.name === 'node-notification' && message.method === 'login-recovery') {
+      var id = message.params?.id;
+      if (typeof id !== 'string' || !id || typeof cindy.confirm !== 'function') return;
+      var zh = locale === 'zh-CN';
+      Promise.resolve().then(function () {
+        return cindy.confirm({
+          body: zh ? '如果 Antigravity 登录页一片空白，请关闭空白标签页，再点「重新打开」。页面正常时点「不用了」即可继续登录。'
+            : 'If the Antigravity sign-in page is blank, close the blank tab and choose Reopen. If the page works, choose Dismiss and continue signing in.',
+          confirmText: zh ? '重新打开' : 'Reopen',
+          cancelText: zh ? '不用了' : 'Dismiss',
+        });
+      }).then(function (answer) {
+        if (answer?.ok && answer.confirmed) return nodeCall('recoverLogin', { params: { id }, timeoutMs: 8000 });
+      }).catch(function () { /* Confirmation is optional. Keep the original login running. */ });
+      return;
+    }
     if (message && message.type === 'event' && message.name === 'node-notification' && message.method === 'account-ready') {
       // An account just signed in. A listing still running may have started before that sign-in and
       // answer "not signed in", and a saved list may predate the account's models, so wait for the
