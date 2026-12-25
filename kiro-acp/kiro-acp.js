@@ -35,7 +35,6 @@ const {
   cindyStoreDirOf,
   ensureAccountSubdirs,
   isIsolationUnverified,
-  kiroAuthDataDirForEnv,
   parseAccountDirArg,
 } = require('./kiro-account-dir.js');
 
@@ -117,165 +116,15 @@ function listenForStop(stop) {
   };
 }
 
-function sqliteQuoteIdentifier(name) {
-  return '"' + String(name).replace(/"/g, '""') + '"';
-}
-
-function copySqliteTableRows(sourceDb, targetDb, tableName) {
-  const existsIn = (db) => Boolean(
-    db.prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName),
-  );
-  if (!existsIn(sourceDb) || !existsIn(targetDb)) return;
-  const columns = sourceDb.prepare(`PRAGMA table_info(${sqliteQuoteIdentifier(tableName)})`).all()
-    .map((column) => column.name)
-    .filter((name) => typeof name === 'string' && name.length > 0);
-  if (columns.length === 0) return;
-  const columnList = columns.map(sqliteQuoteIdentifier).join(', ');
-  const rows = sourceDb.prepare(`SELECT ${columnList} FROM ${sqliteQuoteIdentifier(tableName)}`).all();
-  if (rows.length === 0) return;
-  const placeholders = columns.map(() => '?').join(', ');
-  const insert = targetDb.prepare(
-    `INSERT INTO ${sqliteQuoteIdentifier(tableName)} (${columnList}) VALUES (${placeholders})`,
-  );
-  for (const row of rows) {
-    insert.run(...columns.map((column) => row[column]));
-  }
-}
-
-/**
- * Creates a per-guest data.sqlite3 containing only the credential rows
- * (`auth_kv`) and schema/migration metadata. Conversations, conversation
- * history, state, and other personal rows are never copied or linked, so
- * guest tasks cannot read or write the sharer's conversation store.
- */
-function seedGuestAuthStore(sourceAuthDir, targetAuthDir) {
-  const sourceDbPath = path.join(sourceAuthDir, 'data.sqlite3');
-  let sourceStat;
-  try {
-    sourceStat = fs.statSync(sourceDbPath);
-  } catch (error) {
-    if (error && error.code === 'ENOENT') return false;
-    throw error;
-  }
-  if (!sourceStat.isFile()) return false;
-
-  fs.mkdirSync(targetAuthDir, { recursive: true, mode: 0o700 });
-  const targetDbPath = path.join(targetAuthDir, 'data.sqlite3');
-  const { DatabaseSync } = require('node:sqlite');
-  let sourceDb = null;
-  let targetDb = null;
-  let inTransaction = false;
-  try {
-    sourceDb = new DatabaseSync(sourceDbPath, { readOnly: true });
-    targetDb = new DatabaseSync(targetDbPath);
-    const schemaRows = sourceDb.prepare(
-      `SELECT sql FROM sqlite_master
-       WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
-         AND type IN ('table', 'index', 'view', 'trigger')
-       ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 ELSE 3 END`,
-    ).all();
-    targetDb.exec('BEGIN IMMEDIATE');
-    inTransaction = true;
-    for (const row of schemaRows) {
-      targetDb.exec(row.sql);
-    }
-    copySqliteTableRows(sourceDb, targetDb, 'migrations');
-    copySqliteTableRows(sourceDb, targetDb, 'auth_kv');
-    targetDb.exec('COMMIT');
-    inTransaction = false;
-    try {
-      fs.chmodSync(targetDbPath, 0o600);
-    } catch {
-      // Best effort on filesystems without POSIX modes.
-    }
-    return true;
-  } catch (error) {
-    if (targetDb && inTransaction) {
-      try {
-        targetDb.exec('ROLLBACK');
-      } catch {
-        // Ignore rollback errors; the sandbox cleanup removes the partial file.
-      }
-    }
-    throw error;
-  } finally {
-    try {
-      if (targetDb) targetDb.close();
-    } catch {
-      // Ignore close errors during cleanup.
-    }
-    try {
-      if (sourceDb) sourceDb.close();
-    } catch {
-      // Ignore close errors; the source database stays untouched.
-    }
-  }
-}
-
-function linkSharedGuestRuntime(sourceAuthDir, targetAuthDir, sandbox) {
-  const sourceRuntime = path.join(sourceAuthDir, 'runtime');
-  try {
-    if (!fs.statSync(sourceRuntime).isDirectory()) return;
-  } catch {
-    return;
-  }
-  const targetRuntime = path.join(targetAuthDir, 'runtime');
-  if (fs.existsSync(targetRuntime)) return;
-  try {
-    fs.symlinkSync(sourceRuntime, targetRuntime, process.platform === 'win32' ? 'junction' : 'dir');
-    if (Array.isArray(sandbox.linkedPaths)) sandbox.linkedPaths.push(targetRuntime);
-  } catch {
-    // The runtime cache is optional; the CLI can rebuild its own runtime in the sandbox.
-  }
-}
-
 function buildGuestEnv(sandbox, baseEnv) {
-  const sourceEnv = baseEnv || process.env;
-  const sourceAuthDir = kiroAuthDataDirForEnv(sourceEnv);
-  const env = { ...sourceEnv };
-  const deleteEnvKey = (name) => {
-    const upper = name.toUpperCase();
-    for (const key of Object.keys(env)) {
-      if (key.toUpperCase() === upper) delete env[key];
-    }
-  };
-  deleteEnvKey('KIRO_API_KEY');
-  deleteEnvKey('KIRO_TEST_DB_PATH');
-  deleteEnvKey('KIRO_DATA_DIR');
-  if (process.platform === 'win32') {
-    deleteEnvKey('HOMEDRIVE');
-    deleteEnvKey('HOMEPATH');
-  }
-  env.HOME = sandbox.guestHome;
-  env.XDG_CONFIG_HOME = sandbox.guestConfig;
-  env.XDG_DATA_HOME = sandbox.guestData;
-  env.XDG_STATE_HOME = sandbox.guestState;
-  env.XDG_CACHE_HOME = sandbox.guestCache;
-  if (process.platform === 'win32') {
-    env.USERPROFILE = sandbox.guestHome;
-    env.APPDATA = sandbox.guestConfig;
-    env.LOCALAPPDATA = sandbox.guestData;
-  }
+  const env = { ...(baseEnv || process.env) };
+  delete env.KIRO_API_KEY;
+  delete env.KIRO_TEST_DB_PATH;
   env.KIRO_HOME = sandbox.kiroHome;
-  env.KIRO_DATA_DIR = sandbox.guestData;
   env.KIRO_DAEMON_DIR = sandbox.daemonDir;
-
-  // Seed only auth rows into an isolated per-guest database. Never link or
-  // copy conversations, history, or app state from the sharer/account store.
-  const targetAuthDir = kiroAuthDataDirForEnv(env);
-  if (sourceAuthDir && targetAuthDir && sourceAuthDir !== targetAuthDir) {
-    let sourceExists = false;
-    try {
-      sourceExists = fs.statSync(sourceAuthDir).isDirectory();
-    } catch {
-      // Signed-out or absent default/account store: nothing to seed.
-    }
-    if (sourceExists) {
-      fs.mkdirSync(targetAuthDir, { recursive: true, mode: 0o700 });
-      seedGuestAuthStore(sourceAuthDir, targetAuthDir);
-      linkSharedGuestRuntime(sourceAuthDir, targetAuthDir, sandbox);
-    }
-  }
+  env.XDG_CONFIG_HOME = sandbox.kiroHome;
+  env.XDG_STATE_HOME = sandbox.daemonDir;
+  env.XDG_CACHE_HOME = sandbox.daemonDir;
   return env;
 }
 
@@ -286,20 +135,11 @@ function createWorkspaceSandbox(guest) {
   const kiroHome = guest ? path.join(root, 'kiro-home') : null;
   const kiroHomeAgentsDir = guest ? path.join(kiroHome, 'agents') : null;
   const daemonDir = guest ? path.join(root, 'daemon') : null;
-  const guestHome = guest ? path.join(root, 'guest-home') : null;
-  const guestConfig = guest ? path.join(root, 'guest-config') : null;
-  const guestData = guest ? path.join(root, 'guest-data') : null;
-  const guestCache = guest ? path.join(root, 'guest-cache') : null;
-  const guestState = guest ? path.join(root, 'guest-state') : null;
-  const linkedPaths = [];
   const agentName = guest ? GUEST_AGENT_NAME : REMOTE_AGENT_NAME;
   fs.mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
   if (guest) {
     fs.mkdirSync(kiroHomeAgentsDir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(daemonDir, { recursive: true, mode: 0o700 });
-    for (const dir of [guestHome, guestConfig, guestData, guestCache, guestState]) {
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    }
   }
 
   const writeAgentConfig = (mcpServerNames) => {
@@ -337,13 +177,6 @@ function createWorkspaceSandbox(guest) {
   writeAgentConfig([]);
 
   const cleanup = () => {
-    for (const linkPath of linkedPaths) {
-      try {
-        if (fs.lstatSync(linkPath).isSymbolicLink()) fs.unlinkSync(linkPath);
-      } catch {
-        // Link already removed or never created.
-      }
-    }
     try {
       fs.rmSync(root, { recursive: true, force: true });
     } catch {
@@ -351,27 +184,14 @@ function createWorkspaceSandbox(guest) {
     }
   };
 
-  return {
-    dir: workDir,
-    root,
-    kiroHome,
-    daemonDir,
-    guestHome,
-    guestConfig,
-    guestData,
-    guestCache,
-    guestState,
-    linkedPaths,
-    writeAgentConfig,
-    cleanup,
-  };
+  return { dir: workDir, root, kiroHome, daemonDir, writeAgentConfig, cleanup };
 }
 
 function run(kiroPath, account) {
   const engineMode = readEngineMode();
   if (isRemoteWorkspace && engineMode === 'v2') {
     exitAfterStderr(
-      '[kiro-acp] Engine mode "v2" is not supported for isolated remote or guest workspaces; select Auto or v3 in plugin settings.',
+      '[kiro-acp] Engine mode "v2" is not supported for isolated remote workspaces; select Auto or v3 in plugin settings.',
       REMOTE_WORKSPACE_EXIT_CODE,
     );
     return;
@@ -394,19 +214,7 @@ function run(kiroPath, account) {
     ? REMOTE_ACP_ARGS
     : (engineMode === 'v3' ? ENGINE_MODE_V3_ARGS : (engineMode === 'v2' ? ENGINE_MODE_V2_ARGS : ACP_ARGS));
   const baseEnv = account ? account.env : process.env;
-  let childEnv = baseEnv;
-  if (isGuestWorkspace) {
-    try {
-      childEnv = buildGuestEnv(remoteSandbox, baseEnv);
-    } catch (error) {
-      if (remoteSandbox) remoteSandbox.cleanup();
-      exitAfterStderr(
-        `[kiro-acp] Could not prepare isolated guest environment (${describe(error)}).`,
-        REMOTE_WORKSPACE_EXIT_CODE,
-      );
-      return;
-    }
-  }
+  const childEnv = isGuestWorkspace ? buildGuestEnv(remoteSandbox, baseEnv) : baseEnv;
   let child;
   log(`starting ${kiroPath} ${spawnArgs.join(' ')}${isGuestWorkspace ? ' (guest isolated)' : ''}${account ? ' (isolated account)' : ''}`);
   try {
@@ -701,7 +509,12 @@ function run(kiroPath, account) {
   });
 }
 
-if (isHostToolsOnly) {
+if (isGuestWorkspace) {
+  exitAfterStderr(
+    '[kiro-acp] Cross-account guest workspaces are temporarily disabled until Kiro credentials can be delivered without copying them. Kiro CLI was not started.',
+    REMOTE_WORKSPACE_EXIT_CODE,
+  );
+} else if (isHostToolsOnly) {
   exitAfterStderr(
     '[kiro-acp] Host-tools-only workspaces are not enabled for Kiro Harness yet. Kiro CLI was not started.',
     REMOTE_WORKSPACE_EXIT_CODE,

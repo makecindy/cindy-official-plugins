@@ -20,7 +20,6 @@
  */
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
 const ACCOUNT_DIR_ARG = '--cindy-account-dir';
@@ -119,42 +118,6 @@ function cindyStoreDirOf(accountDir, options) {
 
 function xdgDirOf(accountDir, name, options) {
   return pathLib(options).join(accountDir, name);
-}
-
-function envValueOf(env, name, options) {
-  if (!env || typeof env !== 'object') return '';
-  if (isWinPlatform(options)) {
-    const upper = name.toUpperCase();
-    for (const key of Object.keys(env)) {
-      if (key.toUpperCase() === upper && typeof env[key] === 'string') return env[key];
-    }
-    return '';
-  }
-  return typeof env[name] === 'string' ? env[name] : '';
-}
-
-/**
- * Resolves kiro-cli's per-user auth/data store directory from an environment shape.
- * Used by guest workspaces to locate and seed an auth-only credential store into an isolated HOME.
- */
-function kiroAuthDataDirForEnv(env, options) {
-  const source = env && typeof env === 'object' ? env : process.env;
-  const win = isWinPlatform(options);
-  const p = pathLib(options);
-  const platform = options && options.platform ? options.platform : process.platform;
-  const homeDir = envValueOf(source, win ? 'USERPROFILE' : 'HOME', options)
-    || envValueOf(source, 'HOME', options)
-    || os.homedir();
-  if (!homeDir) return null;
-  if (win) {
-    const localAppData = envValueOf(source, 'LOCALAPPDATA', options) || p.join(homeDir, 'AppData', 'Local');
-    return p.join(localAppData, 'kiro-cli');
-  }
-  if (platform === 'darwin') {
-    return p.join(homeDir, 'Library', 'Application Support', 'kiro-cli');
-  }
-  const dataDir = envValueOf(source, 'XDG_DATA_HOME', options) || p.join(homeDir, '.local', 'share');
-  return p.join(dataDir, 'kiro-cli');
 }
 
 function isolationUnverifiedFileOf(accountDir, options) {
@@ -333,7 +296,6 @@ module.exports = {
   hasUpdatedIsolatedStoreFile,
   hasVerifiedIsolatedSignIn,
   isIsolationUnverified,
-  kiroAuthDataDirForEnv,
   kiroDataDirOf,
   kiroHomeOf,
   markIsolationUnverified,

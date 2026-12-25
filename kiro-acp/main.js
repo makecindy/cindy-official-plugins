@@ -206,7 +206,6 @@
     if (engineAvailable) {
       entry.reportsUsage = true;
       entry.remoteWorkspace = true;
-      entry.guestWorkspace = true;
       entry.accounts = {
         methods: [{
           id: ACCOUNT_METHOD_ID,

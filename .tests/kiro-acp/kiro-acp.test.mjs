@@ -430,7 +430,7 @@ test('kiro-acp.js applies explicit engine modes to new local sessions and falls 
   assert.deepEqual(JSON.parse(stdout.trim()).result.argv, ['acp']);
 });
 
-test('kiro-acp.js rejects v2 mode for remote and guest workspaces before spawning kiro-cli', async (t) => {
+test('kiro-acp.js rejects v2 mode for remote workspaces before spawning kiro-cli', async (t) => {
   const resolveKiro = (await import('node:module')).createRequire(import.meta.url)('../../kiro-acp/resolve-kiro.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-engine-mode-remote-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -448,16 +448,11 @@ test('kiro-acp.js rejects v2 mode for remote and guest workspaces before spawnin
   };
   assert.deepEqual(resolveKiro.writeEngineMode('v2', { env }), { ok: true, mode: 'v2' });
 
-  for (const args of [
-    ['--cindy-remote-workspace'],
-    ['--cindy-remote-workspace', '--cindy-guest-workspace'],
-  ]) {
-    const relay = spawnRelay(args, env);
-    let stderr = '';
-    relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
-    const code = await new Promise((resolve) => relay.once('close', resolve));
-    assert.equal(code, 78);
-    assert.match(stderr, /v2.*remote or guest/i);
-    assert.equal(fs.existsSync(marker), false, 'kiro-cli must not be spawned when v2 is rejected');
-  }
+  const relay = spawnRelay(['--cindy-remote-workspace'], env);
+  let stderr = '';
+  relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  const code = await new Promise((resolve) => relay.once('close', resolve));
+  assert.equal(code, 78);
+  assert.match(stderr, /v2.*remote workspaces/i);
+  assert.equal(fs.existsSync(marker), false, 'kiro-cli must not be spawned when v2 is rejected');
 });
