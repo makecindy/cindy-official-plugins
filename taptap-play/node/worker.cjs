@@ -556,7 +556,7 @@ function localizedMeta(gameDir, lang) {
 
 async function startStudioServer(key) {
   const gameKey = rememberGameDir(key);
-  const { makeIgnore, readProject, DEFAULT_IGNORE } = await loadPlayHost();
+  const { makeIgnore, readProject, DEFAULT_IGNORE, collectFiles } = await loadPlayHost();
   // 路径也带游戏标识，页面内相对路径加载的资源在端口复用后仍属于原游戏。
   const sandboxPath = `/${gameKey}/dev/`;
   const mockPath = `/${gameKey}/sameorigin/`;
@@ -578,6 +578,24 @@ async function startStudioServer(key) {
     const found = previewFile(rel);
     const size = found && fs.statSync(found.filePath, { throwIfNoEntry: false })?.size;
     return size > 0 && size <= 300 * 1024 ? found.rel : undefined;
+  }
+
+  // 手机加载进度的总量：首包（packs/ 以外）经 Cindy 传到手机的字节数，超过 4 KB 的文本按 gzip 3 级压缩计，和宿主一致
+  let firstPack = null;
+  function mobileBytes() {
+    try {
+      const files = collectFiles(key, { ignore: readProject(key)?.ignore || DEFAULT_IGNORE, hash: false }).files
+        .filter(f => !f.path.startsWith('packs/'));
+      const stamp = files.map(f => `${f.path}:${f.bytes}:${fs.statSync(f.abs).mtimeMs}`).join('\n');
+      if (firstPack?.stamp !== stamp) {
+        const bytes = files.reduce((sum, f) => sum + (f.bytes > 4096 && TEXT_RE.test(f.path)
+          ? Math.min(f.bytes, zlib.gzipSync(fs.readFileSync(f.abs), { level: 3 }).length) : f.bytes), 0);
+        firstPack = { stamp, bytes };
+      }
+      return firstPack.bytes || undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   const sseClients = new Set();
@@ -975,6 +993,7 @@ async function startStudioServer(key) {
     contentOrigin: `http://127.0.0.1:${contentPort}`,
     readGameMeta,
     mobileCoverPath: () => previewCoverPath(readGameMeta().raw),
+    mobileBytes,
     sse,
     onContentTraffic(fn) {
       trafficListeners.add(fn);
@@ -1048,6 +1067,9 @@ async function handleInit(params) {
 const previewTools = "Cindy 本地试玩可用 window.xdPreview?.panel({ '重试': () => restartLevel() }) 注册本作的调试动作，开玩后才显示。别用它授权或发奖。用 window.name 的 feedStore 读档，开玩时发完整 store，桌面「存档」里备份、清空、恢复复测。详见指南 Preview tools。";
 
 async function handlePreviewStart(params) {
+  // Cindy 会收起闲置任务的工作区，任务继续时再恢复。旧卡片在这期间被点到时，说清楚怎么恢复。
+  if (params.workdir && !fs.existsSync(params.workdir)) return { ok: false, error: 'workdir_missing' };
+  if (params.dir && path.isAbsolute(String(params.dir)) && !fs.existsSync(String(params.dir))) return { ok: false, error: 'game_missing' };
   const gameDir = resolveSessionGameDir(params);
   // 目录菜单里的「Play Studio」：文件夹里没有游戏就不开空工作台
   if (params.requireGame && !fs.existsSync(path.join(gameDir, 'game.json'))) return { ok: false, error: 'no_game', gameDir };
@@ -1074,6 +1096,7 @@ async function handlePreviewStart(params) {
     // 宿主在电脑上取文件，用 127.0.0.1（localhost 可能先解析到 ::1，而服务只监听 IPv4）
     mobilePreviewUrl: `http://127.0.0.1:${srv.shellPort}/_m/index.html`,
     mobilePoster: srv.mobileCoverPath(),
+    mobileBytes: srv.mobileBytes(),
     remoteWallUrl: `http://127.0.0.1:${srv.shellPort}/_mv/wall.html`,
     phoneHint: '用户在手机上时，请他点预览卡片上的「试玩」：Cindy 会经自己的通道把游戏传到手机打开，不需要同一网络，也不用扫码。不要让用户扫码或手动输入本机地址。',
     devPlayHint: DEV_PLAY_HINT,

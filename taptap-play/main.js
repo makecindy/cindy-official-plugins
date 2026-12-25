@@ -148,6 +148,16 @@ async function openSidebar(url, sessionId, { reload = true } = {}) {
   }
 }
 
+// 预览打不开时卡片上的说明：先说能做什么，认不出的原因才带上原始信息
+function previewFailure(result, mobile = false) {
+  const code = result?.errorCode || result?.error;
+  if (code === 'workdir_missing') return L('这个任务闲置后，工作区被收起了。在任务里发条消息，恢复后再点「试玩」。', 'This task was idle, so its workspace was put away. Send a message in the task to restore it, then tap Play again.');
+  if (code === 'game_missing') return L('找不到这款游戏的文件夹，可能已移动或删除。在任务里让 Cindy 重新打开试玩。', 'This game\'s folder was moved or deleted. Ask Cindy in the task to open the preview again.');
+  if (code === 'RATE_LIMITED') return L('刚打开过预览，等 5 秒再点一次。', 'A preview was just opened. Wait 5 seconds and tap again.');
+  if (mobile && code === 'HOST_NOT_READY') return L('和电脑的连接断了一下，再点一次。', 'The connection to your computer dropped. Tap again.');
+  return '';
+}
+
 // ── 卡片 ────────────────────────────────────────────────────────────────
 // 原则：卡片只放用户要看或要点的东西，说明文字交给 AI 的回复。
 // 手机端不跑卡片 HTML，只收文字和原生按钮，所以：按钮都带 aria-label（文字不会再重复成一行），
@@ -1557,6 +1567,7 @@ async function handleToolCall(msg) {
       // AI 看不到画面，这里说明玩家在 App 里会经过的状态，完整规则在随包指南里。
       const appFlow = '预览就是玩家在 App 里看到的界面：打开先看演示（mode=ai），点画面或「开玩」接手（mode=human），左上角 ✕ 退出后画面停住，可「继续玩」或「看演示」。顶部、底部和右侧由平台按钮占用，操作和文字要放在每次收到的 safe 以内。改完后按这四步走一遍，横竖屏都看。规则见 manage_game 的 guide「What the App shows」。';
       const { previewCards = [], olderCards = [], ...r } = await nodeCall('preview/start', { ...args, workdir, sessionId }, callId, 20000);
+      if (r.ok === false) return replyResult(callId, false, r, previewFailure(r) || r.message);
       if (r.gameDir && sessionId) lookSessions.set(r.gameDir, sessionId);
       // 同一任务里的同一款游戏只发一张卡。显式调用预览可以再次打开或切换右侧栏。
       if (args.openBrowser !== false) await openSidebar(r.studioUrl, sessionId);
@@ -1589,6 +1600,10 @@ async function handleToolCall(msg) {
     // 输入框下方目录菜单里的「Play Studio」：给当前任务文件夹里的游戏打开 Studio，不发卡片、不叫 AI
     if (tool === 'open_studio') {
       const r = await nodeCall('preview/start', { workdir, sessionId, requireGame: true, openBrowser: false }, callId, 20000);
+      if (previewFailure(r)) {
+        try { await cindy.send({ type: 'notify', text: previewFailure(r), tone: 'warning' }); } catch {}
+        return replyResult(callId, true, r);
+      }
       if (r.error === 'no_game') {
         try { await cindy.send({ type: 'notify', text: L('这个文件夹里还没有游戏。在对话里让 AI 新建一个，或者打开游戏所在的文件夹。', 'No game in this folder yet. Ask AI in the chat to create one, or open the folder that has your game.'), tone: 'info' }); } catch {}
         return replyResult(callId, true, { ok: false, error: 'no_game' });
@@ -2221,18 +2236,20 @@ async function handleCardAction(msg) {
         try {
           const { view, preset, runtimeMode } = st.data;
           const preview = await nodeCall('preview/start', { workdir: st.workdir, dir: cardGameDir(st), view, preset, runtimeMode }, undefined, 20000);
+          if (previewFailure(preview)) throw Object.assign(new Error(preview.error), { result: preview });
           Object.assign(st.data, preview);
           const url = new URL(wall ? withUi(preview.remoteWallUrl) : preview.mobilePreviewUrl);
           if (!wall) {
             url.searchParams.set('cindyView', 'immersive');
             url.searchParams.set('cindyTitle', String(preview.title || '').slice(0, 80));
             if (preview.mobilePoster) url.searchParams.set('cindyPoster', preview.mobilePoster);
+            if (preview.mobileBytes) url.searchParams.set('cindyBytes', String(preview.mobileBytes));
           }
           opened = await cindy.preview({ url: url.href, mobilePageId });
-        } catch (e) { opened = { ok: false, message: e?.message }; }
+        } catch (e) { opened = e?.result || { ok: false, message: e?.message }; }
         const note = opened?.ok
           ? L('已在你点按钮的设备上打开 · 改了代码再点一次', 'Opened on the device you clicked from · click again after code changes')
-          : L(`没能在这台设备上打开（${opened?.errorCode || opened?.message || '未知原因'}），请把两台设备上的 Cindy 都更新到最新版`, `Could not open it on this device (${opened?.errorCode || opened?.message || 'unknown reason'}). Update Cindy on both devices`);
+          : previewFailure(opened, true) || L(`没能在这台设备上打开（${opened?.errorCode || opened?.message || '未知原因'}），请把两台设备上的 Cindy 都更新到最新版`, `Could not open it on this device (${opened?.errorCode || opened?.message || 'unknown reason'}). Update Cindy on both devices`);
         if (cardState.get(callId) === st) await sendCard(callId, renderPreviewCard(st.data, null, note));
         return;
       }
@@ -2251,20 +2268,21 @@ async function handleCardAction(msg) {
             preset: st.data.preset,
             runtimeMode: nextMode,
           }, undefined, 20000);
+          if (previewFailure(preview)) throw Object.assign(new Error(preview.error), { result: preview });
           Object.assign(st.data, preview);
           cardState.set(callId, st);
           url = actionId === 'open_wall' ? preview.wallUrl : actionId === 'open_mocksdk' ? preview.mockSdkUrl : preview.studioUrl;
           opened = await openSidebar(url, targetSid);
         } catch (e) {
-          opened = { ok: false, message: e?.message };
+          opened = e?.result || { ok: false, message: e?.message };
         }
-        const note = actionId === 'open_phone'
+        const note = (!opened?.ok && previewFailure(opened)) || (actionId === 'open_phone'
           ? (opened?.ok ? L('已在右侧栏打开 · 在手机上点会在手机上打开', 'Opened in the sidebar · tap on your phone to open it there') : L('无法打开右侧栏：', 'Could not open the sidebar: ') + (opened?.message || url))
           : actionId === 'open_single'
             ? (opened?.ok ? L('已在右侧栏打开', 'Opened in the sidebar') : L('无法聚焦右侧栏：', 'Could not focus the sidebar: ') + (opened?.message || url))
             : actionId === 'open_wall'
               ? (opened?.ok ? L('已在右侧栏打开评审 5 尺寸', 'Opened the 5 review sizes in the sidebar') : L('无法打开评审 5 尺寸：', 'Could not open the 5 review sizes: ') + (opened?.message || url))
-              : (opened?.ok ? L('已切换到第一方 SDK 预览（成就、榜单只对平台自有作品开放）。', 'Switched to the first-party SDK preview (achievements and leaderboards are only for the platform\'s own games).') : L('无法打开第一方 SDK 预览：', 'Could not open the first-party SDK preview: ') + (opened?.message || url));
+              : (opened?.ok ? L('已切换到第一方 SDK 预览（成就、榜单只对平台自有作品开放）。', 'Switched to the first-party SDK preview (achievements and leaderboards are only for the platform\'s own games).') : L('无法打开第一方 SDK 预览：', 'Could not open the first-party SDK preview: ') + (opened?.message || url)));
         if (cardState.get(callId) === st) await sendCard(callId, renderPreviewCard(st.data, actionId === 'open_phone' ? null : st.qrUrl, note));
         return;
       }
