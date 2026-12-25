@@ -81,6 +81,7 @@ const WORKDIR_WRITE_MANAGE_ACTIONS = new Set([
   'wishes_link',
   'wishes_comment',
   'sdk',
+  'sync',
   'pull',
   'rebase',
   'status',
@@ -318,6 +319,62 @@ function renderTermsCard(worksUrl, retry, note) {
       })],
     note: retry ? W('尚未确认协议。请核对浏览器里登录的账号。', 'Still waiting for acceptance. Check which account is signed in to your browser.',
       '同意を確認できません。ブラウザーのアカウントをご確認ください。', '아직 동의가 확인되지 않았어요. 브라우저에 로그인한 계정을 확인하세요.') : note,
+  });
+}
+
+function renderStaleBaseCard(r, note) {
+  const cur = r?.current || {};
+  const isPlatformOpt = cur.reason === 'platform_optimization';
+  const opt = cur.optimization || {};
+  const changedCount = Array.isArray(opt.changedFiles) ? opt.changedFiles.length : 0;
+  const callout = [];
+  if (isPlatformOpt) {
+    callout.push(W(
+      '平台在你上次同步后为这款游戏发布了线上优化。直接上传会覆盖平台优化，系统已暂停发布。',
+      'The platform published an optimization for this game since your last pull. Publishing paused so it will not be overwritten.',
+      '前回の同期以降にプラットフォームが最適化を公開したため、上書きを防ぐために公開を一時停止しました。',
+      '마지막 동기화 이후 플랫폼이 이 게임의 최적화를 게시했어요. 덮어쓰기를 방지하기 위해 게시를 잠시 멈췄어요.'
+    ));
+    const optSummary = opt.reason || opt.note;
+    if (optSummary) callout.push(optSummary);
+    if (changedCount > 0) {
+      const sample = opt.changedFiles.slice(0, 4).join(', ') + (changedCount > 4 ? ` (+${changedCount - 4})` : '');
+      callout.push(W(
+        `涉及 ${changedCount} 个文件：${sample}`,
+        `${changedCount} file(s): ${sample}`,
+        `対象ファイル ${changedCount} 件：${sample}`,
+        `변경 파일 ${changedCount}개: ${sample}`
+      ));
+    }
+  } else {
+    callout.push(W(
+      '线上已有更新的版本，本地目录落后于线上。请先同步合并再发布。',
+      'A newer version is live on TapTap Play. Sync and merge it locally before publishing.',
+      'TapTap Play に新しいバージョンがあります。先に同期してマージしてから公開してください。',
+      'TapTap Play에 더 새로운 버전이 있어요. 먼저 동기화하고 병합한 뒤 게시하세요.'
+    ));
+  }
+  return card({
+    title: r?.game?.title || W('需要先同步线上版本', 'Sync latest version first', '最新版を先に同期', '최신 버전 먼저 동기화'),
+    status: 'waiting',
+    statusLabel: isPlatformOpt
+      ? W('有平台优化待同步', 'Platform update to sync', 'プラットフォーム最適化あり', '플랫폼 최적화 대기 중')
+      : W('线上有新版本', 'Remote ahead', 'オンラインに新版あり', '온라인 새 버전 있음'),
+    meta: W(
+      '同步会用三方合并保留你的本地改动（翻译 JSON 按键合并）；若同一位置有冲突，不会覆盖本地文件。',
+      'Sync uses 3-way merge to keep your local edits (key-level for JSON locales); conflicting files are never overwritten.',
+      '同期は 3-way マージでローカル変更を保持します（JSON はキー単位）。競合してもローカルは上書きしません。',
+      '동기화는 3-way 병합으로 로컬 변경을 유지하며(JSON은 키 단위), 충돌 시 로컬 파일을 덮어쓰지 않아요.'
+    ),
+    callout,
+    actions: [
+      btn('sync_and_publish', W('同步并继续发布', 'Sync & publish', '同期して公開を続ける', '동기화 후 계속 게시'), {
+        primary: true,
+        pending: W('正在同步并发布…', 'Syncing & publishing…', '同期して公開中…', '동기화 후 게시 중…'),
+      }),
+      btn('sync_cancel', W('暂不发布', 'Cancel', 'キャンセル', '취소')),
+    ],
+    note,
   });
 }
 
@@ -1651,6 +1708,16 @@ async function handleToolCall(msg) {
             `Ask the author to accept the creator terms at the top of ${worksUrl} with the publishing account, then continue publishing from the card.`),
         ] });
       }
+      if (r.error === 'stale_base') {
+        cardState.set(callId, { kind: 'stale-base', data: r, workdir, args, sessionId });
+        await sendCard(callId, renderStaleBaseCard(r));
+        const { qrGamePngBase64: _o1, qrAuthPngBase64: _o2, ...cleanStale } = r;
+        return replyResult(callId, false, { ...cleanStale, pending: 'sync_before_publish', execution: 'not_executed' },
+          W('线上已有平台优化或新版本，已暂停上传。请作者在卡片上点「同步并继续发布」，或先调用 manage_game(action="sync") 合并线上改动后再发布。',
+            'Upload paused because a platform optimization or newer version is live. The author can tap "Sync & publish" on the card, or call manage_game(action="sync") first.',
+            'オンラインにプラットフォーム最適化または新版があるためアップロードを一時停止しました。カードの「同期して公開を続ける」を押すか、先に manage_game(action="sync") で同期してください。',
+            '온라인에 플랫폼 최적화 또는 새 버전이 있어 업로드를 잠시 멈췄어요. 카드의 "동기화 후 계속 게시"를 누르거나 먼저 manage_game(action="sync")를 실행하세요.'));
+      }
       let follow = null;
       if (publishedCommunity(r)) follow = await afterPublish(callId, r, { workdir, args, sessionId });
       const { qrGamePngBase64: _omit1, qrAuthPngBase64: _omit2, ...clean } = r;
@@ -1690,7 +1757,7 @@ async function handleToolCall(msg) {
       }
       if (FOLLOW_ACTIONS.has(args.action)) return handleFollowAction(callId, args, { workdir, sessionId });
       const wait = args.action === 'recommend_status' ? Math.min(600, Math.max(0, Number(args.waitSeconds || 0))) : 0;
-      const t = wait ? (wait + 90) * 1000 : args.action === 'recommend_apply' ? 120000 : 60000;
+      const t = wait ? (wait + 90) * 1000 : ['recommend_apply', 'sync'].includes(args.action) ? 120000 : 60000;
       const r = await nodeCall('game/manage', { ...args, workdir }, callId, t);
       if (r.error && ['wishes_save', 'wishes_show', 'wishes_list'].includes(args.action)) {
         return replyResult(callId, false, r, wishOutcome(r));
@@ -1915,6 +1982,12 @@ async function continuePublish(callId, st, sessionId, doneNote, creatorApproval)
     await sendCard(callId, renderAuthCard(r, null, L('网页端尚未点确认，请先完成授权再点继续。', 'Not confirmed on the web page yet. Finish signing in, then tap continue.'), false));
     return;
   }
+  if (r.error === 'stale_base') {
+    Object.assign(st, { kind: 'stale-base', data: r });
+    cardState.set(callId, st);
+    await sendCard(callId, renderStaleBaseCard(r, doneNote));
+    return;
+  }
   if (publishedCommunity(r)) {
     const sid = sessionId || st.sessionId;
     await afterPublish(callId, r, { workdir: st.workdir, args: st.args, sessionId: sid });
@@ -1928,6 +2001,105 @@ async function continuePublish(callId, st, sessionId, doneNote, creatorApproval)
       'アカウント、規約または公開内容が変わりました。確認してやり直してください。', '계정, 약관 또는 게시 내용이 변경됐어요. 확인 후 다시 시작하세요.')
     : r.message || r.error || L('未知原因', 'Unknown reason');
   await sendCard(callId, card({ title: L('TapTap Play 发布', 'TapTap Play publish'), status: 'failure', statusLabel: L('没有发布', 'Not published'), meta: doneNote || '', callout: [why], note: L('在对话里让 AI 看一下再发布。', 'Ask AI in the chat to look into it, then publish again.') }));
+}
+
+const activeSyncs = new Set();
+
+async function runSyncAndPublish(callId, st, sessionId, gameDir) {
+  try {
+    await sendCard(callId, card({
+      title: st.data?.game?.title || W('同步线上版本', 'Syncing remote version', 'オンライン版を同期中', '온라인 버전 동기화 중'),
+      status: 'running',
+      statusLabel: W('正在同步', 'Syncing', '同期中', '동기화 중'),
+      meta: W('正在拉取线上优化并三方合并本地改动…', 'Pulling remote optimization and 3-way merging local edits…', 'オンラインの最適化を取得してローカル変更とマージしています…', '온라인 최적화를 가져와 로컬 변경과 병합하고 있어요…'),
+    }));
+    if (cardState.get(callId) !== st || !activeSyncs.has(callId)) return;
+    let synced;
+    try {
+      synced = await nodeCall('game/manage', { workdir: st.workdir, dir: gameDir, action: 'sync', server: st.args?.server }, undefined, 120000);
+    } catch (err) {
+      synced = { ok: false, error: 'sync_failed', message: err?.message || String(err) };
+    }
+    if (cardState.get(callId) !== st || !activeSyncs.has(callId)) return;
+    if ((synced.error === 'authorization_pending' || synced.status === 'pending') && synced.verifyUrl) {
+      Object.assign(st, {
+        kind: 'auth',
+        retryTool: 'sync_and_publish',
+        data: { ...synced, gameDir, game: st.data?.game },
+        qrUrl: null,
+      });
+      cardState.set(callId, st);
+      await sendCard(callId, renderAuthCard(synced, null, W(
+        '登录状态已过期，请先完成授权，再点「已确认，继续」同步并发布。',
+        'Your sign-in expired. Finish authorizing on the web page, then tap Continue to sync and publish.',
+        'ログインの有効期限が切れました。ウェブで認証してから「確認して続ける」を押して同期・公開を続けてください。',
+        '로그인이 만료되었어요. 웹에서 인증을 마친 뒤 "승인 후 계속"을 눌러 동기화 및 게시를 이어가세요.'
+      ), false));
+      return;
+    }
+    if (synced.ok === false || synced.error) {
+      if (synced.execution === 'unknown') return showUnconfirmedWrite(callId, synced);
+      st.kind = 'failed';
+      cardState.delete(callId);
+      const conflicts = Array.isArray(synced.conflicts) ? synced.conflicts : [];
+      const legacyFiles = Array.isArray(synced.files) ? synced.files : [];
+      const lines = [];
+      if (synced.error === 'local_changes') {
+        if (conflicts.length > 0) {
+          lines.push(W(
+            '有部分位置同时被本地和平台改过，系统没有覆盖你的本地文件。请在对话里让 AI 协助合并冲突后再发布。',
+            'Some lines or keys changed both locally and on the platform. Local files were left untouched; ask AI in chat to resolve the conflicts and publish again.',
+            'ローカルとプラットフォームの両方で変更された箇所があります。ローカルファイルは上書きしていません。チャットで AI と競合を解決してから再公開してください。',
+            '로컬과 플랫폼 양쪽에서 수정된 부분이 있어 로컬 파일을 덮어쓰지 않았어요. 채팅에서 AI와 충돌을 해결한 뒤 다시 게시하세요.'
+          ));
+          for (const c of conflicts.slice(0, 5)) {
+            const rawKeys = Array.isArray(c.keys) && c.keys.length ? c.keys : (Array.isArray(c.conflictKeys) ? c.conflictKeys : []);
+            const keys = rawKeys.length ? ` (${rawKeys.slice(0, 4).join(', ')}${rawKeys.length > 4 ? ', …' : ''})` : '';
+            lines.push(`• ${c.path || c}${keys}`);
+          }
+          if (conflicts.length > 5) lines.push(`• (+${conflicts.length - 5})`);
+          if (synced.incomingDir) lines.push(W(`线上冲突副本已保存到：${synced.incomingDir}`, `Incoming copies saved to: ${synced.incomingDir}`, `競合ファイルのオンライン版保存先：${synced.incomingDir}`, `충돌 온라인 사본 저장 경로: ${synced.incomingDir}`));
+        } else {
+          lines.push(W(
+            '本地有与线上版本不同的改动，系统没有覆盖你的本地文件。请在对话里让 AI 核对差异后再同步发布。',
+            'Local files differ from the remote version and were left untouched. Ask AI in chat to review the differences before syncing and publishing.',
+            'オンライン版と異なるローカル変更があるため上書きしていません。チャットで AI と差分を確認してから同期・公開してください。',
+            '온라인 버전과 다른 로컬 변경이 있어 덮어쓰지 않았어요. 채팅에서 AI와 차이를 확인한 뒤 동기화하고 게시하세요.'
+          ));
+          for (const f of legacyFiles.slice(0, 5)) lines.push(`• ${f}`);
+          if (legacyFiles.length > 5) lines.push(`• (+${legacyFiles.length - 5})`);
+        }
+      } else {
+        lines.push(synced.message || synced.error || L('同步失败', 'Sync failed'));
+      }
+      await sendCard(callId, card({
+        title: st.data?.game?.title || W('同步需要处理冲突', 'Sync needs conflict resolution', '競合の解決が必要', '충돌 해결 필요'),
+        status: 'failure',
+        statusLabel: synced.error === 'local_changes'
+          ? (conflicts.length > 0
+            ? W('存在合并冲突', 'Merge conflicts', 'マージ競合あり', '병합 충돌 있음')
+            : W('本地有未同步改动', 'Local changes differ', 'ローカル変更あり', '로컬 변경 있음'))
+          : W('同步未完成', 'Sync failed', '同期失敗', '동기화 실패'),
+        callout: lines,
+      }));
+      return;
+    }
+    // Sync mutated local files, so any wish confirmation hash pinned to the pre-sync snapshot must be re-confirmed.
+    if (synced.synced && st.wishChoice) st.wishChoice = undefined;
+    st.kind = 'publishing';
+    cardState.set(callId, st);
+    await sendCard(callId, card({
+      title: st.data?.game?.title || W('TapTap Play 发布', 'TapTap Play publish', 'TapTap Play 公開', 'TapTap Play 게시'),
+      status: 'running',
+      statusLabel: W('正在发布', 'Publishing', '公開中', '게시 중'),
+      meta: W('已无损合并线上优化，正在上传并等平台检查…', 'Merged remote changes cleanly; uploading and waiting for platform checks…', 'オンライン変更をマージしました。アップロードして検査を待っています…', '온라인 변경을 병합했어요. 업로드 후 플랫폼 검사를 기다리고 있어요…'),
+    }));
+    if (cardState.get(callId) !== st || st.kind !== 'publishing') return;
+    activeSyncs.delete(callId);
+    await continuePublish(callId, st, sessionId, W('已同步线上版本', 'Synced remote changes', 'オンライン版を同期しました', '온라인 버전을 동기화했어요'));
+  } finally {
+    activeSyncs.delete(callId);
+  }
 }
 
 async function handleCardAction(msg) {
@@ -1960,6 +2132,10 @@ async function handleCardAction(msg) {
   }
   if (st.kind === 'write-unconfirmed') {
     await ack('rejected', L('请先核对平台结果。', 'Check the platform outcome first.'));
+    return;
+  }
+  if (activeSyncs.has(callId)) {
+    await ack('rejected', W('正在同步线上版本，请稍候。', 'Sync is already in progress. Please wait.', 'オンライン版を同期中です。しばらくお待ちください。', '온라인 버전을 동기화하고 있어요. 잠시만 기다려 주세요.'));
     return;
   }
   if (st.kind === 'terms-consent' || String(actionId).startsWith('terms_accept:') || actionId === 'terms_read') {
@@ -2100,9 +2276,29 @@ async function handleCardAction(msg) {
     }
 
     if (st.kind === 'auth' && actionId === 'retry_after_auth') {
-      const who = await nodeCall('game/manage', { workdir: st.workdir, action: 'whoami', server: st.args?.server }, undefined, 25000);
+      if (st._checkingAuth) return;
+      st._checkingAuth = true;
+      let who;
+      try {
+        who = await nodeCall('game/manage', { workdir: st.workdir, action: 'whoami', server: st.args?.server }, undefined, 25000);
+      } finally {
+        delete st._checkingAuth;
+      }
+      if (cardState.get(callId) !== st || st.kind !== 'auth') return;
       if (who.error === 'authorization_pending') {
         await sendCard(callId, renderAuthCard(st.data, st.qrUrl, W('请先打开授权页，在网页上确认后再继续。', 'Not confirmed on the web page yet. Sign in and confirm on the web page, then try again.', 'ブラウザーで認証を完了してから続けてください。', '인증 페이지에서 승인한 후 계속하세요.'), false));
+        return;
+      }
+      if (who.ok && st.retryTool === 'sync_and_publish') {
+        if (st.args?.public !== true) {
+          st.kind = 'cancelled';
+          cardState.delete(callId);
+          await sendCard(callId, card({ title: L('TapTap Play 发布', 'TapTap Play publish'), status: 'failure', statusLabel: L('没有发布', 'Not published'), callout: [publicRequiredNote()] }));
+          return;
+        }
+        const gameDir = cardGameDir(st);
+        activeSyncs.add(callId);
+        await runSyncAndPublish(callId, st, sessionId, gameDir);
         return;
       }
       if (who.ok && st.retryTool === 'publish') {
@@ -2127,6 +2323,31 @@ async function handleCardAction(msg) {
     if (st.kind === 'terms' && actionId === 'retry_after_terms') {
       await continuePublish(callId, st, sessionId, '');
       return;
+    }
+
+    if (st.kind === 'stale-base') {
+      if (actionId === 'sync_cancel') {
+        st.kind = 'cancelled';
+        cardState.delete(callId);
+        await sendCard(callId, card({
+          title: W('已取消发布', 'Publication cancelled', '公開をキャンセルしました', '공개를 취소했어요'),
+          meta: W('本地文件未改动。你可以稍后再同步并发布。', 'Local files are unchanged. You can sync and publish later.', 'ローカルファイルは変更されていません。後で同期して公開できます。', '로컬 파일은 변경되지 않았어요. 나중에 동기화하고 게시할 수 있어요.'),
+        }));
+        return;
+      }
+      if (actionId === 'sync_and_publish') {
+        if (st.args?.public !== true) {
+          st.kind = 'cancelled';
+          cardState.delete(callId);
+          await sendCard(callId, card({ title: L('TapTap Play 发布', 'TapTap Play publish'), status: 'failure', statusLabel: L('没有发布', 'Not published'), callout: [publicRequiredNote()] }));
+          return;
+        }
+        const gameDir = cardGameDir(st);
+        // Track in-flight sync in memory only so concurrent clicks/cancel are rejected without persisting a dead state across reloads.
+        activeSyncs.add(callId);
+        await runSyncAndPublish(callId, st, sessionId, gameDir);
+        return;
+      }
     }
 
     if (st.kind === 'game') {

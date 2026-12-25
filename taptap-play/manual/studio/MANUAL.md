@@ -17,6 +17,14 @@ Use the CLI's checks and `next` steps. No separate CLI installation is needed.
   Before publishing or updating, fill all 14 platform languages (`zh-CN`, `en`, plus the remaining 12 platform locales) and development model / token metadata (`devModel`, `modelCredits`, and measured `usage` when available, or `tokenExceptions` such as `no-counter` / `human-only`) in `game.json` by default — both are non-blocking (`check_game` warns when incomplete). In Cindy, call `cindy_helper`'s `get_session_runtime` (empty args) to read `effective.model` rather than guessing; never fabricate token counts or include raw logs.
 - `recommend apply` → `manage_game` with `recommend_apply`. For other commands, use the corresponding `manage_game` action.
 
+## Syncing before edits
+
+Before modifying a published game folder (one that has `.taptap-play.json`), call `manage_game({ action: "sync", dir })` (or inspect `overview` first).
+
+- If the platform published a localization or quality optimization while you were away, `sync` pulls the live snapshot and performs a lossless 3-way merge with any local edits (JSON key-level for `locales/*.json` and `game.json`, line-level for code).
+- If both local and platform modified the exact same key or line, local files are never overwritten: remote copies are saved under `.taptap-play/incoming/<snapshot>/` and returned in `conflicts` so you can inspect and merge them cleanly.
+- If `publish_game` returns `stale_base`, do not pass `--force`; run `manage_game({ action: "sync", dir })` (or let the author click **Sync & publish** on the card) first so platform optimizations are preserved.
+
 ## Publishing a revision
 
 Check the account, game, community build and open request first. Neither `autoFix` nor approval for another build authorizes publication or review.

@@ -3964,3 +3964,475 @@ test('Studio preview tools and local checkpoint survive a reload, without changi
   assert.equal(await tab.evaluate(() => window.level), '5');
   assert.equal(fs.readFileSync(path.join(game, 'index.html'), 'utf8'), html);
 });
+
+test('manage_game sync checks status first and pulls only when behind platform optimization', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'play-sync-action-'));
+  const game = path.join(tmp, 'game');
+  fs.mkdirSync(game);
+  fs.writeFileSync(path.join(game, 'game.json'), '{}');
+  const logFile = path.join(tmp, 'cli-log.jsonl');
+  const cli = path.join(tmp, 'mock-sync-cli.cjs');
+  fs.writeFileSync(cli, `
+    const fs = require('fs');
+    const args = process.argv.slice(2);
+    fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(args) + '\\n');
+    const state = fs.existsSync(${JSON.stringify(path.join(tmp, 'state.json'))})
+      ? JSON.parse(fs.readFileSync(${JSON.stringify(path.join(tmp, 'state.json'))}, 'utf8')) : { behind: false };
+    if (args[0] === 'whoami') return console.log(JSON.stringify({ ok: true, user: { id: 1, nickname: 'Dev' } }));
+    if (args[0] === 'status') {
+      return console.log(JSON.stringify({
+        ok: true,
+        game: { id: ${JSON.stringify(GID)}, title: 'Sync Demo' },
+        sync: state.behind
+          ? { behind: true, reason: 'platform_optimization', localSnapshot: 's1', remoteSnapshot: 's2', optimization: { reason: 'ja/ko polish', changedFiles: ['locales/en.json'] } }
+          : { behind: false, reason: null, localSnapshot: 's2', remoteSnapshot: 's2' },
+      }));
+    }
+    if (args[0] === 'pull') {
+      return console.log(JSON.stringify({ ok: true, game: ${JSON.stringify(GID)}, snapshot: 's2', merged: ['locales/en.json'] }));
+    }
+    console.log(JSON.stringify({ ok: true }));
+  `);
+  const worker = startWorker(tmp, cli);
+  t.after(async () => { await worker.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  const unbound = await worker.request('game/manage', { workdir: tmp, dir: 'game', action: 'sync' });
+  assert.equal(unbound.ok, true);
+  assert.equal(unbound.bound, false);
+  assert.equal(unbound.reason, 'not_bound');
+
+  fs.writeFileSync(path.join(game, '.taptap-play.json'), JSON.stringify({ game: GID, snapshot: 's2' }));
+  const upToDate = await worker.request('game/manage', { workdir: tmp, dir: 'game', action: 'sync' });
+  assert.equal(upToDate.ok, true);
+  assert.equal(upToDate.synced, false);
+  assert.equal(upToDate.upToDate, true);
+
+  fs.writeFileSync(path.join(tmp, 'state.json'), JSON.stringify({ behind: true }));
+  const overview = await worker.request('game/manage', { workdir: tmp, dir: 'game', action: 'overview' });
+  assert.equal(overview.sync?.behind, true);
+  assert.match(overview.syncNotice || '', /manage_game\(action="sync"\)/);
+
+  const synced = await worker.request('game/manage', { workdir: tmp, dir: 'game', action: 'sync' });
+  assert.equal(synced.ok, true);
+  assert.equal(synced.synced, true);
+  assert.equal(synced.snapshot, 's2');
+  assert.equal(synced.previousSync?.reason, 'platform_optimization');
+
+  const invoked = fs.readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.equal(invoked.filter(a => a[0] === 'pull').length, 1);
+});
+
+test('publish_game stale_base shows sync recovery card, merges then retries publish or reports conflicts', async () => {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const runScenario = async (syncHandler, { afterStale } = {}) => {
+    const messages = [];
+    const calls = [];
+    const saved = new Map();
+    let dispatch;
+    let publishCount = 0;
+    let syncCount = 0;
+    const community = { snapshot: 's3', channel: 'p', check: 'passed', url: 'https://example.test/p/' + GID };
+    const cindy = {
+      request: strictHostRequest,
+      send: async msg => { messages.push(msg); return { ok: true }; },
+      onHostMessage: fn => { dispatch = fn; },
+      node: { request: async req => {
+        const { method, params } = req;
+        calls.push(req);
+        if (method === 'game/publish') {
+          publishCount++;
+          if (publishCount === 1) {
+            return {
+              ok: true,
+              result: {
+                ok: false,
+                error: 'stale_base',
+                game: { id: GID, title: '弹射球星' },
+                gameDir: '/workspace/game-a',
+                current: {
+                  snapshot: 's2',
+                  reason: 'platform_optimization',
+                  optimization: { reason: '优化英日翻译', changedFiles: ['locales/en.json', 'locales/ja.json'] },
+                },
+              },
+            };
+          }
+          return { ok: true, result: { ok: true, snapshot: { id: 's3', check: 'passed' }, game: { id: GID, title: '弹射球星', status: 'live', community }, gameDir: '/workspace/game-a' } };
+        }
+        if (method === 'game/manage' && params.action === 'sync') {
+          syncCount++;
+          const res = typeof syncHandler === 'function' ? await syncHandler(syncCount, req) : syncHandler;
+          return { ok: true, result: res };
+        }
+        if (method === 'game/manage' && params.action === 'whoami') {
+          return { ok: true, result: { ok: true, user: { id: 1, nickname: 'Dev' } } };
+        }
+        if (method === 'card/save') saved.set(params.callId, params.state);
+        if (method === 'card/delete') saved.delete(params.callId);
+        if (method === 'card/get') return { ok: true, result: { state: saved.get(params.callId) } };
+        return { ok: true, result: {} };
+      } },
+    };
+    vm.runInNewContext(plugin, { cindy });
+    await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'stale-1', args: { dir: 'game-a', public: true, session_context: localSessionContext() } });
+    const firstReply = messages.find(m => m.type === 'tool-result' && m.callId === 'stale-1');
+    assert.equal(firstReply.result.ok, false);
+    assert.equal(firstReply.result.error, 'stale_base');
+    assert.equal(firstReply.result.pending, 'sync_before_publish');
+    const firstCard = messages.filter(m => m.type === 'card-update').at(-1);
+    assert.match(firstCard.html, /sync_and_publish/);
+    assert.match(firstCard.html, /优化英日翻译/);
+
+    if (afterStale) {
+      await afterStale({ dispatch, messages, calls, saved, getCounts: () => ({ publishCount, syncCount }) });
+    } else {
+      await dispatch({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'stale-1' });
+    }
+    return { messages, calls, publishCount, syncCount, saved };
+  };
+
+  // Happy path: lossless sync then publish succeeds (with 120s sync RPC budget)
+  const okRun = await runScenario({ ok: true, synced: true, snapshot: 's2' });
+  assert.equal(okRun.publishCount, 2);
+  const syncReq = okRun.calls.find(c => c.method === 'game/manage' && c.params.action === 'sync');
+  assert.ok(syncReq);
+  assert.ok(syncReq.timeoutMs >= 120000);
+  const okCards = okRun.messages.filter(m => m.type === 'card-update').map(m => m.html).join('\n');
+  assert.match(okCards, /example\.test\/p\//);
+
+  // Conflict path: real CLI shape uses `keys` (not `conflictKeys`), stops before republishing and surfaces keys + incomingDir
+  const conflictRun = await runScenario({
+    ok: false,
+    error: 'local_changes',
+    files: ['locales/en.json'],
+    conflicts: [{ path: 'locales/en.json', reason: 'json_key_conflict', keys: ['ui.start'] }],
+    incomingDir: '.taptap-play/incoming/s2',
+  });
+  assert.equal(conflictRun.publishCount, 1);
+  const lastConflictCard = conflictRun.messages.filter(m => m.type === 'card-update').at(-1);
+  assert.match(lastConflictCard.html, /locales\/en\.json/);
+  assert.match(lastConflictCard.html, /ui\.start/);
+  assert.match(lastConflictCard.html, /incoming\/s2/);
+
+  // Legacy local_changes path: CLI returns only `files` with no `conflicts`
+  const legacyRun = await runScenario({
+    ok: false,
+    error: 'local_changes',
+    files: ['index.html', 'game.js'],
+  });
+  assert.equal(legacyRun.publishCount, 1);
+  const lastLegacyCard = legacyRun.messages.filter(m => m.type === 'card-update').at(-1);
+  assert.match(lastLegacyCard.html, /index\.html/);
+  assert.match(lastLegacyCard.html, /game\.js/);
+
+  // Concurrency guard: duplicate click or cancel while syncing must be rejected without persisting a dead syncing state
+  let releaseSync;
+  const raceRun = await runScenario(
+    () => new Promise(resolve => { releaseSync = () => resolve({ ok: true, synced: true, snapshot: 's2' }); }),
+    {
+      afterStale: async ({ dispatch, messages, saved }) => {
+        const firstClick = dispatch({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'stale-1', clickId: 'c1' });
+        await new Promise(r => setImmediate(r));
+        assert.equal(saved.get('stale-1')?.kind, 'stale-base');
+        await Promise.all([
+          dispatch({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'stale-1', clickId: 'c2' }),
+          dispatch({ type: 'event', name: 'card-action', actionId: 'sync_cancel', callId: 'stale-1', clickId: 'c3' }),
+        ]);
+        assert.ok(messages.some(m => m.type === 'card-action-ack' && m.clickId === 'c2' && m.status === 'rejected'));
+        assert.ok(messages.some(m => m.type === 'card-action-ack' && m.clickId === 'c3' && m.status === 'rejected'));
+        releaseSync();
+        await firstClick;
+      },
+    },
+  );
+  assert.equal(raceRun.syncCount, 1);
+  assert.equal(raceRun.publishCount, 2);
+
+  // Reload recovery: if the plugin reloads mid-sync, persisted stale-base state remains actionable (retry or cancel)
+  const reloadSaved = new Map();
+  let reloadDispatch1, reloadDispatch2;
+  let reloadPubCount = 0;
+  let reloadSyncCount = 0;
+  const reloadMsgs2 = [];
+  const makeReloadCindy = (onDispatch, sink, onSync) => ({
+    request: strictHostRequest,
+    send: async msg => { sink.push(msg); return { ok: true }; },
+    onHostMessage: fn => { onDispatch(fn); },
+    node: { request: async req => {
+      const { method, params } = req;
+      if (method === 'game/publish') {
+        reloadPubCount++;
+        if (reloadPubCount === 1) {
+          return {
+            ok: true,
+            result: {
+              ok: false,
+              error: 'stale_base',
+              game: { id: GID, title: '弹射球星' },
+              gameDir: '/workspace/game-a',
+              current: { snapshot: 's2', reason: 'platform_optimization', optimization: { reason: '优化英日翻译', changedFiles: ['locales/en.json'] } },
+            },
+          };
+        }
+        return { ok: true, result: { ok: true, snapshot: { id: 's3', check: 'passed' }, game: { id: GID, title: '弹射球星', status: 'live', community: { snapshot: 's3', channel: 'p', check: 'passed', url: 'https://example.test/p/' + GID } }, gameDir: '/workspace/game-a' } };
+      }
+      if (method === 'game/manage' && params.action === 'sync') {
+        reloadSyncCount++;
+        return { ok: true, result: await onSync() };
+      }
+      if (method === 'card/save') reloadSaved.set(params.callId, JSON.parse(JSON.stringify(params.state)));
+      if (method === 'card/delete') reloadSaved.delete(params.callId);
+      if (method === 'card/get') return { ok: true, result: { state: reloadSaved.has(params.callId) ? JSON.parse(JSON.stringify(reloadSaved.get(params.callId))) : null } };
+      return { ok: true, result: {} };
+    } },
+  });
+  vm.runInNewContext(plugin, { cindy: makeReloadCindy(fn => { reloadDispatch1 = fn; }, [], () => new Promise(() => {})) });
+  await reloadDispatch1({ type: 'tool-call', tool: 'publish_game', callId: 'reload-1', args: { dir: 'game-a', public: true, session_context: localSessionContext() } });
+  void reloadDispatch1({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'reload-1', clickId: 'r1' });
+  await new Promise(r => setImmediate(r));
+  assert.equal(reloadSaved.get('reload-1')?.kind, 'stale-base');
+  vm.runInNewContext(plugin, { cindy: makeReloadCindy(fn => { reloadDispatch2 = fn; }, reloadMsgs2, async () => ({ ok: true, synced: true, snapshot: 's2' })) });
+  await reloadDispatch2({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'reload-1', clickId: 'r2' });
+  assert.ok(reloadMsgs2.some(m => m.type === 'card-action-ack' && m.clickId === 'r2' && m.status === 'accepted'));
+  assert.equal(reloadSyncCount, 2);
+  assert.equal(reloadPubCount, 2);
+
+  // Cancel-first path: cancelling deletes card state so a subsequent sync_and_publish click never syncs or publishes
+  const cancelRun = await runScenario(
+    { ok: true, synced: true, snapshot: 's2' },
+    {
+      afterStale: async ({ dispatch, messages }) => {
+        await dispatch({ type: 'event', name: 'card-action', actionId: 'sync_cancel', callId: 'stale-1', clickId: 'k1' });
+        await dispatch({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'stale-1', clickId: 'k2' });
+        assert.ok(messages.some(m => m.type === 'card-action-ack' && m.clickId === 'k2' && m.status === 'rejected'));
+      },
+    },
+  );
+  assert.equal(cancelRun.syncCount, 0);
+  assert.equal(cancelRun.publishCount, 1);
+
+  // Auth expiry path: authorization_pending shows sign-in card and resumes sync & publish after retry_after_auth
+  const authRun = await runScenario(
+    (attempt) => attempt === 1
+      ? { ok: false, error: 'authorization_pending', verifyUrl: 'https://example.test/auth', userCode: 'ABCD-1234' }
+      : { ok: true, synced: true, snapshot: 's2' },
+    {
+      afterStale: async ({ dispatch, messages, saved }) => {
+        await dispatch({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'stale-1' });
+        const authCard = messages.filter(m => m.type === 'card-update').at(-1);
+        assert.match(authCard.html, /retry_after_auth/);
+        assert.match(authCard.html, /https:\/\/example\.test\/auth/);
+        assert.equal(saved.get('stale-1')?.kind, 'auth');
+        assert.equal(saved.get('stale-1')?.retryTool, 'sync_and_publish');
+        await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_auth', callId: 'stale-1' });
+      },
+    },
+  );
+  assert.equal(authRun.syncCount, 2);
+  assert.equal(authRun.publishCount, 2);
+  assert.match(authRun.messages.filter(m => m.type === 'card-update').map(m => m.html).join('\n'), /example\.test\/p\//);
+
+  // Wish confirmation + stale_base path: sync clears pre-sync wishChoice so publish re-confirms against post-sync snapshot instead of failing with wish_changed
+  const wishMsgs = [];
+  const wishPubCalls = [];
+  let wishDispatch;
+  const wishSaved = new Map();
+  const wishCindy = {
+    request: strictHostRequest,
+    send: async msg => { wishMsgs.push(msg); return { ok: true }; },
+    onHostMessage: fn => { wishDispatch = fn; },
+    node: { request: async req => {
+      const { method, params } = req;
+      if (method === 'game/publish') {
+        wishPubCalls.push(params);
+        if (wishPubCalls.length === 1) {
+          return { ok: true, result: { ok: false, error: 'wish_confirmation_required', gameDir: '/workspace/game-a', wishConfirmation: { id: '42', confirm: 'a'.repeat(64), canSkip: false } } };
+        }
+        if (wishPubCalls.length === 2) {
+          return { ok: true, result: { ok: false, error: 'stale_base', game: { id: GID, title: '弹射球星' }, gameDir: '/workspace/game-a', current: { snapshot: 's2', reason: 'platform_optimization', optimization: { reason: '优化翻译', changedFiles: ['locales/en.json'] } } } };
+        }
+        if (wishPubCalls.length === 3) {
+          assert.equal(params.wishChoice, undefined);
+          return { ok: true, result: { ok: false, error: 'wish_confirmation_required', gameDir: '/workspace/game-a', wishConfirmation: { id: '42', confirm: 'b'.repeat(64), canSkip: false } } };
+        }
+        assert.equal(params.wishChoice?.confirm, 'b'.repeat(64));
+        return { ok: true, result: { ok: true, snapshot: { id: 's3', check: 'passed' }, game: { id: GID, title: '弹射球星', status: 'live', community: { snapshot: 's3', channel: 'p', check: 'passed', url: 'https://example.test/p/' + GID } }, gameDir: '/workspace/game-a' } };
+      }
+      if (method === 'game/manage' && params.action === 'sync') return { ok: true, result: { ok: true, synced: true, snapshot: 's2' } };
+      if (method === 'card/save') wishSaved.set(params.callId, params.state);
+      if (method === 'card/delete') wishSaved.delete(params.callId);
+      if (method === 'card/get') return { ok: true, result: { state: wishSaved.get(params.callId) } };
+      return { ok: true, result: {} };
+    } },
+  };
+  vm.runInNewContext(plugin, { cindy: wishCindy });
+  await wishDispatch({ type: 'tool-call', tool: 'publish_game', callId: 'wish-stale-1', args: { dir: 'game-a', public: true, autoSync: true, session_context: localSessionContext() } });
+  await wishDispatch({ type: 'event', name: 'card-action', actionId: 'wish_link', callId: 'wish-stale-1' });
+  assert.match(wishMsgs.filter(m => m.type === 'card-update').at(-1).html, /sync_and_publish/);
+  await wishDispatch({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'wish-stale-1' });
+  assert.match(wishMsgs.filter(m => m.type === 'card-update').at(-1).html, /wish_link/);
+  await wishDispatch({ type: 'event', name: 'card-action', actionId: 'wish_link', callId: 'wish-stale-1' });
+  assert.equal(wishPubCalls.length, 4);
+  assert.match(wishMsgs.filter(m => m.type === 'card-update').map(m => m.html).join('\n'), /example\.test\/p\//);
+});
+
+test('three-way pull preserves local deletions, flags delete/modify conflicts, and blocks symlink escapes on conflict copies', async t => {
+  const crypto = require('node:crypto');
+  const sha = buf => crypto.createHash('sha256').update(buf).digest('hex');
+  const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
+  const baseSnap = '11111111111111111111';
+  const nextSnap = '22222222222222222222';
+  const baseFiles = {
+    'game.json': Buffer.from('{"title":"Sync Test"}\n'),
+    'index.html': Buffer.from('<!doctype html><title>v1</title>\n'),
+    'locales/en.json': Buffer.from('{"play":"Play","score":"Score"}\n'),
+    'unused.txt': Buffer.from('old helper\n'),
+  };
+  const nextFiles = {
+    'game.json': baseFiles['game.json'],
+    'index.html': baseFiles['index.html'],
+    'locales/en.json': Buffer.from('{"play":"Play Now","score":"Score"}\n'),
+    'unused.txt': baseFiles['unused.txt'],
+  };
+  const blobs = new Map();
+  const manifestOf = (snap, map) => ({
+    snapshot: snap,
+    files: Object.entries(map).map(([p, buf]) => {
+      const h = sha(buf);
+      blobs.set(`${snap}/${h}`, buf);
+      return { path: p, sha256: h, bytes: buf.length };
+    }),
+  });
+  const manifests = {
+    [baseSnap]: manifestOf(baseSnap, baseFiles),
+    [nextSnap]: manifestOf(nextSnap, nextFiles),
+  };
+  const server = http.createServer(async (req, res) => {
+    const m = /^\/api\/xd\/open\/blob\/[^/]+\/([^/]+)\/([a-f0-9]{64})$/.exec(req.url || '');
+    if (req.method === 'GET' && m) {
+      const buf = blobs.get(`${m[1]}/${m[2]}`);
+      if (!buf) { res.writeHead(404); return res.end('missing'); }
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      return res.end(buf);
+    }
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const reqJson = JSON.parse(body || '{}');
+    let out = {};
+    if (reqJson.op === 'open.game.get') {
+      out = {
+        game: {
+          id: GID,
+          title: 'Sync Test',
+          live: nextSnap,
+          community: { snapshot: baseSnap },
+          optimization: { snapshot: nextSnap, author: baseSnap, reason: 'en polish', changedFiles: ['locales/en.json'] },
+        },
+      };
+    } else if (reqJson.op === 'open.snapshot.manifest') {
+      out = { manifest: manifests[reqJson.snapshot || nextSnap] };
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(out));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const apiUrl = `http://127.0.0.1:${server.address().port}/api/xd/`;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-pull-3way-'));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const setupGame = (name) => {
+    const dir = path.join(tmp, name);
+    fs.mkdirSync(path.join(dir, 'locales'), { recursive: true });
+    for (const [rel, buf] of Object.entries(baseFiles)) fs.writeFileSync(path.join(dir, rel), buf);
+    fs.writeFileSync(path.join(dir, '.taptap-play.json'), JSON.stringify({ api: apiUrl, game: GID, base: baseSnap }, null, 2));
+    return dir;
+  };
+  const runPull = (cwd) => new Promise((resolve, reject) => {
+    execFile(process.execPath, [cli, 'pull', '.', '--json', '--server', apiUrl], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') },
+    }, (err, stdout) => {
+      try {
+        resolve({ status: err ? (typeof err.code === 'number' ? err.code : 1) : 0, json: JSON.parse(String(stdout || '').trim()) });
+      } catch (parseErr) {
+        reject(new Error(`Invalid CLI JSON (${err?.message || 'ok'}): ${stdout}`));
+      }
+    });
+  });
+
+  // 1. Local deletion of a file unchanged remotely is preserved (not resurrected)
+  const dirKeepDel = setupGame('keep-del');
+  fs.unlinkSync(path.join(dirKeepDel, 'unused.txt'));
+  const resKeepDel = await runPull(dirKeepDel);
+  assert.equal(resKeepDel.status, 0);
+  assert.equal(resKeepDel.json.ok, true);
+  assert.equal(fs.existsSync(path.join(dirKeepDel, 'unused.txt')), false);
+  assert.ok(resKeepDel.json.keptLocal?.includes('unused.txt'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dirKeepDel, 'locales/en.json'), 'utf8')), { play: 'Play Now', score: 'Score' });
+
+  // 2. Local deletion of a file modified remotely surfaces a deleted_locally conflict and saves incoming copy
+  const dirDelConflict = setupGame('del-conflict');
+  fs.unlinkSync(path.join(dirDelConflict, 'locales/en.json'));
+  const resDelConflict = await runPull(dirDelConflict);
+  assert.notEqual(resDelConflict.status, 0);
+  assert.equal(resDelConflict.json.error, 'local_changes');
+  assert.equal(resDelConflict.json.conflicts?.[0]?.path, 'locales/en.json');
+  assert.equal(resDelConflict.json.conflicts?.[0]?.reason, 'deleted_locally');
+  assert.ok((resDelConflict.json.next || []).some(n => n.includes('taptap-play pull --out ../live-copy') && n.includes('taptap-play rebase && taptap-play publish')));
+  assert.equal(fs.existsSync(path.join(dirDelConflict, 'locales/en.json')), false);
+  assert.ok(fs.existsSync(path.join(dirDelConflict, resDelConflict.json.incomingDir, 'locales/en.json')));
+
+  // 2b. Replacing a non-object JSON key with different objects on both sides conflicts instead of unioning
+  const objSnap = '33333333333333333333';
+  manifests[objSnap] = manifestOf(objSnap, {
+    ...baseFiles,
+    'locales/en.json': Buffer.from('{"play":{"ja":"プレイ"},"score":"Score"}\n'),
+  });
+  const dirTypeConflict = setupGame('type-conflict');
+  fs.writeFileSync(path.join(dirTypeConflict, 'locales/en.json'), '{"play":{"en":"Start"},"score":"Score"}\n');
+  const resTypeConflict = await new Promise((resolve, reject) => {
+    execFile(process.execPath, [cli, 'pull', '.', '--snapshot', objSnap, '--json', '--server', apiUrl], {
+      cwd: dirTypeConflict,
+      encoding: 'utf8',
+      env: { ...process.env, TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') },
+    }, (err, stdout) => {
+      try {
+        resolve({ status: err ? (typeof err.code === 'number' ? err.code : 1) : 0, json: JSON.parse(String(stdout || '').trim()) });
+      } catch (e) { reject(new Error(`Invalid CLI JSON: ${stdout}`)); }
+    });
+  });
+  assert.notEqual(resTypeConflict.status, 0);
+  assert.equal(resTypeConflict.json.error, 'local_changes');
+  assert.equal(resTypeConflict.json.conflicts?.[0]?.reason, 'json_key_conflict');
+  assert.deepEqual(resTypeConflict.json.conflicts?.[0]?.keys, ['play']);
+
+  // 3. Symlink on .taptap-play or .taptap-play/incoming refuses conflict copy write and never writes outside
+  const dirSymlink = setupGame('symlink-escape');
+  const outside = path.join(tmp, 'outside-target');
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(dirSymlink, '.taptap-play'), 'junction');
+  fs.writeFileSync(path.join(dirSymlink, 'locales/en.json'), '{"play":"Local Play","score":"Score"}\n');
+  const resSymlink = await runPull(dirSymlink);
+  assert.notEqual(resSymlink.status, 0);
+  assert.equal(resSymlink.json.error, 'usage');
+  assert.match(resSymlink.json.message || '', /symbolic link/i);
+  assert.deepEqual(fs.readdirSync(outside), []);
+
+  const dirNestedLink = setupGame('nested-symlink-escape');
+  const outsideNested = path.join(tmp, 'outside-nested');
+  fs.mkdirSync(outsideNested);
+  fs.mkdirSync(path.join(dirNestedLink, '.taptap-play'), { recursive: true });
+  fs.symlinkSync(outsideNested, path.join(dirNestedLink, '.taptap-play', 'incoming'), 'junction');
+  fs.writeFileSync(path.join(dirNestedLink, 'locales/en.json'), '{"play":"Local Play","score":"Score"}\n');
+  const resNestedLink = await runPull(dirNestedLink);
+  assert.notEqual(resNestedLink.status, 0);
+  assert.equal(resNestedLink.json.error, 'usage');
+  assert.match(resNestedLink.json.message || '', /symbolic link/i);
+  assert.deepEqual(fs.readdirSync(outsideNested), []);
+});
