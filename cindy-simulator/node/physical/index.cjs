@@ -11,8 +11,6 @@ function createPhysical({root,run,children}){
   const interactive=require('./live-agent.cjs').createLiveAgent(live),agent=createAgent({root,wda,run,devices,live:interactive});
   const viewer=require('./viewer.cjs').createViewer({root,run,devices,wda,agent,children,live});
   const publicDevice=d=>{const {tunnelAddress,hardwareUdid,...rest}=d;return {...rest,control:wda.state(d.udid)};};
-  const known=new Set();let discovered=false;
-  const list=async p=>{const found=await devices.list(p);for(const d of found)known.add(d.udid);discovered=true;return found.map(publicDevice);};
   const bundle=value=>{if(typeof value!=='string'||! /^[A-Za-z0-9][A-Za-z0-9.-]{1,254}$/.test(value))throw fail('INVALID_ARGUMENT','App bundle ID 无效。');return value;};
   async function appInfo(d,p){
     const id=bundle(p.bundleId),apps=(await devices.command(['device','info','apps','--device',d.udid],p)).apps||[];
@@ -39,7 +37,7 @@ function createPhysical({root,run,children}){
     return {udid:d.udid,lines:lines.slice(-limit),total:lines.length,archive,note:'真机统一日志；未包含独立的崩溃报告，空日志不能证明没有崩溃。'};
   }
   async function dispatch(method,p={}){
-    if(method==='devices')return {devices:await list(p)};
+    if(method==='devices'){const {devices:found,error}=await devices.inventory(p,p._wait);return {devices:found.map(publicDevice),...(error?{error}:{})};}
     if(method==='close_viewer'){await viewer.close();if(p._stopControls){await interactive.close();await live.close();await wda.close();}return {execution:'executed'};}
     if(method==='reveal_screenshot')return agent.reveal(p);
     // The phone may disappear mid-build. Cancellation acts only on a job we
@@ -90,10 +88,7 @@ function createPhysical({root,run,children}){
     if(direct)return agent[direct](d,p);
     throw fail('UNSUPPORTED_PHYSICAL_OPERATION','此操作尚不支持真机。请使用截图、界面读取、点击、滑动、双指手势、输入、App 管理或日志。');
   }
-  return {list,dispatch,viewer,configure:c=>viewer.configure(c),pending:wda.pending,
-    // Listing refreshes membership. Never put CoreDevice discovery on every
-    // simulator gesture; retain known offline IDs so they cannot fall through
-    // to simulator lifecycle operations.
-    owns:async(id,p={})=>{if(typeof id!=='string')return false;if(!discovered)await list(p);return known.has(id.toUpperCase());}};
+  return {dispatch,viewer,configure:c=>viewer.configure(c),pending:wda.pending,
+    owns:devices.owns};
 }
 module.exports={createPhysical};

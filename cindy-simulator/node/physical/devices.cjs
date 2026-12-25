@@ -2,6 +2,7 @@
 const fs=require('node:fs/promises'),path=require('node:path'),net=require('node:net');
 const {randomUUID}=require('node:crypto');
 const {commandBudget}=require('../budget.cjs');
+const LIST_MS=10000;
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const fail=(code,message,execution='not_executed')=>Object.assign(Error(message),{code,execution});
 function normalize(row){
@@ -48,7 +49,49 @@ function createDevices({root,run,host=process.platform}){
       return data.result;
     }finally{await fs.rm(file,{force:true}).catch(()=>{});}
   }
-  async function list(p={}){if(host!=='darwin')return [];return ((await command(['list','devices'],{...p,_deadline:Math.min(p._deadline||Infinity,Date.now()+10000)})).devices||[]).map(normalize).filter(Boolean);}
+  // One read of the phone list at a time, shared by everyone who asks meanwhile. On a busy Mac
+  // devicectl can take seconds just to start; a caller that stops waiting must not throw that
+  // away and leave the next caller to begin again.
+  let reading=null,reads=0,last={order:0,devices:null};
+  const known=new Set();
+  function read(){
+    const order=++reads;
+    const pending=command(['list','devices'],{_deadline:Date.now()+LIST_MS}).then(result=>{
+      const devices=(result.devices||[]).map(normalize).filter(Boolean);
+      for(const d of devices)known.add(d.udid);
+      // A slow older read must not replace what a newer one already found.
+      if(order>last.order)last={order,devices};
+      return devices;
+    }).finally(()=>{if(reading===pending)reading=null;});
+    pending.catch(()=>{});
+    return reading=pending;
+  }
+  async function within(pending,deadline,expired){
+    if(!Number.isFinite(deadline))return pending;
+    let timer;
+    try{return await Promise.race([pending,new Promise((_,reject)=>{timer=setTimeout(()=>reject(expired()),Math.max(0,deadline-Date.now()));})]);}
+    finally{clearTimeout(timer);}
+  }
+  // `fresh`: only a read that starts now will do (the tunnel has just been brought up).
+  async function list(p={},{fresh=false}={}){
+    if(host!=='darwin')return [];
+    commandBudget(1,p._deadline);
+    return within(!fresh&&reading||read(),p._deadline,()=>fail('TIME_BUDGET_EXHAUSTED','本次请求的时间内没有读完真机列表，操作未执行。请稍后重试。'));
+  }
+  // For showing devices: waits at most `wait` ms. A list that could not be read is reported as
+  // `error` next to the phones of the last successful read, never as "no phones".
+  async function inventory(p={},wait=Infinity){
+    if(host!=='darwin')return {devices:[]};
+    const pendingError=()=>fail('DEVICE_LIST_PENDING','真机列表还没读完，这不代表没有真机。标有 stale 的真机来自上一次读取；需要最新状态时请稍后再调用 devices。');
+    try{return {devices:await within(reading||read(),Math.min(p._deadline??Infinity,Date.now()+wait),pendingError)};}
+    catch(error){return {devices:(last.devices||[]).map(d=>({...d,stale:true})),error};}
+  }
+  // Known offline phones stay known, so their IDs cannot fall through to simulator operations.
+  async function owns(id,p={}){
+    if(typeof id!=='string'||!UUID.test(id))return false;
+    if(!last.devices)await list(p);
+    return known.has(id.toUpperCase());
+  }
   const waking=new Map();
   // Any devicectl request to the phone brings up its tunnel. Concurrent callers share only this
   // one attempt, which has its own budget; each caller waits within its own deadline.
@@ -68,7 +111,7 @@ function createDevices({root,run,host=process.platform}){
     const pending=wake(d);
     if(Number.isFinite(remaining))await Promise.race([pending,new Promise(r=>{timer=setTimeout(r,remaining);})]);else await pending;
     clearTimeout(timer);
-    return (await list(p)).find(x=>x.udid===d.udid);
+    return (await list(p,{fresh:true})).find(x=>x.udid===d.udid);
   }
   async function target(p,connected=true){
     if(!UUID.test(p.udid||''))throw fail('INVALID_DEVICE','请使用 devices 返回的精确设备 ID。');
@@ -99,6 +142,6 @@ function createDevices({root,run,host=process.platform}){
       return {bytes:await fs.readFile(file),screen};
     }finally{await fs.rm(file,{force:true}).catch(()=>{});}
   }
-  return {command,list,target,endpoint,capture,screen:async(d,p)=>activeScreen(await displays(d,p))};
+  return {command,list,inventory,owns,target,endpoint,capture,screen:async(d,p)=>activeScreen(await displays(d,p))};
 }
 module.exports={createDevices,normalize,activeScreen,fail};

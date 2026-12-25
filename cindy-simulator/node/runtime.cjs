@@ -165,7 +165,8 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
   // but must not start this computer's viewer or count as someone watching here.
   async function taskState(session, locale, {viewer:wantViewer=true}={}) {
     if (!tasks || !validSession(session)) throw failure('INVALID_ARGUMENT', 'Unknown task.');
-    const devices = await annotate((await dispatch('devices', {includeMemoryModes:true})).devices, session);
+    const bound = (await tasks.get(session))?.udid;
+    const devices = await annotate((await dispatch('devices', {includeMemoryModes:true, _need:[bound]})).devices, session);
     const binding = await tasks.get(session);
     const device = binding ? devices.find(d => deviceId(d.udid) === deviceId(binding.udid)) || null : null;
     let settings;
@@ -220,7 +221,7 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       const session=sessionOf(params);
       if (!tasks || !validSession(session)) throw failure('INVALID_ARGUMENT','Device activity requires the calling task session context.');
       if (method==='device_activity') await assertEnabled();
-      const listed=(await dispatch('devices',{},deadline)).devices;
+      const listed=(await dispatch('devices',{_need:[params.udid]},deadline)).devices;
       if (!listed.some(d=>deviceId(d.udid)===params.udid)) throw failure('DEVICE_NOT_OWNED','Select an exact device from devices.');
       if (method==='device_release') {tasks.release(session,params.udid);if(!tasks.usage(params.udid,session,now()).activeTasks)await lifecycle.release(params.udid);}
       else {await lifecycle.use(params.udid);tasks.activity(session,params.udid,now());touch();}
@@ -265,7 +266,7 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       activeReads.set(params.udid,(activeReads.get(params.udid)||0)+1);
       try {
       if (!tasks || !validSession(params._task)) throw failure('INVALID_ARGUMENT', 'Unknown task.');
-      const listed = (await dispatch('devices')).devices;
+      const listed = (await dispatch('devices', {_need:[params.udid]})).devices;
       if (!listed.some(d => deviceId(d.udid) === params.udid)) throw failure('INVALID_ARGUMENT', 'Unknown device. Refresh the list.');
       await lifecycle.use(params.udid);
       await tasks.bind(params._task, params.udid);

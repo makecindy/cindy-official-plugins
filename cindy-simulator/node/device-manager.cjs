@@ -40,7 +40,7 @@ function createDeviceManager({dispatch,exclusive,assertEnabled,touch,contextFile
   catch{throw fail('APP_CONTEXT_UNSAVED','The App was removed, but its recent-app record could not be cleared. Check storage before switching devices.','executed');}
  });
  async function selection(p){
-  const devices=(await dispatch('devices')).devices;
+  const devices=(await dispatch('devices',{_need:[p.udid,p.targetUdid]})).devices;
   const source=devices.find(d=>deviceId(d.udid)===deviceId(p.udid)),target=devices.find(d=>deviceId(d.udid)===deviceId(p.targetUdid));
   if(!source||!target)throw fail('DEVICE_NOT_OWNED','Select a device from this plugin.');
   if(!target.isAvailable)throw fail('DEVICE_UNAVAILABLE','The selected runtime is unavailable.');
