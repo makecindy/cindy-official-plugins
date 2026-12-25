@@ -384,7 +384,7 @@ function extractPlanUpdateFromTodoToolCall(sessionId, update) {
         : (Array.isArray(input.items)
             ? input.items
             : (Array.isArray(input.steps) ? input.steps : null)));
-  if (!rawItems || rawItems.length === 0) return null;
+  if (!rawItems) return null;
   const entries = [];
   for (const item of rawItems) {
     if (!item || typeof item !== 'object') continue;
@@ -396,7 +396,6 @@ function extractPlanUpdateFromTodoToolCall(sessionId, update) {
       status: mapTodoStatusToPlan(item.status || (item.completed === true ? 'completed' : 'pending')),
     });
   }
-  if (entries.length === 0) return null;
   return {
     jsonrpc: '2.0',
     method: 'session/update',
@@ -928,17 +927,18 @@ function couldBeLeakedTagPrefix(fragment) {
   return LEAKED_TAG_PREFIXES.some((prefix) => prefix.startsWith(lower) || lower.startsWith(prefix));
 }
 
-function createLeakedXmlStreamFilter() {
-  let buffer = '';
+function createLeakedXmlStreamFilter(initialState) {
+  const initial = initialState && typeof initialState === 'object' ? initialState : {};
+  let buffer = typeof initial.buffer === 'string' ? initial.buffer : '';
   // A tool header may span many deltas. Scan only new bytes for its terminator.
   let headerParts = null;
   let headerLength = 0;
   let activeCloseRe = null;
   let activeCloseLen = 0;
-  let eatNextNewline = false;
-  let fenceChar = null;
-  let fenceLen = 0;
-  let atLineStart = true;
+  let eatNextNewline = Boolean(initial.eatNextNewline);
+  let fenceChar = initial.fenceChar === '`' || initial.fenceChar === '~' ? initial.fenceChar : null;
+  let fenceLen = Number.isInteger(initial.fenceLen) && initial.fenceLen > 0 ? initial.fenceLen : 0;
+  let atLineStart = initial.atLineStart !== undefined ? Boolean(initial.atLineStart) : true;
   let detected = false;
 
   function startLeak(tagName) {
@@ -1183,9 +1183,29 @@ function createLeakedXmlStreamFilter() {
     return rest;
   }
 
+  function rotate() {
+    // Carry pending plain text and fence state into a new turn, while resetting
+    // cumulative leak detection and dropping a partially suppressed leaked tag.
+    const inLeak = Boolean(activeCloseRe);
+    const next = createLeakedXmlStreamFilter({
+      buffer: inLeak ? '' : buffer,
+      eatNextNewline: inLeak ? false : eatNextNewline,
+      fenceChar,
+      fenceLen,
+      atLineStart,
+    });
+    buffer = '';
+    headerParts = null;
+    headerLength = 0;
+    activeCloseRe = null;
+    activeCloseLen = 0;
+    return next;
+  }
+
   return {
     push,
     flush,
+    rotate,
     hasDetectedLeak() {
       return detected;
     },
@@ -1252,6 +1272,7 @@ function createBridgeState(emitCallback, options = {}) {
   const pendingSetConfigs = new Map();
   const pendingCompacts = new Map();
   const pendingRemoteModeLocks = new Map();
+  const pendingSessionCloses = new Map();
   const sessions = new Map();
   const seenPlanDigests = new Map();
   const activePrompts = new Map(); // sessionId -> promptState
@@ -1380,40 +1401,78 @@ function createBridgeState(emitCallback, options = {}) {
     return null;
   }
 
+  function clientIdFromKey(key) {
+    if (typeof key !== 'string') return key;
+    if (key.startsWith('n:')) {
+      const n = Number(key.slice(2));
+      return Number.isFinite(n) ? n : key.slice(2);
+    }
+    return key.startsWith('s:') ? key.slice(2) : key;
+  }
+
+  function settleSessionRequestError(key) {
+    return {
+      jsonrpc: '2.0',
+      id: clientIdFromKey(key),
+      error: { code: -32603, message: 'Session closed.' },
+    };
+  }
+
   function cleanupSession(sessionId) {
-    if (!sessionId) return;
+    const settled = [];
+    if (!sessionId) return settled;
     const promptState = activePrompts.get(sessionId);
     if (promptState) {
       clearPromptRetryTimer(promptState);
       discardPendingPromptRequests(promptState);
       activePrompts.delete(sessionId);
+      settled.push({
+        jsonrpc: '2.0',
+        id: promptState.clientId,
+        result: { stopReason: 'cancelled' },
+      });
     }
     if (deferredSessionOpen && deferredSessionOpen.sessionId === sessionId) {
       if (deferredSessionOpen.timer) clearTimeout(deferredSessionOpen.timer);
+      if (deferredSessionOpen.response && deferredSessionOpen.response.id !== undefined) {
+        settled.push({
+          jsonrpc: '2.0',
+          id: deferredSessionOpen.response.id,
+          error: { code: -32603, message: 'Session closed.' },
+        });
+      }
       deferredSessionOpen = null;
     }
     for (const [key, reqInfo] of pendingSessionOpens) {
       if (reqInfo && reqInfo.requestedSessionId === sessionId) {
         discardResponseKey(key);
         pendingSessionOpens.delete(key);
+        settled.push(settleSessionRequestError(key));
       }
     }
     for (const [key, reqInfo] of pendingSetModels) {
       if (reqInfo && reqInfo.sessionId === sessionId) {
         discardResponseKey(key);
         pendingSetModels.delete(key);
+        settled.push(settleSessionRequestError(key));
       }
     }
     for (const [key, reqInfo] of pendingSetConfigs) {
       if (reqInfo && reqInfo.sessionId === sessionId) {
         discardResponseKey(key);
         pendingSetConfigs.delete(key);
+        settled.push(settleSessionRequestError(key));
       }
     }
     for (const [key, reqInfo] of pendingCompacts) {
       if (reqInfo && reqInfo.sessionId === sessionId) {
         discardResponseKey(key);
         pendingCompacts.delete(key);
+        settled.push({
+          jsonrpc: '2.0',
+          id: reqInfo.clientId,
+          result: { stopReason: 'cancelled' },
+        });
       }
     }
     for (const [key, reqInfo] of pendingRemoteModeLocks) {
@@ -1421,11 +1480,19 @@ function createBridgeState(emitCallback, options = {}) {
         if (reqInfo.timer) clearTimeout(reqInfo.timer);
         discardResponseKey(key);
         pendingRemoteModeLocks.delete(key);
+        if (reqInfo.originalResponse && reqInfo.originalResponse.id !== undefined) {
+          settled.push({
+            jsonrpc: '2.0',
+            id: reqInfo.originalResponse.id,
+            error: { code: -32603, message: 'Session closed.' },
+          });
+        }
       }
     }
     sessions.delete(sessionId);
     seenPlanDigests.delete(sessionId);
     earlyConfigOptions.delete(sessionId);
+    return settled;
   }
 
   function enrichAndNotify(msg, context = {}) {
@@ -1863,8 +1930,12 @@ function createBridgeState(emitCallback, options = {}) {
 
     if (method === 'session/close' || method === 'session/delete') {
       const sid = asNonEmptyString(asRecord(msg.params).sessionId);
-      if (sid) cleanupSession(sid);
-      return { forward: msg };
+      if (hasId) {
+        pendingSessionCloses.set(idKey(msg.id), { sessionId: sid, method });
+        return { forward: msg };
+      }
+      const settled = sid ? cleanupSession(sid) : [];
+      return { forward: msg, ...(settled.length > 0 ? { respond: settled } : {}) };
     }
 
     if (method === 'session/cancel') {
@@ -1914,13 +1985,18 @@ function createBridgeState(emitCallback, options = {}) {
       clearPromptRetryTimer(promptState);
       const steerId = `kiro-acp-steer-${++internalPromptSeq}`;
       const steerKey = idKey(steerId);
+      const steerParams = {
+        sessionId,
+        prompt: promptBlocks,
+      };
       promptState.pendingRequestKeys.add(steerKey);
       promptState.latestRequestId = steerId;
       promptState.latestRequestIdKey = steerKey;
       promptState.currentRequestId = steerId;
       promptState.currentRequestIdKey = steerKey;
+      promptState.latestRequestParams = steerParams;
       promptState.sawLeakedToolXml = false;
-      promptState.streamFilter = createLeakedXmlStreamFilter();
+      promptState.streamFilter = promptState.streamFilter.rotate();
       emit({
         jsonrpc: '2.0',
         id: msg.id,
@@ -1931,10 +2007,7 @@ function createBridgeState(emitCallback, options = {}) {
           jsonrpc: '2.0',
           id: steerId,
           method: 'session/prompt',
-          params: {
-            sessionId,
-            prompt: promptBlocks,
-          },
+          params: steerParams,
         },
       };
     }
@@ -1982,7 +2055,7 @@ function createBridgeState(emitCallback, options = {}) {
           latestRequestIdKey: initialKey,
           pendingRequestKeys: new Set([initialKey]),
           sessionId,
-          originalParams: params,
+          latestRequestParams: params,
           streamFilter: createLeakedXmlStreamFilter(),
           sawLeakedToolXml: false,
           hadVisibleOutput: false,
@@ -2259,6 +2332,16 @@ function createBridgeState(emitCallback, options = {}) {
       return { toClient: [msg], toAgent: [] };
     }
 
+    if (key && pendingSessionCloses.has(key)) {
+      const reqInfo = pendingSessionCloses.get(key);
+      pendingSessionCloses.delete(key);
+      if (msg.error) {
+        return { toClient: [enrichAndNotify(msg, { method: reqInfo.method })], toAgent: [] };
+      }
+      const settled = reqInfo.sessionId ? cleanupSession(reqInfo.sessionId) : [];
+      return { toClient: [...settled, msg], toAgent: [] };
+    }
+
     if (key && pendingRemoteModeLocks.has(key)) {
       const reqInfo = pendingRemoteModeLocks.get(key);
       pendingRemoteModeLocks.delete(key);
@@ -2390,14 +2473,14 @@ function createBridgeState(emitCallback, options = {}) {
           promptState.latestRequestIdKey = retryKey;
           if (promptState.pendingRequestKeys) promptState.pendingRequestKeys.add(retryKey);
           promptState.sawLeakedToolXml = false;
-          promptState.streamFilter = createLeakedXmlStreamFilter();
+          promptState.streamFilter = promptState.streamFilter.rotate();
 
           const retryParams = promptState.hadVisibleOutput
             ? {
                 sessionId: promptState.sessionId,
                 prompt: [{ type: 'text', text: CONTINUATION_RETRY_PROMPT_TEXT }],
               }
-            : promptState.originalParams;
+            : promptState.latestRequestParams;
 
           const retryMessage = {
             jsonrpc: '2.0',
@@ -2452,8 +2535,13 @@ function createBridgeState(emitCallback, options = {}) {
         promptState.latestRequestId = recoveryId;
         promptState.latestRequestIdKey = recoveryKey;
         if (promptState.pendingRequestKeys) promptState.pendingRequestKeys.add(recoveryKey);
+        const recoveryParams = {
+          sessionId: promptState.sessionId,
+          prompt: [{ type: 'text', text: RECOVERY_PROMPT_TEXT }],
+        };
+        promptState.latestRequestParams = recoveryParams;
         promptState.sawLeakedToolXml = false;
-        promptState.streamFilter = createLeakedXmlStreamFilter();
+        promptState.streamFilter = promptState.streamFilter.rotate();
 
         return {
           toClient,
@@ -2461,10 +2549,7 @@ function createBridgeState(emitCallback, options = {}) {
             jsonrpc: '2.0',
             id: recoveryId,
             method: 'session/prompt',
-            params: {
-              sessionId: promptState.sessionId,
-              prompt: [{ type: 'text', text: RECOVERY_PROMPT_TEXT }],
-            },
+            params: recoveryParams,
           }],
         };
       }

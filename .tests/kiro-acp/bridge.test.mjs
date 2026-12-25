@@ -1123,3 +1123,174 @@ test('todowrite aliases map to ACP plan entries and tolerate alternate item fiel
     { content: 'Do C', priority: 'medium', status: 'completed' },
   ]);
 });
+
+test('steering retries send the latest steering prompt instead of the original prompt', () => {
+  const st = bridge.createBridgeState(() => {}, {
+    supportsKiroSteering: true,
+    retryDelaysMs: [0],
+    maxTransientRetries: 1,
+  });
+  st.handleClientMessage({
+    jsonrpc: '2.0', id: 1, method: 'session/prompt',
+    params: { sessionId: 's-retry', prompt: [{ type: 'text', text: 'original task' }] },
+  });
+  const steer = st.handleClientMessage({
+    jsonrpc: '2.0', id: 2, method: '_session/steering',
+    params: { sessionId: 's-retry', prompt: [{ type: 'text', text: 'stop and reply OK' }] },
+  });
+  const retry = st.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: steer.forward.id,
+    error: { code: -32603, message: 'Internal error', data: 'service unavailable 503' },
+  });
+  assert.equal(retry.toAgent.length, 1);
+  assert.deepEqual(retry.toAgent[0].params, {
+    sessionId: 's-retry',
+    prompt: [{ type: 'text', text: 'stop and reply OK' }],
+  });
+});
+
+test('session/close settles the active prompt after confirmation and drops late responses', () => {
+  const st = bridge.createBridgeState(() => {});
+  st.handleClientMessage({
+    jsonrpc: '2.0', id: 1, method: 'session/prompt',
+    params: { sessionId: 's-close', prompt: [{ type: 'text', text: 'work' }] },
+  });
+  const close = st.handleClientMessage({
+    jsonrpc: '2.0', id: 2, method: 'session/close', params: { sessionId: 's-close' },
+  });
+  assert.equal(close.forward.id, 2);
+
+  const out = st.handleAgentMessage({ jsonrpc: '2.0', id: 2, result: {} });
+  assert.equal(out.toClient.length, 2);
+  assert.equal(out.toClient[0].id, 1);
+  assert.deepEqual(out.toClient[0].result, { stopReason: 'cancelled' });
+  assert.equal(out.toClient[1].id, 2);
+
+  const late = st.handleAgentMessage({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } });
+  assert.equal(late.toClient.length, 0);
+});
+
+test('failed session/delete keeps the active prompt able to finish', () => {
+  const st = bridge.createBridgeState(() => {});
+  st.handleClientMessage({
+    jsonrpc: '2.0', id: 10, method: 'session/prompt',
+    params: { sessionId: 's-delete', prompt: [{ type: 'text', text: 'work' }] },
+  });
+  st.handleClientMessage({
+    jsonrpc: '2.0', id: 11, method: 'session/delete', params: { sessionId: 's-delete' },
+  });
+  const rejected = st.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 11,
+    error: { code: -32603, message: 'Cannot delete active session' },
+  });
+  assert.equal(rejected.toClient.length, 1);
+  assert.equal(rejected.toClient[0].id, 11);
+  assert.ok(rejected.toClient[0].error);
+
+  const final = st.handleAgentMessage({ jsonrpc: '2.0', id: 10, result: { stopReason: 'end_turn' } });
+  assert.equal(final.toClient.length, 1);
+  assert.equal(final.toClient[0].id, 10);
+  assert.equal(final.toClient[0].result.stopReason, 'end_turn');
+});
+
+test('session/close during retry backoff clears the timer and settles cancelled', async () => {
+  const emitted = [];
+  const sent = [];
+  const st = bridge.createBridgeState((msg) => emitted.push(msg), {
+    retryDelaysMs: [20],
+    sendToAgent: (msg) => sent.push(msg),
+  });
+  st.handleClientMessage({
+    jsonrpc: '2.0', id: 1, method: 'session/prompt',
+    params: { sessionId: 's-backoff', prompt: [{ type: 'text', text: 'work' }] },
+  });
+  st.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    error: { code: -32603, message: 'Internal error', data: 'service unavailable 503' },
+  });
+  st.handleClientMessage({
+    jsonrpc: '2.0', id: 2, method: 'session/close', params: { sessionId: 's-backoff' },
+  });
+  const out = st.handleAgentMessage({ jsonrpc: '2.0', id: 2, result: {} });
+  assert.deepEqual(out.toClient.map((m) => m.id), [1, 2]);
+  assert.deepEqual(out.toClient[0].result, { stopReason: 'cancelled' });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(sent, []);
+});
+
+test('empty todo lists clear the ACP plan and repeated empty updates are deduplicated', () => {
+  const st = bridge.createBridgeState(() => {});
+  const update = (tasks) => ({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 's-empty-plan',
+      update: { sessionUpdate: 'tool_call', title: 'todo_list', rawInput: { tasks } },
+    },
+  });
+  const initial = st.handleAgentMessage(update([{ task_description: 'A', status: 'pending' }]));
+  assert.equal(initial.toClient.length, 2);
+  assert.equal(initial.toClient[1].params.update.entries.length, 1);
+
+  const cleared = st.handleAgentMessage(update([]));
+  assert.equal(cleared.toClient.length, 2);
+  assert.deepEqual(cleared.toClient[1].params.update, { sessionUpdate: 'plan', entries: [] });
+
+  const repeated = st.handleAgentMessage(update([]));
+  assert.equal(repeated.toClient.length, 1);
+});
+
+test('stream filter rotate preserves pending text and fence state while resetting leak detection', () => {
+  const pending = bridge.createLeakedXmlStreamFilter();
+  assert.equal(pending.push('before <'), 'before ');
+  const rotatedPending = pending.rotate();
+  assert.equal(rotatedPending.push('after'), '<after');
+
+  const fenced = bridge.createLeakedXmlStreamFilter();
+  const fenceOpen = '```xml\n<invoke>keep</invoke>\n';
+  assert.equal(fenced.push(fenceOpen), fenceOpen);
+  const rotatedFenced = fenced.rotate();
+  const fenceBody = '<parameter name="x">keep</parameter>\n```\n';
+  assert.equal(rotatedFenced.push(fenceBody), fenceBody);
+  assert.equal(rotatedFenced.hasDetectedLeak(), false);
+
+  const leaked = bridge.createLeakedXmlStreamFilter();
+  assert.equal(leaked.push('<invoke>hidden</invoke>'), '');
+  assert.equal(leaked.hasDetectedLeak(), true);
+  const rotatedLeaked = leaked.rotate();
+  assert.equal(rotatedLeaked.push('visible'), 'visible');
+  assert.equal(rotatedLeaked.hasDetectedLeak(), false);
+});
+
+test('steering keeps buffered stream text and fenced XML examples intact', () => {
+  const st = bridge.createBridgeState(() => {}, { supportsKiroSteering: true });
+  st.handleClientMessage({
+    jsonrpc: '2.0', id: 1, method: 'session/prompt',
+    params: { sessionId: 's-filter', prompt: [{ type: 'text', text: 'first' }] },
+  });
+  const part = st.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 's-filter',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'part <' } },
+    },
+  });
+  assert.equal(part.toClient[0].params.update.content.text, 'part ');
+  st.handleClientMessage({
+    jsonrpc: '2.0', id: 2, method: '_session/steering',
+    params: { sessionId: 's-filter', prompt: [{ type: 'text', text: 'second' }] },
+  });
+  const rest = st.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 's-filter',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'tail' } },
+    },
+  });
+  assert.equal(rest.toClient[0].params.update.content.text, '<tail');
+});
