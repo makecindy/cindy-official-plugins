@@ -30,10 +30,11 @@ Ask 模式下，我们用一条 shell 命令验证了审批流程。执行 `slee
 - 支持套餐/赠送额度余量查询（`usage` / `usageDetail`）、实时上下文窗口环形进度（兼容 ACP V2 与 V3），以及原生 `/compact` 上下文压缩。
 - 对实验模型偶发泄出的工具调用 XML 文本做流式过滤与单次自动纠偏重试，并对瞬时网络/超时错误自动退避重试。ACP 错误附带结构化 `error.data._meta.cindy` 元数据（`usage-limit` 重置时间/模型、脱敏 `network-error` 代理、`auth-required`、`overloaded` 及可操作的 `action-required` 提示），重试遵循 `Retry-After` 并带抖动，且绝不重放工具副作用状态不明的请求。
 - 在 Kiro CLI v3 上支持 `_session/steering` 轮次中插话并丢弃被覆盖的旧轮次响应；`todo_list` / `todowrite` 工具调用会转换为 ACP `plan` 步骤清单；`_kiro/terminal/shell_type` 请求会按宿主平台自动应答。
+- V3 上下文更新根据累计输出 token 上报步级 `_meta.cindy.requestUsage.outputTokens`；`modelFallback` 会更新当前模型并记录到 stderr。异步 `session/new` 模型目录超时时，从缓存目录生成兜底 `model` 配置项。经校验的 Git worktree 公共目录会加入 `additionalDirectories`，未知协议字段与 `_meta` 扩展字段原样透传。
 
 ## 实现结构
 
-- `kiro-acp.js` + `bridge.js`：Cindy 与 `kiro-cli` 之间的 ACP JSON-RPC 适配层（兼容 V2 与 V3）：合并同步/异步模型目录、映射 `vibe` → `default` 模式、实时翻译 V3 `session_info_update` 与 V2 `_kiro.dev/metadata` 为 `usage_update`、桥接 `/compact` 到 `_kiro/session/compact`、声明并处理 V3 `_session/steering`（含并发与旧响应丢弃）、将 `todo_list` / `todowrite` 映射为 ACP `plan` 更新、自动应答 `_kiro/terminal/shell_type`、过滤泄出的工具 XML 与瞬时错误重试，在 `--cindy-remote-workspace` 下以 `cindy-remote` 临时沙箱隔离内置工具（仅开放会话挂载的 `@<mcp>`），并在 `--cindy-account-dir` 下强制目录隔离、严禁回退默认登录。
+- `kiro-acp.js` + `bridge.js`：Cindy 与 `kiro-cli` 之间的 ACP JSON-RPC 适配层（兼容 V2 与 V3）：合并同步/异步模型目录、映射 `vibe` → `default` 模式、实时翻译 V3 `session_info_update` 与 V2 `_kiro.dev/metadata` 为 `usage_update`、桥接 `/compact` 到 `_kiro/session/compact`、声明并处理 V3 `_session/steering`（含并发与旧响应丢弃）、将 `todo_list` / `todowrite` 映射为 ACP `plan` 更新、自动应答 `_kiro/terminal/shell_type`、上报步级 `requestUsage`/`modelFallback`、在模型目录超时时以缓存兜底、放行经校验的 Git worktree 目录、原样透传未知 `_meta` 字段、过滤泄出的工具 XML 与瞬时错误重试，在 `--cindy-remote-workspace` 下以 `cindy-remote` 临时沙箱隔离内置工具（仅开放会话挂载的 `@<mcp>`），并在 `--cindy-account-dir` 下强制目录隔离、严禁回退默认登录。
 - `kiro-account-dir.js`：维护按账号隔离的子目录（`HOME`、`KIRO_HOME`、`KIRO_DATA_DIR`、`KIRO_DAEMON_DIR`、Linux XDG 目录及 Windows `USERPROFILE`/`APPDATA`/`LOCALAPPDATA`），剥离宿主环境变量 `KIRO_API_KEY` / `KIRO_TEST_DB_PATH`，并通过纯元数据快照校验隔离登录。
 - `worker.js` / `resolve-kiro.js` / `kiro-models.js`：检测 `kiro-cli` 可用性、版本与登录态；无 prompt 探测模型、思考深度与工作模式，并结合 `kiro-cli chat --list-models -f json` 补齐上下文窗口大小与倍率信息，同时提供按 `accountDir` 隔离的 `usage` / `usageDetail` / `accountStatus` / `accountLogin` / `accountLoginCancel` 查询、带自动回退的 `setEngineMode` 持久化与脱敏 `diagnostics` 诊断报告。
 - `main.js`：负责通过 `PUT /harnesses` 上报引擎状态与能力标识（`reportsUsage`、`remoteWorkspace`、`accounts`、模型与模式列表），响应 `harnesses-refresh-requested`，并与设置页通信刷新额度、引擎模式、检测状态与健康诊断。
