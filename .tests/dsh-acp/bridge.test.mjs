@@ -52,7 +52,7 @@ if (isRemote && args.length === 5 && args[4] === '--dump-config') {
   const overlay = fs.readFileSync(args[3], 'utf8');
   // The overlay may be checked out with CRLF line endings; dsh reads it either way.
   const off = (id) => new RegExp('^- id: ' + id + '\\r?\\n  disabled: true\\r?$', 'm').test(overlay);
-  const tools = ['tool-bash', 'tool-fs', 'tool-workflow', 'tool-todo', 'tool-skill', 'tool-web', 'skill', 'web-fetch-http', ...(process.env.FAKE_DSH_EXTRA_TOOL ? [process.env.FAKE_DSH_EXTRA_TOOL] : [])];
+  const tools = ['tool-bash', 'tool-fs', 'tool-workflow', 'tool-todo', 'tool-skill', 'tool-web', 'tool-registry-native', 'skill', 'web-fetch-http', ...(process.env.FAKE_DSH_EXTRA_TOOL ? [process.env.FAKE_DSH_EXTRA_TOOL] : [])];
   process.stdout.write('- id: llm\\n  name: llm\\n' + tools.map((id) => '- id: ' + id + '\\n  name: x\\n' + (off(id) ? '  disabled: true\\n' : '')).join(''));
   process.exit(0);
 }

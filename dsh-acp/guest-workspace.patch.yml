@@ -15,11 +15,7 @@
   disabled: true
 - id: tool-fs-search
   disabled: true
-- id: tool-working-directory
-  disabled: true
 - id: tool-workflow
-  disabled: true
-- id: tool-executor-ptc
   disabled: true
 - id: tool-plugin-manager
   disabled: true
