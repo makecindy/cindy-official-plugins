@@ -109,6 +109,61 @@ function hostRoutedAppDataDir(route) {
   return path.join(home, '.gemini', route.gateway ? GATEWAY_DATA_DIR : HOST_ROUTED_APP_DATA_DIR_NAME);
 }
 
+function normalizeFsPath(target) {
+  let resolved;
+  try {
+    resolved = fs.realpathSync(target);
+  } catch {
+    resolved = path.resolve(target);
+  }
+  if (resolved === path.sep || /^[A-Za-z]:[\\/]$/.test(resolved)) return resolved;
+  return resolved.replace(/[\\/]+$/, '') || resolved;
+}
+
+function pathsEqual(left, right) {
+  const a = normalizeFsPath(left);
+  const b = normalizeFsPath(right);
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function isPathInside(child, parent) {
+  const realChild = normalizeFsPath(child);
+  const realParent = normalizeFsPath(parent);
+  const from = process.platform === 'win32' ? realParent.toLowerCase() : realParent;
+  const to = process.platform === 'win32' ? realChild.toLowerCase() : realChild;
+  const relative = path.relative(from, to);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+function readableDirectory(target) {
+  try {
+    return Boolean(target) && fs.statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Local Cindy 2026-12-19+ passes the validated task workingDir as process.cwd().
+ * Keep a private empty cwd only for the old shared-temp launch, plugin-dir locks,
+ * and unreadable working directories.
+ */
+function shouldIsolateLocalCwd() {
+  let cwd;
+  try {
+    cwd = process.cwd();
+  } catch {
+    return true;
+  }
+  if (!readableDirectory(cwd)) return true;
+  try {
+    if (pathsEqual(cwd, os.tmpdir())) return true;
+  } catch {
+    return true;
+  }
+  return isPathInside(cwd, __dirname);
+}
+
 function run(agyPath, options) {
   const hostModelRoute = options && options.hostModelRoute ? options.hostModelRoute : null;
   const verification = hostModelRoute
@@ -118,7 +173,9 @@ function run(agyPath, options) {
   const taskLog = verification ? verification.taskLog : (hostLog ? hostLog.taskLog : null);
   const isolatedCwd = options && typeof options.cwd === 'string' && options.cwd
     ? null
-    : createIsolatedCwd('cindy-agy-cwd-', { parentDir: verification?.dir || hostLog?.dir });
+    : (shouldIsolateLocalCwd()
+      ? createIsolatedCwd('cindy-agy-cwd-', { parentDir: verification?.dir || hostLog?.dir })
+      : null);
   const disposeDiagnostics = () => {
     isolatedCwd?.dispose();
     verification?.dispose();

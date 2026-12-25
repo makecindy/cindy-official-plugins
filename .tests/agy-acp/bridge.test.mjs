@@ -514,9 +514,9 @@ function readPid(file) {
 
 // A suite timeout can cancel a test between awaits. Its body may resume even
 // after the after-hooks have run, so guard late spawns as well as live children.
-function spawnFixture({ signal }, entry, env, args = []) {
+function spawnFixture({ signal }, entry, env, args = [], cwd = os.tmpdir()) {
   signal.throwIfAborted();
-  const child = spawn(process.execPath, [path.join(root, entry), ...args], { env, cwd: os.tmpdir(), stdio: 'pipe' });
+  const child = spawn(process.execPath, [path.join(root, entry), ...args], { env, cwd, stdio: 'pipe' });
   let fallback;
   const stop = () => {
     child.stdin.end();
@@ -558,9 +558,28 @@ function startWorker(t, env, onNotification) {
   };
 }
 
-function startBridge(t, env, args = []) {
-  const child = spawnFixture(t, 'agy-acp.js', env, args);
+function startBridge(t, env, args = [], cwd) {
+  const child = spawnFixture(t, 'agy-acp.js', env, args, cwd ?? os.tmpdir());
   return { child, stdout: collect(child.stdout), stderr: collect(child.stderr), closed: waitClose(child) };
+}
+
+function sameResolvedPath(a, b) {
+  const resolvePath = (value) => {
+    try {
+      return fs.realpathSync(value);
+    } catch {
+      return path.resolve(value);
+    }
+  };
+  return samePath(resolvePath(a), resolvePath(b));
+}
+
+async function launchLocalBridgeCwd(t, fixture, cwd) {
+  const bridge = startBridge(t, fixture.env, [], cwd);
+  t.after(() => bridge.child.kill());
+  bridge.child.stdin.write(INITIALIZE);
+  await waitFor(() => bridge.stdout.bytes().length >= EXPECTED_RESPONSE.length, 8_000, 'local initialize response');
+  return bridge;
 }
 
 // Each case can launch multiple Node processes, in both plugin suites at once.
@@ -643,25 +662,62 @@ describe('agy-acp plugin', { concurrency: 12, timeout: 20_000 }, () => {
     await waitFor(() => !isAlive(pid), 3_000, 'fake agy to exit');
   });
 
-  test('local agy-acp, client probes, and usage runs use an isolated empty cwd instead of shared temp', async (t) => {
+  test('local agy-acp started in shared os.tmpdir() uses an isolated empty cwd and cleans up on exit', async (t) => {
     const cwdFile = path.join(os.tmpdir(), `agy-acp-cwd-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
     t.after(() => fs.rmSync(cwdFile, { force: true }));
     const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_CWDFILE: cwdFile } });
 
-    // 1. Local ACP bridge: must not inherit os.tmpdir() (or share cwd with session.log), and must clean up on exit.
-    const bridge = startBridge(t, fixture.env);
-    t.after(() => bridge.child.kill());
-    bridge.child.stdin.write(INITIALIZE);
-    await waitFor(() => bridge.stdout.bytes().length >= EXPECTED_RESPONSE.length, 8_000, 'local initialize response');
+    const bridge = await launchLocalBridgeCwd(t, fixture, os.tmpdir());
     const bridgeCwd = JSON.parse(fs.readFileSync(cwdFile, 'utf8'));
-    assert.ok(!samePath(bridgeCwd.cwd, os.tmpdir()), 'local agy must not inherit shared os.tmpdir()');
+    assert.ok(!sameResolvedPath(bridgeCwd.cwd, os.tmpdir()), 'local agy must not inherit shared os.tmpdir()');
     assert.deepEqual(bridgeCwd.files, [], 'isolated cwd must stay empty so agy watches nothing there');
     bridge.child.stdin.end();
     assert.equal((await bridge.closed).code, 0);
     assert.ok(!fs.existsSync(bridgeCwd.cwd), 'isolated bridge cwd is removed after exit');
+  });
 
-    // 2. Usage probe via worker.js: must also isolate cwd and clean up.
-    fs.rmSync(cwdFile, { force: true });
+  test('local agy-acp started in the plugin install dir uses an isolated empty cwd and cleans up on exit', async (t) => {
+    const cwdFile = path.join(os.tmpdir(), `agy-acp-cwd-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
+    t.after(() => fs.rmSync(cwdFile, { force: true }));
+    const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_CWDFILE: cwdFile } });
+    const pluginSubdir = path.join(root, 'locales');
+
+    for (const launchCwd of [root, pluginSubdir]) {
+      fs.rmSync(cwdFile, { force: true });
+      const bridge = await launchLocalBridgeCwd(t, fixture, launchCwd);
+      const bridgeCwd = JSON.parse(fs.readFileSync(cwdFile, 'utf8'));
+      assert.ok(!sameResolvedPath(bridgeCwd.cwd, launchCwd), `local agy must not lock the plugin path ${launchCwd}`);
+      assert.ok(!sameResolvedPath(bridgeCwd.cwd, os.tmpdir()), 'isolated cwd is not shared os.tmpdir()');
+      assert.deepEqual(bridgeCwd.files, [], 'isolated cwd must stay empty so agy watches nothing there');
+      bridge.child.stdin.end();
+      assert.equal((await bridge.closed).code, 0);
+      assert.ok(!fs.existsSync(bridgeCwd.cwd), 'isolated bridge cwd is removed after exit');
+    }
+  });
+
+  test('local agy-acp started in a normal project dir inherits that cwd and leaves no temp cwd dir', async (t) => {
+    const cwdFile = path.join(os.tmpdir(), `agy-acp-cwd-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
+    t.after(() => fs.rmSync(cwdFile, { force: true }));
+    const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_CWDFILE: cwdFile } });
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-acp-project-'));
+    t.after(() => fs.rmSync(projectDir, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(projectDir, 'marker.txt'), 'task');
+
+    const bridge = await launchLocalBridgeCwd(t, fixture, projectDir);
+    const bridgeCwd = JSON.parse(fs.readFileSync(cwdFile, 'utf8'));
+    assert.ok(sameResolvedPath(bridgeCwd.cwd, projectDir), 'local agy inherits the validated task working directory');
+    assert.ok(bridgeCwd.files.includes('marker.txt'), 'inherited cwd is the project directory, not an empty temp dir');
+    bridge.child.stdin.end();
+    assert.equal((await bridge.closed).code, 0);
+    assert.ok(fs.existsSync(projectDir), 'the task project directory is left in place');
+    assert.ok(!sameResolvedPath(bridgeCwd.cwd, os.tmpdir()), 'inherited cwd is not shared os.tmpdir()');
+  });
+
+  test('agy-client probes, usage runs, and remote-workspace mode keep a private empty cwd', async (t) => {
+    const cwdFile = path.join(os.tmpdir(), `agy-acp-cwd-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
+    t.after(() => fs.rmSync(cwdFile, { force: true }));
+    const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_CWDFILE: cwdFile } });
+
     const stateFile = path.join(fixture.dir, 'auth-state');
     fs.writeFileSync(stateFile, 'signed-in');
     const signedEnv = { ...fixture.env, FAKE_AGY_STATE: stateFile };
@@ -670,19 +726,41 @@ describe('agy-acp plugin', { concurrency: 12, timeout: 20_000 }, () => {
     const usageResp = await worker.call({ jsonrpc: '2.0', id: 1, method: 'usage', params: {} });
     assert.ok(usageResp.result?.windows?.length >= 1, 'usage probe succeeded');
     const usageCwd = JSON.parse(fs.readFileSync(cwdFile, 'utf8'));
-    assert.ok(!samePath(usageCwd.cwd, os.tmpdir()), 'usage probe must not inherit shared os.tmpdir()');
+    assert.ok(!sameResolvedPath(usageCwd.cwd, os.tmpdir()), 'usage probe must not inherit shared os.tmpdir()');
     assert.deepEqual(usageCwd.files, [], 'usage probe cwd must stay empty');
     assert.ok(!fs.existsSync(usageCwd.cwd), 'usage probe cwd is removed after completion');
 
-    // 3. Short-lived ACP client probe (agy-client.js via listModels) must isolate cwd and clean up.
     fs.rmSync(cwdFile, { force: true });
     const modelsResp = await worker.call({ jsonrpc: '2.0', id: 2, method: 'listModels', params: {} });
     assert.ok(modelsResp.result?.models?.length >= 1, 'listModels probe succeeded');
     const clientCwd = JSON.parse(fs.readFileSync(cwdFile, 'utf8'));
-    assert.ok(!samePath(clientCwd.cwd, os.tmpdir()), 'agy-client probe must not inherit shared os.tmpdir()');
+    assert.ok(!sameResolvedPath(clientCwd.cwd, os.tmpdir()), 'agy-client probe must not inherit shared os.tmpdir()');
     assert.deepEqual(clientCwd.files, [], 'agy-client probe cwd must stay empty');
     await waitFor(() => !fs.existsSync(clientCwd.cwd), 4_000, 'agy-client isolated cwd cleanup');
     await worker.close();
+
+    const launchFile = path.join(os.tmpdir(), `agy-acp-launch-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
+    t.after(() => fs.rmSync(launchFile, { force: true }));
+    const remoteFixture = makeFixture(t, {
+      extraEnv: { FAKE_AGY_VERSION: '1.5.13', FAKE_AGY_LAUNCHFILE: launchFile },
+    });
+    const remoteBridge = startBridge(t, remoteFixture.env, ['--cindy-remote-workspace'], remoteFixture.dir);
+    t.after(() => remoteBridge.child.kill());
+    const remoteMessages = () => remoteBridge.stdout.text().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    remoteBridge.child.stdin.write(INITIALIZE);
+    await waitFor(() => remoteMessages().some((message) => message.id === 0 && !message.method), 8_000, 'remote initialize response');
+    remoteBridge.child.stdin.write(JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'session/new',
+      params: { cwd: '/shadow/p', mcpServers: [{ type: 'http', name: 'cindy_exec', url: 'http://127.0.0.1:4711/mcp/cindy_exec', headers: [] }] },
+    }) + '\n');
+    await waitFor(() => fs.existsSync(launchFile), 8_000, 'remote launch record');
+    const remoteLaunch = JSON.parse(fs.readFileSync(launchFile, 'utf8'));
+    assert.ok(!sameResolvedPath(remoteLaunch.cwd, remoteFixture.dir), 'remote-workspace must not inherit the process project dir');
+    assert.ok(!sameResolvedPath(remoteLaunch.cwd, os.tmpdir()), 'remote-workspace must not inherit shared os.tmpdir()');
+    assert.deepEqual(remoteLaunch.files, ['.agents'], 'remote-workspace cwd stays a private directory holding only the agent definition');
+    remoteBridge.child.stdin.end();
+    assert.equal((await remoteBridge.closed).code, 0);
+    assert.ok(!fs.existsSync(remoteLaunch.cwd), 'remote-workspace private cwd is removed after exit');
   });
 
   /**
