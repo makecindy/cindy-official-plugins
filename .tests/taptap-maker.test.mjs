@@ -29,7 +29,6 @@ const vendorMakerSource = readFileSync(
   new URL('vendor/taptap-maker/dist/maker.js', pluginRoot),
   'utf8',
 );
-const provisioning = JSON.parse(readFileSync(new URL('../provisioning.json', import.meta.url), 'utf8'));
 const vendorPackage = JSON.parse(
   readFileSync(new URL('vendor/taptap-maker/package.json', pluginRoot), 'utf8'),
 );
@@ -701,7 +700,6 @@ test('manifest、手动安装策略和官方 Runtime 版本保持一致', () => 
   const consoleTool = manifest.tools.find((tool) => tool.name === 'maker_console');
   assert.ok(consoleTool);
   assert.match(consoleTool.description, /不自动构建、提交或安装游戏运行环境/);
-  assert.deepEqual(provisioning.ghosts['taptap-maker'], { audience: { emails: [] } });
   assert.equal(vendorPackage.name, '@taptap/maker');
   assert.equal(vendorPackage.version, '0.0.48');
   assert.match(makerMcpSource, /TAPTAP_MAKER_DISTRIBUTION = 'cindy_plugin'/);

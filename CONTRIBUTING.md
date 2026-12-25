@@ -63,8 +63,8 @@ Start with the
    Do not retain a scaffold placeholder icon. Official repository changes are
    published through PRs; client community submission and organization publishing
    are separate paths, not substitutes for an official-plugin PR.
-6. Before opening an official-plugin PR, add the `provisioning.json` entry and
-   complete exactly four locale resources: `zh-CN`, `en`, `ja`, and `ko`.
+6. Before opening an official-plugin PR, complete exactly four locale
+   resources: `zh-CN`, `en`, `ja`, and `ko`.
 
 For large prebuilt dependencies, follow the [dependency guide](docs/binary-dependencies.md):
 retain local outputs for debugging, commit only source/declarations/licenses,
@@ -75,7 +75,7 @@ Artifacts (retained 7 days, unreviewed, never pushed to Platform/OSS).
 **What happens after submission:**
 
 - **Verify pull request** runs with read-only permissions (no publishing
-  secrets) and checks manifest contracts, locales, provisioning, changed-plugin
+  secrets) and checks manifest contracts, locales, changed-plugin
   tests, and dry-run packaging. First-time fork runs may wait for maintainer
   workflow approval.
 - **PR contributor guidance** maintains one comment for DCO and fork-run status.
@@ -85,7 +85,7 @@ Artifacts (retained 7 days, unreviewed, never pushed to Platform/OSS).
   `.github/plugin-owners.json`) merge directly once CI is green, Greptile
   approves, and Codex reports no P0/P1 defects. Manual Cindy device testing is
   not a merge gate; release QA happens on Global Plugin Platform after merge.
-  Boundary changes (L2: new plugins, `audience: "all"`, widened permissions/hosts,
+  Boundary changes (L2: new plugins, widened permissions/hosts,
   or unready OAuth/host grants) and repo governance changes (L3) require
   maintainer confirmation.
 
@@ -169,7 +169,7 @@ do not edit the generated `dist/maker.js` by hand.
    release status in the PR description.
 
 Every non-draft PR's **Verify pull request** runs the Server/Desktop contract,
-localization, provisioning, changed-plugin tests and actual dry-run packaging.
+localization, changed-plugin tests and actual dry-run packaging.
 Review the Global candidate list in the job summary. When a PR touches five or
 more eligible plugins, the checklist asks for confirmation. No reply is required
 to merge. Only changes to packaged plugin files trigger automatic submission.
@@ -186,29 +186,31 @@ Full submission requires a manual run on `main` with `publish_all` checked.
    versa. A pull request that updates only one side will not be merged.
 
 Bug fixes and small improvements are welcome as direct PRs (L1 fast-lane).
-New plugins, built-in providers, and audience changes require **no prior
+New plugins and built-in providers require **no prior
 proposal approval** — you can open a PR directly (a proposal issue or Draft PR
 is optional), and maintainers confirm the L2 boundary during PR review against
 the standard below.
 
-### Admission and audience
+### Admission and default distribution
 
-Apply this uniformly. When a useful plugin does not clearly earn `all`, accept
-it as opt-in instead of waiting for a case-by-case decision.
+Apply this uniformly:
 
-1. `audience: "all"` (installed for everyone): most users benefit; works out of
-   the box with no self-obtained third-party key or account; not tied to one
-   person's or one team's workflow; stable quality. Popularity or many
-   submissions alone never justify `all`.
-2. Accept as opt-in (provisioning audience `{ "emails": [] }`; users choose it
-   in the marketplace): useful but niche, or needs the user's own key or account.
-3. Not accepted: very personal (serves only the author's own data, workflow, or
-   private service), a pure demo or sample (put it in `docs/` instead), or
+1. **Accepted (marketplace opt-in)**: useful to a broader or specific audience
+   and compliant with the repository's security and quality contract.
+2. **Not accepted**: very personal (serves only the author's own data, workflow,
+   or private service), a pure demo or sample (put it in `docs/` instead), or
    something the agent can already do directly without a plugin.
+
+> **Default distribution (`provisioning.json` / `audience`) retired:**
+> Configuring default installation via root `provisioning.json` (`audience`) has
+> been retired. Official plugins merged here are distributed as opt-in
+> marketplace installs by default. If a plugin needs default distribution,
+> please open a separate [issue](https://github.com/makecindy/cindy-official-plugins/issues/new)
+> explaining the scenario and impact.
 
 The `author` field must be the real author, not an impersonation of the official
 team. A mismatch is a concrete review finding. L2 boundary confirmations (new
-plugins, widening to `all`, permission/credential/autonomous-host/subprocess
+plugins, permission/credential/autonomous-host/subprocess
 widening) and L3 repository governance changes (`.github/workflows/**`,
 `.greptile/**`, `AGENTS.md`, `.github/plugin-owners.json`, weakening `.tests/`
 gates, renaming or deleting a published plugin) require maintainer confirmation

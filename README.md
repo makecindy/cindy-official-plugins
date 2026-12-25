@@ -98,24 +98,27 @@ The full path from idea to marketplace:
    families (Gmail / Drive / Calendar) and same-protocol different providers
    (163 / iCloud / QQ mail) coexist fine; duplicate generic capabilities (e.g.
    a second generic web search) do not.
-2. **Check the standard** — admission and audience are judged by
-   [`.greptile/rules.md`](.greptile/rules.md#4-新插件准入受众与查重). A plugin
+2. **Check the standard** — admission criteria are defined in
+   [`.greptile/rules.md`](.greptile/rules.md#4-新插件准入与查重). A plugin
    that fits needs no prior approval; the
    [proposal issue](https://github.com/makecindy/cindy-official-plugins/issues/new?template=new_plugin_proposal.yml)
-   is optional. `all` is only for plugins most users benefit from out of the
-   box without self-obtained keys/accounts; useful niche or BYO-key plugins are
-   accepted as opt-in (`{ "emails": [] }`). `author` must be the real author.
+   is optional. Repository-level `provisioning.json` / `audience` default
+   distribution has been **retired** — approved plugins are listed on the
+   marketplace for opt-in install by default; if default distribution is
+   needed, please open a separate
+   [issue](https://github.com/makecindy/cindy-official-plugins/issues/new).
+   `author` must be the real author.
 3. **Build** — follow the [harness-independent quick path](#harness-independent-quick-path)
    with any coding Agent or development environment. No Cindy-specific authoring
    tool is required.
 4. **Open a PR** — title `feat(<directory>): …`; set initial
    `ghost.json.version` (for updates to existing plugins, manual patch bumps
-   are optional — packaging auto-increments patch versions on `main`); add the
-   `provisioning.json` entry; complete four-language locales (`zh-CN` / `en` /
-   `ja` / `ko`); sign off every commit (`git commit -s`, [DCO](./DCO)). Details
-   in [`CONTRIBUTING.md`](./CONTRIBUTING.md).
+   are optional — packaging auto-increments patch versions on `main`);
+   complete four-language locales (`zh-CN` / `en` / `ja` / `ko`); sign off
+   every commit (`git commit -s`, [DCO](./DCO)). Details in
+   [`CONTRIBUTING.md`](./CONTRIBUTING.md).
 5. **Review** — CI validates manifests, delivery limits, localization,
-   provisioning, changed-plugin tests, and dry-run packaging; automated review
+   changed-plugin tests, and dry-run packaging; automated review
    (Greptile + Codex) guards security redlines and confirmed P0/P1 defects.
    Routine updates (L1) merge directly once CI is green and automated review
    passes — manual device testing is not a merge gate.
@@ -137,7 +140,7 @@ and [`AGENTS.md`](./AGENTS.md)):
   (especially by listed maintainers or plugin owners in
   [`.github/plugin-owners.json`](./.github/plugin-owners.json)) merge directly
   once CI is green, Greptile approves, and Codex reports no P0/P1 defects.
-- **L2 Boundary changes**: new plugins, widening `provisioning.json` to `all`,
+- **L2 Boundary changes**: new plugins,
   new/widened permissions, credentials, autonomous hosts, or subprocesses, or
   changed third-party OAuth scopes / unready host OAuth grants require boundary
   confirmation (and platform approval for pending OAuth grants).
@@ -173,7 +176,7 @@ Four security & design principles:
 - [ ] Autonomous network hosts, `node` entry, and child-process bounds are minimal
 - [ ] Irreversible side-effect failures distinguish `not_executed / executed / unknown`
 - [ ] Four-language locales pass `node --test .tests/localization.test.mjs`
-- [ ] `ghost.json.version` not downgraded (manual patch bump optional); `provisioning.json` entry and `THIRD-PARTY-LICENSES.txt` updated if applicable
+- [ ] `ghost.json.version` not downgraded (manual patch bump optional); `THIRD-PARTY-LICENSES.txt` updated if applicable
 - [ ] Changed OAuth scopes or unready Cindy host grants disclosed if applicable
 - [ ] Every commit signed off (`git commit -s`)
 
@@ -197,9 +200,12 @@ cindy-art/
 └── settings.html   # Art-owned image/video model settings
 ```
 
-`provisioning.json` at the repository root declares, per plugin, which audience
-receives it as a built-in. Every plugin directory has a corresponding entry, so
-adding a plugin means adding a row there too.
+> **Note on default distribution (`provisioning.json` / `audience`):**
+> The repository-level `provisioning.json` (`audience`) mechanism for built-in
+> default installation has been **retired**. Plugins merged to this repository
+> no longer maintain a `provisioning.json` entry and are published as opt-in
+> marketplace installs by default. If a plugin needs default distribution,
+> please open a separate [issue](https://github.com/makecindy/cindy-official-plugins/issues/new).
 
 The `.tests/` directory holds plugin behavior tests; `*.test.mjs` files run on
 Node's built-in test runner (`node --test .tests/<file>.test.mjs`) and back both
@@ -428,9 +434,9 @@ repository plugins use the PR flow above. Client community submissions and
 See the [dependency guide](docs/binary-dependencies.md) for migration steps,
 complete declaration examples and downloading PR verification packages.
 
-Before submitting to this official repository, add a `provisioning.json` entry
-and locale files for `zh-CN`, `en`, `ja` and `ko`, covering plugin text and tool
-descriptions. Follow [`CONTRIBUTING.md`](./CONTRIBUTING.md). You can open a PR
+Before submitting to this official repository, add locale files for `zh-CN`,
+`en`, `ja` and `ko`, covering plugin text and tool descriptions. Follow
+[`CONTRIBUTING.md`](./CONTRIBUTING.md). You can open a PR
 to obtain a test package from CI; automated tests and CI packaging are the merge
 gates, while manual Cindy client testing is recommended for brand-new plugins or
 major host-capability integrations rather than a hard merge gate.
