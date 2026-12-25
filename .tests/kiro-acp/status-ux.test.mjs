@@ -160,6 +160,7 @@ test('main.js reports model probing, then ready, so the settings page can explai
   assert.equal(published.available, true);
   assert.equal(published.reportsUsage, true);
   assert.equal(published.remoteWorkspace, true);
+  assert.equal(published.hostToolsOnly, true);
   assert.equal(Object.hasOwn(published, 'guestWorkspace'), false);
   assert.deepEqual(published.models.map((m) => m.id), ['kimi-k3', 'deepseek-3.2']);
 });
