@@ -161,7 +161,7 @@ on the old commit. When several causes coexist, use a timed wait and include the
 only choose human waiting when every failing check and unresolved thread is accounted for.
 
 The `wait-set` receipt of such a wait carries `notice` when the user is owed a message: `entered`
-the first time on this head, then `reminder` on every model renewal, including a same-day renewal.
+the first time on this head, then `reminder` by default on every model renewal, including a same-day renewal.
 Each actual round states progress and the blocker; if the user must decide, ask that specific
 question again with a recommendation under the continuing-follow decision rule in SKILL.md section 5; end the round without blocking on a reply. No-change polls still skip without a message or model call.
 An absent receipt notice does not override a pending user decision known to the agent. A wait recorded before this rule existed is reviewed a day after it was set
@@ -286,3 +286,7 @@ an existing deadline. If a delivered round could not confirm ready solely becaus
 unknown, the same-head watch retains that obligation. When a later snapshot is READY with readable
 rules, `rules-recovered` requests one reassessment through the existing pending/ack protocol.
 A transient failure that never prevented a ready result does not create this recovery event.
+
+## Optional quiet renewals
+
+Only when the user explicitly asks for change-only reminders on this PR, pass `quietRenewal: true` in each human wait plan for an external reviewer. Preserve the same reason verbatim while unchanged. This skips duplicate reminders only. Keep rechecking on schedule. Initial notices, changed blockers, user decisions, worktree handoffs and terminal reports still require notification. Omit the field to restore ordinary reminders.

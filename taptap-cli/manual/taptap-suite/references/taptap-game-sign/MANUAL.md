@@ -19,6 +19,7 @@ game-sign 管理签到活动主体、每日奖励、集卡与兑换码；提审/
 | 用户意图 | Reference | 起手调用 |
 | --- | --- | --- |
 | 查活动、审核状态 | [runbook](taptap-suite/references/taptap-game-sign/references/game-sign-runbook.md)「状态与可执行动作」 | 有 `review_id` 时 `call_tool(name:"game-sign get-activity", args:{developer_id:"<developerId>", app_id:"<appId>", data:{review_id:"<reviewId>"}})`；否则 `call_tool(name:"game-sign list-activities", args:{developer_id:"<developerId>", app_id:"<appId>", data:{page:1, page_size:20}, page_all:true, page_limit:1000})` |
+| 上传每日奖励图、卡片封面或集卡奖品图 | [本地图片交接](taptap-suite/references/taptap-game-sign/references/game-sign-runbook.md#本地图片交接) | `call_tool(name:"game-sign upload-image", args:{developer_id:"<developerId>", app_id:"<appId>", data:{purpose:"award", image:"<local-reward-path>"}, idempotency_key:"<image-intent-key>", dry_run:true})`；缺少命令或权限时停止，不转商店素材库 |
 | 看奖励、集卡和库存 | [每日奖励](taptap-suite/references/taptap-game-sign/references/game-sign-runbook.md)／[集卡](taptap-suite/references/taptap-game-sign/references/card-collection.md) | `call_tool(name:"game-sign get-config", args:{developer_id:"<developerId>", app_id:"<appId>", data:{review_id:"<reviewId>"}})` |
 | 创建/修改主体 | [runbook](taptap-suite/references/taptap-game-sign/references/game-sign-runbook.md)「创建活动主体」 | `call_tool(name:"game-sign create-activity", args:{developer_id:"<developerId>", app_id:"<appId>", data:{...}, dry_run:true})` |
 | 保存/删除每日奖励 | [runbook](taptap-suite/references/taptap-game-sign/references/game-sign-runbook.md)「每日奖励」 | `call_tool(name:"game-sign save-award", args:{developer_id:"<developerId>", app_id:"<appId>", data:{...}, dry_run:true})` |
@@ -78,6 +79,7 @@ call_tool(name:"game-sign submit-review", args:{
 - 兑换方式只提供“游戏内兑换”和“网页兑换”；先问玩家在哪里兑换，再补操作说明或页面链接。兑换码属于奖励/库存配置，不是第三种兑换方式。
 - 奖励按累计天数升序配置；集卡可选 3 种基础卡 + 1 或 2 种奖品卡（3+1／3+2），开启时说明并沿用用户选择。先读配置、复用目标卡；不自动删卡腾位或补齐未选择的卡。概率单位和奖品类型见 [集卡配置](taptap-suite/references/taptap-game-sign/references/card-collection.md)。
 - 每次写操作先 `dry_run: true` 预览，用户确认后用相同参数加 `yes: true`；同一意图固定 `idempotency_key`。失败或结果未知时停在当前阶段，保留已完成配置和目标 ID，核实后从断点继续，不通过换 key、删卡或重建绕过。
+- 预览兑换方式时，游戏内兑换展示操作说明，网页兑换展示页面链接；只展示适用内容，不清空已有配置。所选方式的必填项、奖品卡规则或兑换说明缺失时先补问，不套示例。配置与库存核实后才自检；导码处理中、未知或失败时列为待办。提审须自检通过并有明确授权，未变方案沿用已有授权；自检通过不能代替核实用户要求是否全部完成。
 - 导码只推进 readiness，不自动提审、公告上线或推送；受理不等于入库，必须回读库存。上传准备/上传失败可重试；已受理的任务只查询，结果未知禁止自动再提交或换 key。
 - 审核等待：提审后报告“审核中”，不说活动已开始；审核通过后回读活动状态与生效时间；被拒绝时按实际原因修正后重提，不编造通过结果。
 - 写入结果未知时停止重试，按 [回读边界](taptap-suite/references/taptap-game-sign/references/card-collection.md) 核对同一目标；未返回的字段保留待核实，不换幂等键重写。
@@ -95,7 +97,7 @@ call_tool(name:"game-sign submit-review", args:{
 
 | Reference | 什么时候读 | 读取方式 |
 | --- | --- | --- |
-| game-sign runbook | 状态与可执行动作、主体/奖励/集卡配置、自检、提审/撤回、审核结果、错误与名单导出 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-game-sign/references/game-sign-runbook.md"})` |
+| game-sign runbook | 状态与可执行动作、主体/奖励/集卡配置、本地图片交接、自检、提审/撤回、审核结果、错误与名单导出 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-game-sign/references/game-sign-runbook.md"})` |
 | 集卡配置与库存 | 3+1／3+2 方案、卡片增删、删除预览、回读边界、实物补库存与兑换码交接 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-game-sign/references/card-collection.md"})` |
 | 用户指引与案例 | 介绍集卡玩法、方案选择、配置预览结构与发送前检查 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-game-sign/references/game-sign-examples.md"})` |
 | code import | 本地 CSV 导码、确认 hash、任务恢复与库存核实 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-game-sign/references/code-import.md"})` |
@@ -103,6 +105,5 @@ call_tool(name:"game-sign submit-review", args:{
 
 ## 不在本手册范围
 
-- 本地图片交给 `taptap-materials`，带回原目标和用途；字段映射见 runbook。
 - 公告位转 `taptap-whats-new`，关注用户推送转 `taptap-official-message-push`；这些交接不自动授权上线或发送。
 - 通用礼包、TapLink 后台及其他运营模块不在本插件范围。

@@ -221,8 +221,17 @@ No vendored file changes. macOS WindowServer keeps Mach ports for every process 
 - **Operations** (`node/input-sessions.cjs`) use a kept `baguette input` process per device, not the server: neither of the server's input routes (`/simulators/:udid/stream`, `POST /simulators/:udid/input`) has the `--expected-screen` check. `InputScreenGuard` re-reads the screen inside the `input` process before every contact it puts down or moves, for as long as the process lives; it never blocks an `up`. Keys and buttons use a second process without the check.
 - A session is reused only for the same expected screen and the same boot of the device, never by two callers at once, and never after a failed envelope. Nothing written is ever sent again; a finger that may still be down is lifted by a new process that sends only the `up`.
 - Taps and swipes are sent as `touch1-down/move/up` with the timing of Baguette's own `tap` and `swipe`, so that a refused first contact proves that nothing was sent.
-- **Still one process per call**: on foldables the confirmation of a cached screen, screenshots, waiting frames and buttons (the server's panel choice can be up to 10 s old, `SharedHinge`); explicit PNG and desktop/clipboard exports, because the server's pictures pass through a JPEG; the first `chrome layout`; `capture`'s stream; `open_url` and `set_state`.
+- **Still one process per call**: on foldables screenshots, waiting frames and buttons (the server's panel choice can be up to 10 s old, `SharedHinge`); explicit PNG and desktop/clipboard exports, because the server's pictures pass through a JPEG; the first `chrome layout`; `capture`'s stream; `open_url` and `set_state`.
 - When upgrading, check again: which commands connect (`log show`, subsystem `com.apple.SkyLight`, "New connection", by PID), that `InputScreenGuard` still runs per contact, the acknowledgement of a refused contact, and the `describe-ui.json` answers.
+
+### Foldables: which screen is lit (2026-12-25)
+
+No vendored file changes. Checking a remembered iPhone Duo screen ran `input --expected-screen` with nothing to send, twice per screenshot, and each run connected to WindowServer. `connectedScreen()` in `node/agent.cjs` now reads the two things that check itself reads: `simctl io <udid> enumerate`, and the hinge through the bundled tool, `xcrun simctl --set <private set> spawn <udid> vendor/baguette/Baguette_Baguette.bundle/HingeControl/HingeControl read-angle`. That verb only reads CoreMotion and exits; it registers no input service. Baguette already ran the same two commands as its own children, so there is no new executable, permission or endpoint, and one process fewer.
+
+- The rule is Baguette's: 90° and above lights `primary-1` (`HingeAngle.openBoundaryDegrees`, `IntegratedPanel.named`). Both name the same screen on iPhone Duo (iOS 27.3, Xcode 27.1) in 3 postures × 4 orientations, on the Home Screen and in Safari.
+- Without a hinge sample, a known orientation or exactly two panels it decides nothing, and the one-shot check and then the one-point `describe-ui` run as before. Touches keep Baguette's own check inside the `input` process.
+- Considered and not used: a kept `input` process checks only when it is about to send a contact or a scroll; the server's `describe-ui.json?x=1&y=1` is live (it does not use `SharedHinge`) but took 2–4 s against 1.1–1.5 s for the check it would replace; a kept `HingeControl watch-angle` reports changes only, so its silence cannot tell an unmoved hinge from a reader that stopped receiving samples.
+- When upgrading, compare `foldableScreen()` with the `screen` of `describe-ui` in every posture and orientation, and check that `read-angle`, the 90° rule and the panel names are unchanged.
 
 ## Upgrade checklist
 

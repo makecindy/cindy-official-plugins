@@ -41,11 +41,18 @@ function createApps({sim, run, Failure, now = Date.now, rsync = '/usr/bin/rsync'
     });
   }
   /** Who an app bundle is: what a tester means by "the same build". */
-  async function identity(appDir, deadline, hash = true) {
-    const info = await plist(appDir, deadline);
+  async function identity(appDir, deadline, {hash = true, installMetadata} = {}) {
+    const info = installMetadata ?? await plist(appDir, deadline);
     const executable = info.CFBundleExecutable;
     if (typeof info.CFBundleIdentifier !== 'string' || typeof executable !== 'string') throw failure('INVALID_APP', 'Info.plist has no bundle identifier or executable');
     const exe = path.join(appDir, executable), stat = await fsp.stat(exe);
+    if (installMetadata) {
+      // Install preflight still rejects an unreadable or non-file executable.
+      // Only verify() needs the digest, between its two full tree scans.
+      if (!stat.isFile()) throw failure('INVALID_APP', 'App executable must be a regular file');
+      const handle = await fsp.open(exe, 'r');
+      await handle.close();
+    }
     return {bundleId: info.CFBundleIdentifier, version: info.CFBundleShortVersionString ?? null, build: info.CFBundleVersion ?? null,
       executable, ...(hash ? {executableSha256: await sha256(exe, deadline)} : {}), executableModified: new Date(stat.mtimeMs).toISOString()};
   }
@@ -135,12 +142,12 @@ function createApps({sim, run, Failure, now = Date.now, rsync = '/usr/bin/rsync'
     if (p.verify !== undefined && !['auto','full','none'].includes(p.verify)) throw failure('INVALID_ARGUMENT', 'verify must be auto, full or none');
     let local = null;
     const source = p.appPath === undefined ? null : await appPath(p.appPath);
-    if (source) local = await identity(source, p._deadline, false);
+    if (source) local = await identity(source, p._deadline, {hash: false});
     const bundleId = p.bundleId ?? local?.bundleId;
     if (typeof bundleId !== 'string' || !BUNDLE.test(bundleId)) throw failure('INVALID_ARGUMENT', 'Pass bundleId or appPath');
     const container = await installedAt(device, bundleId, p._deadline);
     if (!container) return {udid: device.udid, bundleId, installed: false, ...(local ? {local} : {})};
-    const installed = await identity(container, p._deadline, false);
+    const installed = await identity(container, p._deadline, {hash: false});
     const result = {udid: device.udid, bundleId, installed: true, version: installed.version, build: installed.build, executable: installed.executable,
       executableModified: installed.executableModified, verification: 'not_requested'};
     if (local) {
@@ -177,7 +184,7 @@ function createApps({sim, run, Failure, now = Date.now, rsync = '/usr/bin/rsync'
       if (Array.isArray(supported) && !supported.some(p => allowed.includes(p))) throw failure('APP_PLATFORM_MISMATCH', `This App was built for ${supported.join(', ')}; the device runs ${platform(device)}. Build for the matching simulator platform.`);
       const nativePlatform = Array.isArray(supported) && supported.includes(allowed[0]);
       stage(job, 'fingerprinting');
-      const local = await identity(source);
+      const local = await identity(source, undefined, {hash: false, installMetadata: metadata});
       job.bundleId = local.bundleId;
       const container = p.mode === 'full' || (platform(device) === 'visionOS' && !nativePlatform) ? null : await installedAt(device, local.bundleId);
       let mode = 'full';

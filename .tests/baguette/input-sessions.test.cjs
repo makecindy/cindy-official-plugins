@@ -171,6 +171,81 @@ test('a stopping worker lifts a finger that is down before it closes the process
  assert.equal(bag.device(A.udid).down,false);assert.equal(bag.alive(),0);
 });
 
+test('close() prevents in-flight and later use() calls from spawning new processes',async()=>{
+ const bag=fakeBaguette();
+ let bootStartedResolve,finishBoot;
+ const bootStarted=new Promise(r=>{bootStartedResolve=r;});
+ const sessions=createInputSessions({
+  binary:'/bag',deviceSet:'/set',children:new Set(),spawnImpl:bag.spawnImpl,
+  bootOf:async()=>{bootStartedResolve();return await new Promise(r=>{finishBoot=r;});},
+  log(){},
+ });
+ const pendingUse=sessions.use(A,pin(screen()),session=>input.perform(session,tap()));
+ await bootStarted;
+ await sessions.close();
+ finishBoot('1');
+ await assert.rejects(pendingUse,e=>e.code==='INPUT_FAILED'&&e.execution==='not_executed'&&/closed/i.test(e.message));
+ await assert.rejects(sessions.use(A,pin(screen()),session=>input.perform(session,tap())),e=>e.code==='INPUT_FAILED'&&e.execution==='not_executed');
+ assert.equal(bag.processes.length,0,'no baguette input process is spawned after close()');
+});
+
+test('close() while a gesture holds a silent session does not spawn a stray lifter process afterwards',async()=>{
+ const bag=fakeBaguette();
+ let downSentResolve;
+ const downSent=new Promise(r=>{downSentResolve=r;});
+ const wrappedSpawn=(file,args)=>{
+  const child=bag.spawnImpl(file,args);
+  const p=bag.processes.at(-1);
+  const origWrite=child.stdin.write;
+  child.stdin.write=line=>{
+   const e=JSON.parse(line);
+   if(e.type==='touch1-down'){
+    origWrite(line);
+    p.silent=true;
+    downSentResolve();
+    return;
+   }
+   origWrite(line);
+  };
+  return child;
+ };
+ const sessions=createInputSessions({binary:'/bag',deviceSet:'/set',children:new Set(),spawnImpl:wrappedSpawn,bootOf:async()=>'1',log(){}});
+ const running=sessions.use(A,pin(screen()),session=>input.perform(session,input.plan(screen(),{kind:'tap',x:5,y:5,duration:1.1})));
+ running.catch(()=>{});
+ await downSent;
+ await until(()=>bag.device(A.udid).down);
+ await sessions.close();
+ await running.catch(()=>{});
+ await new Promise(r=>setTimeout(r,20));
+ assert.equal(bag.processes.length,1,'no stray lifter process spawned after close()');
+ assert.equal(bag.alive(),0);
+});
+
+test('close() shuts down an active end() lifter and is idempotent across concurrent calls',async()=>{
+ const bag=fakeBaguette();
+ let lifterStartedResolve;
+ const lifterStarted=new Promise(r=>{lifterStartedResolve=r;});
+ const wrappedSpawn=(file,args)=>{
+  const child=bag.spawnImpl(file,args);
+  const p=bag.processes.at(-1);
+  if(bag.processes.length===1){
+   p.onWrite=e=>e.type==='touch1-down'?'crash':undefined;
+  }else if(bag.processes.length===2){
+   p.silent=true;
+   lifterStartedResolve();
+  }
+  return child;
+ };
+ const s=createInputSessions({binary:'/bag',deviceSet:'/set',children:new Set(),spawnImpl:wrappedSpawn,bootOf:async()=>'1',log(){}});
+ const failedGesture=s.use(A,pin(screen()),session=>input.perform(session,tap()));
+ failedGesture.catch(()=>{});
+ await lifterStarted;
+ assert.equal(bag.processes.length,2,'lifter started after crash');
+ await Promise.all([s.close(),s.close()]);
+ await failedGesture.catch(()=>{});
+ assert.equal(bag.alive(),0,'in-flight lifter is closed by close()');
+});
+
 test('taps through the Agent keep one checked process, and a turned screen is SCREEN_CHANGED with nothing sent',async()=>{
  const set=fs.mkdtempSync(path.join(os.tmpdir(),'baguette-agent-')),run=path.join(set,A.udid,'data/var/run');
  fs.mkdirSync(run,{recursive:true});fs.writeFileSync(path.join(run,'launchd_bootstrap.plist'),'1');

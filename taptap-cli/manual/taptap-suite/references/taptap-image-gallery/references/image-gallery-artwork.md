@@ -36,7 +36,7 @@ taptap-cli asset-library +ai-image-validate ./album-assets/before-submit.png --r
 taptap-cli asset-library +ai-image-validate ./album-assets/prize.png --rule image_gallery_prize
 ```
 
-本地候选通过规格校验并目视核对后，可以逐项读取 `candidates[].upload_args`。验图可传 `--dev-id` 和 `--app-id` 带入当前游戏。将候选保存在当前工作目录内，按数组元素传参预览上传请求。带上 scope 后可直接运行预览。实际上传沿用验图返回的由用途、文件 SHA-256 确定的稳定幂等键，同一授权的重试使用同一份文件。实际上传须有授权。只做素材时交付本地文件、预览和规格，保留上传待办。
+本地候选通过规格校验并目视核对后，可以逐项读取 `candidates[].upload_args`。验图可传 `--dev-id` 和 `--app-id` 带入当前游戏。将候选保存在当前工作目录内，按数组元素传参预览上传请求。带上 scope 后可直接运行预览。`image-gallery upload-image --dry-run` 只做预览，不上传图片。文件已存在时，按所选用途检查图片的格式、尺寸、大小及奖品图透明底。文件还未生成时，只能预览请求，不能据此判断图片合规。生成图片后再预览一次。实际上传沿用验图返回的由用途、文件 SHA-256 确定的稳定幂等键，同一授权的重试使用同一份文件。实际上传须有授权。只做素材时交付本地文件、预览和规格，保留上传待办。
 
 ## 交给图像工具的单图说明
 

@@ -2632,7 +2632,20 @@ export function probeAllowsSkip(previous, probe, now, maxSilenceMs = DEFAULT_MAX
 
 const FINISH_HINT = 'Finish: blocked → --wait <plan.json>; handled/pushed → --resume <reason>; clear → --ack. See references/follow-up.md.';
 
-function emit(args, payload, out = (text) => process.stdout.write(text)) {
+// This optional line is a host receipt, never part of the decision or trace.
+export function recheckPendingLine(payload, canRecheck) {
+  try {
+    if (payload?.recheckPendingSupported !== true ||
+        payload.scheduleId === 'test' || payload.scheduleId === 'self-test') return '';
+    const { runId } = payload;
+    if (typeof runId !== 'string' || !/^[^\s\p{Cc}]{1,128}$/u.test(runId) || !canRecheck()) return '';
+    return `CINDY_RECHECK_PENDING=${runId}\n`;
+  } catch {
+    return '';
+  }
+}
+
+function emit(args, payload, out = (text) => process.stdout.write(text), pendingLine = '') {
   if (args.json) {
     out(`${JSON.stringify(payload, null, 2)}\n`);
     return;
@@ -2642,6 +2655,7 @@ function emit(args, payload, out = (text) => process.stdout.write(text)) {
   out(
     `[pr-heartbeat-gate] ${decision} ${payload.repo}#${payload.number} ` +
       `reason=${payload.reason}${payload.detail ? ` (${payload.detail})` : ''}\n` +
+      pendingLine +
       (payload.report ? `${payload.report}\n` : '') +
       (payload.finish ? `${payload.finish}\n` : ''),
   );
@@ -3745,6 +3759,13 @@ async function gateMain(args, ctx) {
       })
     : null;
 
+  const pendingLine = recheckPendingLine(trigger?.recheck, () =>
+    !args.json && !diagnostic && decision.exitCode === EXIT_PASS && decision.nextPendingWatch &&
+    !decision.nextRetryBackoffUntil && !decision.nextStuckSilenced &&
+    !decision.nextTerminalSilenced && !decision.nextTerminalBackoffUntil &&
+    !decision.nextOutdatedCleanupKey &&
+    (decision.nextPendingKey !== 'terminal' || decision.nextPendingCount < args.maxPassAttempts));
+
   emit(args, {
     exitCode: decision.exitCode,
     repo: args.repo,
@@ -3755,7 +3776,7 @@ async function gateMain(args, ctx) {
     verdict: snap.verdict ?? null,
     ...(nextCheckAt ? { nextCheckAt } : {}),
     ...(passed ? { finish: FINISH_HINT } : {}),
-  }, out);
+  }, out, pendingLine);
   emitNextCheckAt(nextCheckAt, diagnostic);
   // Optional host marker: healthy SKIP is recovery, backoff SKIP is not.
   if (!args.json && checkSucceeded) {
@@ -3814,12 +3835,14 @@ export async function readHookTrigger(stdin = process.stdin, timeoutMs = 500) {
       (payload.scheduleId === 'test' || payload.scheduleId === 'self-test') && payload.runId === payload.scheduleId) {
       return { kind: 'diagnostic' };
     }
-    if (payload?.event === 'schedule-pre-run' && typeof payload.scheduleId === 'string'
-      && payload.scheduleId && payload.lastFinishedAt == null) {
-      return { ...trigger, firstScheduleId: payload.scheduleId, ...(webhookHealthy ? { webhookHealthy: true } : {}) };
-    }
     if (payload?.event === 'schedule-pre-run' && payload.scheduleId) {
-      return { ...trigger, scheduleId: payload.scheduleId, ...(webhookHealthy ? { webhookHealthy: true } : {}) };
+      const { runId, recheckPendingSupported, scheduleId } = payload;
+      return {
+        ...trigger,
+        ...(typeof scheduleId === 'string' && payload.lastFinishedAt == null ? { firstScheduleId: scheduleId } : { scheduleId }),
+        ...(webhookHealthy ? { webhookHealthy: true } : {}),
+        recheck: { runId, recheckPendingSupported, scheduleId },
+      };
     }
     if (webhookHealthy) {
       return { ...(trigger ?? {}), webhookHealthy: true };
@@ -3924,7 +3947,9 @@ export async function runGate(argv, {
           trigger = { ...trigger, webhookHealthy: true };
         }
         if (record) record.trigger = trigger;
-        return event?.scheduleId ? { ...trigger, scheduleId: event.scheduleId } : trigger;
+        return event?.scheduleId || event?.recheck
+          ? { ...trigger, scheduleId: event.scheduleId, recheck: event.recheck }
+          : trigger;
       },
     };
     code = await gateMain(args, ctx);

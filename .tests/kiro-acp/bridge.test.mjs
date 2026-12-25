@@ -887,3 +887,29 @@ test('oversized pending tool headers do not leak their contents', () => {
   assert.equal(filter.push('">hidden</invoke>done') + filter.flush(), 'done');
   assert.equal(filter.hasDetectedLeak(), true);
 });
+
+test('#746 distinguishes throttling from auth even when Kiro uses ACP -32000', () => {
+  for (const [message, details, kind] of [
+    ["You're sending requests faster than your rate limit allows. (Request ID: abc)", {}, 'usage-limit'],
+    ['Internal error', { statusCode: 429 }, 'usage-limit'],
+    ['HTTP 429', {}, 'usage-limit'],
+    ['ThrottlingException', { reason: 'USER_REQUEST_RATE_EXCEEDED' }, 'overloaded'],
+    ['Internal error', { reason: 'USER_REQUEST_RATE_EXCEEDED' }, 'overloaded'],
+    ['Service unavailable', {}, 'overloaded'],
+    ['ECONNRESET', {}, 'network-error'],
+    ['Internal error', { _meta: { cindy: { kind: 'usage-limit' } } }, 'usage-limit'],
+    ['Authentication required', { detail: 'rate limit' }, 'auth-required'],
+    ['Internal error (Request ID: 429)', {}, 'auth-required'],
+  ]) {
+    const error = { code: -32000, message, data: { retryAfterMs: 3000, ...details } };
+    let invalidations = 0;
+    const state = bridge.createBridgeState(() => {}, { onAuthRequired: () => { invalidations += 1; } });
+    state.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { sessionId: 'test', prompt: [] } });
+    const out = state.handleAgentMessage({ jsonrpc: '2.0', id: 1, error }).toClient[0].error;
+    assert.equal(invalidations, kind === 'auth-required' ? 1 : 0, message);
+    assert.equal(out.data._meta.cindy.kind, kind, message);
+    assert.equal(out.code, kind === 'auth-required' ? -32000 : -32603, message);
+    assert.equal(out.data.retryAfterMs, 3000);
+    assert.equal(bridge.isRetryablePromptError(error), false);
+  }
+});

@@ -919,6 +919,7 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
           // falling back to agy's lazy call_mcp_tool dispatcher on agy 1.5.26+.
           nextParams = withEagerMcpServers(nextParams, serverNames);
         }
+        if (permissionGate) nextParams = permissionGate.withHookDirectory(nextParams);
         if (nextParams !== params) outgoing = { ...message, params: nextParams };
       }
     }

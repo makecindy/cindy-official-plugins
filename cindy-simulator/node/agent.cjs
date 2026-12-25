@@ -12,7 +12,7 @@ const pixels = require('./pixels.cjs');
 const {commandBudget} = require('./budget.cjs');
 const {appContainer} = require('./app-container.cjs');
 const {platform} = require('./control-model.js');
-const {fixedScreen, phoneScreen} = require('./platform-screen.cjs');
+const {fixedScreen, phoneScreen, foldableScreen, hingeAngle} = require('./platform-screen.cjs');
 const {createInputSessions} = require('./input-sessions.cjs');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -35,6 +35,7 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
   const texts = new Map(); // udid → {elements, at, shape}: the last text read off the screen
   const corners = new Map(); // `${udid}|${panel}` → radius in points
   const panels = new Map(); // udid → how many built-in panels it has (2 on a foldable)
+  const hingeControl = path.join(path.dirname(binary), 'Baguette_Baguette.bundle/HingeControl/HingeControl');
   const dargs = device => ['--udid', device.udid, '--device-set', deviceSet];
   const bag = (words, device, args = [], options) => run(binary, [...words, ...dargs(device), ...args], options);
   const failure = (code, message, execution = 'not_executed') => new Failure(code, message, execution);
@@ -91,24 +92,45 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
   // What Baguette's `input --expected-screen` checks: the screen we planned against.
   const pinned = screen => screen.target?.pixelSize && screen.target.screenId !== undefined
     ? ['--expected-screen', JSON.stringify({width: screen.width, height: screen.height, orientation: screen.orientation, target: {screenId: screen.target.screenId, litPanel: screen.target.litPanel, pixelSize: screen.target.pixelSize}})] : [];
-  /** The live screen of a device with one panel, from simctl; null when simctl cannot settle it. */
-  async function connectedScreen(device, deadline) {
-    if (panels.get(device.udid) > 1) return null;
-    let found;
-    try { found = phoneScreen((await sim(['io', device.udid, 'enumerate'], budget(5000, deadline))).stdout); } catch { return null; }
+  /** What simctl lists about the device's screens; it also tells how many panels there are. */
+  async function enumerate(device, deadline) {
+    const {stdout} = await sim(['io', device.udid, 'enumerate'], budget(5000, deadline));
+    const found = phoneScreen(stdout);
     if (found.panels) panels.set(device.udid, found.panels);
-    return found.screen;
+    return {...found, stdout};
+  }
+  /**
+   * The hinge angle right now, read inside the simulator by the tool Baguette ships
+   * for its own screen check. Read each time: a reader left running reports changes
+   * only, so its silence cannot tell an unmoved hinge from a reader that went deaf.
+   */
+  async function hinge(device, deadline) {
+    return hingeAngle((await sim(['spawn', device.udid, hingeControl, 'read-angle'], budget(3000, deadline))).stdout);
+  }
+  /**
+   * The live screen, without a Baguette process; null when this cannot settle it.
+   * Neither simctl call connects to macOS WindowServer or sends the device anything.
+   */
+  async function connectedScreen(device, deadline) {
+    try {
+      if (panels.get(device.udid) > 1) {
+        const [listed, degrees] = await Promise.all([enumerate(device, deadline), hinge(device, deadline)]);
+        return foldableScreen(listed.stdout, degrees);
+      }
+      const listed = await enumerate(device, deadline);
+      return listed.panels > 1 ? foldableScreen(listed.stdout, await hinge(device, deadline)) : listed.screen;
+    } catch { return null; }
   }
   /** Known to have exactly one built-in panel, so nothing that is kept open can face the wrong one. */
   async function singlePanel(device, deadline) {
     if (platform(device) !== 'iOS') return false;
-    if (!panels.has(device.udid)) await connectedScreen(device, deadline);
+    if (!panels.has(device.udid)) await enumerate(device, deadline).catch(() => {});
     return panels.get(device.udid) === 1;
   }
   /**
-   * Foldables, and Xcodes whose simctl leaves the orientation out: is a cached
-   * screen still the live one? An input process pinned to it binds only if it is
-   * (nothing is sent). A process of its own, but half the time of a probe there.
+   * When simctl or the hinge cannot settle it (an older Xcode, no hinge sample):
+   * is a cached screen still the live one? An input process pinned to it binds
+   * only if it is (nothing is sent). It connects to WindowServer each time.
    */
   async function confirm(device, screen, deadline) {
     const pin = pinned(screen);
@@ -117,8 +139,8 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
   }
   /**
    * Screen geometry only (orientation, size, lit panel), for screenshots and
-   * coordinate input. A one-point hit test reports it without walking the tree
-   * or sweeping the status bar: about 1.6 s on iPhone Duo versus 4–6 s.
+   * coordinate input. When simctl cannot settle it, a one-point hit test reports
+   * it without walking the tree or sweeping the status bar.
    */
   async function geometry(device, {maxAge = SCREEN_TTL_MS, deadline} = {}) {
     const cached = screens.get(device.udid);
@@ -564,6 +586,11 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
   }
 
   // ---- waiting ----
+  async function pollDelay(interval, deadline) {
+    const remaining = deadline - now();
+    if (remaining > 0) await sleep(Math.min(interval, remaining));
+  }
+
   // A small PNG of the whole screen in native orientation (about 270 px wide on iPad).
   async function frame(device, deadline) {
     try {
@@ -607,7 +634,7 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
         if (now() - content >= 6000) return {settled: false, animated: true, waitedMs: now() - started};
         prev = f;
       } else { prev = null; content = null; }
-      await sleep(Math.min(200, Math.max(0, deadline - now())));
+      await pollDelay(200, deadline);
     }
     return {settled: false, waitedMs: now() - started, ...(content ? {} : {blank: true})};
   }
@@ -621,8 +648,13 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
     // conservative fallback. Images must not consume an already obtained result.
     const finish = async (result, look = p.screenshot === true) => {
       if (!look) return result;
-      try { const {_modelImages, ...shot} = await screenshot(device, {_inline: p._inline, _deadline: callDeadline}); return {...result, screenshot: shot, ...(_modelImages ? {_modelImages} : {})}; }
-      catch (error) { return {...result, screenshot: {error: error.message}}; }
+      const shotStarted = now();
+      let image;
+      try {
+        const {_modelImages, ...shot} = await screenshot(device, {_inline: p._inline, _deadline: callDeadline});
+        image = {screenshot: shot, ...(_modelImages ? {_modelImages} : {})};
+      } catch (error) { image = {screenshot: {error: error.message}}; }
+      return {...result, ...image, timing: {screenshotMs: now() - shotStarted}};
     };
     const unmet = (reason, extra = {}) => finish({udid: device.udid, met: false, waitedMs: now() - started, reason, ...extra}, true);
     if (typeof p.log === 'string') {
@@ -645,7 +677,7 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
           else if (now() - since >= quiet) return finish(done({stableMs: now() - since, ...(f.image && pixels.isBlank(f.image, rect) ? {blank: true, note: 'The screen is a single colour (blank, or still loading).'} : {})}));
           prev = f;
         }
-        await sleep(150);
+        await pollDelay(150, deadline);
       }
       const typical = changes.length ? [...changes].sort((a, b) => a - b)[Math.floor(changes.length / 2)] * 100 : null;
       const ambient = typical !== null && typical < 15;
@@ -669,7 +701,7 @@ function createAgent({binary, deviceSet, root, run, sim, Failure, spatialAction,
         }
         if (gone ? !element : element) return finish(done(element ? {element: {label: element.label, id: element.id, role: element.role, frame: element.frame, center: element.center}, ...(source === 'ocr' ? {source} : {})} : {}));
       } catch {}
-      await sleep(400);
+      await pollDelay(400, deadline);
     }
     return unmet(`${gone ? 'Still visible' : 'Not visible'} after ${Math.round(timeout / 1000)} s: ${JSON.stringify(p.text ?? p.id)}. On screen${source === 'ocr' ? ' (text read from the image)' : ''}: ${JSON.stringify(seenText)}.`);
   }

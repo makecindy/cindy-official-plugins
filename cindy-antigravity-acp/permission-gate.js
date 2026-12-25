@@ -9,13 +9,14 @@
  * `PreToolUse` hook that answers `force_ask` makes agy send its own permission request and wait
  * for the answer. The hook only tells agy which calls to ask about; Cindy decides each one.
  *
- * Checked with the real CLI (agy 1.6.3, 2026-12-23):
+ * Checked with the real CLI (agy 1.6.3 on 2026-12-23, agy 1.6.4 on 2026-12-24):
  *  - `force_ask` asks in the `default`, `accept-edits` and `auto` modes, for MCP tools and
  *    subagents too, and wins over a saved `command(*)` allow rule and over a user hook that answers
  *    `auto_approve`. The request offers only "allow once" and "deny"; a denied call does not run.
- *  - agy loads `.agents/hooks.json` of the directory its process starts in, whatever the project
- *    directory of the session is. That directory is private to this launch, so neither the project
- *    nor the user's Antigravity settings are touched.
+ *  - agy loads `.agents/hooks.json` of every directory of a session, `additionalDirectories`
+ *    included. The hooks are in a directory of their own, private to this launch and added to each
+ *    session the task opens, so agy still starts in the project, and neither the project nor the
+ *    user's Antigravity settings are touched.
  *  - A subagent's hook names the session as `rootConversationId`; its permission request has the
  *    session's id and a tool call id of the form `<subagent conversation>:<call>`.
  *  - `PreInvocation` runs before every model call and counts from 0 for each new run.
@@ -145,12 +146,12 @@ function createTurnTracker() {
 }
 
 /**
- * Installs the hooks into `launchDir` (the private directory agy starts in) and returns the relay
+ * Installs the hooks into `hookDir` (a private directory of this launch) and returns the relay
  * side of the gate, or null when this computer has no helper to run the hooks with.
  */
-function createPermissionGate(launchDir, { platform = process.platform, runner = detectReadGateRunner({ platform }) } = {}) {
-  if (!launchDir || !runner) return null;
-  const agentsDir = path.join(launchDir, '.agents');
+function createPermissionGate(hookDir, { platform = process.platform, runner = detectReadGateRunner({ platform }) } = {}) {
+  if (!hookDir || !runner) return null;
+  const agentsDir = path.join(hookDir, '.agents');
   const tracker = createTurnTracker();
   const gate = createReadFileGate({
     getAppDataDir: () => null,
@@ -160,6 +161,7 @@ function createPermissionGate(launchDir, { platform = process.platform, runner =
     decide: (payload) => ({ body: tracker.hook(payload) }),
   });
   let endpoint = null;
+  let declared = false;
 
   function install() {
     fs.mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
@@ -202,8 +204,16 @@ function createPermissionGate(launchDir, { platform = process.platform, runner =
 
     completeInitializeResult(result) {
       if (!endpoint || !isObject(result) || !versionAtLeast(result.agentInfo?.version, PERMISSION_GATE_MIN_VERSION)) return result;
+      declared = true;
       const meta = isObject(result._meta) ? result._meta : {};
       return { ...result, _meta: { ...meta, permissionGate: { supported: true } } };
+    },
+
+    /** The session open request with the hooks' directory added, once support is declared. */
+    withHookDirectory(params) {
+      if (!declared || !isObject(params)) return params;
+      const existing = Array.isArray(params.additionalDirectories) ? params.additionalDirectories : [];
+      return { ...params, additionalDirectories: [...existing, hookDir] };
     },
 
     /** Call with each request that is about to reach agy. Returns an error message to refuse it. */

@@ -30,8 +30,8 @@ function collect(stream) {
 }
 
 /** Runs the installed hook command the way agy does: a shell in `.agents/`, the payload on stdin. */
-function runHook(launchDir, payload) {
-  const agents = path.join(launchDir, '.agents');
+function runHook(hookDir, payload) {
+  const agents = path.join(hookDir, '.agents');
   const hooks = JSON.parse(fs.readFileSync(path.join(agents, 'hooks.json'), 'utf8'))['cindy-permission-gate'];
   const handler = payload.hookEventName === 'PreToolUse' ? hooks.PreToolUse[0].hooks[0] : hooks.PreInvocation[0];
   const child = process.platform === 'win32'
@@ -50,8 +50,8 @@ const toolUse = (id, { conversationId = 'one', name = 'run_command', args = {} }
   ({ hookEventName: 'PreToolUse', conversationId, rootConversationId: 'one', toolCall: { id, name, args } });
 
 async function gatedRelay(t, { version = '1.6.3', runner = detectReadGateRunner() } = {}) {
-  const launchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-permission-gate-'));
-  const gate = createPermissionGate(launchDir, { runner });
+  const hookDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-permission-gate-'));
+  const gate = createPermissionGate(hookDir, { runner });
   await gate.ready;
   await settle();
   const source = new PassThrough();
@@ -68,14 +68,14 @@ async function gatedRelay(t, { version = '1.6.3', runner = detectReadGateRunner(
     gate.close();
     source.end();
     child.stdout.end();
-    fs.rmSync(launchDir, { recursive: true, force: true });
+    fs.rmSync(hookDir, { recursive: true, force: true });
   });
   await request(1, 'initialize', { protocolVersion: 1, clientCapabilities: {} });
   await send({ id: 1, result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version }, _meta: { antigravity: { tier: true } } } });
   await request(2, 'session/new', { cwd: '/project', mcpServers: [] });
   await send({ id: 2, result: { sessionId: 'one' } });
   return {
-    client, agent, stops, launchDir, gate, send, request,
+    client, agent, stops, hookDir, gate, send, request,
     prompt: (id, turnId, scope) => request(id, 'session/prompt', {
       sessionId: 'one', prompt: [{ type: 'text', text: 'hi' }], _meta: { permissionGate: { turnId, ...(scope ? { scope } : {}) } },
     }),
@@ -87,7 +87,7 @@ async function gatedRelay(t, { version = '1.6.3', runner = detectReadGateRunner(
       } });
       return client.at(-1).params;
     },
-    hook: (payload) => runHook(launchDir, payload),
+    hook: (payload) => runHook(hookDir, payload),
   };
 }
 
@@ -99,8 +99,20 @@ describe('Antigravity permission gate', () => {
     });
     const old = await gatedRelay(t, { version: '1.6.1' });
     assert.equal(old.client[0].result._meta.permissionGate, undefined);
-    assert.equal(createPermissionGate(old.launchDir, { runner: null }), null);
+    assert.equal(createPermissionGate(old.hookDir, { runner: null }), null);
     assert.equal(createPermissionGate(undefined), null);
+  });
+
+  test('the hooks reach each session through a directory of their own, never through the project', async (t) => {
+    const relay = await gatedRelay(t);
+    const opened = () => relay.agent.at(-1).params;
+    assert.deepEqual(opened(), { cwd: '/project', mcpServers: [], additionalDirectories: [relay.hookDir] });
+    for (const method of ['session/resume', 'session/load']) {
+      await relay.request(method, method, { sessionId: 'one', cwd: '/project', mcpServers: [], additionalDirectories: ['/extra'] });
+      assert.deepEqual([opened().cwd, opened().additionalDirectories], ['/project', ['/extra', relay.hookDir]], method);
+    }
+    const old = await gatedRelay(t, { version: '1.6.1' });
+    assert.equal(old.agent.at(-1).params.additionalDirectories, undefined, 'an agy without support gets no hooks');
   });
 
   test('a restricted turn makes agy ask about every tool call and the request names the turn', async (t) => {
@@ -140,7 +152,7 @@ describe('Antigravity permission gate', () => {
     const { code, answer } = await relay.hook(toolUse('c1'));
     assert.equal(code, 0);
     assert.equal(answer.decision, 'deny');
-    fs.rmSync(path.join(relay.launchDir, '.agents', 'cindy-read-gate.curl'), { force: true });
+    fs.rmSync(path.join(relay.hookDir, '.agents', 'cindy-read-gate.curl'), { force: true });
     assert.equal((await relay.hook(toolUse('c2'))).answer.decision, 'deny');
   });
 
@@ -157,15 +169,15 @@ describe('Antigravity permission gate', () => {
 
   test('removed hook files are restored before a restricted turn reaches agy', async (t) => {
     const relay = await gatedRelay(t);
-    fs.rmSync(path.join(relay.launchDir, '.agents'), { recursive: true });
+    fs.rmSync(path.join(relay.hookDir, '.agents'), { recursive: true });
     await relay.prompt(3, 'turn-guest', RESTRICTED);
     assert.equal((await relay.hook(toolUse('c1'))).answer.decision, 'force_ask');
   });
 
   test('a restricted turn that cannot be protected never reaches agy', async (t) => {
     const relay = await gatedRelay(t);
-    fs.rmSync(path.join(relay.launchDir, '.agents'), { recursive: true });
-    fs.writeFileSync(path.join(relay.launchDir, '.agents'), 'not a directory');
+    fs.rmSync(path.join(relay.hookDir, '.agents'), { recursive: true });
+    fs.writeFileSync(path.join(relay.hookDir, '.agents'), 'not a directory');
     await relay.prompt(3, 'turn-guest', RESTRICTED);
     assert.equal(relay.agent.at(-1).method, 'session/new');
     assert.equal(relay.client.at(-1).id, 3);
@@ -195,6 +207,42 @@ describe('Antigravity permission gate', () => {
     await relay.request(4, 'session/load', { sessionId: 'one', cwd: '/project', mcpServers: [] });
     await relay.update({ sessionUpdate: 'tool_call_update', toolCallId: 'old', status: 'completed' });
     assert.deepEqual(relay.stops, []);
+  });
+
+  test('a task that starts in its project offers the gate and leaves the project alone', { skip: process.platform === 'win32' }, async (t) => {
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-gate-entry-')));
+    const project = path.join(home, 'project');
+    const bin = path.join(home, 'bin');
+    for (const dir of [project, bin]) fs.mkdirSync(dir);
+    // Answers with where it runs and what it was asked to open.
+    fs.writeFileSync(path.join(bin, 'agy'), `#!${process.execPath}
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method, params } = JSON.parse(line);
+  const result = method === 'initialize'
+    ? { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.6.4' } }
+    : { sessionId: 'one', cwd: process.cwd(), params };
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
+}).on('close', () => process.exit(0));
+`, { mode: 0o755 });
+    const entry = spawn(process.execPath, [path.join(pluginRoot, 'agy-acp.js')], {
+      cwd: project, env: { HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH}`, TMPDIR: os.tmpdir() },
+    });
+    t.after(() => { entry.kill(); fs.rmSync(home, { recursive: true, force: true }); });
+    const messages = collect(entry.stdout);
+    const call = async (id, method, params) => {
+      entry.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+      while (!messages.some((message) => message.id === id)) await new Promise((resolve) => entry.stdout.once('data', () => setImmediate(resolve)));
+      return messages.find((message) => message.id === id).result;
+    };
+    assert.deepEqual((await call(1, 'initialize', { protocolVersion: 1 }))._meta.permissionGate, { supported: true });
+    const session = await call(2, 'session/new', { cwd: project, mcpServers: [] });
+    assert.equal(session.cwd, project, 'agy still starts in the project');
+    const [hookDir] = session.params.additionalDirectories;
+    assert.ok(fs.existsSync(path.join(hookDir, '.agents', 'hooks.json')));
+    assert.deepEqual(fs.readdirSync(project), []);
+    entry.stdin.end();
+    await new Promise((resolve) => entry.once('exit', resolve));
+    assert.equal(fs.existsSync(hookDir), false, 'the hooks are removed with the task');
   });
 });
 

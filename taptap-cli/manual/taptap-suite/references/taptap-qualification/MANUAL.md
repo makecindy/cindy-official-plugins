@@ -6,15 +6,17 @@
 
 **CRITICAL — 敏感资质只转开发者后台页面填写。命中敏感资质类型或敏感字段时,不通过 CLI 直写,也不声称已保存。**
 
-**资质审核路径**。H5、Spark、Tap 小游戏的隐私与 ICP,以及 Tap 小游戏的防沉迷,按服务端返回的专用材料流程办理。跳过不适用项;普通应用、小游戏同时适用时分开核对。隐私声明见[审核进度](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md#隐私声明办理流程)。创意工坊升级使用 app-edit 手册的升级隐私流程。纯 H5 / Spark 的防沉迷分别读取需求和动作条件。其余增量审核用 `qualification submit` / `withdraw`。
+按[材料域](taptap-suite/references/taptap-qualification/references/qualification-draft.md#小游戏域材料边界)分别核对客户端、小游戏的隐私、ICP 和防沉迷。通用 `qualification submit` / `withdraw` 只办应用资质。关卡日常隐私走[独立声明](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md#隐私声明办理流程)，仅[创意工坊升级](taptap-suite/references/taptap-app-edit/references/app-edit-level-upgrade.md#不处理个人信息的声明)走升级流程。
 
 **CRITICAL — 从 `assessment.requirements` 读取完整清单,包含适龄。`required` 项以 `effective_approved` 判断当前资质是否有效:false 列为待完成,null 或缺失列为无法确认;`status` 单独说明本次申请的审核进度。存在未知事实、包体冲突或无法确认的提交资格时,不能总结为齐全。CLI 与插件手册不自行计算业务规则。**
 
-**CRITICAL — 每次评估按[包体联网检测](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#包体联网检测)主动核对扫描与联网声明。只询问未知、冲突或需纠正的事实。包体冲突时展示绑定与声明,引导后台核对。确认后只保存对应字段并回读。**
+**CRITICAL — 按[包体联网检测](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#包体联网检测)核对检测与声明。沿用已知目标和事实,只补问当前适用且影响判断的未知或冲突项。关卡、预约中不适用的项目和读取失败的项目不追问。独立资质页的游戏情况只核对联网、内购、IP 或代理发行。包体冲突时展示绑定与声明,引导后台核对。**
 
 提问、进度和回执用[业务用语](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#面向用户的回复),如“我在查隐私声明是否已提审”。
 
-H5、Spark 或 Tap 小游戏办理隐私声明时,首次声明先问“游戏或接入的第三方服务是否处理玩家的个人信息?”开发者确认选“否”且当前环境支持首次保存时,可用 CLI 保存“不处理个人信息”的声明草稿。选“是”时,请在开发者后台填写隐私详情。纯 Windows 和普通 APK 走“应用资质 → 隐私合规”。混合包体按本次评估的材料域办理。
+仅当本次需要办理[AI 接入声明](taptap-suite/references/taptap-qualification/references/qualification-materials.md#ai-接入声明)且缺少明确答复时，问一次“游戏内是否接入生成式 AI 服务？”开发时用 AI 制作素材、写代码不算接入。沿用已有答复，声明与资质判断依据合并预览，一次确认后保存。
+
+首次办理独立隐私声明时，未明确才问“游戏或接入的第三方服务是否收集或处理玩家的个人信息？”选“否”且允许首次保存时，把好友、头像、相册等功能可能受限的影响并入草稿保存确认。选“是”时由本人在开发者后台填写，关卡日常维护进“游戏包体”。纯 Windows 和普通 APK 走“应用资质 → 隐私合规”。混合包体按本次评估的材料域办理。
 
 ## 快速决策
 
@@ -23,12 +25,12 @@ H5、Spark 或 Tap 小游戏办理隐私声明时,首次声明先问“游戏或
 | 缺 `developerId` / `appId` | 转 identity 手册查候选,不猜 ID |
 | 查资质缺项或进度 | 每款游戏查一次 `qualification get-assessment`。已保存包体类型即可在首包前查询;多包体按评估分域说明 |
 | 查整版资料或提审条件 | 用 `app +readiness` 查缺项;确认可编辑草稿能否提交时加 `with_precheck:true` |
-| 试算或纠正文字剧情模拟、联网、内购 | 只问影响时试算;确认要改时保存并回读该值及材料必需原因 |
+| 试算内购或联网影响、纠正误填的事实 | 只问影响时试算。明确要求更改时保存并回读 |
 | 安卓商店页附带小游戏试玩 | 先报 APK 资质。类型试算无法指定试玩槽位,配置后再查新增材料 |
 | 设置发布目标、核对 Windows 正式上线（试玩形式）或免费玩家测试条件 | 按预约、玩家测试（小范围邀请测试 / 公开测试）、正式上线目标核对;明确要求保存时更新目标 |
 | 保存应用资质域的版号、备案、隐私、AI、软著等非敏感材料 | `qualification save-draft`,用本次 assessment 的 snapshot 作 expected_snapshot,先 dry_run |
-| 办理 H5、Spark 或 Tap 小游戏的隐私声明 | 用 `qualification get-privacy-progress` 查独立隐私进度。首次声明按是否处理个人信息分流,已保存草稿按用户意图接续 | [隐私声明办理流程](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md#隐私声明办理流程) |
-| 工具要求人工填写或涉及主体/证件/联系人 | 停止 CLI 写入并交接开发者后台资质页 |
+| 办理 H5、Spark 或 Tap 小游戏的隐私声明 | 用 `qualification get-privacy-progress` 核对已保存声明，预览并确认后直接提审。仅用户要求或旧接口必需时扫描；见[隐私声明办理流程](taptap-suite/references/taptap-qualification/references/material-handoff-resume.md#隐私声明办理流程) |
+| 工具要求人工填写或涉及主体/证件/联系人 | 停止 CLI 写入并按游戏身份和材料交接开发者后台 |
 | 适龄保存、提审、撤回 | schema 支持时使用独立 age-grade 命令;命令不支持时由用户在开发者后台办理,完成后 CLI 查询确认 |
 | 提交资质增量审核 | `qualification submit`,先 dry_run |
 | 撤回资质审核 | `qualification withdraw`,先 dry_run |
@@ -66,16 +68,16 @@ call_tool(name:"schema", args:{_positional:["qualification","withdraw-age-grade-
 
 ## 执行规则
 
-- **提审前资质确认**:读取 assessment、资料分析与预检,分别报告完整资质、本次发布目标待办和阻止提交的问题。预约规划当前确认认证/豁免,后续材料留在完整清单;测试/上线检查完整适用项。规划不豁免实际服务端门禁。资格 blocked/unknown 不承诺可提交,建议性材料缺口不自行升级为硬阻断;用户确认后仍执行正式预检/提交。
+- **提审前资质确认**。按[发布目标](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#发布目标)核对实际预检。查已存预约的完整清单时用 `launch` 只读试算，区分认证或豁免、本次阻塞和后续待办。测试、上线核对完整适用项。建议不作阻塞。
 - 缺 `developerId` 或 `appId` 时转 identity 手册;不要猜 ID。
 - 不确定输入字段、资质类型、枚举或副作用时,先 `call_tool(name:"schema", args:{_positional:["qualification","<method>"]})`;reference 中的字段示例不是服务端实时 schema。
 - 仅在核对绑定时查 `app list-packages` 的 `data.result.current_bindings`。查询失败仍报告已知资质,绑定标为待确认。写包体另取快照。
-- 遍历 `assessment.requirements`。状态 `pending_upload`=材料待补、`uploaded`=已保存、`reviewing`=审核中、`rejected`=驳回、`approved`=通过;`read_state=unknown` 时状态省略,不猜状态。驳回读 `reason` / `field_reject_reasons`,提交范围读 `submitted_fields`,适龄同样按这些字段处理。
+- 遍历 `assessment.requirements`。`pending_upload` 需结合已保存材料和办理进度判断。独立隐私声明已有草稿时，按[资质分析](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#资质名称与审核进度)说明待提交和线上生效情况，避免要求重复填写。`uploaded`=已保存、`reviewing`=审核中、`rejected`=驳回、`approved`=通过。`read_state=unknown` 时状态省略，不猜状态。驳回读 `reason` / `field_reject_reasons`，提交范围读 `submitted_fields`，适龄同样按这些字段处理。
 - 按 `requirements[].requirement` 分层,解释审核状态、`effective_approved`、已保存材料和动作阻塞;不要仅凭单一状态阻止 approved/rejected 后的合法修改重提。
-- `assessment.submission_eligibility` 以服务端资格判据为准,eligible 可含白名单/关卡豁免,不等于所有材料通过。开发者主体办理转开发者后台;不得自行否定已生效认证。
+- `assessment.submission_eligibility.state=eligible` 表示提交资格检查通过（含豁免）。能否提审看当前资料版本预检，列出阻塞项。主体认证按服务端状态，需办理时转开发者后台。
 - 无未知/冲突、全部 required 项 `effective_approved=true` 且资格 eligible 才能说当前资质已确认齐全;这仍不等于已发布或分发已开放。
-- 写入前读取最新 snapshot,通过 `expected_snapshot` 原样回传。先 dry_run,确认材料及影响后执行;每次保存后重新读取快照再提交。写前冲突重新确认,超时先读回,同一意图保留幂等键,不盲目换键。这项检查无法防止检查后其它操作者同时修改,操作完成后仍需核对结果。
-- 读取 JSON envelope 的顶层 `ok` 和 `error.type` / `error.subtype`;资质业务结论优先读取 `data.result.assessment` 与 `version`,不能只依据单个状态字段。不把不存在的 `data.result.ok` 当作业务成功位。按[面向用户的回复](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#面向用户的回复)说明哪些资质有效、哪些申请在审核或被驳回、哪些事项无法确认,以及下一步;不要展示 assessment 字段名或状态码,也不附英文枚举作为解释。
+- 先排除与在审字段重叠的变更。可合并的草稿一起预览、一次确认。逐次传最新 `expected_snapshot`，先 `dry_run:true`，执行后读回。变更重新确认，超时先核实，保留幂等键。提审、撤回另行确认。读回按[审核结果](taptap-suite/references/taptap-qualification/references/qualification-lifecycle.md#提交与撤回)区分自动通过、恢复生效和审核中。
+- 读取顶层 `ok` 和 `error.type` / `error.subtype`，结合 `data.result.assessment` 与 `version` 判断。没有 `data.result.ok`。按[面向用户的回复](taptap-suite/references/taptap-qualification/references/qualification-analysis.md#面向用户的回复)说明哪些资质有效、哪些申请在审核或被驳回、哪些事项无法确认，以及下一步；不要展示 assessment 字段名或状态码，也不附英文枚举作为解释。
 
 ## References
 

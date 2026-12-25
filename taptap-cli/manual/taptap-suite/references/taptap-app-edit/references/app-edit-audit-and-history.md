@@ -14,7 +14,9 @@
 
 #### 查看整版准备情况
 
-用 `call_tool(name:"app +readiness", args:{developer_id:"<developerId>", app_id:"<appId>"})` 查看当前资料版本。快速检查展示已经发现的阻塞和资质进度。需要完整预检时加 `with_precheck:true`；有本次拟用的档期时同时传 `release_schedule:"{\"kind\":\"immediate\"}"`。线上生效材料、本次申请、版本审核各自核对。
+用 `call_tool(name:"app +readiness", args:{developer_id:"<developerId>", app_id:"<appId>"})` 查看当前资料版本。结合发布目标和 `next_actions` 核对[资料与包体](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md)及[必需资质](taptap-suite/references/taptap-qualification/references/qualification-lifecycle.md#保存与跨端接续)。先收齐需要开发者准备或决定的内容，只问尚未明确的部分。绑包或调整分发后快速回读同版草稿，处理新增要求。需要完整预检时加 `with_precheck:true`；有本次拟用的档期时同时传 `release_schedule:"{\"kind\":\"immediate\"}"`。线上生效材料、本次申请、版本审核各自核对。
+
+完整预检还要用 `get-module` 读取 `package`，按[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告)核对同一份资料，已有草稿也要检查。同次预检已读取同版包体模块时直接复用。仅预检时不追问、不保存、不提审。适用时报告「小游戏广告：开启」「小游戏广告：关闭」或「小游戏广告：未选择」。预检不列可选值，已关闭时跳过广告变现提示。未选择时说明缺项和实际阻塞原因，保留其他阻塞项、风险、协议和上线安排。
 
 Windows 资料页另有必填配置时，分别列出预检查到的缺项和资料页补查到的配置。提交阻塞数沿用服务端本次预检。
 
@@ -34,13 +36,19 @@ Windows 资料页另有必填配置时，分别列出预检查到的缺项和资
 
 “上传包体”“补资料”“绑定包体”“查询准备度”“处理这个版本”“更新版本”“发新版”按用户请求推进准备工作；“正式上线”或创建时选择“正式上线”只描述目标方向，先报告准备状态和可选的提审动作。用户明确说“帮我发布游戏 / 把这个游戏发布到 TapTap / 帮我上架”时按下方[带包发布](#带包发布)执行。仅上传、补资料、绑定、查询准备度或完整预检时，完成指定动作即停。
 
+#### 发布范围
+
+- 对照 `release.platform_status.app_platforms` 的 `current_value` 与 `options`，区分已选平台、可增开的入口和各端实际开放状态。字段不全、要改平台或首包绑定后，用 `app get-module` 读同版 `platform-status` 核对。首包前选项可能变化，不能据此承诺可发布或排除 iOS。
+- 首次发布且范围未定时，把与本次包匹配的选择并入发布确认。例如已选手机且官方 PC 可选时，可问“当前已选 Android、iOS。还可复用 H5 包增开官方 PC，需核对竖版封面。本次只发手机，还是手机和 PC 一起发？” H5 不提供 Steam。已有明确范围就沿用，不自动扩端，未选平台不算本次缺项。
+- 快捷发布按已选平台处理 H5 手机和官方 PC，APK 只核对 Android。提审提交整版草稿，保留其他入口。若用户限制了平台，而另一已开放端共用本次要换的主包，先说明影响并确认范围。首包绑定后才可确定范围、需增开平台、限制目标、保留某端预约或同时处理独立 Windows 包时，直接走[逐端发布](#正式发布)，避免提前提交。有额外包时按[包体类型边界](taptap-suite/references/package-type-boundary.md)核对用途。
+
 #### 带包发布
 
 “帮我发布游戏”“把这个游戏发布到 TapTap”“帮我上架”表示现在执行带包提审并在过审后立即开放。优先按本节执行。用户已经授权本次发布，无需再要求说“提审”、选同一个包或审核后再发布。只问怎么发布、准备上线、检查、只上传、仅资料、自测、预约、定时或手动发布均不适用。
 
 - 从项目绑定和本次构建记录确认厂商、游戏和唯一可交付产物。使用本轮实际生成的 H5 构建目录、ZIP 或 APK。不要按时间挑包，不上传源码目录。已有本次上传回执则直接沿用包号，按下方正式发布流程绑定和预检，禁止重传。目标不明确、存在多个候选或缺必填内容时，一次列出实际缺项。
-- 在相同 scope 下读取 `app +readiness`、`platform-status` 及发布历史。仅在确认无草稿、无在审和待发版本且需要新版本时，用 `app create-draft` 预览并用同一意图键执行，随后重读。保留已明确的预约、手动和定时选择。H5 只在已配置的移动端和官方 PC 端开放，APK 只处理 Android，不开启其他渠道。用户限指定平台时走下方逐端路径。
-- 根据实际构建配置获取 H5 方向，向用户说明本次游戏、构建、目标端、预检提醒和过审后果。先运行下面的预览，再以相同参数将 `dry_run:true` 换成 `yes:true` 执行。将占位符替换为实际值。`draft_id` 取 `app.version_id` 数字字符串。APK 使用 `kind:"apk"` 并移除方向参数。单独签约和额外风险确认不在授权内。
+- 核对同一游戏的 `app +readiness` 和发布历史。仅在确认无草稿、无在审和待发版本且需要新版本时，用 `app create-draft` 预览并用同一意图键执行，随后重读。保留预约、手动和定时选择。
+- 按[发布范围](#发布范围)核对目标端，从构建配置获取 H5 方向，说明游戏、构建、预检提醒和过审后果。H5 按[包体设置](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md)传入已确认的 `miniapp_ad` 选项（`"on"` 或 `"off"`）。预览仅检查本地构建和参数，不查草稿或模拟预检。仅在快捷发布覆盖范围与授权一致时先预览，再以相同参数将 `dry_run:true` 换成 `yes:true` 执行。将占位符替换为实际值。`draft_id` 取 `app.version_id` 数字字符串。APK 使用 `kind:"apk"` 并移除方向参数。单独签约和额外风险确认不在授权内。
 
 ```text
 call_tool(name:"app +publish-game", args:{
@@ -50,22 +58,27 @@ call_tool(name:"app +publish-game", args:{
 })
 ```
 
-- 命令基于上传回执绑定主包，按平台动态选项保存开放状态，复核同一版并预检后提审。汇总 `precheck.blockers`、`precheck.advisories` 和 `review_warnings`。确有阻断时只处理缺项。`not_confirmed` 表示复核或预检结果尚未确认，未提交。先用原包检查，不要求开发者改资料或重新上传。写入失败或结果不明先查同版记录、包体库和草稿绑定，不重发。仅 `status=online` 且 `readback=confirmed` 可以报告该版本已上线。`reviewing` 表示已提交并等待审核，后续用 `app get-version` 查询返回的 `version`，不要再次发布。玩家实际启动版本单独核对。
+- 命令会上传、绑定、保存开放状态、预检并尝试提审。合并说明 `next_actions`、`precheck.blockers`、`precheck.advisories` 和 `review_warnings`，保留各自来源。
+- `status=preaudit_confirmation_required` 时内容预审未通过，尚未提交。展示 `PREAUDIT` 原因，询问修改还是继续。确认继续后沿用已绑定的包和草稿，按[提审流程](#提审流程)复核并单独提审，不重跑 `+publish-game`。
+- `status=blocked` 或 `not_confirmed` 时尚未提交。即使退出码为 12，包也可能已绑定。按回执的草稿和包号读回，已绑定就从补缺或核实预检继续，再走[提审流程](#提审流程)。同一产物不重传。写入结果不明先查同版记录、包体库和草稿绑定，不重发。
+- `reviewing` 表示已提交，后续用 `app get-version` 查返回的 `version`。仅 `status=online` 且 `readback=confirmed` 可以报告该版本已上线。玩家实际启动版本单独核对。
 - 仅上传、补资料、绑定、查询准备度或完整预检时，完成指定动作即停。单独提审按下方提审流程执行。
 
 #### 提审流程
 
-默认流程为 `prepare-review-snapshot` → `precheck-review` → 单独最终确认 → `submit-review --idempotency-key <submit-key> --yes`。三步使用同一游戏 scope。执行预检时，第 2、3 步的 `release_schedule` 必须完全相同。第 1 步只接受 scope（`additionalProperties: false`）。用 `version_id` 校验后两步与第 1 步为同一版本，`revision` 只在第 1 步返回，用于记录。
+默认流程为 `prepare-review-snapshot` → `precheck-review` → 单独最终确认 → `submit-review --idempotency-key <submit-key> --yes`。已有本次明确提审授权时核对范围和风险是否变化，只补充确认变化的部分。三步使用同一游戏 scope。执行预检时，第 2、3 步的 `release_schedule` 必须完全相同。第 1 步只接受 scope（`additionalProperties: false`）。用 `version_id` 校验后两步与第 1 步为同一版本，`revision` 只在第 1 步返回，用于记录。
 
 当前 metadata 把前两步标为 `read`，无需 `--yes` 与幂等键。`submit-review` 是写入，需要稳定幂等键与 `--yes`。`--dry-run` 只生成 HTTP 请求预览，获取复核和预审结果需实际执行对应只读命令。CLI 沿用服务端的风险分类。
 
 #### 提审前检查
 
-《创意工坊内容授权协议》由 `analyze-app-status` 提前暴露，**不要在 precheck 时才处理**：
+提审时用 `list-packages` 记录本次包体，按[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告)核对适用的广告选择，再复核和预检。即使用户跳过预检，`--yes` 也不能代替广告选择。
 
-- 关卡 / TapTap 制造游戏（`isLevel || isTapMaker`）未签署时，`analyze-app-status` 返回 `SCE_AGREEMENT_REQUIRED` blocker（含协议 url）。体检阶段就要引导签约，不要等到提审卡控。
+《创意工坊内容授权协议》由 `app analyze-status` 提前暴露，**不要在 precheck 时才处理**：
+
+- 关卡 / TapTap 制造游戏（`isLevel || isTapMaker`）未签署时，`app analyze-status` 返回 `SCE_AGREEMENT_REQUIRED` blocker（含协议 url）。体检阶段就要引导签约，不要等到提审卡控。
 - 展示协议：名称《创意工坊内容授权协议》，url `https://www.taptap.cn/doc/ugcgame-agreement`。
-- 用户在当前对话明确同意后，调 `call_tool(name:"app agree-sce-agreement", args:{app_id:"<appId>", developer_id:"<developerId>", yes:true})` 签署，再重查 `analyze-app-status` 确认 blocker 消失。
+- 用户在当前对话明确同意后，调 `call_tool(name:"app agree-sce-agreement", args:{app_id:"<appId>", developer_id:"<developerId>", yes:true})` 签署，再重查 `app analyze-status` 确认 blocker 消失。
 - 用户不愿用 CLI 签时，给协议 url 引导去开发者后台签约，签完回来重查。
 - 继续提审的授权和 `--yes` 只覆盖各自的执行动作。签署前必须取得用户对协议的明确同意。
 - 签署失败或协议状态无法确认时停止，不继续调用提审；向用户说明工具返回的错误。
@@ -75,21 +88,34 @@ call_tool(name:"app +publish-game", args:{
 
 用户明确要求带包正式发布（含过审后立即发布），把本轮包、目标平台和生效方式作为同一个发布选择。用户只想上传、自测、仅展示资料、开放预约，或查询现状时不改平台。不要把旧草稿的默认档期当成用户指令。授权提审和协议签署仍遵循本页门禁。
 
-1. 先读可编辑版本和 `platform-status`。按用户选择、包体类型和本次可用入口确定目标，仅在范围不明确或与显式预约、仅展示选择冲突时澄清。按[包体绑定](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md)选择用户指定的包并读回包号。不要以最新上传、当前线上或文件名推断本次包号。H5 开通 Windows 入口见下节。
-2. 运行 `call_tool(name:"app +readiness", args:{developer_id:"<developerId>", app_id:"<appId>", play_on:["android","ios"]})`，将示例平台换成实际目标（android、ios、pc）。从 `release.play_targets` 核对各端类型、包号和状态，缺包时优先选已有包。合并展示包体、资料、资质和其他已知问题，明确哪些只影响指定平台。未选择的平台不传参、不改值。无可核实的包号、选项、平台或修订时，不猜值或宣称已开放。
+1. 先[查看整版准备情况](#查看整版准备情况)，核对可编辑版本，沿用指定包或本次上传回执。只有本地文件时，按 `taptap-materials` 上传，再按[包体绑定](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md)绑定。绑定后立即核对同版[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告)，读回包号和平台选项后按[发布范围](#发布范围)补确认未定目标。H5 增开官方 PC 见下节。
+2. 仅对本次需要开放的包体入口运行 `call_tool(name:"app +readiness", args:{developer_id:"<developerId>", app_id:"<appId>", play_on:["android","ios"]})`，替换为实际目标（android、ios、pc）。按 `release.play_targets` 核对类型、包号和状态。App Store、Steam 跳转、应用拉起按[对应字段](taptap-suite/references/taptap-app-edit/references/app-edit-field-map.md)和正式预检核对，不传给 `play_on`。合并说明包体、资料、资质缺口及影响的平台。未选入口不改值。
 3. 对 `change_required`，把每个 `change` 原样放入同一份 `{"changes":[...]}`，用 `app save-changes` 传 `dry_run:true` 预览。一次说明本次包号、哪些平台会从敬请期待变成正式上线、哪些不变及发布时机。沿用用户对明确目标已有的授权，按照保存规则使用同一幂等键写入，禁止 force。已配置的入口不重复写，预约不自动改。工具仅做预览，未保存前不可宣称已生效。
-4. 保存后重读草稿、包号和平台；按本轮档期再次使用 `play_on` 和 `with_precheck:true`。所有选定平台必须是 `configured`，并核对草稿和包与已确认的目标一致。任何漂移、其他阻塞或缺失都需先处理；不能悄悄放弃某端或拿旧快照提交。按下方流程重新准备快照并提交同一版。手动发布保留确认，定时按指定时刻，立即发布无需过审后再操作。
+4. 保存后用 `+readiness --play-on` 读回同版草稿、包号和各端状态。传入的包体目标都须为 `configured`，有漂移或缺项先处理，不丢弃任何目标端。正式提审按下方步骤先复核快照，再按本次档期统一预检，无需在此额外跑 `with_precheck:true`。手动发布保留确认，定时按指定时刻，立即发布无需过审后再操作。
 5. 按同一轮和同一包核对包体与资料。游戏文字可供审核人员按需查看，提取到文字不会单独触发人工审核。不要要求开发者重复提交文本或报告。只有实际审核结果明确拒绝时，才列出对应原因。标敏、无 APK 或未开 PC 都不能作为文本被拒的依据。
 
 #### H5 开通 PC 分发入口
 
-H5 开通 PC 分发入口时按两阶段执行：
+H5 复用主包。正式开放需要单独设置分发状态，首次开启时核对 Windows 素材中的竖版游戏封面 `cover_vertical`，以本次实际要求为准。
 
-1. 读取 `platform-status`。若 `app_platforms.current_value` 尚无 `PC_OFFICIAL`，构造新值时保留其中全部现有平台并追加 `PC_OFFICIAL`；不得替换成仅 PC，也不得加入 `PC_STEAM`。按普通字段流程 dry-run、确认、写入并立即重读。
-2. 只使用重读结果继续。仅当 `region_flag_pc` 已实际返回且其 `options` 包含 `4` 时，才以最新 `current_value` 作为 `expected` 写 `region_flag_pc=4`，完成后再次重读。若首次读取已经包含 `PC_OFFICIAL` 且 `region_flag_pc.options` 已含 `4`，可以直接执行本步骤。
+1. 读取 `platform-status`。若 `app_platforms.current_value` 尚无 `PC_OFFICIAL`，先确认平台可编辑且 `options` 包含该值，再保留 `current_value` 的全部平台并追加 `PC_OFFICIAL`；不得替换成仅 PC，也不得加入 `PC_STEAM`。按普通字段流程 dry-run、确认、写入并立即重读。
+2. 以最新模块为准。仅添加平台时保持原分发状态。用户要求正式开放、`region_flag_pc` 可见且 `options` 含 `4` 时，按上节用 `--play-on pc` 核对。已开放不重写，预约须先明确同意结束。由敬请期待改为开放时，用本次 `current_value` 作 `expected`，预览并保存 `region_flag_pc=4`，随后读回。
 3. 不把 `app_platforms` 与尚不可见的 `region_flag_pc` 放在同一批写入，不硬编码 `4`；任一步返回的字段或 options 不符合上述条件都停止并报告。H5 游戏包继续使用 `package_slots.main`。H5 的 PC 分发不代表可以上传 Windows 包；无论是否为关卡，H5 游戏均不绑定 Windows 槽。若预检仍要求 H5 提供 Windows 包，报告契约冲突并交接核查，不通过上传其它包体绕过。
 
-三步：
+#### 平台与包体冲突
+
+普通 APK 形态的可编辑草稿中，仅当一条 `VALIDATION_ERROR` 的 `field_ids` 恰好是表中同一行的两个字段（顺序不限）时，按该行说明冲突。两条错误可分别命中两行。其他错误按原文说明。提交接口按草稿校验，冲突未解决时返回 422，不会自动过滤包体。
+
+| 字段组合 | 保留包体 | 保持平台不变 |
+| --- | --- | --- |
+| `app_platforms` 和 `package` | 补选手机平台 `MOBILE` | 确认后解绑 `main` 槽的 APK，同时会移除关联的 Tap 小游戏游玩方式 |
+| `app_platforms` 和 `pc_package_id` | 补选电脑端官方下载 `PC_OFFICIAL`，正式包和预下载包都可保留 | 移除冲突的 Windows 正式包（含分支包）和预下载包 |
+
+先确认用户要保留哪些平台和包体。补选平台时保留 `platform-status` 中已有的 `app_platforms` 值。解绑前说明影响并取得确认，按[包体槽位](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#包体槽位)操作。每次写入后读回，处理完再自查。
+
+若保持平台不变，首次解绑前先核实两类 Windows 包及各自的处理权限。用 `list-packages` 核对同一草稿的 `package_slots.windows.expected`。CLI 无法查询或解绑预下载包，需在支持该操作的入口核实。任一绑定或处理条件无法确认时，保留草稿并说明缺少的依据。
+
+两类包都需移除时，先处理预下载包，再重读正式包槽位，核对与已确认的绑定一致后使用最新 `expected` 解绑。任一步失败或结果不明时，停止写入，分别读回两类绑定，说明已完成和待处理项。仅对仍有冲突的绑定重新核对和预览。
 
 #### 步骤 ① `prepare-review-snapshot`
 
@@ -97,7 +123,7 @@ H5 开通 PC 分发入口时按两阶段执行：
 
 读取 `release-settings` 的可用选项，再确定本次上线方式。立即用 `{"kind":"immediate"}`，精确定时用 `{"kind":"scheduled_exact","release_time":<Unix秒>}`，手动用 `{"kind":"manual"}`，取得发布资格后由开发者确认上线。沿用草稿设置时可省略。需要传入时，把该值放入 `review-release.json` 的 `release_schedule` 字段，从步骤 ② 开始使用该文件。
 
-- 用 `prepare-review-snapshot` 返回的 `changes` 和 `warnings` 向用户复核资料、包体、资质和风险提示；未填写与不适用要明确区分。
+- 用 `prepare-review-snapshot` 返回的 `changes` 和 `warnings` 向用户复核资料、包体、资质和风险提示。若 `changes` 为空，仍按本次写入回执和字段读回说明已确认的修改。区分未填写与不适用。
 - 合并展示本地风险清单与服务端结果时保留来源；服务端结果优先，不能静默删除其 blocker 或 warning。
 - `prepare-review-snapshot` 返回的 `warnings` 非空时，展示尚无法确认的风险事实，让用户自行核对，未核实的风险标记为待核实。
 - 原样保存本次返回的 `version_id` 和 `revision`。后续两步用 `version_id` 校验复核对象，`revision` 用于记录。（`preaudit_passed` / `blockers` 属于步骤 ② 的返回。）
@@ -105,6 +131,17 @@ H5 开通 PC 分发入口时按两阶段执行：
 #### 步骤 ② `precheck-review`
 
 传入步骤 ① 确定的 `release_schedule`。沿用草稿设置且未填写该字段时省略 `--data`。
+
+预检的 `blockers` 或保存、提交时的业务错误涉及小游戏广告时，按返回的原因码或说明处理。不主动建议关闭广告，不列出关闭选项。先解决对应问题，再重新复核。CLI 自动预检仅提供提示，最终由提交接口校验。
+
+| 原因码 | 下一步 |
+| --- | --- |
+| `MINIAPP_AD_CHOICE_REQUIRED` | 重读包体模块。未选择且允许开启时，按[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告)指引处理。不可用或查询失败时按下两项提示。 |
+| `MINIAPP_AD_UNAVAILABLE` | 暂无法开启小游戏广告，请前往开发者中心「广告变现」查看。无权限请联系厂商管理员。 |
+| `MINIAPP_AD_STATUS_UNKNOWN` | 暂无法获取广告变现状态，请稍后重试。 |
+| `MINIAPP_AD_GAME_NAME_REQUIRED` | 开启小游戏广告需进行前置广告备案，请修改为正式游戏名称后重新提审。 |
+
+备案受理异常仅提示「暂无法提交前置广告备案，请稍后重试。」未经用户明确选择，不改开关，不重复提交。
 
 ##### 预检结果口径
 
@@ -123,23 +160,26 @@ HTTP 200 只表示 HTTP 请求成功。以顶层 `ok` 判断预检是否执行�
 
 响应缺少 `preaudit_status` 时，说明无法确认机审结论。
 
-按下方返回表向用户解释机审结论、具体阻断原因和风险提示，省去内部字段。存在阻断项时不得声称可提交。用户未明确要求继续时，先处理阻断项。用户了解风险后明确要求继续时，说明服务端仍可能拒绝，按既有前置条件、当前 schema 和授权执行，由提交接口校验。Agent 不自行增加本地硬门禁。
+下表中询问是否继续的步骤仅用于已明确要求提审的场景。只做预检时解释机审结论、具体阻断原因和风险提示，省去内部字段。存在阻断项时不得声称可提交。用户未明确要求继续时，先处理阻断项。用户了解风险后明确要求继续时，说明服务端仍可能拒绝，按既有前置条件、当前 schema 和授权执行，由提交接口校验。Agent 不自行增加本地硬门禁。
 
 资料体检返回的资质缺口（`QUALIFICATION_INCOMPLETE`）按建议性 warning 展示。具体门禁以本次预检和服务端提交结果为准，说明继续提审可能被驳回的风险，由用户明确选择是否继续。
 
 | 返回 | 含义 | 处理 |
 | --- | --- | --- |
-| `blockers` 非空 | 存在阻断项 | 逐项展示阻断原因及提交可能被拒绝的风险，询问是否「强制提交」；用户确认时允许进入步骤 ③ |
+| `blockers` 含[平台与包体冲突](#平台与包体冲突) | 当前草稿会被拒绝 | 列出全部阻断项，先核对要保留的平台和包体，不提供「强制提交」选项 |
+| `blockers` 非空且无平台与包体冲突 | 存在阻断项 | 小游戏广告问题按上表处理。其他问题逐项展示原因和提交可能被拒绝的风险，询问是否「强制提交」，用户确认时允许进入步骤 ③ |
 | `preaudit_status === "rejected"` | 机审未通过 | 展示 `PREAUDIT` warnings，说明「不阻断提交，但提交后可能被审核驳回」；询问是否继续 |
 | `preaudit_status === "unavailable"` | 机审没跑成，没有结论 | 展示 `PREAUDIT_UNAVAILABLE`，说明「本次预检未得出结论，可稍后重试预检，也可直接提交（提交后仍会审核）」；不要求修改资料 |
 | `warnings` 非空 | 有风险提示 | 展示 `warnings`，询问"是否继续提交？" |
-| `preaudit_status === "passed"` 且 `blockers` 为空 | 可提交 | 等待最终提交确认 |
+| `preaudit_status === "passed"` 且 `blockers` 为空 | 可提交 | 核实最终提交授权 |
 | `version_id` 与步骤 ① 不一致 | 复核后版本已变化 | 回到步骤 ①重新生成快照并复核，禁止沿用旧快照 |
 | 顶层 `ok: false` | 工具失败 | 按 `error.type` / `error.subtype` 告知失败，停止；业务成功或状态读取当前 operation 已声明字段 |
 
 #### 步骤 ③ `submit-review`
 
-默认展示步骤 ② 的结果并取得最终提交确认。用户明确要求跳过预检并提交，或了解风险后明确选择继续提交时，按授权执行，由提交接口做最终校验。预检跳过、调用失败或缺少结论时，如实说明当前结论未确认。用户拒绝提交时停在当前阶段。
+最终确认时展示版本、[各槽位的送审包体](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md)、各端过审后状态、适用的小游戏广告选择、风险和上线安排。提交前重新读取并核对。若内容有变，或已选择开启广告但条件不再满足，请用户重新确认。
+
+展示步骤 ② 的结果并取得最终提交确认。用户了解全部风险后已明确同意按本次方案提交的，不重复询问。协议签署和资质提审独立授权。用户明确要求跳过预检并提交，或了解风险后明确选择继续提交时，按授权执行，由提交接口做最终校验。预检跳过、调用失败或缺少结论时，如实说明当前结论未确认。用户拒绝提交时停在当前阶段。
 
 参数：
 
@@ -153,7 +193,7 @@ HTTP 200 只表示 HTTP 请求成功。以顶层 `ok` 判断预检是否执行�
 
 **相对时间表达必须先取精确时间再换算**：当用户说"5 小时后 / N 小时后 / 明早 9 点 / 今晚 10 点"等相对时间或仅含时分的表达时，使用本地系统时间（Asia/Shanghai）换算成 Unix 秒传给 `submit-review`；如果无法可靠取得当前时分秒，就要求用户给绝对时间。不要凭空估算时分。
 
-取得最终提交确认后执行 `submit-review`。沿用草稿设置且未填写 `release_schedule` 时省略 `--data`。提交后用 `list-versions --page-all` 读回，按 `version_id` 核对同一版本的审核状态。
+取得最终提交确认后执行 `submit-review`。沿用草稿设置且未填写 `release_schedule` 时省略 `--data`。用提审前已核对的 `version` 调用 `app get-version`，核对详情中的数字版本 ID（`version_id`）与提审回执一致，再报告该版状态。缺版本号时从 `list-versions` 定位，列表的 `version_id` 可能是版本名，不能直接拿它与提交回执的版本 ID 比较。
 
 提交回执明确成功时，保留版本 ID 和已返回的审核单 ID。若后续读回失败或未查到本次版本，告知用户「已提交，当前审核状态待核实」。后续只读核对同一版本，不重复提交或更换幂等键。
 

@@ -32,8 +32,8 @@ function get(url, {timeout, origin}) {
 }
 
 /**
- * `acquire()` resolves to {base, release}: the running server, starting it if
- * needed. `retire()` stops a server that hangs, if nothing but reads uses it.
+ * `acquire()` resolves to {base, release, token?}: the running server, starting it if
+ * needed. `retire(target)` stops that server when it hangs, if nothing but reads uses it.
  */
 function createSharedReads({acquire, retire = async () => {}, now = Date.now, request = get, startMs = START_MS}) {
   const failing = new Map(); // udid → {count, until}
@@ -47,9 +47,10 @@ function createSharedReads({acquire, retire = async () => {}, now = Date.now, re
     return null;
   }
   // No answer in time: a busy Mac, or a server that hangs. Only the second is stopped.
-  async function checkHung(base) {
+  async function checkHung(lease) {
+    const base = lease.base;
     try { if ((await request(`${base}/simulators`, {timeout: 3000, origin: base})).status === 200) return; } catch {}
-    await retire();
+    await retire(lease.token ?? base);
   }
 
   async function server(limit) {
@@ -77,7 +78,7 @@ function createSharedReads({acquire, retire = async () => {}, now = Date.now, re
       return await request(`${lease.base}/simulators/${encodeURIComponent(udid)}/${route}`, {timeout: Math.min(timeout, left()), origin: lease.base});
     } catch (error) {
       if (error.code !== 'READ_TIMEOUT') return failed(udid);
-      checkHung(lease.base).catch(() => {});
+      checkHung(lease).catch(() => {});
       return failed(udid, 3);
     } finally { lease.release(); }
   }
