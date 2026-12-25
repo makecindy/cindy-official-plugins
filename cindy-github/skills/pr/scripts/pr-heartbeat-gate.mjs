@@ -3067,9 +3067,9 @@ async function gateMain(args, ctx) {
         checksAwaitedSince: awaited ?? null } } : {}) };
     persist(file, previous);
   }
-  const backoffUntil = Number(previous?.snapshotFailureBackoffUntil) || 0;
-  const backingOff = !pluginSnapshot && backoffUntil > now;
-  if (newFollow && backingOff) {
+  const backoffUntil = Math.max(Number(previous?.snapshotFailureBackoffUntil) || 0, pluginSnapshot?.deferredUntil || 0);
+  const backingOff = backoffUntil > now;
+  if (newFollow && Number(previous?.snapshotFailureBackoffUntil) > now) {
     // Notify the new owner of the previous failure without touching GitHub
     // before the actual retry deadline. The same outage is deduplicated again.
     const inheritedReason = previous.snapshotFailureSummary ||
@@ -3087,7 +3087,7 @@ async function gateMain(args, ctx) {
     gcStalePrCache(args.stateDir, now, path.basename(file, '.json'));
   }
   const hookTrigger = backingOff && !watchRetryDue ? null : trigger;
-  if (backingOff && hookTrigger?.source !== 'pr-status') {
+  if (pluginSnapshot?.deferredUntil || (backingOff && hookTrigger?.source !== 'pr-status')) {
     const detail = `nextProbeAt=${new Date(backoffUntil).toISOString()}`;
     const lastResult = { decision: 'skip', exitCode: EXIT_SKIP, reason: 'snapshot-failure-backoff', detail, checkedAt: now };
     persist(file, { ...previous, lastDecision: 'skip', lastDecisionReason: lastResult.reason, lastResult });
@@ -3150,7 +3150,7 @@ async function gateMain(args, ctx) {
   const local = previous?.local;
   const localDue = local?.reason && local.sample !== previous.watch?.localKey
     && trigger?.scheduleId === previous.followStartId && args.rule === 'default' && !diagnostic;
-  if (args.pacing && !(localDue && !previous.pendingWatch) && !baseChanged && !scheduledRetryDue && !ruleFullReadDue && !autoMergeProbeBypass) {
+  if (!pluginSnapshot?.pluginFailure && args.pacing && !(localDue && !previous.pendingWatch) && !baseChanged && !scheduledRetryDue && !ruleFullReadDue && !autoMergeProbeBypass) {
     const pace = pacingDue(previous, now, { triggered, minPassSpacingMs: args.minPassSpacingMs, webhookHealthy });
     if (!pace.due) {
       if (local && JSON.stringify(priorLocal) !== JSON.stringify(local)) persist(file, previous);
@@ -3255,18 +3255,20 @@ async function gateMain(args, ctx) {
         },
       }
     : null;
-  const run = mergedLocalBypass
+  const run = mergedLocalBypass && !pluginSnapshot?.pluginFailure
     ? { code: 0, stdout: '', stderr: '' }
     : useProbeFailure
       ? { code: probeRun.code, stdout: '', stderr: String(probeRun.stderr ?? '') }
       : pluginSnapshot
-        ? { code: 0, stdout: JSON.stringify(pluginSnapshot), stderr: '' }
+        ? pluginSnapshot.pluginFailure
+          ? { code: 1, stdout: '', stderr: pluginSnapshot.pluginFailure }
+          : { code: 0, stdout: JSON.stringify(pluginSnapshot), stderr: '' }
         : await ctx.runSnapshot(args.snapshot, args.repo, args.number, {
           stateDir: diagnostic ? null : args.stateDir,
           env: readEnv,
         });
 
-  let snap = syntheticMergedSnap;
+  let snap = pluginSnapshot?.pluginFailure ? null : syntheticMergedSnap;
   if (!snap && run.code === 0) {
     try {
       snap = JSON.parse(run.stdout);

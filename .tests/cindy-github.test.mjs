@@ -16391,5 +16391,69 @@ test('plugin PR snapshot crosses the scheduler boundary once without a gh execut
   assert.doesNotMatch(run.stdout + run.stderr, /snapshot-failed|binary not found/);
   assert.match(run.stdout, /CINDY_PRECHECK_OK/);
   assert.equal(consumeSnapshot(dir, target.repo, 42, target), null);
-  await assert.rejects(readFollowSnapshot(target, dir, async () => ({ ok: true, status: 401 })));
+  await assert.rejects(readFollowSnapshot({ repo: target.repo, number: 42 }, dir, async () => ({ ok: true, status: 401 })));
+});
+
+test('legacy follow checks the exact PR as the CLI viewer before scheduling', async () => {
+  const target = { repo: 'octo/repo', number: 42 };
+  for (const answer of [null, 'https://github.com/octo/repo/pull/43', 'https://github.com/Octo/Repo/pull/42']) {
+    const result = await followWorker.prRuleViewer(target, async (bin, args) => {
+      assert.equal(bin, 'gh');
+      if (args[3] === 'user') return { stdout: 'reviewer' };
+      assert.equal(args[3], 'repos/octo/repo/pulls/42');
+      if (!answer) throw new Error('404');
+      return { stdout: answer };
+    });
+    assert.equal(result.login, answer?.endsWith('/42') ? 'reviewer' : null);
+  }
+  const { hostApi, createAttempts } = followScheduler({ platform: 'darwin' });
+  const request = hostApi.node.request;
+  let checked;
+  hostApi.node.request = async msg => {
+    if (msg.method !== 'prRuleViewer') return request(msg);
+    checked = msg.params;
+    return { ok: true, result: { login: null } };
+  };
+  const runtime = createPrRuntime({ hostApi, github: prGraphql(), kv: { prCard: { autoFollow: true } } });
+  await runtime.tool({ repo: target.repo, pr: target.number, published: true });
+  assert.deepEqual({ ...checked }, target);
+  assert.equal(createAttempts.length, 0);
+});
+
+test('scheduled plugin failures use gate retry counters, deduplication and shared REST limits', async t => {
+  const { readFollowSnapshot } = (await import('../cindy-github/node/pr-read.cjs')).default;
+  const { stateFilePath, readSharedRateLimit } = await import('../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'follow-backoff-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = 'octo/repo';
+  let requests = 0;
+  async function fire(number, status) {
+    const target = { repo, number, scheduleId: 'scheduled', runId: 'run-' + number + '-' + requests };
+    assert.deepEqual(await readFollowSnapshot(target, dir, async () => {
+      requests++;
+      if (!status) throw new Error('private transport detail');
+      return { status, headers: { 'retry-after': '600' } };
+    }), { gatePending: true });
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL('../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs', import.meta.url)),
+      'https://github.com/' + repo + '/pull/' + number], {
+      env: { PATH: '', HOME: dir, CINDY_PR_STATE_DIR: dir }, encoding: 'utf8',
+      input: JSON.stringify({ event: 'schedule-pre-run', ...target }), timeout: 10000,
+    });
+    const raw = readFileSync(stateFilePath(dir, repo, number), 'utf8');
+    assert.doesNotMatch(raw + run.stderr, /private transport detail|binary not found/);
+    return JSON.parse(raw);
+  }
+  for (let count = 1; count <= 3; count++) assert.equal((await fire(42)).consecutiveSnapshotFailures, count);
+  const waiting = await fire(42);
+  assert.equal(requests, 3);
+  assert.equal(waiting.lastDecisionReason, 'snapshot-failure-backoff');
+  assert.ok(waiting.snapshotFailureBackoffUntil > Date.now());
+  assert.equal(Object.keys(waiting.snapshotFailureReports).length, 1);
+  writeFileSync(stateFilePath(dir, repo, 42), JSON.stringify({ ...waiting, snapshotFailureBackoffUntil: 1 }));
+  assert.equal((await fire(42)).lastDecision, 'skip');
+  assert.equal(requests, 4);
+  await fire(43, 429);
+  assert.ok(readSharedRateLimit(dir, Date.now(), 'rest')?.until > Date.now());
+  assert.equal((await fire(44)).lastDecisionReason, 'snapshot-failure-backoff');
+  assert.equal(requests, 5);
 });

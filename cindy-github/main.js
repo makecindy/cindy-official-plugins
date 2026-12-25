@@ -7839,7 +7839,8 @@ async function cardFollowSkillEnv() {
 
 async function checkFollowAccess(card, env, run) {
   if (!env.pluginId) {
-    var legacy = await cindy.node.request({ method: 'prRuleViewer' }).catch(function () { return null; });
+    var legacy = await cindy.node.request({ method: 'prRuleViewer', timeoutMs: 12000,
+      params: { repo: card.repo, number: card.pr.number } }).catch(function () { return null; });
     if (!legacy || !legacy.ok || !legacy.result || !legacy.result.login) throw new Error(t('prCheckAccess'));
     return;
   }
@@ -7854,7 +7855,7 @@ async function checkFollowAccess(card, env, run) {
     params: { repo: card.repo.toLowerCase(), number: card.pr.number,
       ...(run && { scheduleId: run.scheduleId, runId: run.runId }) },
   }).catch(function () { return null; });
-  if (!result || !result.ok || !result.result || !result.result.login) throw new Error(t('prCheckAccess'));
+  if (!result?.ok || !(result.result?.login || (run && result.result?.gatePending))) throw new Error(t('prCheckAccess'));
   return { pluginId: env.pluginId, onFailure: 'block' };
 }
 
