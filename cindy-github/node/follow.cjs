@@ -903,7 +903,15 @@ if (require.main === module || globalThis.__CINDY_NODE__) {
     const reply = { jsonrpc: '2.0', id: req.id };
     try {
       if (req.method === 'followSkillDir') {
-        reply.result = { dir: followSkillDir(path.resolve(__dirname, '..')), platform: process.platform };
+        const dir = followSkillDir(path.resolve(__dirname, '..'));
+        reply.result = { dir, platform: process.platform,
+          ...(typeof globalThis.cindy?.fetch === 'function' && { pluginId: path.basename(dir).slice(0, -4) }) };
+      } else if (req.method === 'readFollowSnapshot') {
+        try {
+          reply.result = await require('./pr-read.cjs').readFollowSnapshot(req.params, defaultPrStateDir(), globalThis.cindy.fetch);
+        } catch {
+          throw new Error('GitHub PR read failed');
+        }
       } else if (req.method === 'prRuleViewer') {
         reply.result = await prRuleViewer();
       } else if (req.method === 'readPrRuleIssue') {

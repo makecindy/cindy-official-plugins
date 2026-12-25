@@ -2873,6 +2873,9 @@ async function gateMain(args, ctx) {
   }
 
   const trigger = await ctx.readTrigger();
+  const pluginSnapshot = trigger?.recheck?.scheduleId && typeof trigger.recheck.runId === 'string' && /^[\w-]{1,128}$/.test(trigger.recheck.runId)
+    ? (await import('./lib/plugin-snapshot.mjs')).consumeSnapshot(args.stateDir, args.repo, args.number, trigger.recheck)
+    : null;
   // Host previews leave follow-up observations and trace unchanged. Explicit
   // quota-only CLI commands above retain their separate early-return path.
   const diagnostic = trigger?.kind === 'diagnostic';
@@ -3065,7 +3068,7 @@ async function gateMain(args, ctx) {
     persist(file, previous);
   }
   const backoffUntil = Number(previous?.snapshotFailureBackoffUntil) || 0;
-  const backingOff = backoffUntil > now;
+  const backingOff = !pluginSnapshot && backoffUntil > now;
   if (newFollow && backingOff) {
     // Notify the new owner of the previous failure without touching GitHub
     // before the actual retry deadline. The same outage is deduplicated again.
@@ -3178,7 +3181,7 @@ async function gateMain(args, ctx) {
   // A merged PR on GitHub is irreversible: once merged is already persisted, evaluate the
   // terminal cleanup / backoff / silence state machine locally with zero GitHub API calls.
   const mergedLocalBypass = Boolean(previous?.merged === true && !diagnostic && !newFollow && !recovering);
-  const skipProbe = mergedLocalBypass || localDue || ruleFullReadDue || args.triggered || newFollow || diagnostic || autoMergeProbeBypass
+  const skipProbe = pluginSnapshot || mergedLocalBypass || localDue || ruleFullReadDue || args.triggered || newFollow || diagnostic || autoMergeProbeBypass
     || (hookTrigger?.kind === 'watch' && !isReconcileWatch)
     || targetedWait || recovering
     || mustFullReadBeforeProbe(previous, now, args.maxSilenceMs)
@@ -3256,7 +3259,9 @@ async function gateMain(args, ctx) {
     ? { code: 0, stdout: '', stderr: '' }
     : useProbeFailure
       ? { code: probeRun.code, stdout: '', stderr: String(probeRun.stderr ?? '') }
-      : await ctx.runSnapshot(args.snapshot, args.repo, args.number, {
+      : pluginSnapshot
+        ? { code: 0, stdout: JSON.stringify(pluginSnapshot), stderr: '' }
+        : await ctx.runSnapshot(args.snapshot, args.repo, args.number, {
           stateDir: diagnostic ? null : args.stateDir,
           env: readEnv,
         });
