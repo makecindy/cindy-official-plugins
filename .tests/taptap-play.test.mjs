@@ -967,6 +967,27 @@ test('任务在 worktree 里时，同一项目主目录里的游戏可以试玩�
   }
 });
 
+test('任务在 worktree 里时，可以更新同一项目主目录里已有的游戏，新目录仍只建在工作区', async t => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-project-pull-')));
+  const project = path.join(tmp, 'project');
+  const workdir = path.join(project, '.cindy-worktrees', 'task');
+  const game = path.join(project, 'repos', 'ace');
+  const git = (...args) => execFileSync('git', ['-C', project, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { stdio: 'ignore' });
+  fs.mkdirSync(game, { recursive: true });
+  git('init');
+  git('commit', '--allow-empty', '-m', 'init');
+  git('worktree', 'add', '--detach', workdir);
+  const cli = path.join(tmp, 'fake.cjs');
+  fs.writeFileSync(cli, 'console.log(JSON.stringify({ok:true,args:process.argv.slice(2)}))');
+  const worker = startWorker(tmp, cli);
+  t.after(async () => { await worker.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+  const pull = dir => worker.request('game/manage', { workdir, dir, action: 'pull', gameId: GID });
+  assert.equal((await pull(game)).dir, game);
+  assert.equal((await pull('../../repos/ace')).dir, game);
+  await assert.rejects(pull('../../repos/new'), /目录越界/);
+  assert.equal(fs.existsSync(path.join(project, 'repos', 'new')), false);
+});
+
 test('Studio 仅监听回环，手机试玩和两种工作台预览可用', async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-studio-'));
   const scaffold = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-studio-init-'));

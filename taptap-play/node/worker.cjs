@@ -191,7 +191,8 @@ function isInsideProject(root, target) {
   return main !== null && isInsideRoot(main, target);
 }
 
-function resolveGameDir(workdir, dirArg, { allowEmptyTarget = false } = {}) {
+// projectExisting：目标已存在时，同一项目主目录里的文件夹也认。创建新游戏（init）传 false，只认工作区；更新已有游戏（pull）传 true。
+function resolveGameDir(workdir, dirArg, { allowEmptyTarget = false, projectExisting = !allowEmptyTarget } = {}) {
   // 宿主没给会话工作目录时（远程会话、部分 Agent 引擎），接受绝对路径；有工作目录时仍限定在工作区内
   if (!workdir && dirArg && path.isAbsolute(String(dirArg).trim())) {
     const target = path.resolve(String(dirArg).trim());
@@ -211,7 +212,7 @@ function resolveGameDir(workdir, dirArg, { allowEmptyTarget = false } = {}) {
     try { resolved = path.resolve(fs.realpathSync(parent), path.relative(parent, target)); }
     catch { throw new Error(`找不到游戏目录：${dirArg}`); }
     // 同一项目里已有的游戏可以直接用；初始化（含主目录里已有的空文件夹）只在当前工作区
-    if (!(!allowEmptyTarget && parent === target ? isInsideProject(root, resolved) : inside(resolved))) {
+    if (!(projectExisting && parent === target ? isInsideProject(root, resolved) : inside(resolved))) {
       throw new Error(`目录越界：${dirArg} 不在当前项目内`);
     }
     return resolved;
@@ -1643,7 +1644,7 @@ async function projectOverview(cwd, server) {
 function manageDirectory(params) {
   const { workdir, dir, action, gameId } = params;
   if (action === 'pull' && workdir && dir && follow.isWorkId(gameId)) {
-    const target = resolveGameDir(workdir, dir, { allowEmptyTarget: true });
+    const target = resolveGameDir(workdir, dir, { allowEmptyTarget: true, projectExisting: true });
     if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
     // Recheck the actual destination after creation. Existing content still goes through CLI conflict checks.
   }
