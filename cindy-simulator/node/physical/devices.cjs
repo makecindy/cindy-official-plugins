@@ -79,12 +79,14 @@ function createDevices({root,run,host=process.platform}){
     return within(!fresh&&reading||read(),p._deadline,()=>fail('TIME_BUDGET_EXHAUSTED','本次请求的时间内没有读完真机列表，操作未执行。请稍后重试。'));
   }
   // For showing devices: waits at most `wait` ms. A list that could not be read is reported as
-  // `error` next to the phones of the last successful read, never as "no phones".
-  async function inventory(p={},wait=Infinity){
+  // `error` next to the phones of the last successful read, never as "no phones". While it is
+  // still being read, `more(wait)` looks at that same read again instead of starting another.
+  async function inventory(p={},wait=Infinity,pending=null){
     if(host!=='darwin')return {devices:[]};
+    pending||=reading||read();
     const pendingError=()=>fail('DEVICE_LIST_PENDING','真机列表还没读完，这不代表没有真机。标有 stale 的真机来自上一次读取；需要最新状态时请稍后再调用 devices。');
-    try{return {devices:await within(reading||read(),Math.min(p._deadline??Infinity,Date.now()+wait),pendingError)};}
-    catch(error){return {devices:(last.devices||[]).map(d=>({...d,stale:true})),error};}
+    try{return {devices:await within(pending,Math.min(p._deadline??Infinity,Date.now()+wait),pendingError)};}
+    catch(error){return {devices:(last.devices||[]).map(d=>({...d,stale:true})),error,...(error.code==='DEVICE_LIST_PENDING'?{more:next=>inventory(p,next,pending)}:{})};}
   }
   // Known offline phones stay known, so their IDs cannot fall through to simulator operations.
   async function owns(id,p={}){

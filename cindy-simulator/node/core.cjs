@@ -234,7 +234,9 @@ async function dispatch(method,p={},deadline=Date.now()+110000) {
     // here yet, or the answer would otherwise look like "no devices at all".
     const listed=()=>results.flatMap(r=>r.status==='fulfilled'?r.value.devices:[]);
     const missing=()=>!listed().length||(p._need||[]).some(id=>id&&!listed().some(d=>deviceId(d.udid)===deviceId(id)));
-    if(results[2].value?.error?.code==='DEVICE_LIST_PENDING'&&missing())[results[2]]=await Promise.allSettled([physical().dispatch('devices',p)]);
+    // Look once more either way: the phones may have arrived while the simulators were being read.
+    const more=results[2].value?.more;
+    if(more)results[2]={status:'fulfilled',value:await more(missing()?undefined:0)};
     const phoneError=results[2].value?.error;
     const errors=results.flatMap((r,i)=>r.status==='rejected'?[{platform:['ios','android','physical'][i],code:r.reason.code,message:r.reason.message}]:[]);
     if(phoneError)errors.push({platform:'physical',code:phoneError.code,message:phoneError.message});

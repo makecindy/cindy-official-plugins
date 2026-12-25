@@ -11,6 +11,7 @@ function createPhysical({root,run,children}){
   const interactive=require('./live-agent.cjs').createLiveAgent(live),agent=createAgent({root,wda,run,devices,live:interactive});
   const viewer=require('./viewer.cjs').createViewer({root,run,devices,wda,agent,children,live});
   const publicDevice=d=>{const {tunnelAddress,hardwareUdid,...rest}=d;return {...rest,control:wda.state(d.udid)};};
+  const shown=r=>({...r,devices:r.devices.map(publicDevice),...(r.more?{more:async wait=>shown(await r.more(wait))}:{})});
   const bundle=value=>{if(typeof value!=='string'||! /^[A-Za-z0-9][A-Za-z0-9.-]{1,254}$/.test(value))throw fail('INVALID_ARGUMENT','App bundle ID 无效。');return value;};
   async function appInfo(d,p){
     const id=bundle(p.bundleId),apps=(await devices.command(['device','info','apps','--device',d.udid],p)).apps||[];
@@ -37,7 +38,7 @@ function createPhysical({root,run,children}){
     return {udid:d.udid,lines:lines.slice(-limit),total:lines.length,archive,note:'真机统一日志；未包含独立的崩溃报告，空日志不能证明没有崩溃。'};
   }
   async function dispatch(method,p={}){
-    if(method==='devices'){const {devices:found,error}=await devices.inventory(p,p._wait);return {devices:found.map(publicDevice),...(error?{error}:{})};}
+    if(method==='devices')return shown(await devices.inventory(p,p._wait));
     if(method==='close_viewer'){await viewer.close();if(p._stopControls){await interactive.close();await live.close();await wda.close();}return {execution:'executed'};}
     if(method==='reveal_screenshot')return agent.reveal(p);
     // The phone may disappear mid-build. Cancellation acts only on a job we

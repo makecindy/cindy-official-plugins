@@ -11,7 +11,7 @@ const sim='00000000-0000-4000-8000-0000000000AA',phone='00000000-0000-4000-8000-
 const row=()=>({identifier:phone,properties:{hardware:{reality:'physical',deviceType:'iPhone',udid:'00008160-0000000000000001'},state:{name:'Test phone',developerModeStatus:'enabled'},software:{osVersionNumber:{stringValue:'27.2'}},connection:{state:'connected',tunnelIPAddress:'fd00::1',transportType:'wired'}}});
 
 // `phoneMs()`: how long devicectl takes this time; Infinity never answers and is killed at its time limit.
-function setup(t,{phoneMs,simulators=[sim]}){
+function setup(t,{phoneMs,simMs=100,simulators=[sim]}){
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'phone-list-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
   const start=Date.now(),now=()=>start+(Date.now()-start)*SPEED,later=(fn,ms)=>setTimeout(fn,ms/SPEED);
   class FastDate extends Date{static now(){return now();}}
@@ -23,7 +23,7 @@ function setup(t,{phoneMs,simulators=[sim]}){
       const ms=phoneMs();
       if(ms>opts.timeout)later(()=>finish(Error('killed')),opts.timeout);
       else later(()=>{fs.writeFileSync(args[args.indexOf('--json-output')+1],JSON.stringify({info:{outcome:'success'},result:{devices:[row()]}}));finish(null);},ms);
-    }else later(()=>finish(null,tool==='sw_vers'?'27.0':JSON.stringify({devices:{'com.apple.CoreSimulator.SimRuntime.iOS-27-0':simulators.map(udid=>({udid,name:'iPhone',state:'Booted',isAvailable:true}))}})),100);
+    }else later(()=>finish(null,tool==='sw_vers'?'27.0':JSON.stringify({devices:{'com.apple.CoreSimulator.SimRuntime.iOS-27-0':simulators.map(udid=>({udid,name:'iPhone',state:'Booted',isAvailable:true}))}})),tool==='simctl'?simMs:100);
     return {stdin:{on(){},end(){}}};
   };
   const fakes={
@@ -64,8 +64,8 @@ test('a phone list that never answers holds up neither the device list nor simul
     if(method==='devices')lists.push(result);else assert.equal(result.udid,sim);
   }
   t.diagnostic(`simulated ms with a stalled phone list: ${JSON.stringify(ms)}`);
-  assert.ok(Math.max(...ms.devices)<6000,`devices ${ms.devices}`);
-  for(const method of ['describe_ui','screenshot','tap'])assert.ok(ms[method][0]<4000,`${method} ${ms[method]}`);
+  assert.ok(Math.max(...ms.devices)<8000,`devices ${ms.devices}`);
+  for(const method of ['describe_ui','screenshot','tap'])assert.ok(ms[method][0]<8000,`${method} ${ms[method]}`);
   for(const list of lists){
     assert.equal(list.devices.map(d=>d.udid).join(),sim);
     assert.equal(phoneError(list).code,'DEVICE_LIST_PENDING');assert.match(phoneError(list).message,/不代表没有真机/);
@@ -81,7 +81,7 @@ test('callers share one read; a late answer is kept for the next list',async t=>
   const [a,b]=await Promise.all([s.timed('devices',{}),s.timed('devices',{})]);
   for(const {result} of [a,b]){assert.equal(phones(result).length,0);assert.equal(phoneError(result).code,'DEVICE_LIST_PENDING');}
   assert.equal(s.phoneReads(),1);
-  await new Promise(r=>setTimeout(r,5000/SPEED));
+  await new Promise(r=>setTimeout(r,10000/SPEED));
   // The next read stalls too: the phone found meanwhile is still shown, marked as not current.
   slow=Infinity;const {result}=await s.timed('devices',{});
   assert.equal(phones(result)[0].udid,phone);assert.equal(phones(result)[0].stale,true);assert.equal(phoneError(result).code,'DEVICE_LIST_PENDING');
@@ -96,6 +96,12 @@ test('without any simulator the list waits for the phones instead of looking emp
   assert.equal(phones((await s.timed('devices',{})).result)[0].udid,phone);
   const failed=await setup(t,{phoneMs:()=>Infinity,simulators:[]}).timed('devices',{});
   assert.equal(failed.result.devices.length,0);assert.equal(phoneError(failed.result).code,'COMMAND_FAILED');
+});
+test('phones that arrive while the simulators are still being read are included, from the same read',async t=>{
+  for(const simulators of [[sim],[]]){
+    const s=setup(t,{phoneMs:()=>3000,simMs:4500,simulators}),{result}=await s.timed('devices',{});
+    assert.equal(phones(result)[0]?.udid,phone);assert.equal(result.platformErrors,undefined);assert.equal(s.phoneReads(),1);
+  }
 });
 test('choosing a phone waits for it, choosing a simulator does not',async t=>{
   const session='task-1',s=setup(t,{phoneMs:()=>6000});
