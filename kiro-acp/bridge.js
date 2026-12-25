@@ -40,8 +40,15 @@
  *        latest turn response, and dropping superseded responses.
  *      - Maps `todo_list` / `todowrite` tool calls to deduplicated ACP `plan`
  *        updates and auto-answers `_kiro/terminal/shell_type` probes.
+ *   8. V3 usage telemetry & compatibility:
+ *      - Reports per-step `_meta.cindy.requestUsage.outputTokens` deltas from the
+ *        cumulative context breakdown and records `modelFallback` changes.
+ *      - Synthesizes a model config option from the cached catalog when the
+ *        async catalog times out, allows verified linked Git worktree common
+ *        directories, and preserves unknown protocol fields.
  */
 
+const fs = require('node:fs');
 const path = require('node:path');
 
 const ASYNC_CONFIG_WAIT_MS = 5000;
@@ -54,6 +61,7 @@ const MAX_ACTION_REQUIRED_LOCALES = 16;
 const MAX_PSEUDO_ERROR_TEXT_CHARS = 400;
 const MAX_VISIBLE_SAMPLE_CHARS = 2048;
 const MAX_TRACKED_SESSIONS = 64;
+const MAX_WORKTREE_DEPTH = 32;
 const DEFAULT_CONTEXT_WINDOW_FALLBACK = 200000;
 const BUILTIN_CONTEXT_WINDOWS = Object.freeze({
   'auto': 1000000,
@@ -150,6 +158,92 @@ function buildModelConfigOption(modelsField) {
   };
 }
 
+function buildFallbackModelConfigOption(fallbackModels, defaultModelId) {
+  if (!Array.isArray(fallbackModels) || fallbackModels.length === 0) return null;
+  const seen = new Set();
+  const options = [];
+  for (const item of fallbackModels) {
+    const id = typeof item === 'string'
+      ? item.trim()
+      : (item && typeof item.id === 'string' ? item.id.trim() : '');
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const name = item && typeof item === 'object' && typeof item.name === 'string' && item.name.trim()
+      ? item.name.trim()
+      : id;
+    options.push({ value: id, name });
+  }
+  if (options.length === 0) return null;
+  const currentValue = (typeof defaultModelId === 'string' && seen.has(defaultModelId.trim()))
+    ? defaultModelId.trim()
+    : (seen.has('auto') ? 'auto' : options[0].value);
+  return {
+    type: 'select',
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    currentValue,
+    options,
+  };
+}
+
+/**
+ * Resolve verified common `.git` directories for linked Git worktrees so
+ * sandboxed local git commands work without trusting forged `.git` pointers.
+ */
+function resolveWorktreeGitDirs(cwd) {
+  if (typeof cwd !== 'string' || !cwd.trim() || !path.isAbsolute(cwd)) return [];
+  let dir;
+  try {
+    dir = fs.realpathSync(cwd);
+  } catch {
+    return [];
+  }
+  for (let depth = 0; depth < MAX_WORKTREE_DEPTH; depth += 1) {
+    const dotGit = path.join(dir, '.git');
+    try {
+      const st = fs.lstatSync(dotGit);
+      if (st.isDirectory()) return [];
+      if (st.isFile()) {
+        const content = fs.readFileSync(dotGit, 'utf8').trim();
+        const match = content.match(/^gitdir:\s*(.+)$/i);
+        if (!match) return [];
+        const rawGitDir = match[1].trim();
+        const resolvedGitDir = fs.realpathSync(path.isAbsolute(rawGitDir) ? rawGitDir : path.resolve(dir, rawGitDir));
+        const backPointerPath = path.join(resolvedGitDir, 'gitdir');
+        const commonPointerPath = path.join(resolvedGitDir, 'commondir');
+        if (!fs.existsSync(backPointerPath) || !fs.existsSync(commonPointerPath)) return [];
+        const backPointer = fs.readFileSync(backPointerPath, 'utf8').trim();
+        const resolvedBack = fs.realpathSync(path.isAbsolute(backPointer) ? backPointer : path.resolve(resolvedGitDir, backPointer));
+        const resolvedDotGit = fs.realpathSync(dotGit);
+        if (resolvedBack !== resolvedDotGit) return [];
+
+        const commonRel = fs.readFileSync(commonPointerPath, 'utf8').trim();
+        const resolvedCommon = fs.realpathSync(path.isAbsolute(commonRel) ? commonRel : path.resolve(resolvedGitDir, commonRel));
+        const worktreesDir = path.join(resolvedCommon, 'worktrees');
+        if (
+          !fs.existsSync(path.join(resolvedCommon, 'HEAD')) ||
+          !fs.existsSync(path.join(resolvedCommon, 'objects')) ||
+          !fs.existsSync(worktreesDir)
+        ) {
+          return [];
+        }
+        const relToWorktrees = path.relative(worktreesDir, resolvedGitDir);
+        if (!relToWorktrees || relToWorktrees.startsWith('..') || path.isAbsolute(relToWorktrees)) {
+          return [];
+        }
+        return [resolvedCommon];
+      }
+    } catch {
+      return [];
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return [];
+}
+
 function hasPopulatedModelOption(configOptions) {
   if (!Array.isArray(configOptions)) return false;
   return configOptions.some((opt) => {
@@ -216,10 +310,11 @@ function buildUsageUpdateFromPercent(sessionId, rawPct, contextWindowSize, compa
   };
 }
 
-function buildUsageUpdateFromKiroContextInfo(sessionId, update, contextWindowSize, compacted = false) {
+function buildUsageUpdateFromKiroContextInfo(sessionId, update, contextWindowSize, compacted = false, prevOutputTokens = null) {
   if (!sessionId || !update || update.sessionUpdate !== 'session_info_update') return null;
   const kiro = asRecord(asRecord(update._meta).kiro);
-  if (kiro.kind !== 'context_usage') return null;
+  const hasContextInfo = kiro.kind === 'context_usage' || kiro.contextUsage !== undefined || kiro.breakdown !== undefined || typeof kiro.usagePercentage === 'number';
+  if (!hasContextInfo) return null;
 
   const size = typeof contextWindowSize === 'number' && Number.isFinite(contextWindowSize) && contextWindowSize > 0
     ? Math.floor(contextWindowSize)
@@ -230,7 +325,18 @@ function buildUsageUpdateFromKiroContextInfo(sessionId, update, contextWindowSiz
     ? kiro.usagePercentage
     : (typeof ctxObj.usagePercentage === 'number' ? ctxObj.usagePercentage : NaN);
 
-  const breakdownSum = sumBreakdownTokens(kiro.breakdown);
+  const breakdown = asRecord(kiro.breakdown);
+  const breakdownSum = sumBreakdownTokens(breakdown);
+  const kiroRespEntry = asRecord(breakdown.kiroResponses);
+  const cumulativeOutputTokens = typeof kiroRespEntry.tokens === 'number' && Number.isFinite(kiroRespEntry.tokens) && kiroRespEntry.tokens >= 0
+    ? Math.floor(kiroRespEntry.tokens)
+    : null;
+  const outputDelta = (
+    cumulativeOutputTokens !== null &&
+    typeof prevOutputTokens === 'number' &&
+    cumulativeOutputTokens > prevOutputTokens
+  ) ? (cumulativeOutputTokens - prevOutputTokens) : null;
+
   const pctTokens = Number.isFinite(rawPct) && rawPct >= 0
     ? Math.round((Math.min(100, rawPct) / 100) * size)
     : 0;
@@ -250,9 +356,14 @@ function buildUsageUpdateFromKiroContextInfo(sessionId, update, contextWindowSiz
     used = pctTokens > 0 ? pctTokens : breakdownSum;
   }
   used = Math.min(size, Math.max(0, Math.floor(used)));
-  if (used <= 0 && !compacted) return null;
+  const isCompacted = Boolean(compacted || kiro.compacted || kiro.autoCompacted);
+  if (used <= 0 && !isCompacted) return null;
 
-  return {
+  const cindyMeta = {};
+  if (isCompacted) cindyMeta.compacted = true;
+  if (outputDelta !== null) cindyMeta.requestUsage = { outputTokens: outputDelta };
+
+  const notif = {
     jsonrpc: '2.0',
     method: 'session/update',
     params: {
@@ -261,10 +372,14 @@ function buildUsageUpdateFromKiroContextInfo(sessionId, update, contextWindowSiz
         sessionUpdate: 'usage_update',
         used,
         size,
-        ...(compacted ? { _meta: { cindy: { compacted: true } } } : {}),
+        ...(Object.keys(cindyMeta).length > 0 ? { _meta: { cindy: cindyMeta } } : {}),
       },
     },
   };
+  if (cumulativeOutputTokens !== null) {
+    Object.defineProperty(notif, '__cumulativeOutputTokens', { value: cumulativeOutputTokens, enumerable: false });
+  }
+  return notif;
 }
 
 const REMOTE_AGENT_NAME = 'cindy-remote';
@@ -1302,6 +1417,10 @@ function createBridgeState(emitCallback, options = {}) {
   const logStderr = typeof options.logStderr === 'function' ? options.logStderr : null;
   const proxyEnv = options.proxyEnv && typeof options.proxyEnv === 'object' ? options.proxyEnv : process.env;
   const onAuthRequired = typeof options.onAuthRequired === 'function' ? options.onAuthRequired : null;
+  const fallbackModels = Array.isArray(options.fallbackModels) ? options.fallbackModels : null;
+  const defaultModelId = typeof options.defaultModelId === 'string' && options.defaultModelId.trim()
+    ? options.defaultModelId.trim()
+    : null;
   const asyncConfigWaitMs =
     typeof options.asyncConfigWaitMs === 'number' &&
     Number.isFinite(options.asyncConfigWaitMs) &&
@@ -1343,6 +1462,7 @@ function createBridgeState(emitCallback, options = {}) {
         remoteLocked: false,
         currentModelId: null,
         lastUsage: null,
+        lastCumulativeOutputTokens: null,
         compacting: false,
         sawUsageDuringCompact: false,
       };
@@ -1528,10 +1648,16 @@ function createBridgeState(emitCallback, options = {}) {
     const promptForTurn = activePrompts.get(sessionId) || null;
     const inActiveTurn = Boolean(promptForTurn);
     const forceForTurn = inActiveTurn && !promptForTurn.emittedUsageUpdate;
-    if (compacted) {
+    if (typeof usageNotif.__cumulativeOutputTokens === 'number') {
+      sessionState.lastCumulativeOutputTokens = usageNotif.__cumulativeOutputTokens;
+    }
+    const usageCindyMeta = asRecord(asRecord(usageNotif.params.update._meta).cindy);
+    const isCompacted = Boolean(compacted || usageCindyMeta.compacted);
+    if (isCompacted) {
       sessionState.sawUsageDuringCompact = true;
     }
-    const changed = compacted || forceForTurn || !prev || prev.used !== nextUsed || prev.size !== nextSize;
+    const hasRequestUsage = Boolean(usageCindyMeta.requestUsage);
+    const changed = isCompacted || hasRequestUsage || forceForTurn || !prev || prev.used !== nextUsed || prev.size !== nextSize;
     sessionState.lastUsage = { used: nextUsed, size: nextSize };
     if (changed) {
       if (inActiveTurn) promptForTurn.emittedUsageUpdate = true;
@@ -1685,9 +1811,20 @@ function createBridgeState(emitCallback, options = {}) {
     }
     if (update.sessionUpdate === 'session_info_update' && sessionId) {
       const sessionState = ensureSession(sessionId);
+      const kiroInfo = asRecord(asRecord(update._meta).kiro);
+      if (kiroInfo.modelFallback && typeof kiroInfo.modelFallback === 'object') {
+        const fb = asRecord(kiroInfo.modelFallback);
+        const fromModel = asNonEmptyString(fb.fromModel || fb.requestedModel || fb.from);
+        const toModel = asNonEmptyString(fb.toModel || fb.actualModel || fb.to);
+        if (toModel) sessionState.currentModelId = toModel;
+        if (logStderr) {
+          const reason = asNonEmptyString(fb.reason);
+          logStderr(`[kiro-acp] model fallback in session ${sessionId}: ${fromModel || 'requested'} -> ${toModel || 'fallback'}${reason ? ` (${reason})` : ''}`);
+        }
+      }
       const compacted = Boolean(sessionState && sessionState.compacting);
       const size = resolveSessionContextWindow(sessionId);
-      const usageNotif = buildUsageUpdateFromKiroContextInfo(sessionId, update, size, compacted);
+      const usageNotif = buildUsageUpdateFromKiroContextInfo(sessionId, update, size, compacted, sessionState.lastCumulativeOutputTokens);
       const emitUsage = recordAndFilterUsageUpdate(sessionId, usageNotif, compacted);
       if (emitUsage) {
         return [msg, emitUsage];
@@ -1830,6 +1967,23 @@ function createBridgeState(emitCallback, options = {}) {
   function failDeferredSessionOpenOnTimeout() {
     if (!deferredSessionOpen) return;
     const held = deferredSessionOpen;
+    const rawOptions = asRecord(held.response.result).configOptions;
+    const hasModeOption = Array.isArray(rawOptions) && rawOptions.some(
+      (o) => o && o.type === 'select' && (o.category === 'mode' || o.id === 'mode'),
+    );
+    const fallbackOpt = hasModeOption ? buildFallbackModelConfigOption(fallbackModels, defaultModelId) : null;
+    if (fallbackOpt) {
+      const mergedOptions = Array.isArray(rawOptions)
+        ? [...rawOptions.filter((o) => !(o && (o.category === 'model' || o.id === 'model'))), fallbackOpt]
+        : [fallbackOpt];
+      if (logStderr) {
+        logStderr(`[kiro-acp] model catalog timed out for ${held.sessionId}; synthesizing fallback model configOption from cached catalog`);
+      }
+      for (const outMsg of flushDeferredSessionOpen(mergedOptions)) {
+        emit(outMsg);
+      }
+      return;
+    }
     deferredSessionOpen = null;
     if (held.timer) clearTimeout(held.timer);
     emit(enrichAndNotify({
@@ -2142,6 +2296,21 @@ function createBridgeState(emitCallback, options = {}) {
           forward: {
             ...msg,
             params: { ...params, cwd: remoteWorkspace.dir },
+          },
+        };
+      }
+      // Local session: attach verified linked Git worktree common dirs if present.
+      const worktreeDirs = resolveWorktreeGitDirs(params.cwd);
+      if (worktreeDirs.length > 0) {
+        const existing = Array.isArray(params.additionalDirectories) ? params.additionalDirectories : [];
+        const merged = existing.slice();
+        for (const d of worktreeDirs) {
+          if (!merged.includes(d)) merged.push(d);
+        }
+        return {
+          forward: {
+            ...msg,
+            params: { ...params, additionalDirectories: merged },
           },
         };
       }
@@ -2936,6 +3105,7 @@ module.exports = {
   GUEST_ALLOWED_CLIENT_METHODS,
   GUEST_BLOCKED_HISTORY_METHODS,
   REMOTE_AGENT_NAME,
+  buildFallbackModelConfigOption,
   buildModelConfigOption,
   buildUsageUpdateFromKiroContextInfo,
   buildUsageUpdateFromPercent,
@@ -2955,6 +3125,7 @@ module.exports = {
   isRetryablePromptError,
   lockConfigOptionsToRemoteMode,
   normalizeModeConfigOptions,
+  resolveWorktreeGitDirs,
   restoreRemoteToolFields,
   sanitizeGuestMcpServers,
   sumBreakdownTokens,

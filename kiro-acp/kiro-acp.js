@@ -261,6 +261,8 @@ function run(kiroPath, account) {
   const initialContextWindows = cachedCatalog && cachedCatalog.contextWindows && typeof cachedCatalog.contextWindows === 'object'
     ? cachedCatalog.contextWindows
     : null;
+  const fallbackModels = initialContextWindows ? Object.keys(initialContextWindows) : null;
+  const defaultModelId = cachedCatalog && typeof cachedCatalog.defaultModel === 'string' ? cachedCatalog.defaultModel : null;
 
   const stopSilenceWatch = () => {
     clearTimeout(silenceTimer);
@@ -319,6 +321,8 @@ function run(kiroPath, account) {
   const bridge = createBridgeState(writeToCindy, {
     asyncConfigWaitMs: configMergeWaitMs(),
     contextWindows: initialContextWindows,
+    fallbackModels,
+    defaultModelId,
     guestWorkspace: isGuestWorkspace,
     proxyEnv: isGuestWorkspace ? {} : undefined,
     remoteWorkspace: remoteSandbox

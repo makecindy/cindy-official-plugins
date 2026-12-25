@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import test from 'node:test';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -1293,4 +1295,245 @@ test('steering keeps buffered stream text and fenced XML examples intact', () =>
     },
   });
   assert.equal(rest.toClient[0].params.update.content.text, '<tail');
+});
+
+test('v3 context breakdown emits per-step requestUsage outputTokens and records modelFallback', () => {
+  const emitted = [];
+  const logs = [];
+  const st = bridge.createBridgeState((m) => emitted.push(m), {
+    contextWindows: { 'from-model': 200000, 'to-model': 500000 },
+    logStderr: (line) => logs.push(line),
+  });
+
+  st.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/new', params: {} });
+  st.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    result: {
+      sessionId: 's1',
+      configOptions: [{
+        type: 'select',
+        id: 'model',
+        category: 'model',
+        currentValue: 'from-model',
+        options: [{ value: 'from-model', name: 'From' }, { value: 'to-model', name: 'To' }],
+      }],
+    },
+  });
+
+  // Step 1 establishes the cumulative output baseline (no requestUsage yet).
+  const u1 = st.handleAgentMessage({
+    jsonrpc: '2.0', method: 'session/update',
+    params: {
+      sessionId: 's1',
+      update: {
+        sessionUpdate: 'session_info_update',
+        _meta: {
+          kiro: {
+            contextUsage: { usagePercentage: 2 },
+            breakdown: { yourPrompts: { tokens: 5000 }, kiroResponses: { tokens: 1000 } },
+          },
+        },
+      },
+    },
+  });
+  const usage1 = u1.toClient.find((m) => m.params?.update?.sessionUpdate === 'usage_update');
+  assert.ok(usage1);
+  assert.equal(usage1.params.update.used, 6000);
+  assert.equal(usage1.params.update.size, 200000);
+  assert.equal(usage1.params.update._meta, undefined);
+
+  // Step 2 increases cumulative output by 450 and switches the active fallback model.
+  const u2 = st.handleAgentMessage({
+    jsonrpc: '2.0', method: 'session/update',
+    params: {
+      sessionId: 's1',
+      update: {
+        sessionUpdate: 'session_info_update',
+        _meta: {
+          kiro: {
+            kind: 'context_usage',
+            contextUsage: { usagePercentage: 2 },
+            breakdown: { yourPrompts: { tokens: 5000 }, kiroResponses: { tokens: 1450 } },
+            modelFallback: { fromModel: 'from-model', toModel: 'to-model', reason: 'capacity' },
+          },
+        },
+      },
+    },
+  });
+  const usage2 = u2.toClient.find((m) => m.params?.update?.sessionUpdate === 'usage_update');
+  assert.ok(usage2);
+  assert.equal(usage2.params.update.size, 500000);
+  assert.deepEqual(usage2.params.update._meta, { cindy: { requestUsage: { outputTokens: 450 } } });
+  assert.ok(logs.some((line) => line.includes('from-model -> to-model (capacity)')));
+
+  // Repeating the same cumulative snapshot does not re-emit usage.
+  const u3 = st.handleAgentMessage({
+    jsonrpc: '2.0', method: 'session/update',
+    params: {
+      sessionId: 's1',
+      update: {
+        sessionUpdate: 'session_info_update',
+        _meta: {
+          kiro: {
+            kind: 'context_usage',
+            contextUsage: { usagePercentage: 2 },
+            breakdown: { yourPrompts: { tokens: 5000 }, kiroResponses: { tokens: 1450 } },
+          },
+        },
+      },
+    },
+  });
+  assert.equal(u3.toClient.some((m) => m.params?.update?.sessionUpdate === 'usage_update'), false);
+
+  // A separate session starts with its own baseline.
+  const s2 = st.handleAgentMessage({
+    jsonrpc: '2.0', method: 'session/update',
+    params: {
+      sessionId: 's2',
+      update: {
+        sessionUpdate: 'session_info_update',
+        _meta: { kiro: { breakdown: { kiroResponses: { tokens: 50 } } } },
+      },
+    },
+  });
+  const s2Usage = s2.toClient.find((m) => m.params?.update?.sessionUpdate === 'usage_update');
+  assert.ok(s2Usage);
+  assert.equal(s2Usage.params.update._meta, undefined);
+});
+
+test('fallback model configOption is synthesized on deferred session/new timeout', async () => {
+  const emitted = [];
+  const logs = [];
+  const st = bridge.createBridgeState((m) => emitted.push(m), {
+    asyncConfigWaitMs: 30,
+    fallbackModels: ['auto', 'claude-sonnet-4.6'],
+    defaultModelId: 'auto',
+    logStderr: (line) => logs.push(line),
+  });
+
+  st.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'session/new', params: { cwd: '/tmp', mcpServers: [] } });
+  st.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    result: {
+      sessionId: 's-fallback',
+      configOptions: [
+        { type: 'select', id: 'mode', category: 'mode', currentValue: 'vibe', options: [{ value: 'vibe', name: 'Default' }] },
+        { type: 'select', id: 'model', category: 'model', currentValue: null, options: [] },
+      ],
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  assert.equal(emitted.length, 1);
+  const configOptions = emitted[0].result.configOptions;
+  const modelOpts = configOptions.filter((o) => o.id === 'model' || o.category === 'model');
+  assert.equal(modelOpts.length, 1);
+  assert.equal(modelOpts[0].currentValue, 'auto');
+  assert.deepEqual(modelOpts[0].options.map((o) => o.value), ['auto', 'claude-sonnet-4.6']);
+  assert.ok(logs.some((line) => line.includes('synthesizing fallback model configOption')));
+});
+
+test('resolveWorktreeGitDirs accepts valid linked git worktree and rejects forged pointer', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-wt-test-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const common = path.join(tmp, 'repo.git');
+  const wtGitDir = path.join(common, 'worktrees', 'feat');
+  const wtDir = path.join(tmp, 'wt-feat');
+  fs.mkdirSync(path.join(common, 'objects'), { recursive: true });
+  fs.mkdirSync(wtGitDir, { recursive: true });
+  fs.mkdirSync(wtDir, { recursive: true });
+  fs.writeFileSync(path.join(common, 'HEAD'), 'ref: refs/heads/main\n');
+  const dotGit = path.join(wtDir, '.git');
+  fs.writeFileSync(dotGit, `gitdir: ${wtGitDir}\n`);
+  fs.writeFileSync(path.join(wtGitDir, 'gitdir'), `${dotGit}\n`);
+  fs.writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n');
+
+  assert.deepEqual(bridge.resolveWorktreeGitDirs(wtDir), [fs.realpathSync(common)]);
+
+  // session/new/load/resume attach verified common dirs without dropping existing fields or _meta.
+  const st = bridge.createBridgeState(() => {});
+  const open = st.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'session/new',
+    params: {
+      cwd: wtDir,
+      mcpServers: [],
+      additionalDirectories: ['/already/allowed'],
+      futureParam: { keep: true },
+      _meta: { cindy: { futureFlag: true } },
+    },
+  });
+  assert.deepEqual(open.forward.params.additionalDirectories, ['/already/allowed', fs.realpathSync(common)]);
+  assert.deepEqual(open.forward.params.futureParam, { keep: true });
+  assert.deepEqual(open.forward.params._meta, { cindy: { futureFlag: true } });
+
+  // Repeating session/load does not duplicate the common dir.
+  const load = st.handleClientMessage({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'session/load',
+    params: {
+      sessionId: 's1',
+      cwd: wtDir,
+      additionalDirectories: [fs.realpathSync(common)],
+    },
+  });
+  assert.deepEqual(load.forward.params.additionalDirectories, [fs.realpathSync(common)]);
+
+  // Forged backpointer fails verification.
+  fs.writeFileSync(path.join(wtGitDir, 'gitdir'), '/tmp/wrong/.git\n');
+  assert.deepEqual(bridge.resolveWorktreeGitDirs(wtDir), []);
+});
+
+test('unknown protocol fields, _meta, elicitation, plan, and subagent updates pass through intact', () => {
+  const st = bridge.createBridgeState(() => {});
+  st.handleClientMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
+  const init = st.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    result: {
+      protocolVersion: 1,
+      agentCapabilities: {
+        _meta: { kiro: { extensionMethods: ['_kiro/session/compact'] } },
+        futureCapability: { enabled: true },
+      },
+      _meta: { futureExtension: { version: 9 }, cindy: { unknownFlag: true } },
+    },
+  });
+  assert.deepEqual(init.toClient[0].result._meta.futureExtension, { version: 9 });
+  assert.deepEqual(init.toClient[0].result._meta.cindy, { unknownFlag: true });
+  assert.deepEqual(init.toClient[0].result._meta.steering, { supported: true });
+  assert.deepEqual(init.toClient[0].result.agentCapabilities.futureCapability, { enabled: true });
+
+  const elicit = {
+    jsonrpc: '2.0',
+    id: 50,
+    method: 'elicitation/create',
+    params: { message: 'Pick one', requestedSchema: { type: 'object', properties: { choice: { enum: ['a', 'b'] } } } },
+  };
+  assert.deepEqual(st.handleAgentMessage(elicit).toClient, [elicit]);
+
+  const subagent = {
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 's1',
+      update: { sessionUpdate: 'subagent_update', state: 'running', _meta: { future: true } },
+    },
+  };
+  assert.deepEqual(st.handleAgentMessage(subagent).toClient, [subagent]);
+
+  const plan = {
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 's1',
+      update: { sessionUpdate: 'plan', entries: [{ content: 'x', priority: 'medium', status: 'pending' }], _meta: { future: true } },
+    },
+  };
+  assert.deepEqual(st.handleAgentMessage(plan).toClient, [plan]);
 });

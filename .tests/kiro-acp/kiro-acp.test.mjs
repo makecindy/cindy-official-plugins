@@ -267,6 +267,63 @@ test('kiro-acp.js releases session/new without waiting forever when Kiro never s
   relay.stdin.end();
 });
 
+test('kiro-acp.js synthesizes a cached fallback model option when the model catalog times out', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-merge-cache-timeout-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+  const cacheDir = path.join(home, '.local', 'share', 'cindy-kiro');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(path.join(cacheDir, 'model-catalog.json'), JSON.stringify({
+    updatedAt: Date.now(),
+    defaultModel: 'auto',
+    contextWindows: { auto: 1000000, 'claude-sonnet-4.6': 1000000 },
+  }));
+
+  const mockScript = path.join(dir, 'mock-kiro.cjs');
+  fs.writeFileSync(mockScript, `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
+    rl.on('line', (line) => {
+      const req = JSON.parse(line);
+      if (req.method === 'initialize') send({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      else if (req.method === 'session/new') {
+        send({ jsonrpc: '2.0', id: req.id, result: {
+          sessionId: 'sess-cache',
+          configOptions: [{ type: 'select', id: 'mode', category: 'mode', currentValue: 'vibe', options: [{ value: 'vibe', name: 'Default' }] }],
+        } });
+      }
+    });
+  `);
+  const kiroBin = path.join(binDir, 'kiro-cli');
+  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+
+  const relay = spawn(process.execPath, [entryPath], {
+    env: { ...process.env, HOME: home, PATH: `${binDir}:/usr/bin:/bin`, KIRO_ACP_CONFIG_WAIT_MS: '120' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  t.after(() => { try { relay.kill('SIGKILL'); } catch { /* already gone */ } });
+  const client = startLineClient(relay);
+
+  client.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } });
+  await client.waitFor((m) => m.id === 1 && m.result, 15000);
+  client.send({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: '/tmp', mcpServers: [] } });
+  const response = await client.waitFor((m) => m.id === 2);
+  assert.equal(response.error, undefined, `unexpected error: ${JSON.stringify(response.error)} stderr=${stderr}`);
+  const modelOpt = response.result.configOptions.find((o) => o.id === 'model' || o.category === 'model');
+  assert.ok(modelOpt, 'expected synthesized model config option');
+  assert.equal(modelOpt.currentValue, 'auto');
+  assert.deepEqual(modelOpt.options.map((o) => o.value), ['auto', 'claude-sonnet-4.6']);
+  assert.match(stderr, /synthesizing fallback model configOption/);
+
+  relay.stdin.end();
+});
+
 test('kiro-acp.js keeps serving stdio after the host closes its IPC channel', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-ipc-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
