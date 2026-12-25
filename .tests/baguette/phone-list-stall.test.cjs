@@ -39,7 +39,7 @@ function virtualClock(){
     globals:{Date:VirtualDate,setTimeout:(fn,ms)=>add(fn,ms),clearTimeout:clear,setInterval:(fn,ms)=>add(fn,ms,ms),clearInterval:clear}};
 }
 // `list()`: what devicectl does this time, {ms, rows}. Infinity never answers and is killed at its limit.
-function setup(t,{list,simMs=100,simulators=[sim]}){
+function setup(t,{list,simMs=100,simulators=[sim],openViewer=null}){
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'phone-list-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
   const clock=virtualClock(),{setTimeout:later}=clock.globals,launches=[],modules=new Map();
   const execFile=(file,args,opts,done)=>{
@@ -58,6 +58,7 @@ function setup(t,{list,simMs=100,simulators=[sim]}){
     'node:os':{...os,homedir:()=>home},
     'node:fs/promises':clock.counted(fs.promises),
     [path.join(node,'viewer.cjs')]:{viewing:()=>false},
+    [path.join(node,'physical/viewer.cjs')]:{createViewer:({devices})=>({configure(){},viewing:()=>false,open:async udid=>{await devices.target({udid});return {url:`http://phone.test/#${udid}`};}})},
     [path.join(node,'memory-mode.cjs')]:{createMemoryModes:()=>({verify:async()=>({mode:'saving'})})},
     [path.join(node,'android/index.cjs')]:{createAndroid:()=>({owns:async()=>false,dispatch:async()=>({devices:[]})})},
     [path.join(node,'agent.cjs')]:{createAgent:()=>({describe:async d=>({udid:d.udid,elements:[]}),screenshot:async d=>({udid:d.udid}),tap:async d=>({udid:d.udid,execution:'executed'})})},
@@ -79,7 +80,7 @@ function setup(t,{list,simMs=100,simulators=[sim]}){
   const {dispatch,DEVICE_SET}=load(path.join(node,'core.cjs'));
   for(const udid of simulators){fs.mkdirSync(path.join(DEVICE_SET,udid),{recursive:true});fs.writeFileSync(path.join(DEVICE_SET,udid,'device.plist'),'');}
   const {createTaskBindings}=load(path.join(node,'tasks.cjs')),bindings=path.join(home,'bindings.json');
-  const runtime=load(path.join(node,'runtime.cjs')).createRuntime({dispatch,settingsFile:path.join(home,'settings.json'),tasks:createTaskBindings(bindings)});
+  const runtime=load(path.join(node,'runtime.cjs')).createRuntime({dispatch,settingsFile:path.join(home,'settings.json'),tasks:createTaskBindings(bindings),existingViewerUrl:()=>openViewer});
   const request=(method,params={})=>clock.settle(runtime.request(method,params));
   return {request,wait:clock.wait,dispatch:(method,params)=>clock.settle(dispatch(method,params)),
     together:(...methods)=>clock.settle(Promise.all(methods.map(method=>runtime.request(method,{})))),
@@ -182,6 +183,18 @@ test('a task on a phone keeps showing it while the list stalls, and can still sw
   }
   const {result,ms}=await s.timed('viewer_switch',{udid:phone,targetUdid:sim,task:session});
   assert.equal(result.state,'done');assert.equal(s.saved(),sim);assert.equal(ms,4000);
+});
+test('a phone list that is always slow but succeeds still opens the screen of the chosen phone',async t=>{
+  let ms=100;const s=setup(t,{list:()=>({ms})});
+  await bindTo(s);ms=6500;
+  const state=await s.request('task_state',{_task:session});
+  assert.match(state.viewer.url,/^http:\/\/phone\.test\//);assert.equal(state.device.udid,phone);assert.equal(state.device.stale,undefined);
+});
+test('a phone screen that is already open is kept without waiting for the phone list',async t=>{
+  let answer={ms:100};const s=setup(t,{list:()=>answer,openViewer:'http://open.test/#x'});
+  await bindTo(s);answer={ms:Infinity};
+  const {result,ms}=await s.timed('task_state',{_task:session});
+  assert.match(result.viewer.url,/^http:\/\/open\.test\//);assert.equal(result.device.stale,true);assert.equal(ms,2000);
 });
 test('leaving a phone last seen offline does not wait for the phone list',async t=>{
   let answer={ms:100};const s=setup(t,{list:()=>answer});
