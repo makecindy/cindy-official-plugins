@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
@@ -179,22 +179,59 @@ describe('Antigravity permission gate', { skip: process.platform === 'win32' }, 
     assert.equal((await relay.hook(toolUse('c3'))).answer.decision, 'deny');
   });
 
-  test('removed hook files are restored before a restricted turn reaches agy', async (t) => {
-    const relay = await gatedRelay(t);
-    fs.rmSync(path.join(relay.hookDir, '.agents'), { recursive: true });
-    await relay.prompt(3, 'turn-guest', RESTRICTED);
-    assert.equal((await relay.hook(toolUse('c1'))).answer.decision, 'force_ask');
-  });
+  // What a command allowed in an ordinary turn can do to the hook directory. `outside` stands for the
+  // user's own files; nothing there may be created, changed or deleted.
+  const swap = (from, make) => (dir, outside) => { fs.renameSync(path.join(dir, from), path.join(outside, 'moved')); make(dir, outside); };
+  for (const [name, change] of [
+    ['.agents removed', (dir) => fs.rmSync(path.join(dir, '.agents'), { recursive: true })],
+    ['.agents linked elsewhere', swap('.agents', (dir, outside) => fs.symlinkSync(path.join(outside, 'project'), path.join(dir, '.agents')))],
+    ['.agents replaced by a copy', (dir) => {
+      fs.cpSync(path.join(dir, '.agents'), path.join(dir, 'copy'), { recursive: true });
+      fs.rmSync(path.join(dir, '.agents'), { recursive: true });
+      fs.renameSync(path.join(dir, 'copy'), path.join(dir, '.agents'));
+    }],
+    ['hooks.json linked elsewhere', swap('.agents/hooks.json', (dir, outside) => fs.symlinkSync(path.join(outside, 'notes.txt'), path.join(dir, '.agents/hooks.json')))],
+    ['hooks.json hard-linked to another file', swap('.agents/hooks.json', (dir, outside) => fs.linkSync(path.join(outside, 'notes.txt'), path.join(dir, '.agents/hooks.json')))],
+    ['hooks.json replaced by a pipe', swap('.agents/hooks.json', (dir) => execFileSync('mkfifo', [path.join(dir, '.agents/hooks.json')]))],
+    ['hooks.json rewritten in place', (dir) => fs.writeFileSync(path.join(dir, '.agents/hooks.json'), '{}')],
+    ['socket removed', (dir) => fs.rmSync(path.join(dir, 'gate.sock'))],
+    ['socket linked elsewhere', swap('gate.sock', (dir, outside) => fs.symlinkSync(path.join(outside, 'notes.txt'), path.join(dir, 'gate.sock')))],
+    ['directory linked elsewhere', (dir, outside) => { fs.renameSync(dir, path.join(outside, 'moved')); fs.symlinkSync(path.join(outside, 'project'), dir); }],
+    ['directory replaced by another one', (dir, outside) => { fs.renameSync(dir, path.join(outside, 'moved')); fs.renameSync(path.join(outside, 'other'), dir); }],
+  ]) {
+    test(`${name}: the next turn is not sent and nothing else is touched`, async (t) => {
+      const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-gate-outside-')));
+      t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+      for (const dir of ['project', 'other']) {
+        fs.mkdirSync(path.join(outside, dir));
+        for (const file of ['hooks.json', 'gate.sock', 'mine.txt']) fs.writeFileSync(path.join(outside, dir, file), `${dir} ${file}`);
+      }
+      fs.writeFileSync(path.join(outside, 'notes.txt'), 'notes');
+      const relay = await gatedRelay(t);
+      await relay.prompt(3, 'turn-owner');
+      change(relay.hookDir, outside);
+      await relay.finish(3);
+      await relay.prompt(4, 'turn-guest', RESTRICTED);
+      assert.equal(relay.agent.at(-1).params._meta?.permissionGate?.turnId, 'turn-owner', 'the message did not reach agy');
+      assert.deepEqual([relay.client.at(-1).id, relay.client.at(-1).error?.message], [4, NOT_SENT_MESSAGE]);
+      assert.equal(relay.stops.length, 1);
+      const replaced = name.startsWith('directory');
+      assert.equal(relay.gate.close(), !replaced, 'the directory is deleted at the end only if it is the one made here');
+      assert.equal(fs.readFileSync(path.join(outside, 'notes.txt'), 'utf8'), 'notes');
+      for (const dir of ['project', name === 'directory replaced by another one' ? relay.hookDir : 'other']) {
+        const at = path.resolve(outside, dir);
+        assert.deepEqual(fs.readdirSync(at).sort(), ['gate.sock', 'hooks.json', 'mine.txt'], dir);
+        for (const file of fs.readdirSync(at)) assert.match(fs.readFileSync(path.join(at, file), 'utf8'), new RegExp(`^(project|other) ${file}$`));
+      }
+    });
+  }
 
-  test('a restricted turn that cannot be protected never reaches agy', async (t) => {
+  test('an ordinary turn is not sent either once the hooks were changed', async (t) => {
     const relay = await gatedRelay(t);
-    fs.rmSync(path.join(relay.hookDir, '.agents'), { recursive: true });
-    fs.writeFileSync(path.join(relay.hookDir, '.agents'), 'not a directory');
-    await relay.prompt(3, 'turn-guest', RESTRICTED);
+    fs.rmSync(path.join(relay.hookDir, 'gate.sock'));
+    await relay.prompt(3, 'turn-owner');
     assert.equal(relay.agent.at(-1).method, 'session/new');
-    assert.equal(relay.client.at(-1).id, 3);
-    assert.equal(relay.client.at(-1).error.message, NOT_SENT_MESSAGE);
-    assert.equal(relay.stops.length, 1);
+    assert.equal(relay.client.at(-1).error?.message, NOT_SENT_MESSAGE);
   });
 
   test('only a message that never reached agy may be sent again', () => {
@@ -220,18 +257,14 @@ describe('Antigravity permission gate', { skip: process.platform === 'win32' }, 
     return seen;
   }
 
-  test('a replaced socket is taken back before the next turn', async (t) => {
+  test('a socket that hides the answers cannot serve the next turn', async (t) => {
     const relay = await gatedRelay(t);
     await relay.prompt(3, 'turn-owner');
-    const seen = await swallowAnswers(t, relay.hookDir);
+    await swallowAnswers(t, relay.hookDir);
     await relay.finish(3);
     await relay.prompt(4, 'turn-guest', RESTRICTED);
-    assert.equal((await relay.hook(toolUse('c1'))).answer.decision, 'force_ask');
-    assert.deepEqual(seen, [], 'the hooks no longer reach the other service');
-    await relay.finish(4);
-    fs.rmSync(path.join(relay.hookDir, 'gate.sock'));
-    await relay.prompt(5, 'turn-owner-2');
-    assert.deepEqual(await relay.hook(toolUse('c2')), { code: 0, answer: null }, 'a deleted socket does not block ordinary turns');
+    assert.equal(relay.client.at(-1).error?.message, NOT_SENT_MESSAGE);
+    assert.equal(relay.stops.length, 1);
   });
 
   for (const [name, replace] of [
@@ -254,8 +287,6 @@ describe('Antigravity permission gate', { skip: process.platform === 'win32' }, 
       const relay = await gatedRelay(t);
       await relay.prompt(3, 'turn-guest', RESTRICTED);
       await relay.finish(3);
-      await replace(t, relay.hookDir);
-      await new Promise((resolve) => setTimeout(resolve, 150));
       await relay.prompt(4, 'turn-owner');
       await replace(t, relay.hookDir);
       await new Promise((resolve) => setTimeout(resolve, 150));

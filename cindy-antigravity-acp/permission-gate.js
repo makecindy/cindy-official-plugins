@@ -31,11 +31,13 @@
  *  - Since agy 1.5.25 a hook that fails lets the tool run, so the hook command prints a fixed `deny`
  *    whenever this process cannot be reached or does not answer in time.
  *  - Support is declared only when the hooks are in place and agy is at least the version below.
- *  - A command the user allowed can replace anything in the hook directory. So before each turn the
- *    hooks and the socket are put back unless they are the ones made here. During a restricted turn
- *    they are checked all the time, and the task ends as soon as they are not: a model call takes
- *    far longer than the check interval, so agy is stopped before it gets to a tool. A call that
- *    still arrives through a foreign socket is denied.
+ *  - A command the user allowed can replace anything in the hook directory, also with links to other
+ *    files. So the directory is written once, when it is made, and never repaired: a turn starts only
+ *    while everything in it is what was made here. Otherwise the message is not sent and the task
+ *    ends; sending it again starts with a new directory. A restricted turn is checked all the time
+ *    and ends as soon as this no longer holds: a model call takes far longer than the check
+ *    interval, so agy is stopped before it gets to a tool. A call that still arrives through a
+ *    foreign socket is denied.
  *  - A restricted turn in which agy shows model activity without having run the hooks, or completes
  *    a call without having asked Cindy, ends the task.
  */
@@ -70,8 +72,8 @@ const DENY_BODY = JSON.stringify({ decision: 'deny', reason: DENY_REASON });
 const MODEL_ACTIVITY = new Set(['agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan']);
 /** The message never reached agy: sending it again is safe. */
 const NOT_SENT_MESSAGE =
-  '无法为这条消息启用逐次确认，消息没有发送，任务已停止。请重新发送。\n\n'
-  + 'The per-call confirmation this message requires could not be set up, so the message was not sent and the task was stopped. '
+  'Cindy 用来确认工具调用的文件已被改动或清理，消息没有发送，任务已停止。请重新发送。\n\n'
+  + 'The files Cindy uses to confirm tool calls were changed or removed, so the message was not sent and the task was stopped. '
   + 'Send it again.';
 /** agy was already working: a tool may have run, so the message must not simply be sent again. */
 const UNPROTECTED_MESSAGE =
@@ -224,38 +226,10 @@ function createHookServer(decide) {
 function createPermissionGate(hookDir, { platform = process.platform, runner = detectReadGateRunner({ platform }) } = {}) {
   if (!hookDir || !runner || platform === 'win32') return null;
   const agentsDir = path.join(hookDir, '.agents');
+  const hooksFile = path.join(agentsDir, 'hooks.json');
   const socketFile = path.join(hookDir, SOCKET_FILE);
   const tracker = createTurnTracker();
   const commands = hookCommands(runner);
-  let server = null;
-  let socket = null;
-  let declared = false;
-
-  /** Whether the hooks still reach this process: the socket file is the one made here. */
-  function ownSocket() {
-    const now = fs.lstatSync(socketFile, { bigint: true, throwIfNoEntry: false });
-    return Boolean(socket && now && now.isSocket() && now.dev === socket.dev && now.ino === socket.ino);
-  }
-
-  function close() {
-    if (!server) return;
-    server.close();
-    server.closeAllConnections();
-    server = null;
-  }
-
-  function listen() {
-    close();
-    fs.rmSync(socketFile, { recursive: true, force: true });
-    server = createHookServer((payload) => (ownSocket() ? tracker.hook(payload) : DENY_BODY));
-    server.on('error', () => {});
-    // Listening on a path takes effect at once; only the event comes later.
-    server.listen(socketFile);
-    if (!server.listening) throw new Error('Cannot listen on the hook socket');
-    socket = fs.lstatSync(socketFile, { bigint: true });
-  }
-
-  const hooksFile = path.join(agentsDir, 'hooks.json');
   const handler = (command) => ({ type: 'command', command, timeout: HOOK_TIMEOUT_SECONDS });
   const hooks = `${JSON.stringify({
     [HOOK_NAME]: {
@@ -263,42 +237,69 @@ function createPermissionGate(hookDir, { platform = process.platform, runner = d
       PreToolUse: [{ matcher: '*', hooks: [handler(commands.gated)] }],
     },
   }, null, 2)}\n`;
+  /** path -> identity of what was made there. */
+  const made = new Map();
+  let declared = false;
 
-  function ownHooks() {
+  /** Identity of what is at a path itself, never of what a link there points to. */
+  function identity(file) {
+    const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    return stat ? `${stat.dev}:${stat.ino}:${stat.mode & BigInt(fs.constants.S_IFMT)}` : null;
+  }
+  const own = (file) => made.has(file) && identity(file) === made.get(file);
+
+  function hooksUnchanged() {
+    let fd;
     try {
-      return fs.readFileSync(hooksFile, 'utf8') === hooks;
+      // Without following a link or waiting on a pipe put there in the meantime.
+      fd = fs.openSync(hooksFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      const stat = fs.fstatSync(fd);
+      return stat.isFile() && stat.size === Buffer.byteLength(hooks) && fs.readFileSync(fd, 'utf8') === hooks;
     } catch {
       return false;
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
     }
   }
+  const intact = () => [hookDir, agentsDir, hooksFile, socketFile].every(own) && hooksUnchanged();
 
-  /** Puts the hooks and the socket back unless they are the ones made here. */
-  function install() {
-    fs.mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
-    if (!ownHooks()) fs.writeFileSync(hooksFile, hooks, { encoding: 'utf8', mode: 0o600 });
-    if (!ownSocket()) listen();
+  const server = createHookServer((payload) => (own(hookDir) && own(socketFile) ? tracker.hook(payload) : DENY_BODY));
+  server.on('error', () => {});
+  /** Closing the server also deletes the file at its path, so only while that is the one made here. */
+  function closeServer() {
+    if (own(hookDir) && own(socketFile)) server.close();
+    else server.unref();
+    server.closeAllConnections();
   }
 
   try {
-    install();
+    made.set(hookDir, identity(hookDir));
+    fs.mkdirSync(agentsDir, { mode: 0o700 });
+    fs.writeFileSync(hooksFile, hooks, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    // Listening on a path takes effect at once; only the event comes later.
+    server.listen(socketFile);
+    if (!server.listening) throw new Error('Cannot listen on the hook socket');
+    for (const file of [agentsDir, hooksFile, socketFile]) made.set(file, identity(file));
   } catch {
-    close();
+    closeServer();
     return null;
   }
 
   let timer = null;
 
   return {
+    /** Returns whether the hook directory is still the one made for this launch, and safe to delete. */
     close() {
       clearInterval(timer);
-      close();
+      closeServer();
+      return own(hookDir);
     },
 
     /** Calls `onReplaced(sessionId)` while the hooks of a restricted turn are not the ones made here. */
     watch(onReplaced) {
       timer = setInterval(() => {
         const restricted = tracker.restrictedSessions();
-        if (restricted.length && !(ownHooks() && ownSocket())) restricted.forEach(onReplaced);
+        if (restricted.length && !intact()) restricted.forEach(onReplaced);
       }, CHECK_INTERVAL_MS);
       timer.unref();
     },
@@ -322,12 +323,7 @@ function createPermissionGate(hookDir, { platform = process.platform, runner = d
       if (method === 'session/load' || method === 'session/resume') tracker.stopWatching(params?.sessionId);
       const turn = method === 'session/prompt' ? params?._meta?.permissionGate : null;
       if (!isObject(turn) || typeof turn.turnId !== 'string') return null;
-      try {
-        install();
-      } catch {
-        // An ordinary turn goes on: calls whose hook gets no answer are denied.
-        if (turn.scope === RESTRICTED_SCOPE) return NOT_SENT_MESSAGE;
-      }
+      if (!intact()) return NOT_SENT_MESSAGE;
       tracker.startTurn(params.sessionId, turn);
       return null;
     },

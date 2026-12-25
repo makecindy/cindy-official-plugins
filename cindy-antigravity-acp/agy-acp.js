@@ -181,9 +181,9 @@ function run(agyPath, options) {
       : null);
   const gateDir = createIsolatedCwd('cindy-agy-gate-');
   const permissionGate = createPermissionGate(gateDir?.dir);
+  if (!permissionGate) gateDir?.dispose();
   const disposeDiagnostics = () => {
-    permissionGate?.close();
-    gateDir?.dispose();
+    if (permissionGate?.close()) gateDir.dispose();
     isolatedCwd?.dispose();
     verification?.dispose();
     hostLog?.dispose();
