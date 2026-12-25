@@ -349,3 +349,39 @@ test('verifyExistingSession preserves ACP verification results if temporary clea
     env: { ...process.env, MOCK_PROBE_FAILURE: '1' },
   }), { code: -32000, message: 'ThrottlingException' });
 });
+
+test('listModels auto-answers v3 _kiro/terminal/shell_type during probing', async (t) => {
+  const { kiroPath, dir } = makeMockAcpBinary(t, `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
+    let pendingNew = null;
+    rl.on('line', (line) => {
+      const req = JSON.parse(line);
+      if (req.id === 700) {
+        if (pendingNew !== null) {
+          const id = pendingNew;
+          pendingNew = null;
+          send({ jsonrpc: '2.0', id, result: { sessionId: 's-shell', configOptions: [
+            { id: 'model', category: 'model', type: 'select', currentValue: 'auto',
+              options: [{ value: 'auto', name: 'Auto', description: 'shell=' + (req.result && req.result.shellType) }] },
+          ] } });
+        }
+        return;
+      }
+      if (req.method === 'initialize') {
+        send({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      } else if (req.method === 'session/new') {
+        pendingNew = req.id;
+        send({ jsonrpc: '2.0', id: 700, method: '_kiro/terminal/shell_type', params: {} });
+      } else if (req.method === 'session/close') {
+        send({ jsonrpc: '2.0', id: req.id, result: {} });
+      }
+    });
+  `);
+
+  const result = await kiroModels.listModels({}, { kiroPath, cwd: dir, probeTimeoutMs: 10_000 });
+  assert.equal(result.supported, true);
+  assert.equal(result.models.length, 1);
+  assert.match(result.models[0].description, /^shell=(zsh|bash|fish|sh|powershell)$/);
+});
