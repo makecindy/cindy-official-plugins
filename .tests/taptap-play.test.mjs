@@ -4123,14 +4123,15 @@ test('publish_game stale_base shows sync recovery card, merges then retries publ
   assert.match(lastLegacyCard.html, /index\.html/);
   assert.match(lastLegacyCard.html, /game\.js/);
 
-  // Concurrency guard: duplicate click or cancel while syncing must be rejected, never cancelling or double-publishing
+  // Concurrency guard: duplicate click or cancel while syncing must be rejected without persisting a dead syncing state
   let releaseSync;
   const raceRun = await runScenario(
     () => new Promise(resolve => { releaseSync = () => resolve({ ok: true, synced: true, snapshot: 's2' }); }),
     {
-      afterStale: async ({ dispatch, messages }) => {
+      afterStale: async ({ dispatch, messages, saved }) => {
         const firstClick = dispatch({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'stale-1', clickId: 'c1' });
         await new Promise(r => setImmediate(r));
+        assert.equal(saved.get('stale-1')?.kind, 'stale-base');
         await Promise.all([
           dispatch({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'stale-1', clickId: 'c2' }),
           dispatch({ type: 'event', name: 'card-action', actionId: 'sync_cancel', callId: 'stale-1', clickId: 'c3' }),
@@ -4144,6 +4145,55 @@ test('publish_game stale_base shows sync recovery card, merges then retries publ
   );
   assert.equal(raceRun.syncCount, 1);
   assert.equal(raceRun.publishCount, 2);
+
+  // Reload recovery: if the plugin reloads mid-sync, persisted stale-base state remains actionable (retry or cancel)
+  const reloadSaved = new Map();
+  let reloadDispatch1, reloadDispatch2;
+  let reloadPubCount = 0;
+  let reloadSyncCount = 0;
+  const reloadMsgs2 = [];
+  const makeReloadCindy = (onDispatch, sink, onSync) => ({
+    request: strictHostRequest,
+    send: async msg => { sink.push(msg); return { ok: true }; },
+    onHostMessage: fn => { onDispatch(fn); },
+    node: { request: async req => {
+      const { method, params } = req;
+      if (method === 'game/publish') {
+        reloadPubCount++;
+        if (reloadPubCount === 1) {
+          return {
+            ok: true,
+            result: {
+              ok: false,
+              error: 'stale_base',
+              game: { id: GID, title: '弹射球星' },
+              gameDir: '/workspace/game-a',
+              current: { snapshot: 's2', reason: 'platform_optimization', optimization: { reason: '优化英日翻译', changedFiles: ['locales/en.json'] } },
+            },
+          };
+        }
+        return { ok: true, result: { ok: true, snapshot: { id: 's3', check: 'passed' }, game: { id: GID, title: '弹射球星', status: 'live', community: { snapshot: 's3', channel: 'p', check: 'passed', url: 'https://example.test/p/' + GID } }, gameDir: '/workspace/game-a' } };
+      }
+      if (method === 'game/manage' && params.action === 'sync') {
+        reloadSyncCount++;
+        return { ok: true, result: await onSync() };
+      }
+      if (method === 'card/save') reloadSaved.set(params.callId, JSON.parse(JSON.stringify(params.state)));
+      if (method === 'card/delete') reloadSaved.delete(params.callId);
+      if (method === 'card/get') return { ok: true, result: { state: reloadSaved.has(params.callId) ? JSON.parse(JSON.stringify(reloadSaved.get(params.callId))) : null } };
+      return { ok: true, result: {} };
+    } },
+  });
+  vm.runInNewContext(plugin, { cindy: makeReloadCindy(fn => { reloadDispatch1 = fn; }, [], () => new Promise(() => {})) });
+  await reloadDispatch1({ type: 'tool-call', tool: 'publish_game', callId: 'reload-1', args: { dir: 'game-a', public: true, session_context: localSessionContext() } });
+  void reloadDispatch1({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'reload-1', clickId: 'r1' });
+  await new Promise(r => setImmediate(r));
+  assert.equal(reloadSaved.get('reload-1')?.kind, 'stale-base');
+  vm.runInNewContext(plugin, { cindy: makeReloadCindy(fn => { reloadDispatch2 = fn; }, reloadMsgs2, async () => ({ ok: true, synced: true, snapshot: 's2' })) });
+  await reloadDispatch2({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'reload-1', clickId: 'r2' });
+  assert.ok(reloadMsgs2.some(m => m.type === 'card-action-ack' && m.clickId === 'r2' && m.status === 'accepted'));
+  assert.equal(reloadSyncCount, 2);
+  assert.equal(reloadPubCount, 2);
 
   // Cancel-first path: cancelling deletes card state so a subsequent sync_and_publish click never syncs or publishes
   const cancelRun = await runScenario(
