@@ -29,11 +29,11 @@
       }
     },
     "preview_game": {
-      "description": "Cindy에서 실시간 미리 보기를 엽니다. wall로 심사 크기를 비교하거나 카드에서 휴대폰으로 플레이하세요.",
+      "description": "Cindy에서 실시간 미리 보기를 엽니다. wall로 심사 크기를 비교하거나 카드에서 휴대폰으로 플레이하세요. 서버를 따로 실행할 필요가 없어요.",
       "parameters": {
         "/properties/dir": {
           "title": "게임 폴더",
-          "description": "워크스페이스 안의 게임 폴더 상대 경로. 생략하면 자동으로 감지합니다."
+          "description": "게임 폴더 경로. 워크스페이스 안이나 같은 프로젝트의 다른 위치를 지정할 수 있어요. 상대 경로는 워크스페이스 기준이며, 생략하면 워크스페이스 안에서 자동으로 감지합니다."
         },
         "/properties/view": {
           "title": "Studio 보기",
