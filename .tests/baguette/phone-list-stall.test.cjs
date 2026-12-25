@@ -153,10 +153,12 @@ async function chosenSimulator(t,next){
 const switchTo=s=>s.request('viewer_switch',{udid:sim,targetUdid:phone,task:session});
 const bindTo=s=>s.request('task_bind',{_task:session,udid:phone,_remote:true});
 const activity=method=>s=>s.request(method,{udid:phone,session_context:{session_id:session}});
-test('switching to a phone that turns out to be unavailable keeps the saved choice',async t=>{
-  const s=await chosenSimulator(t,{ms:6500,rows:[row('unavailable')]});
-  await assert.rejects(switchTo(s),e=>e.code==='DEVICE_UNAVAILABLE'&&e.execution==='not_executed');
-  assert.equal(s.saved(),sim);
+test('switching to or choosing a phone that turns out to be unavailable keeps the saved choice',async t=>{
+  for(const choose of [switchTo,bindTo]){
+    const s=await chosenSimulator(t,{ms:6500,rows:[row('unavailable')]});
+    await assert.rejects(choose(s),e=>e.code==='DEVICE_UNAVAILABLE'&&e.execution==='not_executed');
+    assert.equal(s.saved(),sim);
+  }
 });
 test('choosing a phone that turns out to be gone keeps the saved choice',async t=>{
   const s=await chosenSimulator(t,{ms:6500,rows:[]});
@@ -173,9 +175,18 @@ test('a phone known only from an earlier read cannot be chosen, and is not calle
 test('a task on a phone keeps showing it while the list stalls, and can still switch to a simulator',async t=>{
   let answer={ms:100};const s=setup(t,{list:()=>answer});
   await bindTo(s);answer={ms:Infinity};
-  const state=await s.request('remote_task_state',{_task:session});
-  assert.equal(state.device.udid,phone);assert.equal(state.device.stale,true);assert.equal(s.saved(),phone);
+  // Neither page may lose the phone, and the local one must not fail by trying to open its screen.
+  for(const page of ['remote_task_state','task_state']){
+    const state=await s.request(page,{_task:session});
+    assert.equal(state.device.udid,phone);assert.equal(state.device.stale,true);assert.equal(state.viewer,null);assert.equal(s.saved(),phone);
+  }
   const {result,ms}=await s.timed('viewer_switch',{udid:phone,targetUdid:sim,task:session});
+  assert.equal(result.state,'done');assert.equal(s.saved(),sim);assert.equal(ms,4000);
+});
+test('leaving a phone last seen offline does not wait for the phone list',async t=>{
+  let answer={ms:100};const s=setup(t,{list:()=>answer});
+  await bindTo(s);answer={ms:100,rows:[row('unavailable')]};await s.request('devices');
+  answer={ms:6500};const {result,ms}=await s.timed('viewer_switch',{udid:phone,targetUdid:sim,task:session});
   assert.equal(result.state,'done');assert.equal(s.saved(),sim);assert.equal(ms,4000);
 });
 test('an unknown ID is not called foreign while the phones cannot be read',async t=>{

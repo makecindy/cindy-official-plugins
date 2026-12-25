@@ -177,7 +177,8 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       // Reuse a running viewer without taking the runtime lock, so a page refresh
       // never makes an Agent tool call fail with BUSY.
       let url = await existingViewerUrl(device.udid, locale);
-      if (!url && !restarting) {
+      // A phone from an earlier read is shown, but opening it waits until a refresh confirms it.
+      if (!url && !restarting && !device.stale) {
         try { url = (await request('open_viewer', {udid:device.udid, _locale:locale}))?.url || null; }
         catch (error) { if (error.code === 'BUSY') waiting = true; else throw error; }
       }
@@ -267,7 +268,10 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       try {
       if (!tasks || !validSession(params._task)) throw failure('INVALID_ARGUMENT', 'Unknown task.');
       const listed = await dispatch('devices', {_confirm:[params.udid]});
-      if (!confirmedDevice(listed, params.udid)) throw failure('INVALID_ARGUMENT', 'Unknown device. Refresh the list.');
+      const chosen = confirmedDevice(listed, params.udid);
+      if (!chosen) throw failure('INVALID_ARGUMENT', 'Unknown device. Refresh the list.');
+      // The page may have offered a phone from an earlier read that has since disconnected.
+      if (chosen.kind === 'physical' && !chosen.isAvailable) throw failure('DEVICE_UNAVAILABLE', 'This phone is not connected. Connect it and try again.');
       await lifecycle.use(params.udid);
       await tasks.bind(params._task, params.udid);
       if (!params._remote) viewerClosed = false;

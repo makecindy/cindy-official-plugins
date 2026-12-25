@@ -47,7 +47,8 @@ function createDeviceManager({dispatch,exclusive,assertEnabled,touch,contextFile
   const source=listed.devices.find(d=>deviceId(d.udid)===deviceId(p.udid))||confirmedDevice(listed,p.udid);
   if(!source||!target)throw fail('DEVICE_NOT_OWNED','Select a device from this plugin.');
   if(!target.isAvailable)throw fail('DEVICE_UNAVAILABLE','The selected runtime is unavailable.');
-  if(!['Booted','Shutdown'].includes(source.state)||!['Booted','Shutdown'].includes(target.state))throw fail('BUSY','Wait for the device state change to complete.');
+  // An earlier read cannot tell what the device being left is doing now, and nothing is done to it.
+  if((!source.stale&&!['Booted','Shutdown'].includes(source.state))||!['Booted','Shutdown'].includes(target.state))throw fail('BUSY','Wait for the device state change to complete.');
   return {source,target};
  }
  async function start(p){
