@@ -45,8 +45,9 @@ function setup(t,{list,simMs=100,simulators=[sim],openViewer=null}){
   const execFile=(file,args,opts,done)=>{
     const tool=args[0]==='devicectl'?'devicectl':args[0]==='simctl'?'simctl':path.basename(file);launches.push(tool);
     const finish=(error,out='')=>done(error,out,'');
-    const {ms,rows=[row()]}=tool==='devicectl'?list():{ms:tool==='simctl'?simMs:100};
+    const {ms,rows=[row()],error}=tool==='devicectl'?list():{ms:tool==='simctl'?simMs:100};
     if(ms>opts.timeout)later(()=>finish(Error('killed')),opts.timeout);
+    else if(error)later(()=>finish(Error('devicectl failed')),ms);
     else later(()=>{
       if(tool==='devicectl')fs.writeFileSync(args[args.indexOf('--json-output')+1],JSON.stringify({info:{outcome:'success'},result:{devices:rows}}));
       finish(null,tool==='sw_vers'?'27.0':tool==='simctl'?JSON.stringify({devices:{'com.apple.CoreSimulator.SimRuntime.iOS-27-0':simulators.map(udid=>({udid,name:'iPhone',state:'Booted',isAvailable:true}))}}):'');
@@ -57,10 +58,10 @@ function setup(t,{list,simMs=100,simulators=[sim],openViewer=null}){
     'node:child_process':{execFile,spawn(){throw Error('not used');}},
     'node:os':{...os,homedir:()=>home},
     'node:fs/promises':clock.counted(fs.promises),
-    [path.join(node,'viewer.cjs')]:{viewing:()=>false},
-    [path.join(node,'physical/viewer.cjs')]:{createViewer:({devices})=>({configure(){},viewing:()=>false,open:async udid=>{await devices.target({udid});return {url:`http://phone.test/#${udid}`};}})},
+    [path.join(node,'viewer.cjs')]:{viewing:()=>false,stopViewer:async()=>({}),openViewer:async()=>({url:`http://simulator.test/#x`})},
+    [path.join(node,'physical/viewer.cjs')]:{createViewer:({devices})=>({configure(){},viewing:()=>false,close:async()=>{},open:async udid=>{await devices.target({udid});return {url:`http://phone.test/#${udid}`};}})},
     [path.join(node,'memory-mode.cjs')]:{createMemoryModes:()=>({verify:async()=>({mode:'saving'})})},
-    [path.join(node,'android/index.cjs')]:{createAndroid:()=>({owns:async()=>false,dispatch:async()=>({devices:[]})})},
+    [path.join(node,'android/index.cjs')]:{createAndroid:()=>({owns:async()=>false,viewer:{close:async()=>{}},dispatch:async()=>({devices:[]})})},
     [path.join(node,'agent.cjs')]:{createAgent:()=>({describe:async d=>({udid:d.udid,elements:[]}),screenshot:async d=>({udid:d.udid}),tap:async d=>({udid:d.udid,execution:'executed'})})},
   };
   const given={...clock.globals,process:{platform:'darwin',arch:'arm64',env:{}}};
@@ -84,6 +85,8 @@ function setup(t,{list,simMs=100,simulators=[sim],openViewer=null}){
   const request=(method,params={})=>clock.settle(runtime.request(method,params));
   return {request,wait:clock.wait,dispatch:(method,params)=>clock.settle(dispatch(method,params)),
     together:(...methods)=>clock.settle(Promise.all(methods.map(method=>runtime.request(method,{})))),
+    // Starts the first request, and the second one `ms` later, while the first is still waiting.
+    during:(first,ms,second)=>clock.settle(Promise.all([runtime.request(...first),new Promise(r=>later(r,ms)).then(()=>runtime.request(...second))])),
     timed:async(method,params)=>{const from=clock.now();const result=await request(method,params);return {result,ms:clock.now()-from};},
     saved:()=>JSON.parse(fs.readFileSync(bindings,'utf8')).bindings[session]?.udid,
     phoneReads:()=>launches.filter(l=>l==='devicectl').length};
@@ -187,8 +190,25 @@ test('a task on a phone keeps showing it while the list stalls, and can still sw
 test('a phone list that is always slow but succeeds still opens the screen of the chosen phone',async t=>{
   let ms=100;const s=setup(t,{list:()=>({ms})});
   await bindTo(s);ms=6500;
-  const state=await s.request('task_state',{_task:session});
+  // One list (6.5 s), then opening the screen confirms the phone again (twice 6.5 s), as before.
+  const {result:state,ms:took}=await s.timed('task_state',{_task:session});assert.equal(took,19500);
   assert.match(state.viewer.url,/^http:\/\/phone\.test\//);assert.equal(state.device.udid,phone);assert.equal(state.device.stale,undefined);
+});
+test('a phone list that fails is not read again to open a screen',async t=>{
+  let answer={ms:100};const s=setup(t,{list:()=>answer});
+  await bindTo(s);answer={ms:1500,error:true};const reads=s.phoneReads();
+  const {result,ms}=await s.timed('task_state',{_task:session});
+  assert.equal(ms,1500);assert.equal(s.phoneReads(),reads+1);assert.equal(result.device.stale,true);assert.equal(result.viewer,null);
+});
+test('closing the screen or choosing another device during the wait is respected',async t=>{
+  for(const [second,check] of [
+    [['close_viewer',{}],(s,state)=>{assert.equal(state.viewerClosed,true);assert.equal(state.viewer,null);}],
+    [['task_bind',{_task:session,udid:sim,_remote:true}],(s,state)=>{assert.equal(state.device.udid,sim);assert.equal(state.viewer.udid,sim);assert.equal(s.saved(),sim);}],
+  ]){
+    let ms=100;const s=setup(t,{list:()=>({ms})});
+    await bindTo(s);ms=6500;
+    check(s,(await s.during(['task_state',{_task:session}],3000,second))[0]);
+  }
 });
 test('a phone screen that is already open is kept without waiting for the phone list',async t=>{
   let answer={ms:100};const s=setup(t,{list:()=>answer,openViewer:'http://open.test/#x'});

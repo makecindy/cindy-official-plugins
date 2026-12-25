@@ -166,11 +166,13 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
   async function taskState(session, locale, {viewer:wantViewer=true}={}) {
     if (!tasks || !validSession(session)) throw failure('INVALID_ARGUMENT', 'Unknown task.');
     const bound = (await tasks.get(session))?.udid;
-    const list = async want => annotate((await dispatch('devices', {includeMemoryModes:true, ...want})).devices, session);
-    let devices = await list({_need:[bound]});
+    // An earlier read is enough to show a phone, but opening its screen needs this read to confirm it.
+    // Wait for that when there is no screen yet: a list that is always slow but succeeds would
+    // otherwise be found unfinished by every refresh, and the screen would never open.
+    const opening = wantViewer && bound && !viewerClosed && !await existingViewerUrl(bound, locale);
+    const devices = await annotate((await dispatch('devices', {includeMemoryModes:true, [opening ? '_confirm' : '_need']:[bound]})).devices, session);
     const binding = await tasks.get(session);
-    const find = () => binding ? devices.find(d => deviceId(d.udid) === deviceId(binding.udid)) || null : null;
-    let device = find();
+    const device = binding ? devices.find(d => deviceId(d.udid) === deviceId(binding.udid)) || null : null;
     let settings;
     try { settings = await load(); } catch { settings = {enabled:false, idleMinutes:null}; }
     let viewer = null, waiting = false;
@@ -179,10 +181,7 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       // Reuse a running viewer without taking the runtime lock, so a page refresh
       // never makes an Agent tool call fail with BUSY.
       let url = await existingViewerUrl(device.udid, locale);
-      // Opening a phone needs this read to confirm it. Wait for that here: a list that is always slow
-      // but succeeds would otherwise be found unfinished by every refresh, and never open the screen.
-      if (!url && !restarting && device.stale) { devices = await list({_confirm:[device.udid]}); device = find(); }
-      if (!url && !restarting && device?.state === 'Booted' && !device.stale) {
+      if (!url && !restarting && !device.stale) {
         try { url = (await request('open_viewer', {udid:device.udid, _locale:locale}))?.url || null; }
         catch (error) { if (error.code === 'BUSY') waiting = true; else throw error; }
       }
