@@ -21,6 +21,12 @@
  *    session's id and a tool call id of the form `<subagent conversation>:<call>`.
  *  - `PreInvocation` runs before every model call and counts from 0 for each new run.
  *
+ * The model can read every directory of its session, in ordinary turns without asking. So the hook
+ * directory holds nothing secret: the hooks reach this process through a Unix socket in that
+ * directory, which only the user's own processes can open (mode 0700), with no token or port. What
+ * such a process can send are hook events: they can neither approve a call nor lift a restriction.
+ * Node has no such socket on Windows, so support is not declared there.
+ *
  * It fails closed:
  *  - Since agy 1.5.25 a hook that fails lets the tool run, so the hook command prints a fixed `deny`
  *    whenever this process cannot be reached or does not answer in time.
@@ -31,9 +37,10 @@
  */
 
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 const { isObject, versionAtLeast } = require('./agy-mcp.js');
-const { createReadFileGate, detectReadGateRunner, writeReadGateHookAssets } = require('./remote-read-gate.js');
+const { detectReadGateRunner } = require('./remote-read-gate.js');
 
 /**
  * 1.5.27 made `force_ask` hold for tools without a permission rule of their own, and 1.6.2 made the
@@ -42,6 +49,8 @@ const { createReadFileGate, detectReadGateRunner, writeReadGateHookAssets } = re
 const PERMISSION_GATE_MIN_VERSION = Object.freeze([1, 6, 2]);
 const RESTRICTED_SCOPE = 'all-tool-calls';
 const HOOK_NAME = 'cindy-permission-gate';
+/** Beside `.agents/`, where agy runs the hooks; a short name, as socket paths are limited to about 100 bytes. */
+const SOCKET_FILE = 'gate.sock';
 /** Seconds agy gives a hook. The helper gives up after 5 and prints the fallback in time. */
 const HOOK_TIMEOUT_SECONDS = 10;
 /** Hooks get the whole tool input and the user's message; the largest ACP message is 16 MiB. */
@@ -146,33 +155,62 @@ function createTurnTracker() {
 }
 
 /**
+ * The hook commands. Both print the gate's answer (empty: the tool runs as usual). Without an
+ * answer `gated` prints the fixed `deny`, and `advisory` prints nothing.
+ */
+function hookCommands(runner) {
+  const quote = (value) => `'${value.replace(/'/g, "'\\''")}'`;
+  const client = `const q = require("node:http").request({ socketPath: "../${SOCKET_FILE}", method: "POST", timeout: 5000 }, `
+    + '(r) => { if (r.statusCode !== 200) process.exit(1); r.pipe(process.stdout); }); '
+    + 'q.on("timeout", () => process.exit(1)); q.on("error", () => process.exit(1)); process.stdin.pipe(q);';
+  const ask = runner.kind === 'curl'
+    ? `${runner.command} -q -s -f --noproxy '*' --max-time 5 --unix-socket ../${SOCKET_FILE} -H 'Content-Type: application/json' --data-binary @- http://localhost/`
+    : `${quote(runner.bin)} -e ${quote(client)}`;
+  return {
+    gated: `answer=$(${ask}) && printf '%s' "$answer" || printf '%s\\n' ${quote(DENY_BODY)}`,
+    advisory: `${ask} || true`,
+  };
+}
+
+/** Answers the hooks: `decide(payload)` returns the text a hook prints. */
+function createHookServer(decide) {
+  return http.createServer((req, res) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > MAX_HOOK_BYTES) req.destroy();
+      else chunks.push(chunk);
+    });
+    req.on('end', () => {
+      let body;
+      try {
+        body = decide(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        res.statusCode = 400;
+      }
+      res.setHeader('connection', 'close');
+      res.end(body);
+    });
+    req.on('error', () => {});
+  });
+}
+
+/**
  * Installs the hooks into `hookDir` (a private directory of this launch) and returns the relay
- * side of the gate, or null when this computer has no helper to run the hooks with.
+ * side of the gate, or null when this computer cannot run the hooks.
  */
 function createPermissionGate(hookDir, { platform = process.platform, runner = detectReadGateRunner({ platform }) } = {}) {
-  if (!hookDir || !runner) return null;
+  if (!hookDir || !runner || platform === 'win32') return null;
   const agentsDir = path.join(hookDir, '.agents');
   const tracker = createTurnTracker();
-  const gate = createReadFileGate({
-    getAppDataDir: () => null,
-    getActiveSessionId: () => null,
-    denyReason: DENY_REASON,
-    maxBodyBytes: MAX_HOOK_BYTES,
-    decide: (payload) => ({ body: tracker.hook(payload) }),
-  });
-  let endpoint = null;
+  const server = createHookServer(tracker.hook);
+  const commands = hookCommands(runner);
+  let listening = false;
   let declared = false;
 
   function install() {
     fs.mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
-    const commands = writeReadGateHookAssets(agentsDir, {
-      // Until the gate listens, the helper reaches nothing and every tool call is denied.
-      ...(endpoint ?? { url: 'http://127.0.0.1:1/', token: 'pending' }),
-      runner,
-      platform,
-      maxBodyBytes: MAX_HOOK_BYTES,
-      fallback: platform === 'win32' ? `echo ${DENY_BODY}` : `printf '%s\\n' '${DENY_BODY}'`,
-    });
     const handler = (command) => ({ type: 'command', command, timeout: HOOK_TIMEOUT_SECONDS });
     const hooksFile = path.join(agentsDir, 'hooks.json');
     const hooks = `${JSON.stringify({
@@ -190,20 +228,21 @@ function createPermissionGate(hookDir, { platform = process.platform, runner = d
   try {
     install();
   } catch {
-    gate.close();
     return null;
   }
-  gate.ready.then((address) => {
-    endpoint = { url: address.url, token: address.token };
-    install();
-  }).catch(() => { endpoint = null; });
+  // Until the socket is there, and after it is gone, every tool call is denied.
+  const ready = new Promise((resolve) => {
+    server.once('listening', () => { listening = true; resolve(); });
+    server.on('error', resolve);
+    server.listen(path.join(hookDir, SOCKET_FILE));
+  });
 
   return {
-    ready: gate.ready,
-    close: gate.close,
+    ready,
+    close: () => { server.close(); server.closeAllConnections(); },
 
     completeInitializeResult(result) {
-      if (!endpoint || !isObject(result) || !versionAtLeast(result.agentInfo?.version, PERMISSION_GATE_MIN_VERSION)) return result;
+      if (!listening || !isObject(result) || !versionAtLeast(result.agentInfo?.version, PERMISSION_GATE_MIN_VERSION)) return result;
       declared = true;
       const meta = isObject(result._meta) ? result._meta : {};
       return { ...result, _meta: { ...meta, permissionGate: { supported: true } } };

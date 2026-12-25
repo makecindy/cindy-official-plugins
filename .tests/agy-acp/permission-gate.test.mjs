@@ -34,9 +34,9 @@ function runHook(hookDir, payload) {
   const agents = path.join(hookDir, '.agents');
   const hooks = JSON.parse(fs.readFileSync(path.join(agents, 'hooks.json'), 'utf8'))['cindy-permission-gate'];
   const handler = payload.hookEventName === 'PreToolUse' ? hooks.PreToolUse[0].hooks[0] : hooks.PreInvocation[0];
-  const child = process.platform === 'win32'
-    ? spawn('cmd.exe', ['/d', '/s', '/c', `"${handler.command}"`], { cwd: agents, windowsVerbatimArguments: true })
-    : spawn('/bin/sh', ['-c', handler.command], { cwd: agents });
+  // A proxy in the task's environment must not see the hooks' requests.
+  const env = { ...process.env, http_proxy: 'http://127.0.0.1:1', all_proxy: 'http://127.0.0.1:1', no_proxy: '', NO_PROXY: '' };
+  const child = spawn('/bin/sh', ['-c', handler.command], { cwd: agents, env });
   child.stdin.on('error', () => {});
   child.stdin.end(JSON.stringify(payload));
   let stdout = '';
@@ -91,7 +91,7 @@ async function gatedRelay(t, { version = '1.6.3', runner = detectReadGateRunner(
   };
 }
 
-describe('Antigravity permission gate', () => {
+describe('Antigravity permission gate', { skip: process.platform === 'win32' }, () => {
   test('is declared only when the hooks are installed and agy can hold every tool call', async (t) => {
     const current = await gatedRelay(t);
     assert.deepEqual(current.client[0].result._meta, {
@@ -101,6 +101,7 @@ describe('Antigravity permission gate', () => {
     assert.equal(old.client[0].result._meta.permissionGate, undefined);
     assert.equal(createPermissionGate(old.hookDir, { runner: null }), null);
     assert.equal(createPermissionGate(undefined), null);
+    assert.equal(createPermissionGate(old.hookDir, { platform: 'win32', runner: { kind: 'curl', command: 'curl.exe' } }), null);
   });
 
   test('the hooks reach each session through a directory of their own, never through the project', async (t) => {
@@ -113,6 +114,20 @@ describe('Antigravity permission gate', () => {
     }
     const old = await gatedRelay(t, { version: '1.6.1' });
     assert.equal(old.agent.at(-1).params.additionalDirectories, undefined, 'an agy without support gets no hooks');
+  });
+
+  test('the directory the model can read holds no credential or address, only the hooks and a socket', async (t) => {
+    for (const runner of [{ kind: 'curl', command: 'curl' }, { kind: 'node', bin: process.execPath }]) {
+      const { hookDir } = await gatedRelay(t, { runner });
+      const entries = fs.readdirSync(hookDir, { recursive: true }).sort();
+      assert.deepEqual(entries, ['.agents', path.join('.agents', 'hooks.json'), 'gate.sock']);
+      assert.equal(fs.statSync(hookDir).mode & 0o777, 0o700);
+      const hooks = fs.readFileSync(path.join(hookDir, '.agents', 'hooks.json'), 'utf8');
+      assert.doesNotMatch(hooks, /authorization|bearer|token|127\.0\.0\.1/i);
+      // The same for every launch: nothing in it was made for this one.
+      const other = await gatedRelay(t, { runner });
+      assert.equal(fs.readFileSync(path.join(other.hookDir, '.agents', 'hooks.json'), 'utf8'), hooks);
+    }
   });
 
   test('a restricted turn makes agy ask about every tool call and the request names the turn', async (t) => {
@@ -152,11 +167,9 @@ describe('Antigravity permission gate', () => {
     const { code, answer } = await relay.hook(toolUse('c1'));
     assert.equal(code, 0);
     assert.equal(answer.decision, 'deny');
-    fs.rmSync(path.join(relay.hookDir, '.agents', 'cindy-read-gate.curl'), { force: true });
-    assert.equal((await relay.hook(toolUse('c2'))).answer.decision, 'deny');
   });
 
-  test('works through the Node helper where curl is missing', { skip: process.platform === 'win32' }, async (t) => {
+  test('works through the Node helper where curl is missing', async (t) => {
     const relay = await gatedRelay(t, { runner: { kind: 'node', bin: process.execPath } });
     await relay.prompt(3, 'turn-owner');
     assert.equal((await relay.hook(toolUse('c1', { args: { Content: 'x'.repeat(1024 * 1024) } }))).answer, null);
@@ -209,7 +222,7 @@ describe('Antigravity permission gate', () => {
     assert.deepEqual(relay.stops, []);
   });
 
-  test('a task that starts in its project offers the gate and leaves the project alone', { skip: process.platform === 'win32' }, async (t) => {
+  test('a task that starts in its project offers the gate and leaves the project alone', async (t) => {
     const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-gate-entry-')));
     const project = path.join(home, 'project');
     const bin = path.join(home, 'bin');
@@ -282,6 +295,19 @@ describe('Antigravity permission gate turn tracking', () => {
     tracker.hook(invocation('sub', 0));
     assert.equal(decision(tracker, toolUse('c2', { conversationId: 'sub' })), 'force_ask');
     assert.equal(tracker.turnOf('one', 'sub:c2').turnId, 'guest');
+  });
+
+  test('hook events sent by another process cannot lift a restriction', () => {
+    const tracker = createTurnTracker();
+    tracker.startTurn('one', { turnId: 'owner' });
+    tracker.hook(invocation('sub'));
+    tracker.startTurn('one', { turnId: 'guest', scope: RESTRICTED });
+    for (const payload of [invocation(), invocation('sub'), invocation('new'), toolUse('c1'), toolUse('c1', { conversationId: 'sub' }),
+      { hookEventName: 'PreInvocation', conversationId: 'one', rootConversationId: 'other' }, {}, null]) tracker.hook(payload);
+    assert.equal(decision(tracker, toolUse('c1')), 'force_ask');
+    assert.equal(decision(tracker, toolUse('c2', { conversationId: 'sub' })), 'force_ask');
+    assert.equal(decision(tracker, toolUse('c3', { conversationId: 'new' })), 'force_ask');
+    assert.equal(tracker.turnOf('one', 'c1').turnId, 'guest');
   });
 
   test('a call that belongs to no known turn is denied once a restricted turn was seen', () => {
