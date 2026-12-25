@@ -130,6 +130,7 @@ function createCliMaintenance(deps) {
 
   let active = false;
   let activeToken = null;
+  let cancelCleanup = null;
   const activeChildren = new Set();
 
   function isActive() {
@@ -567,7 +568,20 @@ function createCliMaintenance(deps) {
         detail,
       };
     }
-    const afterRes = await runTracked(afterPath, ['--version'], timings.verifyTimeoutMs);
+    if (afterPath !== choice.path) {
+      const detail = 'The resolved kiro-cli changed after update; check again before continuing.';
+      reporter.step('failed', detail);
+      reporter.flush();
+      return {
+        ok: false,
+        state: 'unknown',
+        error: 'path-changed',
+        previousVersion,
+        version: null,
+        detail,
+      };
+    }
+    const afterRes = await runTracked(choice.path, ['--version'], timings.verifyTimeoutMs);
     if (token.cancelled) return cancelUpdate();
     const version = afterRes && afterRes.ok && typeof parseVersion === 'function'
       ? (parseVersion(afterRes.stdout || afterRes.stderr) || null)
@@ -599,7 +613,7 @@ function createCliMaintenance(deps) {
       previousVersion,
       version,
       latestVersion: version,
-      cliPath: afterPath,
+      cliPath: choice.path,
     };
   }
 
@@ -623,9 +637,13 @@ function createCliMaintenance(deps) {
     const token = { cancelled: false, timedOut: false };
     activeToken = token;
     try {
-      if (action === 'check') return await check(token);
-      return await runUpdate(token, params && params.op ? String(params.op) : 'update', expectedCliPath);
+      const result = action === 'check'
+        ? await check(token)
+        : await runUpdate(token, params && params.op ? String(params.op) : 'update', expectedCliPath);
+      if (cancelCleanup) await cancelCleanup;
+      return result;
     } finally {
+      if (cancelCleanup) await cancelCleanup;
       active = false;
       activeToken = null;
       activeChildren.clear();
@@ -639,15 +657,21 @@ function createCliMaintenance(deps) {
     for (const child of children) {
       if (typeof killTree === 'function') killTree(child, 'SIGTERM');
     }
-    if (children.length > 0) {
-      const timer = setTimeout(() => {
-        // Escalate against the whole process group even if the launched parent
-        // already exited; descendants may still be installing or holding pipes.
-        for (const child of children) {
-          if (child && typeof killTree === 'function') killTree(child, 'SIGKILL');
-        }
-      }, timings.cancelGraceMs);
-      if (timer.unref) timer.unref();
+    if (children.length > 0 && !cancelCleanup) {
+      cancelCleanup = new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          // Escalate against the whole process group even if the launched parent
+          // already exited; descendants may still be installing or holding pipes.
+          try {
+            for (const child of children) {
+              if (child && typeof killTree === 'function') killTree(child, 'SIGKILL');
+            }
+          } finally {
+            cancelCleanup = null;
+            resolve();
+          }
+        }, timings.cancelGraceMs);
+      });
     }
     return { ok: true, cancelled: true };
   }

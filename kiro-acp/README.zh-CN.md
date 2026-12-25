@@ -26,7 +26,7 @@ Ask 模式下，我们用一条 shell 命令验证了审批流程。执行 `slee
 - macOS、Cindy 0.1.160、Kiro CLI 3.8.2。已有 Cindy 任务选用 `claude-opus-5.5`，同一 Kiro 会话记录了相同模型和四轮成功结果。本地 ACP 验证还确认切换到 `deepseek-3.2` 后，Kiro 保存了对应的模型 ID。
 - 设置页支持模型目录读取、登录检测、重新检测，以及一键脱敏健康诊断（不含邮箱、路径或凭据，可直接复制报障）。慢速 `/usage` 查询在 worker 中最多等待 45 秒、设置页最多等待 60 秒。可选模型由本机 CLI 和账号决定。
 - 设置页可将引擎模式设为自动（优先 v3）、v3 或 v2。保存后仅影响新本机任务；远程工作区仍要求 v3，选择 v2 时会 fail-closed 拒绝启动。配置缺失或无效时安全回退为自动。
-- 设置页可用 `kiro-cli update --check` 只读检查 CLI 更新，并仅在用户明确点击后运行 `kiro-cli update` 原地升级。检查更新结果与解析到的 CLI 路径绑定：切换路径会清除旧的更新结果，升级前若解析路径与已检查路径不一致则拒绝执行。维护操作串行互斥，支持取消与超时清理，日志自动脱敏 ANSI/控制字符、用户主目录路径、URL 凭据与常见令牌；升级后执行 `--version` 版本校验，不支持原地升级时给出官方手动更新指引。升级不会中断正在运行的任务或其 `kiro-cli` 进程。
+- 设置页可用 `kiro-cli update --check` 只读检查 CLI 更新，并仅在用户明确点击后运行 `kiro-cli update` 原地升级。检查更新结果与解析到的 CLI 路径绑定：切换路径会清除旧的更新结果，升级前若解析路径与已检查路径不一致则拒绝执行，升级后的 `--version` 校验也始终绑定本次更新的路径而不会回退采用另一份安装的版本。维护操作串行互斥，支持取消与超时清理，日志自动脱敏 ANSI/控制字符、用户主目录路径、URL 凭据与常见令牌；升级后执行 `--version` 版本校验，不支持原地升级时给出官方手动更新指引。升级不会中断正在运行的任务或其 `kiro-cli` 进程。
 - 支持本机工作区、远程工作区（`--cindy-remote-workspace`，通过独立沙箱内的 `cindy-remote` Agent 禁用 Kiro 本地内置工具，仅允许挂载的 Cindy 远程 MCP 工具）、同账号仅宿主工具工作区（`--cindy-remote-workspace --cindy-host-tools-only`）与多账号隔离目录（`--cindy-account-dir`）。跨账号访客工作区（`--cindy-guest-workspace`）暂时停用，收到访客参数时拒绝启动且不回退普通会话。
 - 支持套餐/赠送额度余量查询（`usage` / `usageDetail`）、实时上下文窗口环形进度（兼容 ACP V2 与 V3），以及原生 `/compact` 上下文压缩。
 - 对实验模型偶发泄出的工具调用 XML 文本做流式过滤与单次自动纠偏重试，并对瞬时网络/超时错误自动退避重试。ACP 错误附带结构化 `error.data._meta.cindy` 元数据（`usage-limit` 重置时间/模型、脱敏 `network-error` 代理、`auth-required`、`overloaded` 及可操作的 `action-required` 提示），重试遵循 `Retry-After` 并带抖动，且绝不重放工具副作用状态不明的请求。
