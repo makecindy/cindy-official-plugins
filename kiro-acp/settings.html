@@ -81,6 +81,8 @@
   .usage-track { height: 6px; border-radius: 999px; background: var(--surface-chip, #efefec); overflow: hidden; }
   .usage-fill { height: 100%; border-radius: 999px; background: var(--badge-success-fg, #1f6b3a); transition: width 180ms ease-out; }
   .diag-output { margin: 10px 0 0; white-space: pre-wrap; }
+  .cli-log { margin: 10px 0 0; max-height: 180px; overflow: auto; white-space: pre-wrap; }
+  .cli-actions { margin: 0; }
   .foot { margin: 16px 0 0; color: var(--text-tertiary, #8a8a86); font-size: 12px; }
 </style>
 </head>
@@ -153,6 +155,20 @@
     </div>
     <p class="help" id="engine-help"></p>
     <p class="note" id="engine-feedback" hidden></p>
+  </section>
+
+  <section class="section" id="cli-section">
+    <div class="section-head">
+      <div class="section-title" id="cli-title"></div>
+      <div class="actions cli-actions">
+        <button type="button" id="cli-check"></button>
+        <button type="button" id="cli-update" hidden></button>
+        <button type="button" id="cli-cancel" hidden></button>
+      </div>
+    </div>
+    <p class="help" id="cli-desc"></p>
+    <p class="note" id="cli-feedback" hidden></p>
+    <pre class="code-box cli-log" id="cli-log" hidden></pre>
   </section>
 
   <section class="section" id="diagnostics-section">

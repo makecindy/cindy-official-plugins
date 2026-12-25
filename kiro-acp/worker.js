@@ -16,6 +16,10 @@
  *   clearKiroPath()          -> { ok: true } | { ok: false, error, detail? }
  *   setEngineMode({ mode })  -> { ok: true, mode } | { ok: false, error, detail? }
  *   diagnostics(params)      -> { ok: true, generatedAt, checks, summaryText }
+ *   cliMaintenance({ action: 'check'|'update', op? }) -> { ok, state, ... }
+ *     Sends `cli-progress` notifications with sanitized steps/logs and `progress`
+ *     keep-alive notifications while updating.
+ *   cliMaintenanceCancel()   -> { ok: true, cancelled }
  */
 
 const os = require('node:os');
@@ -26,10 +30,12 @@ const {
   detectKiro,
   killTree,
   makeFingerprint,
+  parseKiroVersion,
   parseUsageOutput,
   probeAuthStatus,
   readEngineMode,
   readUsageCache,
+  resolveKiroChoice,
   resolveKiroLaunchChoice,
   runKiroCommand,
   spawnKiro,
@@ -49,6 +55,7 @@ const {
   markIsolationUnverified,
   snapshotIsolatedStoreFiles,
 } = require('./kiro-account-dir.js');
+const { createCliMaintenance } = require('./cli-maintenance.js');
 
 const HARNESS_ID = 'kiro';
 const ACCOUNT_LOGIN_METHOD = 'kiro-cli';
@@ -132,6 +139,11 @@ function trackChild(child) {
   child.once('exit', () => activeChildren.delete(child));
 }
 
+function untrackChild(child) {
+  if (!child) return;
+  activeChildren.delete(child);
+}
+
 function stopActiveChildren() {
   if (activeLogin) {
     activeLogin.cancelled = true;
@@ -154,6 +166,42 @@ function replyError(id, code, message, data) {
   if (data !== undefined) err.data = data;
   reply({ jsonrpc: '2.0', id, error: err });
 }
+
+function notify(method, params) {
+  reply({ jsonrpc: '2.0', method, params });
+}
+
+function runTrackedCliCommand(kiroPath, args, timeoutOrOptions, maybeOptions) {
+  let timeout = timeoutOrOptions;
+  let options = maybeOptions;
+  if (typeof timeoutOrOptions === 'object' && timeoutOrOptions !== null) {
+    timeout = undefined;
+    options = timeoutOrOptions;
+  }
+  const extra = options && typeof options === 'object' ? options : {};
+  const merged = {
+    ...extra,
+    onSpawn(child) {
+      if (typeof extra.onSpawn === 'function') extra.onSpawn(child);
+      trackChild(child);
+    },
+  };
+  return timeout === undefined
+    ? runKiroCommand(kiroPath, args, merged)
+    : runKiroCommand(kiroPath, args, timeout, merged);
+}
+
+const cliMaintenanceManager = createCliMaintenance({
+  resolveKiroChoice: (options) => resolveKiroChoice({ ...(options || {}), onSpawn: trackChild }),
+  runTrackedCommand: runTrackedCliCommand,
+  spawnKiro,
+  parseVersion: parseKiroVersion,
+  killTree,
+  notify,
+  clearResolveCache: () => {},
+  trackChild,
+  untrackChild,
+});
 
 function getEffectiveUsageTtlMs(cache, nowMs) {
   const lastActiveAt = cache && typeof cache.lastActiveAt === 'number' ? cache.lastActiveAt : 0;
@@ -627,6 +675,12 @@ const handlers = {
   },
   async diagnostics(params) {
     return handleDiagnostics(params);
+  },
+  async cliMaintenance(params) {
+    return cliMaintenanceManager.handle(params);
+  },
+  async cliMaintenanceCancel() {
+    return cliMaintenanceManager.cancel();
   },
 };
 
