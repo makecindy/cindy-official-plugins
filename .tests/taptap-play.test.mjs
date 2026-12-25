@@ -1473,6 +1473,8 @@ test('工作区被收起时点试玩说明怎么恢复，恢复后带上首包�
     const bytes = Number(new URL(opened[0].url).searchParams.get('cindyBytes'));
     assert.ok(bytes > 20000 && bytes < 25000, String(bytes));
     assert.match(cards.at(-1), /已在你点按钮的设备上打开/);
+    const needsFiles = [...cards.at(-1).matchAll(/data-ghost-action="([^"]+)"[^>]*data-ghost-restore-workspace=""/g)].map(m => m[1]);
+    assert.deepEqual(needsFiles, ['open_phone', 'open_wall']);
 
     result = { ok: false, errorCode: 'RATE_LIMITED', message: 'slow down' };
     await tap();

@@ -176,12 +176,13 @@ const CARD_BUTTON = 'display:inline-flex;align-items:center;justify-content:cent
 const CARD_PRIMARY = 'border:0;--bg:var(--text-primary,#18181b);--hover:color-mix(in srgb,var(--text-primary) 88%,transparent);color:var(--surface,#fff);font-weight:600';
 const CARD_SECONDARY = 'border:1px solid var(--border-default,rgba(128,128,128,.32));color:inherit;--bg:transparent;--hover:color-mix(in srgb,transparent,currentColor 7%)';
 
-function btn(id, label, { primary = false, pending = '', toggle, taskShortcut } = {}) {
+// needsFiles：点击后要读任务工作区里的文件。工作区被收起时，新版 Cindy 会先恢复再把点击交过来，旧版忽略
+function btn(id, label, { primary = false, pending = '', toggle, taskShortcut, needsFiles = false } = {}) {
   const style = primary ? CARD_PRIMARY : CARD_SECONDARY;
   const shortcut = taskShortcut
     ? ` data-ghost-task-shortcut="${esc(taskShortcut.icon)}" data-ghost-task-shortcut-title="${esc(taskShortcut.title || label)}"`
     : '';
-  return `<button data-ghost-action="${id}"${shortcut} aria-label="${esc(label)}"${primary ? ' data-ghost-primary' : ''}${pending ? ` data-ghost-pending-label="${esc(pending)}"` : ''}${toggle ? ` data-ghost-toggle="${toggle}"` : ''} style="${CARD_BUTTON}${style}">${esc(label)}</button>`;
+  return `<button data-ghost-action="${id}"${shortcut} aria-label="${esc(label)}"${primary ? ' data-ghost-primary' : ''}${pending ? ` data-ghost-pending-label="${esc(pending)}"` : ''}${toggle ? ` data-ghost-toggle="${toggle}"` : ''}${needsFiles ? ' data-ghost-restore-workspace=""' : ''} style="${CARD_BUTTON}${style}">${esc(label)}</button>`;
 }
 
 function linkBtn(url, label, style = CARD_BUTTON + CARD_SECONDARY) {
@@ -285,10 +286,10 @@ function renderPreviewCard(data, _unused, note) {
       : L(`本地预览 · ${mode} · 改代码自动刷新`, `Local preview · ${mode} · reloads when code changes`),
     actions: [
       btn('open_phone', L('试玩', 'Play'), {
-        primary: true, pending: L('正在打开…', 'Opening…'),
+        primary: true, pending: L('正在打开…', 'Opening…'), needsFiles: true,
         ...(data.hasNewer ? {} : { taskShortcut: { icon: 'gamepad', title: data.title || data.gameId } }),
       }),
-      btn('open_wall', L('5 种尺寸', '5 sizes')),
+      btn('open_wall', L('5 种尺寸', '5 sizes'), { needsFiles: true }),
       btn('stop_server', L('停止预览', 'Stop')),
     ],
     note,
@@ -804,7 +805,7 @@ function renderCoverCard(data, note = '', done = '') {
     actions: [
       btn('apply_cover', L('用作封面', 'Use'), { primary: true, pending: L('正在写入…', 'Saving…') }),
       btn('discard_cover', L('不用', 'Discard')),
-      data.studioUrl ? btn('open_look', L('看效果', 'Studio')) : '',
+      data.studioUrl ? btn('open_look', L('看效果', 'Studio'), { needsFiles: true }) : '',
     ],
     note,
   });
