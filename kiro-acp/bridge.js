@@ -701,7 +701,6 @@ function hasHostToolsToolIdentity(toolObj) {
     || asNonEmptyString(kiroMeta.serverName)
     || asNonEmptyString(kiroMeta.toolName)
     || asNonEmptyString(asRecord(kiroMeta.consent).resource)
-    || asNonEmptyString(asRecord(obj.rawInput).id)
     || /^mcp:[^:]+:.+$/.test(name),
   );
 }
@@ -2258,9 +2257,9 @@ function createBridgeState(emitCallback, options = {}) {
               return [];
             }
           }
-          const formatted = hasIdentity || update.sessionUpdate === 'tool_call'
-            ? formatHostToolsOnlyToolCall(update, allowedRemoteMcpServers, hostToolsToolCalls)
-            : update;
+          const formatted = formatHostToolsOnlyToolCall(
+            update, allowedRemoteMcpServers, hostToolsToolCalls, { allowKnownFallback: true },
+          );
           if (formatted !== update) {
             return [{
               ...msg,

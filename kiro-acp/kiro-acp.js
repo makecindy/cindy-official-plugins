@@ -193,6 +193,36 @@ function ensureStorageSubdir(dir) {
   }
 }
 
+function writeFileAtomically(targetPath, content) {
+  const dir = path.dirname(targetPath);
+  const fileName = path.basename(targetPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const dirStat = fs.lstatSync(dir);
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    throw new Error(`agent configuration directory is a symlink or non-directory at "${path.basename(dir)}"`);
+  }
+  const tempPath = path.join(
+    dir,
+    `.${fileName}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`,
+  );
+  let fd;
+  try {
+    fd = fs.openSync(tempPath, 'wx', 0o600);
+    fs.writeFileSync(fd, content, 'utf8');
+    if (typeof fs.fsyncSync === 'function') fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    // rename replaces the directory entry itself and never follows a symlink at targetPath.
+    fs.renameSync(tempPath, targetPath);
+  } catch (error) {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+    try { fs.unlinkSync(tempPath); } catch {}
+    throw error;
+  }
+}
+
 function detachSandboxLinks(linkPaths) {
   for (const linkPath of linkPaths) {
     try {
@@ -270,8 +300,7 @@ function createWorkspaceSandbox(guest, hostToolsOnly = false) {
       };
     const serialized = JSON.stringify(agentConfig, null, 2) + '\n';
     for (const dir of activeAgentsDirs) {
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      fs.writeFileSync(path.join(dir, `${agentName}.json`), serialized, { mode: 0o600 });
+      writeFileAtomically(path.join(dir, `${agentName}.json`), serialized);
     }
   };
 

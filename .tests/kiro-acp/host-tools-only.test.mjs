@@ -301,6 +301,26 @@ test('bridge host-tools-only enforces single HTTP MCP, storageDirectory, history
     },
   });
   assert.equal(toolUpdate.toClient[0].params.update.toolCallId, 'tc-1');
+  assert.equal(toolUpdate.toClient[0].params.update.name, 'mcp:my_app:list_items');
+  assert.equal(toolUpdate.toClient[0].params.update.title, 'list_items');
+
+  const businessRawInputUpdate = st.handleAgentMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess-hto',
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tc-1',
+        status: 'in_progress',
+        rawInput: { id: 'item-123' },
+      },
+    },
+  });
+  assert.equal(violations.length, 0);
+  assert.equal(businessRawInputUpdate.toClient[0].params.update.name, 'mcp:my_app:list_items');
+  assert.equal(businessRawInputUpdate.toClient[0].params.update.title, 'list_items');
+  assert.deepEqual(businessRawInputUpdate.toClient[0].params.update.rawInput, { id: 'item-123' });
 
   const titledUpdate = st.handleAgentMessage({
     jsonrpc: '2.0',
@@ -343,6 +363,20 @@ test('bridge host-tools-only enforces single HTTP MCP, storageDirectory, history
   });
   assert.equal(permissionWithoutTitle.toClient[0].params.toolCall.name, 'mcp:my_app:list_items');
   assert.equal(permissionWithoutTitle.toClient[0].params.toolCall.toolCallId, 'tc-1');
+
+  const permissionWithBusinessRawInput = st.handleAgentMessage({
+    jsonrpc: '2.0',
+    id: 102,
+    method: 'session/request_permission',
+    params: {
+      sessionId: 'sess-hto',
+      toolCall: { toolCallId: 'tc-1', rawInput: { id: 'item-123' } },
+      options: [],
+    },
+  });
+  assert.equal(permissionWithBusinessRawInput.toClient.length, 1);
+  assert.equal(permissionWithBusinessRawInput.toClient[0].params.toolCall.name, 'mcp:my_app:list_items');
+  assert.equal(permissionWithBusinessRawInput.toClient[0].params.toolCall.title, 'list_items');
 
   const canonicalPermission = st.handleAgentMessage({
     jsonrpc: '2.0',
@@ -483,6 +517,14 @@ test('kiro-acp.js host-tools-only launch binds storageDirectory, isolates tempor
   const storageDir = path.join(dir, 'host-storage');
   const reportPath = path.join(dir, 'mock-report.jsonl');
   for (const d of [binDir, home, dataDir]) fs.mkdirSync(d, { recursive: true });
+  const symlinkFixture = process.platform !== 'win32';
+  const outsideAgentPath = path.join(dir, 'outside-agent.json');
+  if (symlinkFixture) {
+    fs.writeFileSync(outsideAgentPath, '{"outside":true}\n');
+    const seededAgentsDir = path.join(storageDir, 'workspace', '.kiro', 'agents');
+    fs.mkdirSync(seededAgentsDir, { recursive: true });
+    fs.symlinkSync(outsideAgentPath, path.join(seededAgentsDir, 'cindy-remote.json'));
+  }
 
   const mockScript = path.join(dir, 'mock-kiro.cjs');
   fs.writeFileSync(mockScript, `
@@ -661,6 +703,10 @@ test('kiro-acp.js host-tools-only launch binds storageDirectory, isolates tempor
   const storedAgent = path.join(storageDir, 'workspace', '.kiro', 'agents', 'cindy-remote.json');
   assert.equal(fs.existsSync(storedAgent), true);
   assert.equal(JSON.parse(fs.readFileSync(storedAgent, 'utf8')).includeMcpJson, false);
+  if (symlinkFixture) {
+    assert.equal(fs.readFileSync(outsideAgentPath, 'utf8'), '{"outside":true}\n');
+    assert.equal(fs.lstatSync(storedAgent).isSymbolicLink(), false);
+  }
   assert.equal(fs.existsSync(path.dirname(newReport.kiroHome)), false, 'ephemeral sandbox must be cleaned up while storageDirectory is preserved');
 });
 
