@@ -20,6 +20,9 @@
  *   page -> { type: 'diagnostics-request', reqId }
  *   main -> { type: 'diagnostics-ack', reqId }
  *   main -> { type: 'diagnostics-result', reqId, diagnostics }
+ *   page -> { type: 'cli-maintenance-request', reqId, action: 'check'|'update'|'cancel' }
+ *   main -> { type: 'cli-maintenance-ack', reqId }
+ *   main -> { type: 'cli-state', cliState, reqId? }
  */
 (function () {
   'use strict';
@@ -31,6 +34,11 @@
   var USAGE_DETAIL_TIMEOUT_MS = 55000;
   var DIAGNOSTICS_TIMEOUT_MS = 20000;
   var ENGINE_MODE_TIMEOUT_MS = 10000;
+  var CLI_CHECK_TIMEOUT_MS = 40000;
+  var CLI_UPDATE_TIMEOUT_MS = 30000;
+  var CLI_UPDATE_MAX_TOTAL_MS = 300000;
+  var MAX_CLI_LOGS = 200;
+  var CLI_STATES = ['newer', 'current', 'installed', 'missing', 'unsupported', 'cancelled', 'unknown'];
   var MODELS_MIN_INTERVAL_MS = 60000;
   var MODELS_RETRY_MS = 4000;
   var MAX_REMEMBERED_REQUESTS = 32;
@@ -65,6 +73,22 @@
   var lastCheckedAt = 0;
   var lastUsageDetail = null;
   var engineMode = 'auto';
+  var lastCliState = {
+    busy: false,
+    state: 'unknown',
+    op: null,
+    currentVersion: null,
+    latestVersion: null,
+    detail: null,
+    error: null,
+    installUrl: null,
+    installCommand: null,
+    checkedAt: null,
+    stage: null,
+    logs: [],
+    cliPath: null,
+  };
+  var inflightCliMaintenance = null;
   var usageGeneration = 0;
   var usageRequestSeq = 0;
   var inflight = null;
@@ -90,6 +114,52 @@
 
   function shortString(value, max) {
     return typeof value === 'string' && value ? value.slice(0, max) : undefined;
+  }
+
+  // Defense in depth for logs shown in the settings page: the worker already
+  // sanitizes output, but never forward raw credentials or control characters.
+  function cleanCliLine(value) {
+    if (typeof value !== 'string') return '';
+    // eslint-disable-next-line no-control-regex
+    var text = value.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+    if (!text) return '';
+    text = text
+      .replace(/(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi, '$1***:***@')
+      .replace(/\b(authorization\s*[:=]\s*)(bearer|basic)\s+\S+/gi, '$1$2 [REDACTED]')
+      .replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi, '$1 [REDACTED]')
+      .replace(/\b(token|api[_-]?key|secret|password)\s*[:=]\s*\S+/gi, '$1=[REDACTED]')
+      .replace(/\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|npm_[A-Za-z0-9_]{12,})/g, '[REDACTED]');
+    return text.slice(0, 240);
+  }
+
+  function broadcastCliState(reqId) {
+    if (!channel) return;
+    var state = Object.assign({}, lastCliState, {
+      logs: Array.isArray(lastCliState.logs) ? lastCliState.logs.slice() : [],
+    });
+    var message = { type: 'cli-state', cliState: state };
+    if (reqId) message.reqId = reqId;
+    channel.postMessage(message);
+  }
+
+  function resetCliStateForPathChange() {
+    if (inflightCliMaintenance || (lastCliState && lastCliState.busy)) return;
+    lastCliState = Object.assign({}, lastCliState, {
+      busy: false,
+      state: 'unknown',
+      op: null,
+      currentVersion: null,
+      latestVersion: null,
+      detail: null,
+      error: null,
+      installUrl: null,
+      installCommand: null,
+      checkedAt: null,
+      stage: null,
+      logs: [],
+      cliPath: null,
+    });
+    broadcastCliState();
   }
 
   function pickLocale(context) {
@@ -289,6 +359,7 @@
       checkedAt: lastCheckedAt,
       usageDetail: lastUsageDetail,
       engineMode: engineMode,
+      cliState: lastCliState,
     };
   }
 
@@ -426,6 +497,10 @@
         if (usageScopeChanged(previous, lastResult)) forgetUsage();
         if (lastResult.path !== previousPath || lastResult.version !== previousVersion) {
           if (previousPath || previousVersion) forgetModels();
+        }
+        if ((previousPath && lastResult.path !== previousPath)
+          || (lastCliState.cliPath && lastResult.path !== lastCliState.cliPath)) {
+          resetCliStateForPathChange();
         }
         modelsRetried = false;
         if (!lastResult.available) {
@@ -578,6 +653,103 @@
       });
   }
 
+  function cancelCliMaintenance() {
+    return Promise.resolve()
+      .then(function () {
+        return cindy.node.request({ method: 'cliMaintenanceCancel', params: {}, timeoutMs: 5000 });
+      })
+      .catch(function () { /* best effort: the active operation still settles via cli-state */ });
+  }
+
+  function handleCliMaintenance(action, reqId) {
+    if (inflightCliMaintenance) {
+      broadcastCliState(reqId);
+      return inflightCliMaintenance;
+    }
+    var isUpdate = action === 'update';
+    var expectedCliPath = isUpdate ? shortString(lastCliState.cliPath, 1024) : null;
+    if (isUpdate && (!expectedCliPath || lastCliState.state !== 'newer')) {
+      broadcastCliState(reqId);
+      return Promise.resolve(lastCliState);
+    }
+    lastCliState = Object.assign({}, lastCliState, {
+      busy: true,
+      state: 'unknown',
+      op: action,
+      error: null,
+      detail: null,
+      stage: isUpdate ? 'prepare' : 'checking',
+      logs: isUpdate ? [] : (Array.isArray(lastCliState.logs) ? lastCliState.logs.slice() : []),
+    });
+    broadcastCliState(reqId);
+
+    inflightCliMaintenance = Promise.resolve()
+      .then(function () {
+        return cindy.node.request({
+          method: 'cliMaintenance',
+          params: {
+            action: action,
+            op: action,
+            ...(isUpdate ? { expectedCliPath: expectedCliPath } : {}),
+          },
+          timeoutMs: isUpdate ? CLI_UPDATE_TIMEOUT_MS : CLI_CHECK_TIMEOUT_MS,
+          ...(isUpdate ? { maxTotalMs: CLI_UPDATE_MAX_TOTAL_MS } : {}),
+        });
+      })
+      .catch(function (error) {
+        return { ok: false, message: String((error && error.message) || error) };
+      })
+      .then(function (response) {
+        var result = response && response.ok === true && response.result && typeof response.result === 'object'
+          ? response.result
+          : {
+            ok: false,
+            state: 'unknown',
+            error: 'worker-error',
+            detail: shortString(response && (response.message || response.errorCode), 200),
+          };
+        var state = CLI_STATES.indexOf(result.state) !== -1 ? result.state : 'unknown';
+        var logs = Array.isArray(lastCliState.logs) ? lastCliState.logs.slice() : [];
+        lastCliState = Object.assign({}, lastCliState, {
+          busy: false,
+          state: state,
+          op: action,
+          error: result.ok === true ? null : (shortString(result.error, 64) || 'failed'),
+          currentVersion: shortString(result.version || result.currentVersion || (lastResult && lastResult.version), 64) || null,
+          latestVersion: shortString(result.latestVersion || result.version, 64) || null,
+          detail: shortString(cleanCliLine(result.detail), 300) || null,
+          installUrl: shortString(result.installUrl, 200) || null,
+          installCommand: shortString(cleanCliLine(result.installCommand), 200) || null,
+          checkedAt: Date.now(),
+          logs: logs,
+          cliPath: shortString(result.cliPath, 1024) || null,
+        });
+        broadcastCliState(reqId);
+        if (isUpdate && result.ok === true && (state === 'installed' || state === 'current')) {
+          detectFresh({ refreshModels: true }).then(function () { announceSnapshot(); });
+        }
+        return lastCliState;
+      })
+      .then(function (state) {
+        inflightCliMaintenance = null;
+        return state;
+      }, function (error) {
+        inflightCliMaintenance = null;
+        lastCliState = Object.assign({}, lastCliState, {
+          busy: false,
+          state: 'unknown',
+          op: action,
+          error: 'failed',
+          detail: shortString(cleanCliLine(error && error.message), 300) || null,
+          checkedAt: Date.now(),
+          cliPath: null,
+        });
+        broadcastCliState(reqId);
+        return lastCliState;
+      });
+    return inflightCliMaintenance;
+  }
+
   if (channel) {
     channel.onmessage = function (event) {
       var data = event && event.data;
@@ -600,6 +772,7 @@
           if (result && result.ok) {
             forgetModels();
             forgetUsage();
+            resetCliStateForPathChange();
             return detectFresh({ refreshModels: true }).then(function (snap) {
               channel.postMessage({ type: 'path-result', reqId: data.reqId, result: result, snapshot: snap });
             });
@@ -649,11 +822,47 @@
             diagnostics: diagnostics,
           });
         });
+        return;
+      }
+
+      if (data.type === 'cli-maintenance-request'
+        && (data.action === 'check' || data.action === 'update' || data.action === 'cancel')) {
+        channel.postMessage({ type: 'cli-maintenance-ack', reqId: data.reqId });
+        if (!remember(data.reqId)) return;
+        if (data.action === 'cancel') {
+          cancelCliMaintenance();
+          return;
+        }
+        handleCliMaintenance(data.action, data.reqId);
       }
     };
   }
 
   cindy.onHostMessage(function (message) {
+    if (message && message.type === 'event' && message.name === 'node-notification'
+      && message.method === 'cli-progress' && message.params && Array.isArray(message.params.events)) {
+      var logs = Array.isArray(lastCliState.logs) ? lastCliState.logs.slice() : [];
+      var stage = lastCliState.stage || null;
+      var detail = lastCliState.detail || null;
+      for (var i = 0; i < message.params.events.length; i++) {
+        var event = message.params.events[i];
+        if (!event || typeof event !== 'object') continue;
+        if (event.kind === 'step' && typeof event.message === 'string') {
+          var cleanedStep = cleanCliLine(event.message);
+          if (!cleanedStep) continue;
+          stage = shortString(event.stage, 40) || stage;
+          detail = cleanedStep;
+          logs.push(cleanedStep);
+        } else if (event.kind === 'log' && typeof event.line === 'string') {
+          var cleanedLine = cleanCliLine(event.line);
+          if (cleanedLine) logs.push(cleanedLine);
+        }
+      }
+      if (logs.length > MAX_CLI_LOGS) logs = logs.slice(logs.length - MAX_CLI_LOGS);
+      lastCliState = Object.assign({}, lastCliState, { stage: stage, detail: detail, logs: logs });
+      broadcastCliState();
+      return;
+    }
     if (message && message.type === 'harnesses-refresh-requested') {
       detect({ refreshModels: true });
       return;

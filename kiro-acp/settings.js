@@ -7,6 +7,7 @@
   var ACK_MAX_ATTEMPTS = 8;
   var RESULT_TIMEOUT_MS = 32000;
   var USAGE_RESULT_TIMEOUT_MS = 60000;
+  var CLI_CHECK_PAGE_TIMEOUT_MS = 45000;
   var ENGINE_MODE_TIMEOUT_MS = 10000;
   var ENGINE_MODES = ['auto', 'v3', 'v2'];
 
@@ -77,6 +78,23 @@
       diagCopyFailed: 'Could not copy automatically. Select the report text below to copy it.',
       diagDone: function (passed, total) { return 'Diagnostics complete (' + passed + '/' + total + ' checks passed).'; },
       diagFailed: function (detail) { return detail ? 'Diagnostics failed: ' + detail : 'Diagnostics failed.'; },
+      cliTitle: 'CLI updates',
+      cliDesc: 'Check for a newer kiro-cli and run an in-place update only when you click. Running tasks and their kiro-cli processes are not interrupted.',
+      checkUpdate: 'Check for updates',
+      checkingUpdate: 'Checking for updates…',
+      runUpdate: function (version) { return 'Update to v' + version; },
+      runUpdateGeneric: 'Update kiro-cli',
+      updatingCli: 'Updating kiro-cli…',
+      cancelUpdate: 'Cancel',
+      cancellingUpdate: 'Cancelling…',
+      cliUpToDate: function (version) { return 'kiro-cli is up to date' + (version ? ' (v' + version + ')' : '') + '.'; },
+      cliNewerAvailable: function (current, latest) { return 'Update available: ' + (current ? 'v' + current : '?') + ' → v' + latest; },
+      cliUpdated: function (version) { return 'kiro-cli updated to v' + version + '.'; },
+      cliCancelled: 'Operation cancelled.',
+      cliMissingHint: function (cmd) { return 'kiro-cli is not installed. Install it first: ' + cmd; },
+      cliManualUpdate: function (url, cmd) { return 'In-place update is not supported for this installation. Update manually from ' + url + ' or run: ' + cmd; },
+      cliError: function (detail) { return detail ? 'CLI update failed: ' + detail : 'CLI update failed.'; },
+      cliLogLabel: 'CLI update log',
       foot: 'Kiro Harness uses your local kiro-cli login session. No credentials are stored in this plugin.',
     },
     'zh-CN': {
@@ -145,6 +163,23 @@
       diagCopyFailed: '无法自动复制，请手动选中下方报告文本复制。',
       diagDone: function (passed, total) { return '诊断完成（' + passed + '/' + total + ' 项通过）。'; },
       diagFailed: function (detail) { return detail ? '诊断失败：' + detail : '诊断失败。'; },
+      cliTitle: 'CLI 更新',
+      cliDesc: '检查 kiro-cli 是否有新版本，且只在你点击后原地升级。不会中断正在运行的任务或其 kiro-cli 进程。',
+      checkUpdate: '检查更新',
+      checkingUpdate: '正在检查更新…',
+      runUpdate: function (version) { return '升级到 v' + version; },
+      runUpdateGeneric: '升级 kiro-cli',
+      updatingCli: '正在升级 kiro-cli…',
+      cancelUpdate: '取消',
+      cancellingUpdate: '正在取消…',
+      cliUpToDate: function (version) { return 'kiro-cli 已是最新版本' + (version ? '（v' + version + '）' : '') + '。'; },
+      cliNewerAvailable: function (current, latest) { return '发现新版本：' + (current ? 'v' + current : '?') + ' → v' + latest; },
+      cliUpdated: function (version) { return 'kiro-cli 已升级至 v' + version + '。'; },
+      cliCancelled: '已取消操作。',
+      cliMissingHint: function (cmd) { return '尚未安装 kiro-cli，请先安装：' + cmd; },
+      cliManualUpdate: function (url, cmd) { return '当前安装方式不支持原地升级，请从 ' + url + ' 手动更新，或运行：' + cmd; },
+      cliError: function (detail) { return detail ? 'CLI 更新失败：' + detail : 'CLI 更新失败。'; },
+      cliLogLabel: 'CLI 更新日志',
       foot: 'Kiro Harness 直接使用本机 `kiro-cli login` 登录会话，插件本身不保存任何凭证。',
     },
     ja: {
@@ -213,6 +248,23 @@
       diagCopyFailed: '自動でコピーできませんでした。下のレポートテキストを選択してコピーしてください。',
       diagDone: function (passed, total) { return '診断完了（' + passed + '/' + total + ' 項目が正常）。'; },
       diagFailed: function (detail) { return detail ? '診断に失敗しました: ' + detail : '診断に失敗しました。'; },
+      cliTitle: 'CLI の更新',
+      cliDesc: 'kiro-cli の新しいバージョンを確認し、クリックした場合のみインプレース更新を実行します。実行中のタスクや kiro-cli プロセスは中断しません。',
+      checkUpdate: '更新を確認',
+      checkingUpdate: '更新を確認中…',
+      runUpdate: function (version) { return 'v' + version + ' に更新'; },
+      runUpdateGeneric: 'kiro-cli を更新',
+      updatingCli: 'kiro-cli を更新中…',
+      cancelUpdate: 'キャンセル',
+      cancellingUpdate: 'キャンセル中…',
+      cliUpToDate: function (version) { return 'kiro-cli は最新です' + (version ? '（v' + version + '）' : '') + '。'; },
+      cliNewerAvailable: function (current, latest) { return '更新が利用可能です：' + (current ? 'v' + current : '?') + ' → v' + latest; },
+      cliUpdated: function (version) { return 'kiro-cli を v' + version + ' に更新しました。'; },
+      cliCancelled: '操作をキャンセルしました。',
+      cliMissingHint: function (cmd) { return 'kiro-cli がインストールされていません。先にインストールしてください：' + cmd; },
+      cliManualUpdate: function (url, cmd) { return 'このインストールではインプレース更新を利用できません。' + url + ' から手動で更新するか、次を実行してください：' + cmd; },
+      cliError: function (detail) { return detail ? 'CLI の更新に失敗しました：' + detail : 'CLI の更新に失敗しました。'; },
+      cliLogLabel: 'CLI 更新ログ',
       foot: 'Kiro Harness はローカルの `kiro-cli login` セッションを使用します。このプラグインには認証情報を保存しません。',
     },
     ko: {
@@ -281,6 +333,23 @@
       diagCopyFailed: '자동으로 복사하지 못했습니다. 아래 보고서 텍스트를 선택하여 복사하세요.',
       diagDone: function (passed, total) { return '진단 완료 (' + passed + '/' + total + '개 통과).'; },
       diagFailed: function (detail) { return detail ? '진단 실패: ' + detail : '진단 실패.'; },
+      cliTitle: 'CLI 업데이트',
+      cliDesc: 'kiro-cli의 새 버전을 확인하고 클릭할 때만 제자리 업데이트를 실행합니다. 실행 중인 작업과 kiro-cli 프로세스는 중단하지 않습니다.',
+      checkUpdate: '업데이트 확인',
+      checkingUpdate: '업데이트 확인 중…',
+      runUpdate: function (version) { return 'v' + version + '(으)로 업데이트'; },
+      runUpdateGeneric: 'kiro-cli 업데이트',
+      updatingCli: 'kiro-cli 업데이트 중…',
+      cancelUpdate: '취소',
+      cancellingUpdate: '취소 중…',
+      cliUpToDate: function (version) { return 'kiro-cli가 최신 버전입니다' + (version ? ' (v' + version + ')' : '') + '.'; },
+      cliNewerAvailable: function (current, latest) { return '업데이트 가능: ' + (current ? 'v' + current : '?') + ' → v' + latest; },
+      cliUpdated: function (version) { return 'kiro-cli가 v' + version + '(으)로 업데이트되었습니다.'; },
+      cliCancelled: '작업을 취소했습니다.',
+      cliMissingHint: function (cmd) { return 'kiro-cli가 설치되어 있지 않습니다. 먼저 설치하세요: ' + cmd; },
+      cliManualUpdate: function (url, cmd) { return '이 설치 방식은 제자리 업데이트를 지원하지 않습니다. ' + url + '에서 수동으로 업데이트하거나 다음을 실행하세요: ' + cmd; },
+      cliError: function (detail) { return detail ? 'CLI 업데이트 실패: ' + detail : 'CLI 업데이트에 실패했습니다.'; },
+      cliLogLabel: 'CLI 업데이트 로그',
       foot: 'Kiro Harness는 로컬 `kiro-cli login` 세션을 사용합니다. 이 플러그인에는 별도의 자격 증명이 저장되지 않습니다.',
     },
   };
@@ -294,6 +363,15 @@
   var diagBusy = false;
   var engineBusy = false;
   var lastDiagnostics = null;
+  var latestCliState = null;
+  var cliBusy = false;
+  var cliCancelBusy = false;
+  var activeCliReqId = null;
+  var cliRetryTimer = null;
+  var cliTimeoutTimer = null;
+  var cliCancelRetryTimer = null;
+  var cliCancelStopTimer = null;
+  var activeCliCancelReqId = null;
   var channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(CHANNEL_NAME) : null;
   var pending = {};
 
@@ -344,6 +422,13 @@
     engineOptionV2: document.getElementById('engine-option-v2'),
     engineHelp: document.getElementById('engine-help'),
     engineFeedback: document.getElementById('engine-feedback'),
+    cliTitle: document.getElementById('cli-title'),
+    cliDesc: document.getElementById('cli-desc'),
+    cliCheck: document.getElementById('cli-check'),
+    cliUpdate: document.getElementById('cli-update'),
+    cliCancel: document.getElementById('cli-cancel'),
+    cliFeedback: document.getElementById('cli-feedback'),
+    cliLog: document.getElementById('cli-log'),
     foot: document.getElementById('foot'),
   };
 
@@ -394,15 +479,55 @@
     if (el.foot) el.foot.textContent = c.foot;
     renderSnapshot(lastSnapshot);
     if (lastDiagnostics) renderDiagnostics(lastDiagnostics);
+    renderCliState();
+  }
+
+  function isCliRunning() {
+    return Boolean(cliBusy || (latestCliState && latestCliState.busy));
   }
 
   function setControlsDisabled(disabled) {
     busy = disabled;
-    el.recheck.disabled = disabled;
-    el.pathSave.disabled = disabled;
-    el.pathClear.disabled = disabled;
-    if (el.usageRefresh) el.usageRefresh.disabled = disabled || usageBusy;
-    if (el.engineSelect) el.engineSelect.disabled = disabled || engineBusy;
+    var locked = disabled || isCliRunning();
+    el.recheck.disabled = locked;
+    el.pathSave.disabled = locked;
+    el.pathClear.disabled = locked;
+    if (el.usageRefresh) el.usageRefresh.disabled = locked || usageBusy;
+    if (el.engineSelect) el.engineSelect.disabled = locked || engineBusy;
+    if (el.diagRun) el.diagRun.disabled = locked || diagBusy;
+    renderCliState();
+  }
+
+  function applyCliControlAvailability() {
+    var locked = busy || isCliRunning();
+    if (el.recheck) el.recheck.disabled = locked;
+    if (el.pathSave) el.pathSave.disabled = locked;
+    if (el.pathClear) el.pathClear.disabled = locked;
+    if (el.usageRefresh) el.usageRefresh.disabled = locked || usageBusy;
+    if (el.engineSelect) el.engineSelect.disabled = locked || engineBusy;
+    if (el.diagRun) el.diagRun.disabled = locked || diagBusy;
+  }
+
+  function clearCliTimers() {
+    if (cliRetryTimer) {
+      clearInterval(cliRetryTimer);
+      cliRetryTimer = null;
+    }
+    if (cliTimeoutTimer) {
+      clearTimeout(cliTimeoutTimer);
+      cliTimeoutTimer = null;
+    }
+  }
+
+  function clearCliCancelTimers() {
+    if (cliCancelRetryTimer) {
+      clearInterval(cliCancelRetryTimer);
+      cliCancelRetryTimer = null;
+    }
+    if (cliCancelStopTimer) {
+      clearTimeout(cliCancelStopTimer);
+      cliCancelStopTimer = null;
+    }
   }
 
   function formatCompactCount(val) {
@@ -550,6 +675,170 @@
     return detail ? base + ' (' + detail + ')' : base;
   }
 
+  function showCliFeedback(text, tone) {
+    if (!el.cliFeedback) return;
+    if (!text) {
+      el.cliFeedback.hidden = true;
+      el.cliFeedback.textContent = '';
+      el.cliFeedback.removeAttribute('data-tone');
+      return;
+    }
+    el.cliFeedback.hidden = false;
+    el.cliFeedback.textContent = text;
+    if (tone) el.cliFeedback.setAttribute('data-tone', tone);
+    else el.cliFeedback.removeAttribute('data-tone');
+  }
+
+  function clearCliStateForPathChange() {
+    if (!latestCliState || isCliRunning()) return;
+    latestCliState = Object.assign({}, latestCliState, {
+      busy: false,
+      state: 'unknown',
+      op: null,
+      currentVersion: null,
+      latestVersion: null,
+      detail: null,
+      error: null,
+      installUrl: null,
+      installCommand: null,
+      checkedAt: null,
+      stage: null,
+      logs: [],
+      cliPath: null,
+    });
+    renderCliState();
+  }
+
+  function renderCliState() {
+    if (!el.cliCheck || !el.cliUpdate || !el.cliCancel) return;
+    var c = t();
+    if (el.cliTitle) el.cliTitle.textContent = c.cliTitle;
+    if (el.cliDesc) el.cliDesc.textContent = c.cliDesc;
+    if (el.cliLog) el.cliLog.setAttribute('aria-label', c.cliLogLabel);
+    var st = latestCliState;
+    var running = isCliRunning();
+    var op = st && st.op ? st.op : '';
+    var otherBusy = busy || diagBusy || engineBusy;
+    var active = Boolean(st && st.busy);
+    el.cliCheck.disabled = !channel || running || otherBusy;
+    el.cliCheck.textContent = (running && op === 'check') ? c.checkingUpdate : c.checkUpdate;
+    var hasNewer = Boolean(st && !st.busy && st.state === 'newer' && st.cliPath);
+    var showUpdate = hasNewer || (running && op === 'update');
+    el.cliUpdate.hidden = !showUpdate;
+    el.cliUpdate.disabled = !channel || running || otherBusy;
+    el.cliUpdate.textContent = (running && op === 'update')
+      ? c.updatingCli
+      : (st && st.latestVersion ? c.runUpdate(st.latestVersion) : c.runUpdateGeneric);
+    el.cliCancel.hidden = !(running && (op === 'update' || op === 'check'));
+    el.cliCancel.disabled = !channel || !active || cliCancelBusy;
+    el.cliCancel.textContent = cliCancelBusy ? c.cancellingUpdate : c.cancelUpdate;
+
+    var text = '';
+    var tone = '';
+    if (st) {
+      if (st.busy) {
+        text = op === 'update' ? c.updatingCli : c.checkingUpdate;
+      } else if (st.state === 'cancelled' || st.error === 'cancelled') {
+        text = c.cliCancelled;
+      } else if (st.state === 'unsupported' || st.error === 'unsupported') {
+        text = c.cliManualUpdate(st.installUrl || 'https://kiro.dev/cli/', st.installCommand || '');
+        tone = 'warning';
+      } else if (st.error) {
+        text = c.cliError(st.detail || st.error);
+        tone = 'error';
+      } else if (st.state === 'newer') {
+        text = c.cliNewerAvailable(st.currentVersion || '?', st.latestVersion || '?');
+      } else if (st.state === 'installed') {
+        text = c.cliUpdated(st.currentVersion || st.latestVersion || '');
+      } else if (st.state === 'current' && st.checkedAt) {
+        text = c.cliUpToDate(st.currentVersion || '');
+      } else if (st.state === 'missing') {
+        text = c.cliMissingHint(st.installCommand || st.installUrl || 'https://kiro.dev/cli/');
+        tone = 'warning';
+      } else if (st.detail) {
+        text = st.detail;
+      }
+    }
+    showCliFeedback(text, tone);
+    var logs = st && Array.isArray(st.logs) ? st.logs : [];
+    if (el.cliLog) {
+      if (logs.length > 0) {
+        el.cliLog.hidden = false;
+        el.cliLog.textContent = logs.join('\n');
+        el.cliLog.scrollTop = el.cliLog.scrollHeight;
+      } else {
+        el.cliLog.hidden = true;
+        el.cliLog.textContent = '';
+      }
+    }
+    applyCliControlAvailability();
+  }
+
+  function cancelCliMaintenance() {
+    if (!channel || cliCancelBusy || !isCliRunning()) return;
+    cliCancelBusy = true;
+    activeCliCancelReqId = newReqId();
+    var payload = { type: 'cli-maintenance-request', reqId: activeCliCancelReqId, action: 'cancel' };
+    var send = function () {
+      fetch('/wake').catch(function () { /* best effort */ });
+      channel.postMessage(payload);
+    };
+    clearCliCancelTimers();
+    send();
+    cliCancelRetryTimer = setInterval(send, 600);
+    cliCancelStopTimer = setTimeout(function () {
+      clearCliCancelTimers();
+      cliCancelBusy = false;
+      activeCliCancelReqId = null;
+      renderCliState();
+    }, 5000);
+    renderCliState();
+  }
+
+  function requestCliMaintenance(action) {
+    if (!channel || (action !== 'check' && action !== 'update')) return;
+    if (cliBusy || isCliRunning() || busy || diagBusy || engineBusy) return;
+    if (action === 'update' && !(latestCliState && latestCliState.state === 'newer' && latestCliState.cliPath)) return;
+    clearCliTimers();
+    clearCliCancelTimers();
+    cliBusy = true;
+    cliCancelBusy = false;
+    activeCliCancelReqId = null;
+    activeCliReqId = newReqId();
+    latestCliState = Object.assign({}, latestCliState || {}, {
+      busy: true,
+      state: 'unknown',
+      op: action,
+      error: null,
+      detail: null,
+      stage: action === 'update' ? 'prepare' : 'checking',
+      logs: action === 'update'
+        ? []
+        : ((latestCliState && Array.isArray(latestCliState.logs)) ? latestCliState.logs.slice() : []),
+    });
+    renderCliState();
+    var payload = { type: 'cli-maintenance-request', reqId: activeCliReqId, action: action };
+    var send = function () {
+      fetch('/wake').catch(function () { /* best effort */ });
+      channel.postMessage(payload);
+    };
+    send();
+    cliRetryTimer = setInterval(send, 600);
+    cliTimeoutTimer = setTimeout(function () {
+      clearCliTimers();
+      cliBusy = false;
+      activeCliReqId = null;
+      latestCliState = Object.assign({}, latestCliState || {}, {
+        busy: false,
+        state: 'unknown',
+        op: action,
+        error: 'timeout',
+        detail: t().errTimeout,
+      });
+      renderCliState();
+    }, action === 'update' ? 300000 : CLI_CHECK_PAGE_TIMEOUT_MS);
+  }
+
   function submitEngineMode() {
     if (engineBusy || !el.engineSelect) return;
     var mode = el.engineSelect.value;
@@ -563,6 +852,7 @@
     el.engineSelect.disabled = true;
     el.engineStatus.textContent = t().engineSaving;
     showEngineFeedback('', false);
+    renderCliState();
     sendChannelRequest(
       { type: 'engine-mode-request', mode: mode },
       'engine-mode-ack',
@@ -570,7 +860,8 @@
       ENGINE_MODE_TIMEOUT_MS,
     ).then(function (data) {
       engineBusy = false;
-      el.engineSelect.disabled = busy;
+      el.engineSelect.disabled = busy || isCliRunning();
+      renderCliState();
       el.engineStatus.textContent = t().engineStatus;
       if (data && !data.timeout && data.result && data.result.ok && ENGINE_MODES.indexOf(data.result.mode) !== -1) {
         var saved = data.result.mode;
@@ -627,6 +918,9 @@
       return;
     }
 
+    if (snap.cliState && typeof snap.cliState === 'object' && !latestCliState) {
+      latestCliState = snap.cliState;
+    }
     var res = snap.result;
     var mode = snap.engineMode || (res && res.engineMode);
     if (ENGINE_MODES.indexOf(mode) === -1) mode = 'auto';
@@ -714,6 +1008,7 @@
       el.pathInput.value = res.path;
     }
     renderUsage(snap);
+    renderCliState();
     if (snap.usageDetail === null) autoUsageRequested = false;
     if (res && res.available && !usageBusy && !autoUsageRequested && (!snap.usageDetail || !snap.usageDetail.ok)) {
       autoUsageRequested = true;
@@ -761,11 +1056,12 @@
   }
 
   function requestDiagnostics() {
-    if (diagBusy) return;
+    if (diagBusy || isCliRunning()) return;
     diagBusy = true;
     lastDiagnostics = null;
     el.diagRun.disabled = true;
     el.diagRun.textContent = t().diagRunning;
+    renderCliState();
     el.diagStatus.textContent = '';
     el.diagOutput.hidden = true;
     el.diagOutput.textContent = '';
@@ -777,8 +1073,9 @@
       'diagnostics-result',
     ).then(function (data) {
       diagBusy = false;
-      el.diagRun.disabled = false;
+      el.diagRun.disabled = busy || isCliRunning();
       el.diagRun.textContent = t().diagRun;
+      renderCliState();
       if (data && !data.timeout && data.diagnostics) {
         renderDiagnostics(data.diagnostics);
       } else {
@@ -921,7 +1218,7 @@
     ).then(function (data) {
       usageBusy = false;
       if (el.usageRefresh) {
-        el.usageRefresh.disabled = busy;
+        el.usageRefresh.disabled = busy || isCliRunning();
         el.usageRefresh.textContent = t().usageRefresh;
       }
       if (data && data.usageDetail) {
@@ -964,6 +1261,7 @@
         renderSnapshot(lastSnapshot);
       }
       if (data.result.ok) {
+        clearCliStateForPathChange();
         if (op === 'clear') el.pathInput.value = '';
         showPathFeedback(op === 'clear' ? t().pathCleared : t().pathSaved, false);
       } else {
@@ -983,6 +1281,31 @@
       if (data.type === 'snapshot-updated' && data.snapshot) {
         lastSnapshot = data.snapshot;
         renderSnapshot(lastSnapshot);
+        return;
+      }
+      if (data.type === 'cli-maintenance-ack') {
+        if (data.reqId === activeCliReqId && cliRetryTimer) {
+          clearInterval(cliRetryTimer);
+          cliRetryTimer = null;
+        }
+        if (data.reqId === activeCliCancelReqId && cliCancelRetryTimer) {
+          clearInterval(cliCancelRetryTimer);
+          cliCancelRetryTimer = null;
+        }
+        return;
+      }
+      if (data.type === 'cli-state' && data.cliState && typeof data.cliState === 'object') {
+        latestCliState = data.cliState;
+        if (!data.cliState.busy
+          && (cliBusy || (data.reqId && data.reqId === activeCliReqId) || cliCancelBusy)) {
+          clearCliTimers();
+          clearCliCancelTimers();
+          cliBusy = false;
+          activeCliReqId = null;
+          cliCancelBusy = false;
+          activeCliCancelReqId = null;
+        }
+        renderCliState();
         return;
       }
       var entry = data.reqId && pending[data.reqId];
@@ -1022,6 +1345,15 @@
     el.engineSelect.addEventListener('change', function () {
       submitEngineMode();
     });
+  }
+  if (el.cliCheck) {
+    el.cliCheck.addEventListener('click', function () { requestCliMaintenance('check'); });
+  }
+  if (el.cliUpdate) {
+    el.cliUpdate.addEventListener('click', function () { requestCliMaintenance('update'); });
+  }
+  if (el.cliCancel) {
+    el.cliCancel.addEventListener('click', function () { cancelCliMaintenance(); });
   }
 
   if (typeof cindy !== 'undefined' && typeof cindy.onHostMessage === 'function') {

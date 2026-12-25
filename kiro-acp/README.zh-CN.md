@@ -26,6 +26,7 @@ Ask 模式下，我们用一条 shell 命令验证了审批流程。执行 `slee
 - macOS、Cindy 0.1.160、Kiro CLI 3.8.2。已有 Cindy 任务选用 `claude-opus-5.5`，同一 Kiro 会话记录了相同模型和四轮成功结果。本地 ACP 验证还确认切换到 `deepseek-3.2` 后，Kiro 保存了对应的模型 ID。
 - 设置页支持模型目录读取、登录检测、重新检测，以及一键脱敏健康诊断（不含邮箱、路径或凭据，可直接复制报障）。慢速 `/usage` 查询在 worker 中最多等待 45 秒、设置页最多等待 60 秒。可选模型由本机 CLI 和账号决定。
 - 设置页可将引擎模式设为自动（优先 v3）、v3 或 v2。保存后仅影响新本机任务；远程工作区仍要求 v3，选择 v2 时会 fail-closed 拒绝启动。配置缺失或无效时安全回退为自动。
+- 设置页可用 `kiro-cli update --check` 只读检查 CLI 更新，并仅在用户明确点击后运行 `kiro-cli update` 原地升级。检查更新结果与解析到的 CLI 路径绑定：切换路径会清除旧的更新结果，升级前若解析路径与已检查路径不一致则拒绝执行，升级后的 `--version` 校验也始终绑定本次更新的路径而不会回退采用另一份安装的版本。维护操作串行互斥，支持取消与超时清理，日志自动脱敏 ANSI/控制字符、用户主目录路径、URL 凭据与常见令牌；升级后执行 `--version` 版本校验，不支持原地升级时给出官方手动更新指引。升级不会中断正在运行的任务或其 `kiro-cli` 进程。
 - 支持本机工作区、远程工作区（`--cindy-remote-workspace`，通过独立沙箱内的 `cindy-remote` Agent 禁用 Kiro 本地内置工具，仅允许挂载的 Cindy 远程 MCP 工具）、同账号仅宿主工具工作区（`--cindy-remote-workspace --cindy-host-tools-only`）与多账号隔离目录（`--cindy-account-dir`）。跨账号访客工作区（`--cindy-guest-workspace`）暂时停用，收到访客参数时拒绝启动且不回退普通会话。
 - 支持套餐/赠送额度余量查询（`usage` / `usageDetail`）、实时上下文窗口环形进度（兼容 ACP V2 与 V3），以及原生 `/compact` 上下文压缩。
 - 对实验模型偶发泄出的工具调用 XML 文本做流式过滤与单次自动纠偏重试，并对瞬时网络/超时错误自动退避重试。ACP 错误附带结构化 `error.data._meta.cindy` 元数据（`usage-limit` 重置时间/模型、脱敏 `network-error` 代理、`auth-required`、`overloaded` 及可操作的 `action-required` 提示），重试遵循 `Retry-After` 并带抖动，且绝不重放工具副作用状态不明的请求。
@@ -38,8 +39,8 @@ Ask 模式下，我们用一条 shell 命令验证了审批流程。执行 `slee
 
 - `kiro-acp.js` + `bridge.js`：Cindy 与 `kiro-cli` 之间的 ACP JSON-RPC 适配层（兼容 V2 与 V3）：合并同步/异步模型目录、映射 `vibe` → `default` 模式、实时翻译 V3 `session_info_update` 与 V2 `_kiro.dev/metadata` 为 `usage_update`、桥接 `/compact` 到 `_kiro/session/compact`、声明并处理 V3 `_session/steering`（含并发与旧响应丢弃）、将 `todo_list` / `todowrite` 映射为 ACP `plan` 更新、自动应答 `_kiro/terminal/shell_type`、上报步级 `requestUsage`/`modelFallback`、在模型目录超时时以缓存兜底、协商 `contextSnapshot` v1 并在隔离远程 Agent 提示词中追加/转义 `systemPrompt`、放行经校验的 Git worktree 目录、原样透传未知 `_meta` 字段、过滤泄出的工具 XML 与瞬时错误重试，在 `--cindy-remote-workspace` 下以 `cindy-remote` 临时沙箱隔离内置工具（仅开放会话挂载的 `@<mcp>`），强制仅宿主工具模式的单 HTTP MCP 与 `storageDirectory` 绑定，并在 `--cindy-account-dir` 下强制目录隔离、严禁回退默认登录。
 - `kiro-account-dir.js`：维护按账号隔离的子目录（`HOME`、`KIRO_HOME`、`KIRO_DATA_DIR`、`KIRO_DAEMON_DIR`、Linux XDG 目录及 Windows `USERPROFILE`/`APPDATA`/`LOCALAPPDATA`），剥离宿主环境变量 `KIRO_API_KEY` / `KIRO_TEST_DB_PATH`，并通过纯元数据快照校验隔离登录。
-- `worker.js` / `resolve-kiro.js` / `kiro-models.js`：检测 `kiro-cli` 可用性、版本与登录态；无 prompt 探测模型、思考深度与工作模式，并结合 `kiro-cli chat --list-models -f json` 补齐上下文窗口大小与倍率信息，同时提供按 `accountDir` 隔离的 `usage` / `usageDetail` / `accountStatus` / `accountLogin` / `accountLoginCancel` 查询、带自动回退的 `setEngineMode` 持久化与脱敏 `diagnostics` 诊断报告。
-- `main.js`：负责通过 `PUT /harnesses` 上报引擎状态与能力标识（`reportsUsage`、`remoteWorkspace`、`hostToolsOnly`、`accounts`、模型与模式列表），响应 `harnesses-refresh-requested`，并与设置页通信刷新额度、引擎模式、检测状态与健康诊断。
+- `worker.js` / `resolve-kiro.js` / `kiro-models.js` / `cli-maintenance.js`：检测 `kiro-cli` 可用性、版本与登录态；无 prompt 探测模型、思考深度与工作模式，并结合 `kiro-cli chat --list-models -f json` 补齐上下文窗口大小与倍率信息，同时提供按 `accountDir` 隔离的 `usage` / `usageDetail` / `accountStatus` / `accountLogin` / `accountLoginCancel` 查询、带自动回退的 `setEngineMode` 持久化、脱敏 `diagnostics` 诊断报告，以及串行互斥、可取消的 `cliMaintenance` / `cliMaintenanceCancel`（只读检查更新与用户显式触发的原地升级）。
+- `main.js`：负责通过 `PUT /harnesses` 上报引擎状态与能力标识（`reportsUsage`、`remoteWorkspace`、`hostToolsOnly`、`accounts`、模型与模式列表），响应 `harnesses-refresh-requested`，并与设置页通信刷新额度、引擎模式、检测状态、健康诊断与 CLI 维护，同时转发脱敏后的 `cli-progress` 进度通知。
 - 跨账号访客（`--cindy-guest-workspace`）入口暂时停用：入口会以退出码 78 拒绝启动且不回退普通会话，因此插件不会读取或复制分享者的 `auth_kv` 凭据。本机、远程、同账号仅宿主工具与多账号隔离目录不受影响。等 Cindy 提供不复制长期凭据的交付机制后再恢复访客工作区。仅宿主工具入口必须同时传入 `--cindy-remote-workspace` 与 `--cindy-host-tools-only`，缺少任一参数都会以退出码 78 fail-closed。
 
 ## 常见问题
@@ -51,6 +52,7 @@ Ask 模式下，我们用一条 shell 命令验证了审批流程。执行 `slee
 - **需要提供给开发者排查** —— 打开插件设置页点击「运行诊断」。诊断报告已脱敏，检查 CLI 版本、登录状态、额度缓存、运行环境与代理设置（不含邮箱、路径或代理凭据），可点「复制报告」直接发送。
 - **选择 v2 后远程任务被拒绝启动** —— 远程工作区需要 v3 引擎。请在插件设置中将「引擎模式」改回自动或 v3，再新建任务。
 - **访客任务被拒绝启动** —— 跨账号访客工作区暂时停用，等待不复制长期凭据的交付机制；请改用本机、远程或多账号隔离目录工作区。
+- **CLI 无法原地升级或升级失败** —— 打开插件设置页点击「检查更新」。若当前安装方式不支持原地升级，按设置页给出的官方命令或 https://kiro.dev/cli/ 手动更新；否则查看脱敏更新日志定位失败步骤后重试。
 - **仅宿主工具任务被拒绝启动** —— 请确认宿主同时传入 `--cindy-remote-workspace` 与 `--cindy-host-tools-only`，并在 `session/new` 提供唯一 HTTP MCP 服务及绝对路径 `storageDirectory`。首期仅支持显式新会话，历史恢复/加载会返回 `-32602`。
 
 - **切换账号后的额度** —— 请在设置页重新检测。额度查询仅复用同一已识别账号及 CLI 路径的缓存；CLI 无法识别账号时实时读取，不缓存额度；检测到账号切换后丢弃旧请求的迟到结果。这不等同于多账号会话隔离。
