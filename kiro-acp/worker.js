@@ -16,9 +16,10 @@
  *   clearKiroPath()          -> { ok: true } | { ok: false, error, detail? }
  *   setEngineMode({ mode })  -> { ok: true, mode } | { ok: false, error, detail? }
  *   diagnostics(params)      -> { ok: true, generatedAt, checks, summaryText }
- *   cliMaintenance({ action: 'check'|'update', op? }) -> { ok, state, ... }
- *     Sends `cli-progress` notifications with sanitized steps/logs and `progress`
- *     keep-alive notifications while updating.
+ *   cliMaintenance({ action: 'check'|'update', op?, expectedCliPath? }) -> { ok, state, ... }
+ *     `expectedCliPath` pins an update to the path validated by the preceding
+ *     update check. Sends `cli-progress` notifications with sanitized steps/logs
+ *     and `progress` keep-alive notifications while updating.
  *   cliMaintenanceCancel()   -> { ok: true, cancelled }
  */
 
@@ -192,7 +193,15 @@ function runTrackedCliCommand(kiroPath, args, timeoutOrOptions, maybeOptions) {
 }
 
 const cliMaintenanceManager = createCliMaintenance({
-  resolveKiroChoice: (options) => resolveKiroChoice({ ...(options || {}), onSpawn: trackChild }),
+  resolveKiroChoice: (options) => {
+    const opts = { ...(options || {}) };
+    const onSpawn = opts.onSpawn;
+    opts.onSpawn = (child) => {
+      if (typeof onSpawn === 'function') onSpawn(child);
+      trackChild(child);
+    };
+    return resolveKiroChoice(opts);
+  },
   runTrackedCommand: runTrackedCliCommand,
   spawnKiro,
   parseVersion: parseKiroVersion,

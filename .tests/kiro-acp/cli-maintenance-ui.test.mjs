@@ -150,7 +150,7 @@ test('main.js handles cliMaintenance RPCs, cli-state broadcasts, sanitized progr
   assert.equal(driver.pendingCli.length, 1);
   const checkRequest = driver.pendingCli[0].request;
   assert.equal(checkRequest.params.action, 'check');
-  assert.equal(checkRequest.timeoutMs, 25000);
+  assert.equal(checkRequest.timeoutMs, 40000);
   assert.equal(Object.hasOwn(checkRequest, 'maxTotalMs'), false);
   assert.equal(lastCliState().busy, true);
   assert.equal(lastCliState().op, 'check');
@@ -162,6 +162,7 @@ test('main.js handles cliMaintenance RPCs, cli-state broadcasts, sanitized progr
       state: 'newer',
       currentVersion: '3.10.0',
       latestVersion: '3.11.0',
+      cliPath: AVAILABLE.path,
       installUrl: 'https://kiro.dev/cli/',
       installCommand: 'curl -fsSL https://cli.kiro.dev/install | bash',
     },
@@ -173,6 +174,7 @@ test('main.js handles cliMaintenance RPCs, cli-state broadcasts, sanitized progr
   assert.equal(state.error, null);
   assert.equal(state.currentVersion, '3.10.0');
   assert.equal(state.latestVersion, '3.11.0');
+  assert.equal(state.cliPath, AVAILABLE.path);
   assert.equal(typeof state.checkedAt, 'number');
 
   const listener = driver.hostListeners[0];
@@ -203,6 +205,7 @@ test('main.js handles cliMaintenance RPCs, cli-state broadcasts, sanitized progr
   assert.equal(driver.pendingCli.length, 1);
   const updateRequest = driver.pendingCli[0].request;
   assert.equal(updateRequest.params.action, 'update');
+  assert.equal(updateRequest.params.expectedCliPath, AVAILABLE.path);
   assert.equal(updateRequest.timeoutMs, 30000);
   assert.equal(updateRequest.maxTotalMs, 300000);
   assert.equal(lastCliState().busy, true);
@@ -227,7 +230,7 @@ test('main.js handles cliMaintenance RPCs, cli-state broadcasts, sanitized progr
 
   driver.pendingCli.shift().resolve({
     ok: true,
-    result: { ok: true, state: 'installed', previousVersion: '3.10.0', version: '3.11.0' },
+    result: { ok: true, state: 'installed', previousVersion: '3.10.0', version: '3.11.0', cliPath: AVAILABLE.path },
   });
   await tick(50);
   state = lastCliState();
@@ -235,8 +238,25 @@ test('main.js handles cliMaintenance RPCs, cli-state broadcasts, sanitized progr
   assert.equal(state.state, 'installed');
   assert.equal(state.currentVersion, '3.11.0');
   assert.equal(state.latestVersion, '3.11.0');
+  assert.equal(state.cliPath, AVAILABLE.path);
   assert.ok(state.logs.includes('Running kiro-cli update...'));
   assert.ok(driver.detectCalls() >= 2, 'successful update must refresh engine status');
+
+  driver.deliver({ type: 'cli-maintenance-request', reqId: 'check-2', action: 'check' });
+  await tick(10);
+  assert.equal(driver.pendingCli.length, 1);
+  driver.pendingCli.shift().resolve({
+    ok: true,
+    result: {
+      ok: true,
+      state: 'newer',
+      currentVersion: '3.11.0',
+      latestVersion: '3.12.0',
+      cliPath: AVAILABLE.path,
+    },
+  });
+  await tick(20);
+  assert.equal(lastCliState().state, 'newer');
 
   driver.deliver({ type: 'cli-maintenance-request', reqId: 'update-3', action: 'update' });
   await tick(10);
@@ -254,6 +274,44 @@ test('main.js handles cliMaintenance RPCs, cli-state broadcasts, sanitized progr
   assert.equal(state.busy, false);
   assert.equal(state.state, 'cancelled');
   assert.equal(state.error, 'cancelled');
+});
+
+test('main.js clears stale CLI update state after a path change and blocks stale updates', async () => {
+  const driver = await loadMain();
+  const lastCliState = () => driver.posted.filter((message) => message.type === 'cli-state').at(-1)?.cliState;
+
+  driver.deliver({ type: 'cli-maintenance-request', reqId: 'check-path-1', action: 'check' });
+  await tick(10);
+  driver.pendingCli.shift().resolve({
+    ok: true,
+    result: {
+      ok: true,
+      state: 'newer',
+      currentVersion: '3.10.0',
+      latestVersion: '3.11.0',
+      cliPath: '/opt/kiro-a/kiro-cli',
+    },
+  });
+  await tick(20);
+  assert.equal(lastCliState().state, 'newer');
+  assert.equal(lastCliState().cliPath, '/opt/kiro-a/kiro-cli');
+
+  driver.deliver({ type: 'path-request', reqId: 'path-1', op: 'set', path: '/opt/kiro-b/kiro-cli' });
+  await tick(40);
+  assert.ok(driver.nodeRequests.some((request) => request.method === 'setKiroPath'));
+  assert.equal(lastCliState().state, 'unknown');
+  assert.equal(lastCliState().cliPath, null);
+  assert.equal(lastCliState().busy, false);
+
+  const before = driver.nodeRequests.filter((request) => request.method === 'cliMaintenance').length;
+  driver.deliver({ type: 'cli-maintenance-request', reqId: 'update-stale-1', action: 'update' });
+  await tick(20);
+  assert.equal(
+    driver.nodeRequests.filter((request) => request.method === 'cliMaintenance').length,
+    before,
+    'a stale update after a path change must not reach the worker',
+  );
+  assert.equal(lastCliState().busy, false);
 });
 
 function makeFakeElement(id) {
@@ -396,6 +454,7 @@ test('settings.js drives CLI check/update/cancel UI and renders errors, guidance
     state: 'newer',
     currentVersion: '3.10.0',
     latestVersion: '3.11.0',
+    cliPath: '/Users/test/.local/bin/kiro-cli',
     error: null,
     checkedAt: Date.now(),
     installUrl: 'https://kiro.dev/cli/',
@@ -534,6 +593,47 @@ test('settings.js drives CLI check/update/cancel UI and renders errors, guidance
   await tick(5);
   assert.equal(el['cli-feedback'].textContent, 'CLI update failed: permission denied');
   assert.equal(el['cli-feedback'].attrs['data-tone'], 'error');
+});
+
+test('settings.js clears stale CLI update state after a successful path change', async () => {
+  const ui = await loadSettings();
+  const el = ui.elements;
+  ui.deliverCliState({
+    busy: false,
+    op: 'check',
+    state: 'newer',
+    currentVersion: '3.10.0',
+    latestVersion: '3.11.0',
+    cliPath: '/opt/kiro-a/kiro-cli',
+    error: null,
+    checkedAt: Date.now(),
+    logs: ['Update available'],
+  });
+  await tick(5);
+  assert.equal(el['cli-update'].hidden, false);
+
+  el['path-input'].value = '/opt/kiro-b/kiro-cli';
+  el['path-form'].trigger('submit');
+  await tick(5);
+  const pathRequest = ui.posted.filter((message) => message.type === 'path-request').at(-1);
+  assert.ok(pathRequest);
+  ui.deliver({
+    type: 'path-result',
+    reqId: pathRequest.reqId,
+    result: { ok: true, path: '/opt/kiro-b/kiro-cli', version: '3.10.0' },
+  });
+  await tick(5);
+  assert.equal(el['cli-update'].hidden, true);
+  assert.equal(el['cli-feedback'].textContent, '');
+  assert.equal(el['path-feedback'].textContent, 'Saved. Using this kiro-cli.');
+
+  const countBefore = ui.posted.filter((message) => message.type === 'cli-maintenance-request').length;
+  el['cli-update'].click();
+  assert.equal(
+    ui.posted.filter((message) => message.type === 'cli-maintenance-request').length,
+    countBefore,
+    'stale update state must not start after a path change',
+  );
 });
 
 test('settings.js localizes the CLI maintenance section in all four supported languages', async () => {

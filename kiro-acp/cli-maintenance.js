@@ -16,9 +16,11 @@ const os = require('node:os');
 const { StringDecoder } = require('node:string_decoder');
 
 const CHECK_TIMEOUT_MS = 20000;
+const CHECK_TOTAL_TIMEOUT_MS = 35000;
 const VERSION_TIMEOUT_MS = 8000;
 const VERIFY_TIMEOUT_MS = 10000;
 const UPDATE_TIMEOUT_MS = 240000;
+const CANCEL_GRACE_MS = 2000;
 const HEARTBEAT_INTERVAL_MS = 10000;
 const BATCH_FLUSH_MS = 200;
 const BATCH_MAX_EVENTS = 100;
@@ -115,9 +117,11 @@ function createCliMaintenance(deps) {
   } = deps;
   const timings = Object.assign({
     checkTimeoutMs: CHECK_TIMEOUT_MS,
+    checkTotalTimeoutMs: CHECK_TOTAL_TIMEOUT_MS,
     versionTimeoutMs: VERSION_TIMEOUT_MS,
     verifyTimeoutMs: VERIFY_TIMEOUT_MS,
     updateTimeoutMs: UPDATE_TIMEOUT_MS,
+    cancelGraceMs: CANCEL_GRACE_MS,
     heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
     batchFlushMs: BATCH_FLUSH_MS,
   }, deps.timings || {});
@@ -141,7 +145,9 @@ function createCliMaintenance(deps) {
       if (typeof untrackChild === 'function') untrackChild(child);
     };
     if (typeof child.once === 'function') {
-      child.once('exit', cleanup);
+      // Keep the child tracked until its stdio closes: a parent can exit while
+      // a descendant still holds the pipes open and needs process-group cleanup.
+      child.once('close', cleanup);
       child.once('error', cleanup);
     }
   }
@@ -213,99 +219,140 @@ function createCliMaintenance(deps) {
     };
   }
 
+  function timeoutCheckResult(currentVersion) {
+    return {
+      ok: false,
+      state: 'unknown',
+      error: 'timeout',
+      currentVersion: currentVersion || null,
+      latestVersion: null,
+      detail: 'Timed out checking for kiro-cli updates.',
+    };
+  }
+
+  function resolveChoiceForOperation(token) {
+    return resolveKiroChoice({
+      noCache: true,
+      onSpawn(child) {
+        trackLocal(child);
+        if ((token.cancelled || token.timedOut) && typeof killTree === 'function') {
+          killTree(child, 'SIGKILL');
+        }
+      },
+    });
+  }
+
   async function check(token) {
-    let choice;
+    const deadlineAt = Date.now() + timings.checkTotalTimeoutMs;
+    const remainingMs = () => Math.max(0, deadlineAt - Date.now());
+    let deadlineTimer = null;
+    if (Number.isFinite(timings.checkTotalTimeoutMs) && timings.checkTotalTimeoutMs > 0) {
+      deadlineTimer = setTimeout(() => {
+        token.timedOut = true;
+        for (const child of activeChildren) {
+          if (typeof killTree === 'function') killTree(child, 'SIGKILL');
+        }
+      }, timings.checkTotalTimeoutMs);
+      if (deadlineTimer.unref) deadlineTimer.unref();
+    }
     try {
-      choice = await resolveKiroChoice({ noCache: true });
-    } catch (error) {
-      return {
-        ok: false,
-        state: 'unknown',
-        error: 'check-failed',
-        detail: cleanLogLine(error && error.message ? error.message : error).slice(0, 200) || 'Could not resolve kiro-cli.',
-      };
-    }
-    if (!choice || !choice.path) {
-      return {
-        ok: true,
-        state: 'missing',
-        currentVersion: null,
-        latestVersion: null,
-        ...guidance,
-      };
-    }
-    const [verRes, checkRes] = await Promise.all([
-      runTracked(choice.path, ['--version'], timings.versionTimeoutMs),
-      runTracked(choice.path, ['update', '--check'], timings.checkTimeoutMs, { cwd: os.tmpdir() }),
-    ]);
-    const currentVersion = verRes && verRes.ok && typeof parseVersion === 'function'
-      ? (parseVersion(verRes.stdout || verRes.stderr) || null)
-      : null;
-    if (token.cancelled) return cancelledResult('Update check cancelled.', currentVersion);
-    if (checkRes && checkRes.timedOut) {
-      return {
-        ok: false,
-        state: 'unknown',
-        error: 'timeout',
-        currentVersion,
-        latestVersion: null,
-        detail: 'Timed out checking for kiro-cli updates.',
-      };
-    }
-    if (!checkRes) {
-      return {
-        ok: false,
-        state: 'unknown',
-        error: 'check-failed',
-        currentVersion,
-        latestVersion: null,
-        detail: 'Could not run kiro-cli update --check.',
-      };
-    }
-    const parsed = parseUpdateCheckOutput(checkRes.stdout, checkRes.stderr, currentVersion);
-    if (parsed.state !== 'unknown') {
+      let choice;
+      try {
+        choice = await resolveChoiceForOperation(token);
+      } catch (error) {
+        if (token.cancelled) return cancelledResult('Update check cancelled.');
+        if (token.timedOut) return timeoutCheckResult();
+        return {
+          ok: false,
+          state: 'unknown',
+          error: 'check-failed',
+          detail: cleanLogLine(error && error.message ? error.message : error).slice(0, 200) || 'Could not resolve kiro-cli.',
+        };
+      }
+      if (token.cancelled) return cancelledResult('Update check cancelled.');
+      if (token.timedOut) return timeoutCheckResult();
+      if (!choice || !choice.path) {
+        return {
+          ok: true,
+          state: 'missing',
+          currentVersion: null,
+          latestVersion: null,
+          ...guidance,
+        };
+      }
+      const budget = remainingMs();
+      if (budget <= 0) return timeoutCheckResult();
+      const [verRes, checkRes] = await Promise.all([
+        runTracked(choice.path, ['--version'], Math.min(timings.versionTimeoutMs, budget)),
+        runTracked(choice.path, ['update', '--check'], Math.min(timings.checkTimeoutMs, budget), { cwd: os.tmpdir() }),
+      ]);
+      const currentVersion = verRes && verRes.ok && typeof parseVersion === 'function'
+        ? (parseVersion(verRes.stdout || verRes.stderr) || null)
+        : null;
+      if (token.cancelled) return cancelledResult('Update check cancelled.', currentVersion);
+      if (token.timedOut) return timeoutCheckResult(currentVersion);
+      if (checkRes && checkRes.timedOut) {
+        return timeoutCheckResult(currentVersion);
+      }
+      if (!checkRes) {
+        return {
+          ok: false,
+          state: 'unknown',
+          error: 'check-failed',
+          currentVersion,
+          latestVersion: null,
+          detail: 'Could not run kiro-cli update --check.',
+        };
+      }
+      const parsed = parseUpdateCheckOutput(checkRes.stdout, checkRes.stderr, currentVersion);
+      if (parsed.state !== 'unknown') {
+        return {
+          ok: true,
+          ...parsed,
+          cliPath: choice.path,
+          ...guidance,
+        };
+      }
+      const combined = `${checkRes.stderr || ''}\n${checkRes.stdout || ''}`;
+      if (isUnsupportedOutput(combined)) {
+        return {
+          ok: true,
+          state: 'unsupported',
+          currentVersion,
+          latestVersion: null,
+          detail: lastNonEmptyLine(checkRes.stdout, checkRes.stderr),
+          cliPath: choice.path,
+          ...guidance,
+        };
+      }
+      if (!checkRes.ok) {
+        return {
+          ok: false,
+          state: 'unknown',
+          error: 'check-failed',
+          currentVersion,
+          latestVersion: null,
+          detail: lastNonEmptyLine(checkRes.stderr, checkRes.stdout)
+            || `kiro-cli update --check exited with code ${checkRes.code == null ? 'unknown' : checkRes.code}`,
+        };
+      }
       return {
         ok: true,
         ...parsed,
         cliPath: choice.path,
         ...guidance,
       };
+    } finally {
+      if (deadlineTimer) clearTimeout(deadlineTimer);
     }
-    const combined = `${checkRes.stderr || ''}\n${checkRes.stdout || ''}`;
-    if (isUnsupportedOutput(combined)) {
-      return {
-        ok: true,
-        state: 'unsupported',
-        currentVersion,
-        latestVersion: null,
-        detail: lastNonEmptyLine(checkRes.stdout, checkRes.stderr),
-        ...guidance,
-      };
-    }
-    if (!checkRes.ok) {
-      return {
-        ok: false,
-        state: 'unknown',
-        error: 'check-failed',
-        currentVersion,
-        latestVersion: null,
-        detail: lastNonEmptyLine(checkRes.stderr, checkRes.stdout)
-          || `kiro-cli update --check exited with code ${checkRes.code == null ? 'unknown' : checkRes.code}`,
-      };
-    }
-    return {
-      ok: true,
-      ...parsed,
-      cliPath: choice.path,
-      ...guidance,
-    };
   }
 
-  async function runUpdate(token, op) {
+  async function runUpdate(token, op, expectedCliPath) {
     let choice;
     try {
-      choice = await resolveKiroChoice({ noCache: true });
+      choice = await resolveChoiceForOperation(token);
     } catch (error) {
+      if (token.cancelled) return cancelledResult('Update cancelled.');
       return {
         ok: false,
         state: 'unknown',
@@ -313,6 +360,7 @@ function createCliMaintenance(deps) {
         detail: cleanLogLine(error && error.message ? error.message : error).slice(0, 200) || 'Could not resolve kiro-cli.',
       };
     }
+    if (token.cancelled) return cancelledResult('Update cancelled.');
     if (!choice || !choice.path) {
       return {
         ok: false,
@@ -320,6 +368,16 @@ function createCliMaintenance(deps) {
         error: 'not-installed',
         detail: `kiro-cli is not installed. Install it from ${INSTALL_URL} first.`,
         ...guidance,
+      };
+    }
+    if (expectedCliPath && choice.path !== expectedCliPath) {
+      return {
+        ok: false,
+        state: 'unknown',
+        error: 'path-changed',
+        previousVersion: null,
+        version: null,
+        detail: 'The selected kiro-cli changed since the update check; check again before updating.',
       };
     }
 
@@ -450,13 +508,14 @@ function createCliMaintenance(deps) {
 
     if (heartbeat) clearInterval(heartbeat);
 
-    if (token.cancelled || updateResult.cancelled) {
+    const cancelUpdate = () => {
       reporter.step('failed', 'Update cancelled.');
       reporter.flush();
       const out = cancelledResult('Update cancelled.', previousVersion);
       out.version = previousVersion;
       return out;
-    }
+    };
+    if (token.cancelled || updateResult.cancelled) return cancelUpdate();
     if (!updateResult.ok) {
       if (updateResult.sawUnsupported) {
         const detail = cleanLogLine(updateResult.lastLine || '') || 'In-place update is not supported for this installation.';
@@ -489,10 +548,11 @@ function createCliMaintenance(deps) {
     if (typeof clearResolveCache === 'function') clearResolveCache();
     let afterChoice;
     try {
-      afterChoice = await resolveKiroChoice({ noCache: true });
+      afterChoice = await resolveChoiceForOperation(token);
     } catch (error) {
       afterChoice = null;
     }
+    if (token.cancelled) return cancelUpdate();
     const afterPath = afterChoice && afterChoice.path ? afterChoice.path : null;
     if (!afterPath) {
       const detail = 'Could not locate kiro-cli after update.';
@@ -508,6 +568,7 @@ function createCliMaintenance(deps) {
       };
     }
     const afterRes = await runTracked(afterPath, ['--version'], timings.verifyTimeoutMs);
+    if (token.cancelled) return cancelUpdate();
     const version = afterRes && afterRes.ok && typeof parseVersion === 'function'
       ? (parseVersion(afterRes.stdout || afterRes.stderr) || null)
       : null;
@@ -554,12 +615,16 @@ function createCliMaintenance(deps) {
     if (action !== 'check' && action !== 'update') {
       return { ok: false, error: 'unsupported-action', detail: `Unsupported maintenance action: ${action}` };
     }
+    const expectedCliPath = params && typeof params.expectedCliPath === 'string'
+      && params.expectedCliPath.length > 0 && params.expectedCliPath.length <= 4096
+      ? params.expectedCliPath
+      : null;
     active = true;
-    const token = { cancelled: false };
+    const token = { cancelled: false, timedOut: false };
     activeToken = token;
     try {
       if (action === 'check') return await check(token);
-      return await runUpdate(token, params && params.op ? String(params.op) : 'update');
+      return await runUpdate(token, params && params.op ? String(params.op) : 'update', expectedCliPath);
     } finally {
       active = false;
       activeToken = null;
@@ -576,12 +641,12 @@ function createCliMaintenance(deps) {
     }
     if (children.length > 0) {
       const timer = setTimeout(() => {
+        // Escalate against the whole process group even if the launched parent
+        // already exited; descendants may still be installing or holding pipes.
         for (const child of children) {
-          if (child && child.exitCode === null && child.signalCode === null && typeof killTree === 'function') {
-            killTree(child, 'SIGKILL');
-          }
+          if (child && typeof killTree === 'function') killTree(child, 'SIGKILL');
         }
-      }, 2000);
+      }, timings.cancelGraceMs);
       if (timer.unref) timer.unref();
     }
     return { ok: true, cancelled: true };
@@ -592,6 +657,7 @@ function createCliMaintenance(deps) {
 
 module.exports = {
   CHECK_TIMEOUT_MS,
+  CHECK_TOTAL_TIMEOUT_MS,
   INSTALL_COMMAND_POSIX,
   INSTALL_COMMAND_WIN,
   INSTALL_URL,

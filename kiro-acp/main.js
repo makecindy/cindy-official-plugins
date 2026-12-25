@@ -34,7 +34,7 @@
   var USAGE_DETAIL_TIMEOUT_MS = 55000;
   var DIAGNOSTICS_TIMEOUT_MS = 20000;
   var ENGINE_MODE_TIMEOUT_MS = 10000;
-  var CLI_CHECK_TIMEOUT_MS = 25000;
+  var CLI_CHECK_TIMEOUT_MS = 40000;
   var CLI_UPDATE_TIMEOUT_MS = 30000;
   var CLI_UPDATE_MAX_TOTAL_MS = 300000;
   var MAX_CLI_LOGS = 200;
@@ -86,6 +86,7 @@
     checkedAt: null,
     stage: null,
     logs: [],
+    cliPath: null,
   };
   var inflightCliMaintenance = null;
   var usageGeneration = 0;
@@ -139,6 +140,26 @@
     var message = { type: 'cli-state', cliState: state };
     if (reqId) message.reqId = reqId;
     channel.postMessage(message);
+  }
+
+  function resetCliStateForPathChange() {
+    if (inflightCliMaintenance || (lastCliState && lastCliState.busy)) return;
+    lastCliState = Object.assign({}, lastCliState, {
+      busy: false,
+      state: 'unknown',
+      op: null,
+      currentVersion: null,
+      latestVersion: null,
+      detail: null,
+      error: null,
+      installUrl: null,
+      installCommand: null,
+      checkedAt: null,
+      stage: null,
+      logs: [],
+      cliPath: null,
+    });
+    broadcastCliState();
   }
 
   function pickLocale(context) {
@@ -476,6 +497,10 @@
         if (lastResult.path !== previousPath || lastResult.version !== previousVersion) {
           if (previousPath || previousVersion) forgetModels();
         }
+        if ((previousPath && lastResult.path !== previousPath)
+          || (lastCliState.cliPath && lastResult.path !== lastCliState.cliPath)) {
+          resetCliStateForPathChange();
+        }
         modelsRetried = false;
         if (!lastResult.available) {
           modelsState = lastResult.reason === 'not-signed-in' ? 'not-signed-in' : 'idle';
@@ -641,6 +666,11 @@
       return inflightCliMaintenance;
     }
     var isUpdate = action === 'update';
+    var expectedCliPath = isUpdate ? shortString(lastCliState.cliPath, 1024) : null;
+    if (isUpdate && (!expectedCliPath || lastCliState.state !== 'newer')) {
+      broadcastCliState(reqId);
+      return Promise.resolve(lastCliState);
+    }
     lastCliState = Object.assign({}, lastCliState, {
       busy: true,
       state: 'unknown',
@@ -656,7 +686,11 @@
       .then(function () {
         return cindy.node.request({
           method: 'cliMaintenance',
-          params: { action: action, op: action },
+          params: {
+            action: action,
+            op: action,
+            ...(isUpdate ? { expectedCliPath: expectedCliPath } : {}),
+          },
           timeoutMs: isUpdate ? CLI_UPDATE_TIMEOUT_MS : CLI_CHECK_TIMEOUT_MS,
           ...(isUpdate ? { maxTotalMs: CLI_UPDATE_MAX_TOTAL_MS } : {}),
         });
@@ -687,6 +721,7 @@
           installCommand: shortString(cleanCliLine(result.installCommand), 200) || null,
           checkedAt: Date.now(),
           logs: logs,
+          cliPath: shortString(result.cliPath, 1024) || null,
         });
         broadcastCliState(reqId);
         if (isUpdate && result.ok === true && (state === 'installed' || state === 'current')) {
@@ -706,6 +741,7 @@
           error: 'failed',
           detail: shortString(cleanCliLine(error && error.message), 300) || null,
           checkedAt: Date.now(),
+          cliPath: null,
         });
         broadcastCliState(reqId);
         return lastCliState;
@@ -735,6 +771,7 @@
           if (result && result.ok) {
             forgetModels();
             forgetUsage();
+            resetCliStateForPathChange();
             return detectFresh({ refreshModels: true }).then(function (snap) {
               channel.postMessage({ type: 'path-result', reqId: data.reqId, result: result, snapshot: snap });
             });

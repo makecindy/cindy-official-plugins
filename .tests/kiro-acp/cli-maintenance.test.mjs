@@ -175,6 +175,93 @@ test('cli maintenance enforces one operation at a time and cancels active update
   assert.equal(manager.cancel().cancelled, false);
 });
 
+test('cli maintenance escalates cancellation to the process group after the parent exits', async () => {
+  const child = makeFakeChild();
+  const signals = [];
+  const manager = createCliMaintenance({
+    resolveKiroChoice: async () => ({ path: '/fake/kiro-cli', source: 'auto' }),
+    runTrackedCommand: async (_path, args) => {
+      if (args[0] === '--version') return { ok: true, stdout: 'kiro-cli 1.0.0', stderr: '' };
+      return { ok: false };
+    },
+    spawnKiro: () => child,
+    parseVersion,
+    killTree: (_child, signal) => {
+      signals.push(signal);
+      if (signal === 'SIGKILL') {
+        child.signalCode = 'SIGKILL';
+        child.emit('close', null, 'SIGKILL');
+      } else {
+        child.signalCode = 'SIGTERM';
+        // Parent exits while a descendant keeps the stdio pipes open.
+        child.emit('exit', null, 'SIGTERM');
+      }
+    },
+    notify: () => {},
+    timings: { cancelGraceMs: 20, batchFlushMs: 5, heartbeatIntervalMs: 50 },
+  });
+  const pending = manager.handle({ action: 'update' });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(manager.cancel().cancelled, true);
+  const result = await pending;
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+  assert.equal(result.state, 'cancelled');
+  assert.equal(result.error, 'cancelled');
+});
+
+test('cli maintenance refuses an update when the resolved path differs from the checked path', async () => {
+  let updateSpawned = false;
+  let commandCalls = 0;
+  const manager = createCliMaintenance({
+    resolveKiroChoice: async () => ({ path: '/opt/kiro-b', source: 'chosen' }),
+    runTrackedCommand: async () => {
+      commandCalls++;
+      return { ok: true, stdout: 'kiro-cli 1.0.0', stderr: '' };
+    },
+    spawnKiro: () => {
+      updateSpawned = true;
+      return makeFakeChild();
+    },
+    parseVersion,
+    killTree: () => {},
+    notify: () => {},
+  });
+  const result = await manager.handle({ action: 'update', expectedCliPath: '/opt/kiro-a' });
+  assert.equal(result.ok, false);
+  assert.equal(result.state, 'unknown');
+  assert.equal(result.error, 'path-changed');
+  assert.equal(updateSpawned, false);
+  assert.equal(commandCalls, 0);
+});
+
+test('cli maintenance bounds update checks with one total deadline', async () => {
+  const signals = [];
+  const manager = createCliMaintenance({
+    resolveKiroChoice: (options) => new Promise((resolve) => {
+      const child = makeFakeChild();
+      if (typeof options.onSpawn === 'function') options.onSpawn(child);
+      child.once('close', () => resolve({ path: null, source: 'auto', reason: 'not-runnable' }));
+    }),
+    runTrackedCommand: async () => {
+      throw new Error('check commands must not run after the total deadline');
+    },
+    spawnKiro: () => makeFakeChild(),
+    parseVersion,
+    killTree: (child, signal) => {
+      signals.push(signal);
+      child.signalCode = signal;
+      child.emit('close', null, signal);
+    },
+    notify: () => {},
+    timings: { checkTotalTimeoutMs: 25, versionTimeoutMs: 100, checkTimeoutMs: 100, batchFlushMs: 5 },
+  });
+  const result = await manager.handle({ action: 'check' });
+  assert.equal(result.ok, false);
+  assert.equal(result.state, 'unknown');
+  assert.equal(result.error, 'timeout');
+  assert.deepEqual(signals, ['SIGKILL']);
+});
+
 test('cli maintenance times out updates, kills the child, and rejects unverifiable updates', async () => {
   const child = makeFakeChild();
   let killedSignal = null;
@@ -283,12 +370,25 @@ exit 0
   assert.equal(check.result.state, 'newer');
   assert.equal(check.result.currentVersion, '3.10.0');
   assert.equal(check.result.latestVersion, '3.11.0');
+  assert.equal(check.result.cliPath, kiroBin);
 
-  const update = await worker.call(2, 'cliMaintenance', { action: 'update' });
+  const mismatch = await worker.call(20, 'cliMaintenance', {
+    action: 'update',
+    expectedCliPath: path.join(binDir, 'other-kiro-cli'),
+  });
+  assert.equal(mismatch.result.ok, false);
+  assert.equal(mismatch.result.error, 'path-changed');
+  assert.equal(fs.readFileSync(versionFile, 'utf8').trim(), '3.10.0');
+
+  const update = await worker.call(2, 'cliMaintenance', {
+    action: 'update',
+    expectedCliPath: check.result.cliPath,
+  });
   assert.equal(update.result.ok, true);
   assert.equal(update.result.state, 'installed');
   assert.equal(update.result.previousVersion, '3.10.0');
   assert.equal(update.result.version, '3.11.0');
+  assert.equal(update.result.cliPath, kiroBin);
   assert.equal(fs.readFileSync(versionFile, 'utf8').trim(), '3.11.0');
 
   const progressEvents = worker.notifications

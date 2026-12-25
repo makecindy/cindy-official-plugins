@@ -7,6 +7,7 @@
   var ACK_MAX_ATTEMPTS = 8;
   var RESULT_TIMEOUT_MS = 32000;
   var USAGE_RESULT_TIMEOUT_MS = 60000;
+  var CLI_CHECK_PAGE_TIMEOUT_MS = 45000;
   var ENGINE_MODE_TIMEOUT_MS = 10000;
   var ENGINE_MODES = ['auto', 'v3', 'v2'];
 
@@ -688,6 +689,26 @@
     else el.cliFeedback.removeAttribute('data-tone');
   }
 
+  function clearCliStateForPathChange() {
+    if (!latestCliState || isCliRunning()) return;
+    latestCliState = Object.assign({}, latestCliState, {
+      busy: false,
+      state: 'unknown',
+      op: null,
+      currentVersion: null,
+      latestVersion: null,
+      detail: null,
+      error: null,
+      installUrl: null,
+      installCommand: null,
+      checkedAt: null,
+      stage: null,
+      logs: [],
+      cliPath: null,
+    });
+    renderCliState();
+  }
+
   function renderCliState() {
     if (!el.cliCheck || !el.cliUpdate || !el.cliCancel) return;
     var c = t();
@@ -701,7 +722,7 @@
     var active = Boolean(st && st.busy);
     el.cliCheck.disabled = !channel || running || otherBusy;
     el.cliCheck.textContent = (running && op === 'check') ? c.checkingUpdate : c.checkUpdate;
-    var hasNewer = Boolean(st && !st.busy && st.state === 'newer');
+    var hasNewer = Boolean(st && !st.busy && st.state === 'newer' && st.cliPath);
     var showUpdate = hasNewer || (running && op === 'update');
     el.cliUpdate.hidden = !showUpdate;
     el.cliUpdate.disabled = !channel || running || otherBusy;
@@ -777,7 +798,7 @@
   function requestCliMaintenance(action) {
     if (!channel || (action !== 'check' && action !== 'update')) return;
     if (cliBusy || isCliRunning() || busy || diagBusy || engineBusy) return;
-    if (action === 'update' && !(latestCliState && latestCliState.state === 'newer')) return;
+    if (action === 'update' && !(latestCliState && latestCliState.state === 'newer' && latestCliState.cliPath)) return;
     clearCliTimers();
     clearCliCancelTimers();
     cliBusy = true;
@@ -815,7 +836,7 @@
         detail: t().errTimeout,
       });
       renderCliState();
-    }, action === 'update' ? 300000 : 30000);
+    }, action === 'update' ? 300000 : CLI_CHECK_PAGE_TIMEOUT_MS);
   }
 
   function submitEngineMode() {
@@ -1240,6 +1261,7 @@
         renderSnapshot(lastSnapshot);
       }
       if (data.result.ok) {
+        clearCliStateForPathChange();
         if (op === 'clear') el.pathInput.value = '';
         showPathFeedback(op === 'clear' ? t().pathCleared : t().pathSaved, false);
       } else {
