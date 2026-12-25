@@ -732,6 +732,10 @@ function attachSteering(input, output, child, stop, errorRelay, verification, re
     stop();
   }
 
+  permissionGate?.watch((sessionId) => {
+    if (steering.activePromptId(sessionId) !== undefined) endUnprotectedTurn(sessionId, UNPROTECTED_MESSAGE);
+  });
+
   function normalizeToolMessage(message) {
     const { method, params } = message;
     const updateKind = params?.update?.sessionUpdate;

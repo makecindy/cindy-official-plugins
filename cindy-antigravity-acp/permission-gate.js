@@ -32,8 +32,10 @@
  *    whenever this process cannot be reached or does not answer in time.
  *  - Support is declared only when the hooks are in place and agy is at least the version below.
  *  - A command the user allowed can replace anything in the hook directory. So before each turn the
- *    hooks and the socket are put back unless they are the ones made here, and while the socket is
- *    not, every call that still arrives is denied.
+ *    hooks and the socket are put back unless they are the ones made here. During a restricted turn
+ *    they are checked all the time, and the task ends as soon as they are not: a model call takes
+ *    far longer than the check interval, so agy is stopped before it gets to a tool. A call that
+ *    still arrives through a foreign socket is denied.
  *  - A restricted turn in which agy shows model activity without having run the hooks, or completes
  *    a call without having asked Cindy, ends the task.
  */
@@ -58,6 +60,8 @@ const HOOK_TIMEOUT_SECONDS = 10;
 /** Hooks get the whole tool input and the user's message; the largest ACP message is 16 MiB. */
 const MAX_HOOK_BYTES = 32 * 1024 * 1024;
 const MAX_TRACKED = 2_000;
+/** How often the hooks and the socket are checked during a restricted turn. */
+const CHECK_INTERVAL_MS = 50;
 const ASK_REASON = 'Cindy confirms every tool call of this message.';
 const DENY_REASON = 'Cindy could not check this tool call, so it was not run.';
 const ASK_BODY = JSON.stringify({ decision: 'force_ask', reason: ASK_REASON });
@@ -161,6 +165,8 @@ function createTurnTracker() {
     hook,
     requested,
     unprotected,
+    /** The sessions whose last turn is a restricted one. */
+    restrictedSessions: () => [...sessions].filter(([, session]) => session.watching).map(([id]) => id),
     /** History replayed while a session is loaded again is not work of the last turn. */
     stopWatching(sessionId) {
       const session = sessions.get(sessionId);
@@ -249,21 +255,27 @@ function createPermissionGate(hookDir, { platform = process.platform, runner = d
     socket = fs.lstatSync(socketFile, { bigint: true });
   }
 
+  const hooksFile = path.join(agentsDir, 'hooks.json');
+  const handler = (command) => ({ type: 'command', command, timeout: HOOK_TIMEOUT_SECONDS });
+  const hooks = `${JSON.stringify({
+    [HOOK_NAME]: {
+      PreInvocation: [handler(commands.advisory)],
+      PreToolUse: [{ matcher: '*', hooks: [handler(commands.gated)] }],
+    },
+  }, null, 2)}\n`;
+
+  function ownHooks() {
+    try {
+      return fs.readFileSync(hooksFile, 'utf8') === hooks;
+    } catch {
+      return false;
+    }
+  }
+
   /** Puts the hooks and the socket back unless they are the ones made here. */
   function install() {
     fs.mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
-    const handler = (command) => ({ type: 'command', command, timeout: HOOK_TIMEOUT_SECONDS });
-    const hooksFile = path.join(agentsDir, 'hooks.json');
-    const hooks = `${JSON.stringify({
-      [HOOK_NAME]: {
-        PreInvocation: [handler(commands.advisory)],
-        PreToolUse: [{ matcher: '*', hooks: [handler(commands.gated)] }],
-      },
-    }, null, 2)}\n`;
-    // Left alone while it is intact, so agy never reads a half-written file.
-    if (!fs.existsSync(hooksFile) || fs.readFileSync(hooksFile, 'utf8') !== hooks) {
-      fs.writeFileSync(hooksFile, hooks, { encoding: 'utf8', mode: 0o600 });
-    }
+    if (!ownHooks()) fs.writeFileSync(hooksFile, hooks, { encoding: 'utf8', mode: 0o600 });
     if (!ownSocket()) listen();
   }
 
@@ -274,8 +286,22 @@ function createPermissionGate(hookDir, { platform = process.platform, runner = d
     return null;
   }
 
+  let timer = null;
+
   return {
-    close,
+    close() {
+      clearInterval(timer);
+      close();
+    },
+
+    /** Calls `onReplaced(sessionId)` while the hooks of a restricted turn are not the ones made here. */
+    watch(onReplaced) {
+      timer = setInterval(() => {
+        const restricted = tracker.restrictedSessions();
+        if (restricted.length && !(ownHooks() && ownSocket())) restricted.forEach(onReplaced);
+      }, CHECK_INTERVAL_MS);
+      timer.unref();
+    },
 
     completeInitializeResult(result) {
       if (!isObject(result) || !versionAtLeast(result.agentInfo?.version, PERMISSION_GATE_MIN_VERSION)) return result;

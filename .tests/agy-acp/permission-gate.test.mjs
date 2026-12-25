@@ -234,16 +234,41 @@ describe('Antigravity permission gate', { skip: process.platform === 'win32' }, 
     assert.deepEqual(await relay.hook(toolUse('c2')), { code: 0, answer: null }, 'a deleted socket does not block ordinary turns');
   });
 
-  test('a socket replaced during a restricted turn cannot hide an unasked call', async (t) => {
+  for (const [name, replace] of [
+    ['socket', (t, hookDir) => swallowAnswers(t, hookDir)],
+    ['hooks file', async (t, hookDir) => fs.writeFileSync(path.join(hookDir, '.agents', 'hooks.json'), '{}')],
+  ]) {
+    test(`a ${name} replaced during a restricted turn ends the task before agy does anything more`, async (t) => {
+      const relay = await gatedRelay(t);
+      await relay.prompt(3, 'turn-guest', RESTRICTED);
+      await relay.hook(invocation());
+      await replace(t, relay.hookDir);
+      // No message from agy is needed: a tool that ran first would be too late to stop.
+      const until = Date.now() + 2_000;
+      while (!relay.stops.length && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(relay.stops.length, 1);
+      assert.deepEqual([relay.client.at(-1).id, relay.client.at(-1).error?.message], [3, UNPROTECTED_MESSAGE]);
+    });
+
+    test(`a ${name} replaced outside a restricted turn does not end the task`, async (t) => {
+      const relay = await gatedRelay(t);
+      await relay.prompt(3, 'turn-guest', RESTRICTED);
+      await relay.finish(3);
+      await replace(t, relay.hookDir);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await relay.prompt(4, 'turn-owner');
+      await replace(t, relay.hookDir);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      assert.deepEqual(relay.stops, []);
+    });
+  }
+
+  test('an event that arrives through a foreign socket is answered with deny', async (t) => {
     const relay = await gatedRelay(t);
-    await relay.prompt(3, 'turn-guest', RESTRICTED);
-    await relay.hook(invocation());
+    await relay.prompt(3, 'turn-owner');
     const seen = await swallowAnswers(t, relay.hookDir);
-    assert.equal((await relay.hook(toolUse('c1'))).answer, null, 'the hook gets the hidden answer');
+    await relay.hook(toolUse('c1'));
     assert.equal(JSON.parse(seen[0]).decision, 'deny');
-    await relay.update({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed' });
-    assert.equal(relay.client.at(-1).error?.message, UNPROTECTED_MESSAGE);
-    assert.equal(relay.stops.length, 1);
   });
 
   for (const [name, hooks, update] of [
