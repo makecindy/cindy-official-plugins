@@ -6,9 +6,10 @@ Use the CLI's checks and `next` steps. No separate CLI installation is needed.
 
 ## CLI commands in Cindy
 
-- `init` → `init_game`. For existing projects, use `manage_game` with `overview` and a workspace-relative `dir`. Use `brief` for the project brief.
+- `init` → `init_game`. For existing projects, use `manage_game` with `overview` and its `dir`. Use `brief` for the project brief.
 - `wishes` → `manage_game` with `wishes_list`, `wishes_show`, `wishes_save`, `wishes_check`, `wishes_link` or `wishes_comment`. Pass the original post ID as `wishId`.
 - `dev` → `preview_game`. Edits reload automatically. Use `view: "wall"` to compare sizes or tap Play on the card to test on a phone.
+  Hand every playtest to the creator with this card. It reaches a phone on any network, so do not start a server or look for a LAN address or tunnel. In a worktree task, `dir` may point to a game elsewhere in the same project, such as `../../repos/my-game/game`. Copying the game into the workspace is unnecessary.
   The device is the real App interface: the demo first, a tap or **Play** to take over, ✕ at the top left to exit, then **Continue** or **Watch demo**. Walk through all four after a change, upright and sideways. The App's buttons cover the top, bottom and right, so keep controls and text inside the `safe` values the game receives. **What the App shows** in the guide lists what each state sends.
   For hard-to-reach states, register actions like `window.xdPreview?.panel({ Retry: () => restartLevel() })`. The plugin injects the helper into local game previews including phone play. Check **Preview tools** in the guide. In desktop **Saves**, back up the latest game save, test a clean start and restore. Check a normal build without shortcuts too.
   If Studio says **Simplified view**, it could not reach TapTap Play. Go online and reload before judging the layout.

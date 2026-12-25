@@ -29,11 +29,11 @@
       }
     },
     "preview_game": {
-      "description": "Open the live preview in Cindy. Compare review sizes with wall or use the Play card to test on a phone.",
+      "description": "Open the live preview in Cindy. Compare review sizes with wall or use the Play card to test on a phone. No need to start your own server.",
       "parameters": {
         "/properties/dir": {
           "title": "Game Directory",
-          "description": "Optional relative path to the game folder inside the workspace. Omit to auto-detect."
+          "description": "Optional path to the game folder, in the workspace or elsewhere in the same project. Relative paths start at the workspace. Omit to auto-detect in the workspace."
         },
         "/properties/view": {
           "title": "Studio View",
