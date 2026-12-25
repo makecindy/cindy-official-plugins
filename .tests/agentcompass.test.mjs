@@ -588,9 +588,9 @@ test('review 7: a prepared receipt is routed again on retry, so a fixed account 
 
 // ---- Part 1b: the live classifier through Cindy's quick-text channel (cindy.text oneshot), at the logic page
 const QUICK_MODEL='openai/fixture-quick-text';
-// A profile as the model answers it: AgentCompass v0.7.0's 10 fields, then self and reason; the engine derives the rest.
+// A profile as the model answers it: AgentCompass v0.7.24's 11 fields, then self and reason; the engine derives the rest.
 const BASE_PROFILE={
-  work_kind:'code_implementation',primary_level:2,secondary_kind:'none',secondary_level:0,access:'write',local_only:true,
+  work_kind:'code_implementation',primary_level:2,secondary_kind:'none',secondary_level:0,access:'write',needs_repo_files:true,local_only:true,
   needs_visual:false,wants_fast:false,expected_hours:0.5,task_count:'1',self:false,reason:'classified by fake Cindy host',
 };
 // options.oneshot: what the quick-text channel answers (an object, an Error to reject with, or a function of the request number).
@@ -770,7 +770,7 @@ const WITH_CLAUDE = {models: [...REAL_CATALOG.models,
     efforts: ['low', 'medium', 'high', 'max'], supportsFastMode: false}))]};
 // The classifier's answer, as the logic page hands it to the engine: every field of the profile, none of them read from the task text.
 const profileOf = (overrides = {}) => ({
-  work_kind: 'code_implementation', primary_level: 2, secondary_kind: 'none', secondary_level: 0, access: 'write', local_only: true,
+  work_kind: 'code_implementation', primary_level: 2, secondary_kind: 'none', secondary_level: 0, access: 'write', needs_repo_files: true, local_only: true,
   needs_visual: false, wants_fast: false, expected_hours: 0.5, task_count: '1', self: false, reason: 'classified by a fixture', ...overrides,
 });
 const TASK = 'The task text decides nothing: only the profile does.';
@@ -803,6 +803,24 @@ test('split and self are decided by the profile alone, never by the task text', 
   // The gates read the validated profile, where multi_task is derived from task_count.
   assert.ok(splitGate(validateCallerProfile(profileOf({task_count: '2'}))));
   assert.ok(selfGate(profileOf({self: true})));
+});
+
+test('a profile without needs_repo_files is refused', () => {
+  const {needs_repo_files: _, ...without} = profileOf();
+  const refused = routeTask(TASK, REAL_CATALOG, {profile: without});
+  assert.deepEqual([refused.status, refused.decision.reason, refused.route], ['blocked', 'invalid_caller_profile', undefined]);
+});
+
+test('config.json provider choice: a provider left out is never chosen; nothing left is blocked, not widened', () => {
+  const at = providerId => ({...REAL_CATALOG.models[0], route: {...REAL_CATALOG.models[0].route, providerId}});
+  const catalog = {...REAL_CATALOG, models: [at('own'), at('xd')]};
+  const chosen = result => [...new Set([result.route.bundle, ...result.decision.alternatives].map(r => r.providerId))].sort();
+  assert.deepEqual(chosen(routeBuiltIn({}, catalog)), ['own', 'xd']);
+  for (const config of [{excludedProviders: ['xd']}, {allowedProviders: ['own']}]) {
+    assert.deepEqual(chosen(routeBuiltIn({}, catalog, {config})), ['own'], JSON.stringify(config));
+  }
+  const none = routeBuiltIn({}, catalog, {config: {excludedProviders: ['own', 'xd']}});
+  assert.deepEqual([none.status, none.decision.reason, none.route], ['blocked', 'no_route', undefined]);
 });
 
 test('without a profile the engine routes nothing: no keyword fallback', () => {
@@ -935,11 +953,9 @@ function plugin(answer, code = 0, config = 'plugin') {
   const home = path.join(root, 'home');
   const stateHome = path.join(home, '.agent-compass', 'cindy-plugin');
   fs.mkdirSync(stateHome, {recursive: true});
-  const prompt = path.join(root, 'prompt.md');
-  fs.writeFileSync(prompt, Buffer.from('unchanged 原文\r\nall lines', 'utf8'));
   const capture = path.join(root, 'captured.json'), calls = path.join(root, 'calls.log');
   const answerFile = path.join(root, 'answer.json');
-  fs.writeFileSync(answerFile, JSON.stringify(answer).replace('"@PROMPT"', () => JSON.stringify(prompt)));
+  fs.writeFileSync(answerFile, JSON.stringify(answer));
   const fake = path.join(root, 'fake-router.cjs');
   fs.writeFileSync(fake, `
 const fs=require('node:fs');const chunks=[];
@@ -955,7 +971,7 @@ process.stdin.on('data',d=>chunks.push(d)).on('end',()=>{
   if (config === 'home') fs.writeFileSync(path.join(stateHome, 'router.json'), JSON.stringify(settings));
   if (config === 'cli') fs.writeFileSync(path.join(stateHome, 'config.json'), JSON.stringify({engine: 'cli'}));
   const routerCalls = () => fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).length : 0;
-  return {root, out, prompt, capture, home, fake, stateHome, routerCalls,
+  return {root, out, capture, home, fake, stateHome, routerCalls,
     state: ['plugin', 'home'].includes(config) ? settings.stateRoot : stateHome};
 }
 
@@ -986,8 +1002,8 @@ function rpc(p, requests, env = {}) {
 const prepare = (p, task, id = 1, catalog = REAL_CATALOG, extra = {}) => ({id, method: 'prepare', params: {task, catalog, context: workerContext(p.root), ...extra}});
 const receipts = p => fs.existsSync(p.state) ? fs.readdirSync(p.state, {recursive: true}).filter(f => String(f).endsWith('receipt.json')) : [];
 
-const native = bundle => ({status: 'native', parent_id: 'true-session', parent_host: 'native',
-  route: {bundle}, worker_prompt_file: '@PROMPT'});
+const native = bundle => ({status: 'dry_run', dispatch_mode: 'dry_run', launched: false, parent_id: 'true-session', parent_host: 'native',
+  route: {bundle}});
 const codex = native({provider: 'codex', harness: 'codex', account: 'codex', model: 'm', effort: 'high'});
 
 test('zero configuration: the built-in engine routes over the catalog Cindy passed, with no AgentCompass anywhere', () => {
@@ -1076,12 +1092,34 @@ test('router.json: the public roll command gets the host session as a native par
   assert.equal(p.routerCalls(), 2);
   assert.equal(receipts(p).length, 1);
   const seen = JSON.parse(fs.readFileSync(p.capture, 'utf8'));
-  assert.deepEqual(seen.argv, ['--parent-host', 'native', '--parent-id', 'true-session', '--parent-address', 'true-session',
-    '--local-only', seen.argv[7], '--task', '-', '--verbose']);
-  assert.match(seen.argv[7], /local project directory/);
+  // `--dry-run`: the CLI only routes; a roll without it starts a worker of its own outside Cindy.
+  assert.deepEqual(seen.argv, ['--dry-run', '--score', '--parent-host', 'native', '--parent-id', 'true-session', '--parent-address', 'true-session',
+    '--local-only', seen.argv[9], '--task', '-', '--verbose']);
+  assert.match(seen.argv[9], /local project directory/);
   assert.equal(seen.stdin, 'full assignment 原文\r\n');
   assert.equal(fs.realpathSync(seen.cwd), fs.realpathSync(p.root));
   assert.deepEqual([seen.paseo, seen.hc, seen.legacy], [null, null, null]);
+});
+
+test('a CLI route that has to wait for a quota window is blocked and leaves no receipt', () => {
+  const p = plugin({...codex, start_after_hours: 1.5});
+  const [reply] = rpc(p, [prepare(p, 'x')]);
+  assert.deepEqual([reply.result.state, reply.result.bundle, reply.result.router.decision.reason], ['blocked', null, 'wait_required']);
+  assert.deepEqual(receipts(p), []);
+});
+
+test('a CLI route on a Cindy provider the user left out is blocked and leaves no receipt; an allowed one goes on', () => {
+  for (const choice of [{excludedProviders: ['xd']}, {allowedProviders: ['own']}]) {
+    for (const [providerId, state, saved] of [['xd', 'blocked', 0], ['own', 'prepared', 1]]) {
+      const p = plugin(native({provider: 'codex', harness: 'codex', account: 'work', model: 'm', effort: 'high'}));
+      const file = path.join(p.out, 'router.json');
+      fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file, 'utf8')), ...choice,
+        accountMappings: [{routerProvider: 'codex', routerAccount: 'work', providerId, agentKind: 'codex'}]}));
+      const [reply] = rpc(p, [prepare(p, 'x')]);
+      assert.deepEqual([reply.result?.state, receipts(p).length], [state, saved], JSON.stringify(reply));
+      if (state === 'blocked') assert.deepEqual([reply.result.bundle, reply.result.router.decision.reason], [null, 'provider_left_out']);
+    }
+  }
 });
 
 test('fleet bundles without modeId get the explicit launcher default and the Cindy return channel', () => {
@@ -1090,9 +1128,7 @@ test('fleet bundles without modeId get the explicit launcher default and the Cin
     const [reply] = rpc(p, [prepare(p, 'x')]);
     assert.equal(reply.result.bundle.modeId, mode, harness);
     assert.equal(reply.result.bundle.harness, harness);
-    const original = fs.readFileSync(p.prompt, 'utf8');
-    assert.ok(reply.result.prompt.startsWith(original), 'the router prompt is kept byte for byte');
-    assert.match(reply.result.prompt.slice(original.length), /Cindy plugin task return channel/);
+    assert.ok(reply.result.prompt.startsWith('x\nCindy plugin task return channel'), 'the assignment is sent unchanged');
   }
 });
 
@@ -1147,7 +1183,7 @@ test('config.json {"engine":"cli"}: `agentcompass` on PATH, then ~/.local/bin, r
   const [reply] = rpc(p, [prepare(p, 'opt-in 原文')], {PATH: only([bin])});
   assert.equal(reply.result?.engine, 'cli', JSON.stringify(reply));
   const seen = JSON.parse(fs.readFileSync(p.capture, 'utf8'));
-  assert.deepEqual(seen.argv.slice(0, 4), ['roll', '--parent-host', 'native', '--parent-id']);
+  assert.deepEqual(seen.argv.slice(0, 4), ['roll', '--dry-run', '--score', '--parent-host']);
   assert.equal(seen.stdin, 'opt-in 原文');
   const q = plugin(codex, 0, 'cli');
   launcher(q, path.join(q.home, '.local', 'bin'));

@@ -53,15 +53,13 @@ test('kiro-acp.js relays ACP JSON-RPC verbatim and flushes final stdout before e
   assert.deepEqual(response.result.argv, ['acp']);
 });
 
-test('kiro-acp.js fails closed with exit code 78 for guest and host-tools-only workspaces', async () => {
-  for (const flag of ['--cindy-guest-workspace', '--cindy-host-tools-only']) {
-    const relay = spawnRelay([flag], {});
-    let stderr = '';
-    relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
-    const code = await new Promise((resolve) => relay.once('close', resolve));
-    assert.equal(code, 78);
-    assert.match(stderr, /not enabled/i);
-  }
+test('kiro-acp.js fails closed with exit code 78 for host-tools-only workspaces', async () => {
+  const relay = spawnRelay(['--cindy-host-tools-only'], {});
+  let stderr = '';
+  relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  const code = await new Promise((resolve) => relay.once('close', resolve));
+  assert.equal(code, 78);
+  assert.match(stderr, /not enabled/i);
 });
 
 test('kiro-acp.js launches remote workspace in isolated cindy-remote sandbox with v3 trusted flags', async (t) => {
@@ -373,4 +371,202 @@ test('kiro-acp.js exits with 127 when chosen kiro-cli is missing', async (t) => 
   const code = await new Promise((resolve) => relay.once('close', resolve));
   assert.equal(code, 127);
   assert.match(stderr, /no longer available/i);
+});
+
+
+test('kiro-acp.js applies explicit engine modes to new local sessions and falls back to auto for invalid files', async (t) => {
+  const resolveKiro = (await import('node:module')).createRequire(import.meta.url)('../../kiro-acp/resolve-kiro.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-engine-mode-entry-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+  const mockScript = path.join(dir, 'mock-kiro.cjs');
+  fs.writeFileSync(mockScript, `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    rl.on('line', (line) => {
+      const req = JSON.parse(line);
+      if (req.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1, argv: process.argv.slice(2) } }) + '\\n');
+        process.exit(0);
+      }
+    });
+  `);
+  fs.writeFileSync(path.join(binDir, 'kiro-cli'), `#!/bin/sh\nexec "${process.execPath}" "${mockScript}" "$@"\n`, { mode: 0o755 });
+  const baseEnv = {
+    HOME: home,
+    USERPROFILE: home,
+    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+    PATH: `${binDir}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+  };
+
+  for (const [mode, expected] of [
+    ['v3', ['acp', '--agent-engine', 'v3']],
+    ['v2', ['acp', '--agent-engine', 'v2']],
+    ['auto', ['acp']],
+  ]) {
+    assert.deepEqual(resolveKiro.writeEngineMode(mode, { env: baseEnv }), { ok: true, mode });
+    const relay = spawnRelay([], baseEnv);
+    let stdout = '';
+    let stderr = '';
+    relay.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+    relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    relay.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } }) + '\n');
+    const code = await new Promise((resolve) => relay.once('close', resolve));
+    assert.equal(code, 0, `mode=${mode} stderr=${stderr}`);
+    assert.deepEqual(JSON.parse(stdout.trim()).result.argv, expected);
+  }
+
+  const modeFile = resolveKiro.engineModeFile({ env: baseEnv });
+  fs.writeFileSync(modeFile, '{broken');
+  const relay = spawnRelay([], baseEnv);
+  let stdout = '';
+  relay.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+  relay.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } }) + '\n');
+  const code = await new Promise((resolve) => relay.once('close', resolve));
+  assert.equal(code, 0);
+  assert.deepEqual(JSON.parse(stdout.trim()).result.argv, ['acp']);
+});
+
+test('kiro-acp.js rejects v2 mode for remote workspaces before spawning kiro-cli', async (t) => {
+  const resolveKiro = (await import('node:module')).createRequire(import.meta.url)('../../kiro-acp/resolve-kiro.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-engine-mode-remote-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+  const marker = path.join(dir, 'invoked');
+  fs.writeFileSync(path.join(binDir, 'kiro-cli'), `#!/bin/sh\ntouch "${marker}"\nexit 0\n`, { mode: 0o755 });
+  const env = {
+    HOME: home,
+    USERPROFILE: home,
+    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+    PATH: `${binDir}:/usr/bin:/bin`,
+  };
+  assert.deepEqual(resolveKiro.writeEngineMode('v2', { env }), { ok: true, mode: 'v2' });
+
+  const relay = spawnRelay(['--cindy-remote-workspace'], env);
+  let stderr = '';
+  relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  const code = await new Promise((resolve) => relay.once('close', resolve));
+  assert.equal(code, 78);
+  assert.match(stderr, /v2.*remote workspaces/i);
+  assert.equal(fs.existsSync(marker), false, 'kiro-cli must not be spawned when v2 is rejected');
+});
+
+test('kiro-acp.js resolves concurrent steering through a simulated v3 CLI', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-steer-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const mockScript = path.join(dir, 'mock-kiro.cjs');
+  fs.writeFileSync(mockScript, `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
+    let pendingNew = null;
+    let originalPromptId = null;
+    rl.on('line', (line) => {
+      const req = JSON.parse(line);
+      if (req.id === 900) {
+        const reply = req.result ? req.result.shellType : 'missing';
+        if (pendingNew !== null) {
+          const id = pendingNew;
+          pendingNew = null;
+          send({
+            jsonrpc: '2.0',
+            id,
+            result: {
+              sessionId: 'sess-v3',
+              configOptions: [
+                { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'auto',
+                  options: [{ value: 'auto', name: 'Auto' }] },
+              ],
+              shellTypeSeen: reply,
+            },
+          });
+        }
+        return;
+      }
+      if (req.method === 'initialize') {
+        send({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            protocolVersion: 1,
+            agentCapabilities: { _meta: { kiro: { extensionMethods: ['_kiro/session/compact'] } } },
+          },
+        });
+      } else if (req.method === 'session/new') {
+        pendingNew = req.id;
+        send({ jsonrpc: '2.0', id: 900, method: '_kiro/terminal/shell_type', params: {} });
+      } else if (req.method === 'session/prompt') {
+        const text = req.params.prompt && req.params.prompt[0] && req.params.prompt[0].text;
+        if (text === 'first') {
+          originalPromptId = req.id;
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: 'sess-v3',
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working' } },
+            },
+          });
+        } else {
+          send({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'end_turn' } });
+          const original = originalPromptId;
+          setTimeout(() => {
+            send({ jsonrpc: '2.0', id: original, result: { stopReason: 'cancelled' } });
+          }, 60);
+        }
+      }
+    });
+  `);
+  const kiroBin = path.join(binDir, 'kiro-cli');
+  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+
+  const relay = spawnRelay([], {
+    HOME: home,
+    PATH: `${binDir}:/usr/bin:/bin`,
+    SHELL: '/bin/zsh',
+  });
+  t.after(() => { try { relay.kill('SIGKILL'); } catch { /* already gone */ } });
+  const client = startLineClient(relay);
+
+  client.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } });
+  const init = await client.waitFor((m) => m.id === 1 && m.result, 15000);
+  assert.deepEqual(init.result._meta.steering, { supported: true });
+
+  client.send({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: '/tmp', mcpServers: [] } });
+  const session = await client.waitFor((m) => m.id === 2 && m.result);
+  assert.equal(session.result.sessionId, 'sess-v3');
+  assert.equal(session.result.shellTypeSeen, 'zsh');
+  assert.equal(client.messages.some((m) => m.id === 900), false, 'shell_type request must not leak to Cindy');
+
+  client.send({
+    jsonrpc: '2.0', id: 3, method: 'session/prompt',
+    params: { sessionId: 'sess-v3', prompt: [{ type: 'text', text: 'first' }] },
+  });
+  await client.waitFor((m) => m.method === 'session/update' && m.params.update.content.text === 'working');
+
+  client.send({
+    jsonrpc: '2.0', id: 4, method: '_session/steering',
+    params: { sessionId: 'sess-v3', prompt: [{ type: 'text', text: 'second' }] },
+  });
+  const steer = await client.waitFor((m) => m.id === 4, 4000);
+  assert.deepEqual(steer.result, { outcome: 'injected' });
+
+  const final = await client.waitFor((m) => m.id === 3, 4000);
+  assert.equal(final.result.stopReason, 'end_turn');
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const originalResponses = client.messages.filter((m) => m.id === 3);
+  assert.equal(originalResponses.length, 1, 'late cancelled response must not overwrite the settled turn');
+
+  relay.stdin.end();
 });

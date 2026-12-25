@@ -269,11 +269,13 @@ function renderPreviewCard(data, _unused, note) {
   const mode = data.runtimeMode === 'mock-sdk' ? L('第一方 SDK 预览', 'First-party SDK preview') : L('开放发布沙盒', 'Open publishing sandbox');
   return card({
     title: data.title || data.gameId,
-    meta: L(`本地预览 · ${mode} · 改代码自动刷新`, `Local preview · ${mode} · reloads when code changes`),
+    meta: data.hasNewer
+      ? L('本地预览 · 这个任务里有更新的试玩', 'Local preview · this task has a newer one')
+      : L(`本地预览 · ${mode} · 改代码自动刷新`, `Local preview · ${mode} · reloads when code changes`),
     actions: [
       btn('open_phone', L('试玩', 'Play'), {
         primary: true, pending: L('正在打开…', 'Opening…'),
-        taskShortcut: { icon: 'gamepad', title: data.title || data.gameId },
+        ...(data.hasNewer ? {} : { taskShortcut: { icon: 'gamepad', title: data.title || data.gameId } }),
       }),
       btn('open_wall', L('5 种尺寸', '5 sizes')),
       btn('stop_server', L('停止预览', 'Stop')),
@@ -473,6 +475,8 @@ function obsFromPublish(d) {
 }
 
 const FINAL_PHASES = new Set(['community', 'test_ready', 'live', 'approved', 'rejected', 'withdrawn', 'removed', 'hidden', 'none']);
+// The review passed its checks and now waits for the author's answers, not for a fix.
+const needsReply = o => o?.phase === 'ask_author' && o.review?.actionReason === 'needs_reply';
 const isFix = o => o && !o.reviewHandoff && (o.phase === 'needs_changes' || o.phase === 'check_failed');
 
 // 卡片要的全部数据：v = { gameId, pub（发布结果）, follow（跟进记录）, gate（前置检查最近一次看到的）, settings, ui }
@@ -574,7 +578,8 @@ function gcDetailLines(o, follow) {
     const total = (r.blocking && r.blocking.length) ? r.blockingTotal : (r.rulesTotal || 0);
     if (total > 3) lines.push(L(`另有 ${total - 3} 条`, `${total - 3} more`));
   }
-  if (o.phase === 'ask_author') lines.unshift(L('同一条意见连续几轮没解决，自动修改已停，需要你决定怎么办', 'The same item stayed open for several rounds, so auto-fix stopped. Decide how to continue'));
+  if (needsReply(o)) lines.unshift(L('评审通过前，需要你逐条答复建议。改不改由你决定', 'Reply to each suggestion before approval. Changes are optional'));
+  else if (o.phase === 'ask_author') lines.unshift(L('同一条意见连续几轮没解决，自动修改已停，需要你决定怎么办', 'The same item stayed open for several rounds, so auto-fix stopped. Decide how to continue'));
   if (r && r.stage === 'rejected' && r.reason) lines.push(L(`评审说明：${r.reason}`, `Reviewer note: ${r.reason}`));
   if (r && r.stage === 'review_failed') lines.push(L('评审在平台那边没跑完，和作品无关，不用改游戏', 'The review did not finish on the platform side; no changes needed'));
   if (o.phase === 'manual') lines.push(L('转人工审核了，可能要等一阵', 'Moved to manual review; this can take a while'));
@@ -655,7 +660,7 @@ function renderGameCard(input) {
         if (!review && o.canReleaseAndApply) acts.push(gcButton(esc(releaseAction(o, true)), L('发布并申请推荐', 'Release and apply'), { pending }));
       }
       if (o.canPublishNow && o.candidate && o.snapshot === o.candidate && !o.live) acts.push(gcButton('publish_now', L('立即上线…', 'Go live now…')));
-      if (following && ((isFix(o) && follow.autoFix === false) || (o.phase === 'ask_author' && !o.reviewHandoff))) acts.push(gcButton('gc:fix', L('让 AI 修改', 'Let AI fix it'), { primary: true, pending: L('正在交给 AI…', 'Handing to AI…') }));
+      if (following && ((isFix(o) && follow.autoFix === false) || (o.phase === 'ask_author' && !o.reviewHandoff && !needsReply(o)))) acts.push(gcButton('gc:fix', L('让 AI 修改', 'Let AI fix it'), { primary: true, pending: L('正在交给 AI…', 'Handing to AI…') }));
       if (following) acts.push(gcButton('gc:pause', L('暂停跟进', 'Pause'), { pending: L('正在暂停…', 'Pausing…') }));
       else if (fs0 === 'paused') acts.push(gcButton('gc:stop', L('停止跟进', 'Stop'), { pending: L('正在停止…', 'Stopping…') }), gcButton('gc:resume', L('继续跟进', 'Resume'), { primary: true, pending: L('正在继续…', 'Resuming…') }));
       else if (fs0 === 'unbound') acts.push(gcButton('gc:bind', L('在这个任务里跟进', 'Follow in this task'), { primary: true, pending: L('正在开启…', 'Starting…') }));
@@ -981,7 +986,7 @@ function endFollow(rec, observedGate) {
 function wantsFollow(o) {
   if (!o) return false;
   if (['checking', 'manual', 'candidate'].includes(o.phase)) return true;
-  return !!(o.review && ['queued', 'reviewing', 'needs_changes', 'awaiting_decision', 'review_failed'].includes(o.review.stage));
+  return !!(o.review && ['queued', 'reviewing', 'needs_changes', 'needs_reply', 'awaiting_decision', 'review_failed'].includes(o.review.stage));
 }
 
 // ── 作品卡：同一任务、目录和作品持续更新原卡。只在需要重新确认时把卡移到当前轮。 ──
@@ -1121,6 +1126,7 @@ const REPORT_TEXT = {
   approved: '评审通过了。告诉作者这个好消息；不用做别的，跟进已结束。',
   rejected: '评审未通过。把评审说明转告作者，等作者决定。',
   ask_author: '同一条意见连续几轮还在，或评审需要作者拿主意。把问题和你的判断告诉作者，等作者决定；不要自己再改再发。',
+  needs_reply: '评审通过前，需要作者逐条答复建议，改不改由作者决定。用 recommend_status 查看各条建议和答复步骤，转告作者。作者答复后再用 recommend_reply 发送，不要替作者编写答复。',
   capped: '这条申请已经自动修改了好几轮，还在要求修改。先停下：把还没解决的意见和你的判断告诉作者，等作者决定要不要接着改；不要自己再改再发。',
   removed: '作品被平台下架了。把下架说明转告作者，问作者想怎么办。',
   needs_changes: '评审要求修改，作者关掉了自动修改。把要改的几条和你的修改思路告诉作者，问作者要不要改；作者同意后再改、让作者先玩、再发布。',
@@ -1227,9 +1233,16 @@ async function afterManage(callId, args, r, base) {
       data: { game: r.game || { title: meta.title, url: meta.url }, ...(r.game?.community && r.application?.snapshot ? { snapshot: { id: r.application.snapshot, check: 'passed' }, applied: true } : {}), gameDir: meta.gameDir, application: r.application || { status: 'queued' }, state: r.state },
     };
     if (cur.settings.autoFollow !== false) {
-      rec = await startFollow({ gameId: cur.gameId, gameDir: meta.gameDir, title: meta.title, url: meta.url, server: args.server,
-        sessionId: base.sessionId, applicationId: r.application?.id, automatic: 'apply', releasedSnapshot: r.application?.snapshot, reviewOnReady: null, previous: rec });
-      if (rec?.state === 'active') await followCheck(cur.gameId);
+      // 平台已收下申请。跟进没开起来只在卡上说明，不能让卡片停在提交前、引人再点一次
+      try {
+        rec = await startFollow({ gameId: cur.gameId, gameDir: meta.gameDir, title: meta.title, url: meta.url, server: args.server,
+          sessionId: base.sessionId, applicationId: r.application?.id, automatic: 'apply', releasedSnapshot: r.application?.snapshot, reviewOnReady: null, previous: rec });
+        if (rec?.state === 'active') await followCheck(cur.gameId);
+      } catch (e) {
+        const why = e?.message || String(e);
+        st.ui.note = L(`申请已提交，自动跟进没开起来：${why}`, `Submitted, but follow-up could not start: ${why}`);
+        rec = { state: 'failed', error: why };
+      }
     }
     await placeGameCard(callId, st);
     return rec;
@@ -1305,7 +1318,7 @@ async function handleFollowAction(callId, args, { workdir, sessionId }) {
     event = req.event;
   } else if (todo === 'report' && o) {
     const capped = isFix(o) && rec.autoFix !== false;
-    instructions = (capped ? REPORT_TEXT.capped : REPORT_TEXT[o.phase]) || REPORT_TEXT.ask_author;
+    instructions = (capped ? REPORT_TEXT.capped : needsReply(o) ? REPORT_TEXT.needs_reply : REPORT_TEXT[o.phase]) || REPORT_TEXT.ask_author;
     if (isFix(o)) event = fixRequest(rec, o).event;
     // 延迟检查只把原发布请求交还原任务。版本或发布影响一旦变化，旧请求就失效。
     const pending = rec.reviewOnReady;
@@ -1484,27 +1497,36 @@ async function handleToolCall(msg) {
     }
 
     if (tool === 'preview_game') {
-      const { previewCards = [], ...r } = await nodeCall('preview/start', { ...args, workdir, sessionId }, callId, 20000);
+      // AI 看不到画面，这里说明玩家在 App 里会经过的状态，完整规则在随包指南里。
+      const appFlow = '预览就是玩家在 App 里看到的界面：打开先看演示（mode=ai），点画面或「开玩」接手（mode=human），左上角 ✕ 退出后画面停住，可「继续玩」或「看演示」。顶部、底部和右侧由平台按钮占用，操作和文字要放在每次收到的 safe 以内。改完后按这四步走一遍，横竖屏都看。规则见 manage_game 的 guide「What the App shows」。';
+      const { previewCards = [], olderCards = [], ...r } = await nodeCall('preview/start', { ...args, workdir, sessionId }, callId, 20000);
       if (r.gameDir && sessionId) lookSessions.set(r.gameDir, sessionId);
       // 同一任务里的同一款游戏只发一张卡。显式调用预览可以再次打开或切换右侧栏。
       if (args.openBrowser !== false) await openSidebar(r.studioUrl, sessionId);
       const key = `${sessionId}|${r.gameDir}|preview`;
       const existing = liveCards.get(key) || previewCards.at(-1);
       const st = existing && await cardState.load(existing);
+      for (const id of olderCards) {
+        const old = await cardState.load(id);
+        if (old?.kind !== 'preview' || id === existing) continue;
+        old.data = { ...old.data, hasNewer: true };
+        cardState.set(id, old);
+        await sendCard(id, renderPreviewCard(old.data), { sourceCallId: callId });
+      }
       if (st?.kind === 'preview') {
-        const refresh = !liveCards.has(key) || st.data.title !== r.title || st.data.gameId !== r.gameId;
+        const refresh = !liveCards.has(key) || st.data.title !== r.title || st.data.gameId !== r.gameId || st.data.hasNewer;
         liveCards.set(key, existing);
-        st.data = { ...st.data, ...r };
+        st.data = { ...st.data, ...r, hasNewer: false };
         cardState.set(existing, st);
         if (refresh) await sendCard(existing, renderPreviewCard(st.data), { sourceCallId: callId });
         const { qrPngBase64: _o, ...cleanAgain } = r;
-        return replyResult(callId, true, { ...cleanAgain, card: 'existing', note: '这款游戏的预览卡已经在对话里，没有再插新卡；工作台会自动刷新，不需要再调用 preview_game。' });
+        return replyResult(callId, true, { ...cleanAgain, card: 'existing', appFlow, note: '这款游戏的预览卡已经在对话里，没有再插新卡；工作台会自动刷新，不需要再调用 preview_game。' });
       }
       liveCards.set(key, callId);
       cardState.set(callId, { kind: 'preview', data: r, workdir, sessionId, args });
       await sendCard(callId, renderPreviewCard(r));
       const { qrPngBase64: _omit, ...clean } = r;
-      return replyResult(callId, true, clean);
+      return replyResult(callId, true, { ...clean, appFlow });
     }
 
     // 输入框下方目录菜单里的「Play Studio」：给当前任务文件夹里的游戏打开 Studio，不发卡片、不叫 AI
@@ -2159,7 +2181,7 @@ async function handleCardAction(msg) {
       }
       if (id === 'gc:fix' && rec) {
         const o = cur.gate?.obs;
-        if (!o || o.reviewHandoff || !(isFix(o) || o.phase === 'ask_author')) { await show(L('现在没有要修改的意见。', 'Nothing to fix right now.')); return; }
+        if (!o || o.reviewHandoff || needsReply(o) || !(isFix(o) || o.phase === 'ask_author')) { await show(L('现在没有要修改的意见。', 'Nothing to fix right now.')); return; }
         const { userMessage, event } = fixRequest({ ...rec, autoFix: false }, o.phase === 'ask_author' ? { ...o, phase: 'needs_changes' } : o);
         const r = await cindy.agent.run({ mode: 'continue', promptTemplate: FIX_TEMPLATE, userMessage, event, userActionToken: msg.userActionToken });
         await show(r && r.ok ? L('已交给 AI 按意见修改；改完先给你看，你同意再发布。', 'Handed to AI. It shows you the fix before publishing.') : L(`没能交给 AI：${(r && (r.message || r.errorCode)) || '未知原因'}`, `Could not hand to AI: ${(r && (r.message || r.errorCode)) || 'unknown reason'}`));
@@ -2170,8 +2192,16 @@ async function handleCardAction(msg) {
         if (!gameId || !gameDir || st.ui.pending || cardState.get(callId) !== st || !o.snapshot || ['removed', 'hidden'].includes(o.phase) ||
             o.reviewHandoff === 'refresh' || id !== communityAction(o)) return show(L('版本已变化，请刷新。', 'Version changed. Refresh first.'));
         const request = { action: 'recommend_apply', dir: gameDir, server: st.args?.server, snapshot: o.snapshot, ...(o.replace ? { replace: o.replace } : {}) };
-        const r = await nodeCall('game/manage', { workdir: st.workdir, ...request }, undefined, 120000);
+        let r = await nodeCall('game/manage', { workdir: st.workdir, ...request }, undefined, 120000);
         if (r.execution === 'unknown') return showUnconfirmedWrite(callId, r);
+        if (r.error === 'already_applied') {
+          // 这一版已经在评审（上次点击其实成功了，或在别处提交过）：按已提交更新卡片
+          const app = r.application;
+          if (!['queued', 'reviewing', 'changes_requested'].includes(app?.status) || (app.snapshot !== o.snapshot && app.optimization?.author !== o.snapshot)) {
+            return show(L('没有重复提交：平台上已有这款游戏的推荐申请，请让 AI 查看当前进度。', 'Not submitted again: this game already has a recommendation request. Ask AI to check its status.'));
+          }
+          r = { ...r, ok: true, error: undefined };
+        }
         if (r.ok === false || r.error) { await show(L(`申请未提交：${r.message || r.error || '未知错误'}`, `Not submitted: ${r.message || r.error || 'unknown error'}`)); return; }
         await afterManage(callId, request, r, { workdir: st.workdir, sessionId: sessionId || st.sessionId });
         return;

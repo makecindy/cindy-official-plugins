@@ -5,7 +5,9 @@ Studio is the graphical interface to the official `taptap-play` CLI in Cindy. Ty
 ## Working in Studio
 
 - **Start a project.** Open a game folder or start from a Wish Board post. The overview shows the account, local changes, saved wish, publication and review status.
+- **See it as players will.** The preview runs in the real App interface. It opens with the demo, a tap takes over, ✕ exits, and you can continue. Buttons, notch and safe area match phones, iPhone Duo, iPad and desktop.
 - **Play as you edit.** Compare review sizes side by side with live reload. Tap Play on the preview card to send the game to your phone, even on another network.
+- **Revisit a checkpoint.** Register actions such as `window.xdPreview?.panel({ Retry: () => restartLevel() })` to show **Debug** during play. In desktop **Saves**, back up the progress reported by the game, clear it and restore it. Each project and runtime has its own backup in this browser at this preview address. Backups do not sync to phones or player accounts.
 - **Inspect reports and covers.** Run a self-check with local Chrome or Edge, compare findings and screenshots, and try a cover from an attachment, screenshot or project image.
 - **Share a game.** Sign in, confirm a wish reply, follow publication and copy the community link from cards. If you enabled creator terms confirmation when signing in, read updated terms on the card and select **Agree & publish**. Otherwise confirm at the top of [My community games](https://play.taptap.com/works) with the publishing account and select **Continue publishing**. The Versions tab compares builds, opens playtests and previews rollbacks.
 - **Stay up to date.** Review feedback on the game card and control automatic follow-up and local fixes. Look up comments and play data available to your account by title or game ID.
@@ -28,6 +30,7 @@ Wish, authorization and creator agreement cards support Simplified Chinese, Engl
 
 ## Staying in sync with the platform
 
+- `node/app-shell.cjs` downloads the App interface from `https://play.taptap.com/create/app-preview-v1.json`, keeps a copy beside the Studio state and checks for updates in the background. The preview therefore follows the App without a plugin release. Only this public file is fetched, and nothing about the game is sent. Until a copy exists, Studio shows the simplified interface in `node/mock-sdk.cjs` and says so. Set `TAPTAP_PLAY_APP_SHELL_URL` to try a local build.
 - `node/policy.cjs` (preview policy), `node/cover.cjs` (cover tools), `node/taptap-play.mjs` (the single-file taptap-play CLI), `node/play-host.mjs` (the local platform preview shared with `taptap-play dev`), `node/game-i18n.js` and `node/categories.json` are generated from the taptap-play CLI source. Do not edit them by hand. To update them, run this from this repository's root with a checkout of the CLI source:
 
 ```sh
@@ -37,6 +40,7 @@ node taptap-play/scripts/sync-cli.mjs --repo <cli-source> --check
 
 Use `--check` to compare all six files without writes or downloads. Change creator and publication rules in the CLI source.
 
+- On macOS the self-check runs in a Chrome that the plugin keeps open. Chrome only accepts the CLI's switches at launch, so `chromeArgs` in `node/quality-browser.cjs` must list exactly the ones the CLI asks for. The tests fail after a sync if they differ. Update the list, and keep the comparison strict.
 - `playwright-core` (used by the self-check and the cover tool) is not committed. `binary-dependencies.json` pins the exact npm tarball, and CI collects the listed files into `vendor/playwright-core/` when packaging. For local development, `node taptap-play/scripts/sync-cli.mjs --vendor-only` prepares the same files.
 - Platform constants used by the preview (sandbox headers, first-screen compression, runtime limits, safe area, review sizes, save limit) come from the CLI's `preview-policy.mjs`. The tests compare each one with the platform source when you point them at the CLI source checkout (the browser checks also need Chrome):
 

@@ -26,6 +26,9 @@ const MAX_CAPTURE_BYTES = 64 * 1024;
 const MAX_COMMAND_OUTPUT_BYTES = 256 * 1024;
 const WINDOWS_EXTENSIONS = ['.exe', '.cmd', '.bat'];
 const CHOSEN_FILE = 'kiro-path.json';
+const ENGINE_MODE_FILE = 'engine-mode.json';
+const ENGINE_MODES = Object.freeze(['auto', 'v3', 'v2']);
+const MAX_ENGINE_MODE_FILE_BYTES = 4 * 1024;
 const USAGE_CACHE_FILE = 'usage-cache.json';
 const MODEL_CATALOG_FILE = 'model-catalog.json';
 const MAX_CHOSEN_PATH = 1024;
@@ -147,6 +150,37 @@ function readChosenKiro(options) {
     return chosen && chosen.length <= MAX_CHOSEN_PATH && ctx.p.isAbsolute(chosen) ? chosen : null;
   } catch {
     return null;
+  }
+}
+
+function engineModeFile(options) {
+  const ctx = context(options);
+  return ctx.p.join(storeRoot(options), ENGINE_MODE_FILE);
+}
+
+/** Returns a supported engine mode; missing, invalid, or oversized files fall back to auto. */
+function readEngineMode(options) {
+  try {
+    const file = engineModeFile(options);
+    if (fs.statSync(file).size > MAX_ENGINE_MODE_FILE_BYTES) return 'auto';
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return saved && ENGINE_MODES.indexOf(saved.mode) !== -1 ? saved.mode : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function writeEngineMode(mode, options) {
+  if (ENGINE_MODES.indexOf(mode) === -1) return { ok: false, error: 'invalid-mode' };
+  try {
+    writeJsonAtomic(engineModeFile(options), { mode });
+    return { ok: true, mode };
+  } catch (error) {
+    return {
+      ok: false,
+      error: 'store-failed',
+      detail: String((error && error.message) || error).slice(0, 300),
+    };
   }
 }
 
@@ -646,6 +680,14 @@ function writeUsageCache(nextCache, options) {
   }
 }
 
+function clearUsageCache(options) {
+  try {
+    fs.rmSync(usageCacheFile(options), { force: true });
+  } catch {
+    // Ignore cache cleanup errors.
+  }
+}
+
 function touchActiveTimestamp(nowMs = Date.now(), options) {
   if (nowMs - lastTouchedActiveMs < TOUCH_ACTIVE_MIN_INTERVAL_MS) return;
   lastTouchedActiveMs = nowMs;
@@ -936,7 +978,10 @@ module.exports = {
   chooseKiro,
   chosenKiroFile,
   classifyModelGroup,
+  ENGINE_MODES,
   clearChosenKiro,
+  clearUsageCache,
+  engineModeFile,
   detectKiro,
   findKiroCandidates,
   formatContextShort,
@@ -952,6 +997,7 @@ module.exports = {
   probeAuthStatus,
   probeVersion,
   readChosenKiro,
+  readEngineMode,
   readModelCatalogCache,
   readUsageCache,
   resolveKiroChoice,
@@ -961,6 +1007,7 @@ module.exports = {
   storeRoot,
   touchActiveTimestamp,
   usageCacheFile,
+  writeEngineMode,
   writeModelCatalogCache,
   writeUsageCache,
 };

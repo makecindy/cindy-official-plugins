@@ -99,7 +99,12 @@ async function spatialAction(device,p,screen,deadline){
  const dev=(await run('/usr/bin/xcode-select',['-p'],commandBudget(5000,deadline))).stdout;
  await S.perform(spatial(),device.udid,samples,dev,deadline);
 }
-function agent(){return agentImpl||(agentImpl=require('./agent.cjs').createAgent({binary:BINARY,deviceSet:DEVICE_SET,root:ROOT,run,sim,Failure,spatialAction}));}
+function agent(){return agentImpl||(agentImpl=require('./agent.cjs').createAgent({binary:BINARY,deviceSet:DEVICE_SET,root:ROOT,run,sim,Failure,spatialAction,children,reads:sharedReads()}));}
+// The viewer's server, for reads: one process instead of one per read.
+function sharedReads(){
+ const viewer=require('./viewer.cjs');
+ return require('./shared-reads.cjs').createSharedReads({acquire:()=>viewer.acquireReads(BINARY,DEVICE_SET,children,clipboardAction),retire:target=>viewer.retireReads(target)});
+}
 function apps(){return appsImpl||(appsImpl=require('./apps.cjs').createApps({sim,run,Failure}));}
 const BUNDLE_ID=/^[A-Za-z0-9][A-Za-z0-9.-]+$/;
 function bundleId(value){const id=string(value,'bundleId');if(!BUNDLE_ID.test(id))throw new Failure('INVALID_ARGUMENT','Invalid bundle identifier');return id;}
@@ -109,13 +114,16 @@ async function settledShot(device,p,result){
   if(p.screenshot!==true)return result;
   // Stay inside the host's 120 s per call: the boot itself may have used most of it.
   // Past the black launch frame, until the screen stops moving (an animated menu after a few seconds).
-  const deadline=p._deadline, left=deadline-Date.now();
+  const deadline=p._deadline, started=Date.now(), left=deadline-started;
   let settled=null;
   if(left>=2000){try{settled=await agent().settle(device,{timeout:Math.min(20000,left),deadline});}catch{}}
+  const shotStarted=Date.now();
+  if(result.timing && left>=2000)result.timing.settleMs=shotStarted-started;
   try{const {_modelImages,...shot}=await agent().screenshot(device,{_inline:p._inline,_deadline:deadline});
     if(settled&&!settled.settled)shot.note=`${settled.blank?'The screen was still blank (loading) when this was taken; wait_for stable=1 and look again. ':settled.animated?'The screen keeps animating; this is its state after a few seconds. ':'The screen was still changing when this was taken. '}${shot.note}`;
     return {...result,screenshot:shot,...(_modelImages?{_modelImages}:{})};}
   catch(error){return {...result,screenshot:{error:error.message}};}
+  finally{if(result.timing)result.timing.screenshotMs=Date.now()-shotStarted;}
 }
 async function viewerFallback(device,p,result,error){
   // The existing viewer already reconnects its service. If it still cannot
@@ -304,6 +312,8 @@ async function appleDispatch(method,p={},deadline=Date.now()+110000) {
   if(method==='audio')return {udid:device.udid,...(p.audioEnabled===undefined?await audio.status(device,deadline):await audio.set(device,p.audioEnabled,deadline))};
   if(method==='resource_usage')return require('./resource-usage.cjs').cachedResourceUsage({refresh:p.refresh===true,device,directory:path.join(DEVICE_SET,device.udid),run:runCommand,deadline});
   if(['shutdown','erase_device','delete_device'].includes(method))await trackpadImpl?.stop(device.udid);
+  // A kept input session belongs to one boot of the device.
+  if(['boot','shutdown','erase_device','delete_device','heal'].includes(method))agentImpl?.dropSessions(device.udid);
   if(['press','type_text','launch_app'].includes(method))await trackpadImpl?.cancel(device.udid);
   if(['shutdown','erase_device','delete_device'].includes(method))await spatialImpl?.stop(device.udid);
   if(['press','type_text','launch_app','tap','gesture'].includes(method))await spatialImpl?.cancel(device.udid);
@@ -486,9 +496,9 @@ async function appleDispatch(method,p={},deadline=Date.now()+110000) {
     if(!allowed.includes(p.button)) throw new Failure('INVALID_ARGUMENT',`button must be one of ${allowed.join(', ')} or release-input`);
     const args=['--button',p.button];
     if(p.duration!==undefined)args.push('--duration',String(number(p.duration,'duration',0,10)));
-    const pressed=await bagCommand('press',device,args,{mutation:true});
+    if(!await agent().press(device,p.button,p.duration,deadline))await bagCommand('press',device,args,{mutation:true});
     agent().forget(device.udid);
-    return {udid:device.udid,execution:pressed.execution};
+    return {udid:device.udid,execution:'executed'};
   }
   if(method==='screenshot'&&['desktop','clipboard'].includes(p.destination)) {
     // Export the same upright screen as the viewer, at the capture's native resolution.
@@ -548,7 +558,9 @@ async function appleDispatch(method,p={},deadline=Date.now()+110000) {
       for(const [k,v] of Object.entries(p.env)){if(!/^[A-Za-z_][A-Za-z0-9_]{0,100}$/.test(k)||typeof v!=='string'||v.length>4000)throw new Failure('INVALID_ARGUMENT','env names must be identifiers and values strings');env['SIMCTL_CHILD_'+k]=v;}
     }
     agent().forget(device.udid);
+    const launchStarted=Date.now();
     const launched={udid:device.udid,bundleId:id,...await simCommand(args,{mutation:true,env}),execution:'executed',appLaunched:true};
+    if(p.screenshot===true)launched.timing={launchMs:Date.now()-launchStarted};
     if(p.showViewer===false)return settledShot(device,p,launched);
     let viewer;
     try{viewer={viewer:await deviceViewer(device,p._locale)};}
@@ -623,6 +635,8 @@ function startWorker() {
     if(stopping)return;stopping=true;clearInterval(timer);clearInterval(recycle);clearInterval(reclaimTimer);live.stop();void remote.close();
     await trackpadImpl?.stop();
     await spatialImpl?.stop();
+    // Lift a finger that is down before its process goes; the host waits about 2 s in all.
+    await Promise.race([agentImpl?.close(),new Promise(resolve=>setTimeout(resolve,700))]).catch(()=>{});
     // Host may force termination before this completes. User-facing stop
     // controls await and verify shutdown instead of relying on process exit.
     require('./viewer.cjs').abandonViewer();

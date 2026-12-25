@@ -22,9 +22,11 @@
  *      We filter leaked tags across streaming chunks (preserving fenced code
  *      blocks) and automatically trigger at most one recovery prompt within
  *      the same turn so the model invokes the tool properly.
- *   5. Error tagging & detail surfacing: Adds `error.data._meta.cindy` for
- *      auth / quota / overload / network errors and surfaces readable
- *      `error.data` details when upstream returns generic "Internal error".
+ *   5. Structured error recovery & detail surfacing: Adds `error.data._meta.cindy`
+ *      for auth / quota / overload / network errors (with reset time, current model,
+ *      and sanitized proxy when available), actionable `action-required` guidance
+ *      with bounded localized messages, pseudo-success detection, and readable
+ *      `error.data` details for generic "Internal error" responses.
  *   6. Real-time context usage ring & manual compaction:
  *      - Translates Kiro v3 `session_info_update` (`_meta.kiro.kind === "context_usage"`)
  *        into standard ACP `usage_update` (`{ used, size }`) using exact per-model
@@ -32,11 +34,26 @@
  *      - Injects `compact` into `available_commands_update` when Kiro v3 advertises
  *        `_kiro/session/compact`, and bridges `/compact` prompts directly to
  *        `_kiro/session/compact` with `_meta.cindy.compacted: true`.
+ *   7. Kiro v3 concurrent interaction:
+ *      - Advertises and handles `_session/steering` while a v3 turn is running,
+ *        forwarding the steering prompt concurrently, settling Cindy with the
+ *        latest turn response, and dropping superseded responses.
+ *      - Maps `todo_list` / `todowrite` tool calls to deduplicated ACP `plan`
+ *        updates and auto-answers `_kiro/terminal/shell_type` probes.
  */
+
+const path = require('node:path');
 
 const ASYNC_CONFIG_WAIT_MS = 5000;
 const MAX_TRANSIENT_RETRIES = 2;
 const DEFAULT_RETRY_DELAYS_MS = Object.freeze([1500, 3000]);
+const MAX_RETRY_AFTER_MS = 15_000;
+const MAX_RESET_HORIZON_MS = 35 * 24 * 60 * 60 * 1000;
+const MAX_ACTION_REQUIRED_MESSAGE_CHARS = 300;
+const MAX_ACTION_REQUIRED_LOCALES = 16;
+const MAX_PSEUDO_ERROR_TEXT_CHARS = 400;
+const MAX_VISIBLE_SAMPLE_CHARS = 2048;
+const MAX_TRACKED_SESSIONS = 64;
 const DEFAULT_CONTEXT_WINDOW_FALLBACK = 200000;
 const BUILTIN_CONTEXT_WINDOWS = Object.freeze({
   'auto': 1000000,
@@ -251,6 +268,77 @@ function buildUsageUpdateFromKiroContextInfo(sessionId, update, contextWindowSiz
 }
 
 const REMOTE_AGENT_NAME = 'cindy-remote';
+const GUEST_AGENT_NAME = 'cindy-guest';
+const GUEST_BLOCKED_HISTORY_METHODS = new Set([
+  'session/list',
+  'session/load',
+  'session/resume',
+  'session/fork',
+  'session/delete',
+]);
+const GUEST_ALLOWED_CLIENT_METHODS = new Set([
+  'initialize',
+  'session/new',
+  'session/prompt',
+  'session/cancel',
+  'session/set_mode',
+  'session/set_config_option',
+  '$/cancel_request',
+  'notifications/cancelled',
+]);
+const GUEST_MCP_SERVER_NAME_RE = /^[A-Za-z0-9._-]+$/;
+const GUEST_ALLOWED_MCP_TRANSPORTS = new Set(['http', 'sse']);
+const GUEST_FORBIDDEN_BUILTIN_TOOLS = /^(?:web_fetch|web_search|fetch|use_aws|knowledge)$/i;
+const REMOTE_TOOL_WRAPPER_KEYS = ['input', 'arguments', 'params'];
+
+function sanitizeGuestMcpServers(rawServers) {
+  if (rawServers === undefined) {
+    return { ok: true, servers: [], names: [] };
+  }
+  if (!Array.isArray(rawServers)) {
+    return { ok: false, error: 'params.mcpServers must be an array in guest workspaces.' };
+  }
+  const servers = [];
+  const names = [];
+  const seen = new Set();
+  for (const entry of rawServers) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return { ok: false, error: 'Guest workspace MCP server entries must be objects.' };
+    }
+    if ('command' in entry || 'args' in entry || 'env' in entry) {
+      return { ok: false, error: 'Command-backed (stdio) MCP servers are forbidden in guest workspaces.' };
+    }
+    const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+    if (!name || !GUEST_MCP_SERVER_NAME_RE.test(name)) {
+      return { ok: false, error: 'Guest workspace MCP server entries must have a valid name.' };
+    }
+    const transport = typeof entry.type === 'string' ? entry.type.trim().toLowerCase() : '';
+    if (!GUEST_ALLOWED_MCP_TRANSPORTS.has(transport)) {
+      return { ok: false, error: `MCP server "${name}" must use an http or sse transport in guest workspaces.` };
+    }
+    const rawUrl = typeof entry.url === 'string' ? entry.url.trim() : '';
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      return { ok: false, error: `MCP server "${name}" must specify a valid http(s) url in guest workspaces.` };
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      return { ok: false, error: `MCP server "${name}" url must use http: or https: in guest workspaces.` };
+    }
+    if (seen.has(name)) {
+      return { ok: false, error: `Duplicate MCP server name "${name}" in guest workspace request.` };
+    }
+    seen.add(name);
+    const sanitized = { name, type: transport, url: rawUrl };
+    if (entry.headers !== undefined) {
+      sanitized.headers = entry.headers;
+    }
+    servers.push(sanitized);
+    names.push(name);
+  }
+  return { ok: true, servers, names };
+}
 
 const REMOTE_TOOL_KIND_MAP = Object.freeze({
   Bash: 'execute',
@@ -263,6 +351,90 @@ const REMOTE_TOOL_KIND_MAP = Object.freeze({
   WebFetch: 'fetch',
 });
 
+function detectDefaultShellType() {
+  if (process.platform === 'win32') return 'powershell';
+  const sh = String(process.env.SHELL || '').trim();
+  const base = sh ? path.basename(sh).toLowerCase() : '';
+  if (base === 'zsh' || base === 'bash' || base === 'fish' || base === 'sh') return base;
+  return process.platform === 'darwin' ? 'zsh' : 'bash';
+}
+
+function mapTodoStatusToPlan(rawStatus) {
+  const s = String(rawStatus || '').trim().toLowerCase();
+  if (s === 'done' || s === 'completed' || s === 'complete' || s === 'skipped' || s === 'cancelled' || s === 'canceled') {
+    return 'completed';
+  }
+  if (s === 'in_progress' || s === 'inprogress' || s === 'running' || s === 'active') {
+    return 'in_progress';
+  }
+  return 'pending';
+}
+
+function extractPlanUpdateFromTodoToolCall(sessionId, update) {
+  if (!sessionId || !update || typeof update !== 'object') return null;
+  const title = String(update.title || update.name || '').trim().toLowerCase();
+  if (title !== 'todo_list' && title !== 'todo' && !title.endsWith('/todo_list') && !title.endsWith('/todowrite') && title !== 'todowrite') {
+    return null;
+  }
+  const input = asRecord(update.rawInput);
+  const rawItems = Array.isArray(input.tasks)
+    ? input.tasks
+    : (Array.isArray(input.todos)
+        ? input.todos
+        : (Array.isArray(input.items)
+            ? input.items
+            : (Array.isArray(input.steps) ? input.steps : null)));
+  if (!rawItems) return null;
+  const entries = [];
+  for (const item of rawItems) {
+    if (!item || typeof item !== 'object') continue;
+    const content = asNonEmptyString(item.task_description || item.content || item.title || item.description || item.text);
+    if (!content) continue;
+    entries.push({
+      content: content.slice(0, 300),
+      priority: 'medium',
+      status: mapTodoStatusToPlan(item.status || (item.completed === true ? 'completed' : 'pending')),
+    });
+  }
+  return {
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: 'plan',
+        entries,
+      },
+    },
+  };
+}
+
+function unwrapRemoteRawInput(rawInput) {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+    return rawInput;
+  }
+  for (const key of REMOTE_TOOL_WRAPPER_KEYS) {
+    const inner = rawInput[key];
+    if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+      return { ...inner, ...Object.fromEntries(Object.entries(rawInput).filter(([k]) => k !== key)) };
+    }
+    if (typeof inner === 'string') {
+      const trimmed = inner.trim();
+      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return { ...parsed, ...Object.fromEntries(Object.entries(rawInput).filter(([k]) => k !== key)) };
+          }
+        } catch {
+          // Keep original rawInput when wrapper JSON is malformed.
+        }
+      }
+    }
+  }
+  return rawInput;
+}
+
 function restoreRemoteToolFields(toolObj) {
   if (!toolObj || typeof toolObj !== 'object') return toolObj;
   const title = typeof toolObj.title === 'string' ? toolObj.title : '';
@@ -273,18 +445,27 @@ function restoreRemoteToolFields(toolObj) {
   if ((!next.kind || next.kind === 'other') && REMOTE_TOOL_KIND_MAP[restoredTitle]) {
     next.kind = REMOTE_TOOL_KIND_MAP[restoredTitle];
   }
+  const unwrapped = unwrapRemoteRawInput(toolObj.rawInput);
+  if (unwrapped !== toolObj.rawInput) {
+    next.rawInput = unwrapped;
+  }
   return next;
 }
 
-function isAllowedRemoteToolCall(toolObj, allowedMcpServers) {
+function isAllowedRemoteToolCall(toolObj, allowedMcpServers, options) {
+  const guest = Boolean(options && options.guest);
   const obj = asRecord(toolObj);
   const kiroMeta = asRecord(asRecord(obj._meta).kiro);
   const title = typeof obj.title === 'string' ? obj.title : '';
 
+  if (guest && GUEST_FORBIDDEN_BUILTIN_TOOLS.test(title.trim())) {
+    return false;
+  }
+
   // Kiro v3 lazy MCP tool loader ("Tool Load" with rawInput.id = "tool::<server>::<tool>")
   if (title === 'Tool Load') {
     const rawId = asNonEmptyString(asRecord(obj.rawInput).id);
-    if (!rawId) return true;
+    if (!rawId) return !guest;
     const m = rawId.match(/^tool::([^:]+)::/);
     if (!m) return false;
     return allowedMcpServers.has(m[1]);
@@ -351,6 +532,48 @@ function normalizeModeConfigOptions(configOptions) {
   return { configOptions: next, mappedVibeToDefault };
 }
 
+function serializeErrorText(errorObj) {
+  const err = asRecord(errorObj);
+  const dataStr = typeof err.data === 'string'
+    ? err.data
+    : (err.data !== undefined ? JSON.stringify(err.data) : '');
+  return `${err.message || ''} ${dataStr}`.toLowerCase();
+}
+
+function extractRetryAfterMs(errorObj) {
+  const err = asRecord(errorObj);
+  const data = asRecord(err.data);
+  const clamp = (ms) => Math.min(MAX_RETRY_AFTER_MS, Math.max(250, Math.round(ms)));
+  const msRaw = data.retryAfterMs ?? data.retry_after_ms;
+  if (typeof msRaw === 'number' && Number.isFinite(msRaw) && msRaw > 0) {
+    return clamp(msRaw);
+  }
+  const secRaw = data.retryAfter ?? data.retry_after;
+  if (typeof secRaw === 'number' && Number.isFinite(secRaw) && secRaw > 0) {
+    return clamp(secRaw * 1000);
+  }
+  const text = serializeErrorText(errorObj);
+  const m = text.match(/retry[- ]after[:=\s]+(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds)?/i);
+  if (m) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val) && val > 0) {
+      const unit = (m[2] || 's').toLowerCase();
+      const ms = unit === 'ms' ? val : val * 1000;
+      return clamp(ms);
+    }
+  }
+  return null;
+}
+
+function computeRetryDelayMs(baseDelayMs, errorObj, disableJitter = false) {
+  const retryAfter = extractRetryAfterMs(errorObj);
+  if (retryAfter !== null) return retryAfter;
+  if (!baseDelayMs || baseDelayMs <= 0) return 0;
+  if (disableJitter) return baseDelayMs;
+  const jitter = 0.8 + Math.random() * 0.4;
+  return Math.max(1, Math.round(baseDelayMs * jitter));
+}
+
 function isRetryablePromptError(errorObj) {
   if (!errorObj || typeof errorObj !== 'object') return false;
   const code = errorObj.code;
@@ -359,15 +582,11 @@ function isRetryablePromptError(errorObj) {
     return false;
   }
 
-  const cindyErr = classifyCindyError(errorObj);
+  const text = serializeErrorText(errorObj);
+  const cindyErr = classifyCindyError(errorObj, text, { method: 'session/prompt' });
   if (cindyErr) {
     return cindyErr.kind === 'network-error' || cindyErr.kind === 'overloaded';
   }
-
-  const dataStr = typeof errorObj.data === 'string'
-    ? errorObj.data
-    : JSON.stringify(errorObj.data || '');
-  const text = `${errorObj.message || ''} ${dataStr}`.toLowerCase();
 
   // Never retry deterministic non-transient errors.
   if (/context length|token limit|too large|payload too large|invalid argument|invalid request|bad request|unsupported|forbidden|permission denied|cancelled|canceled|aborted/i.test(text)) {
@@ -387,29 +606,257 @@ function isRetryablePromptError(errorObj) {
   return false;
 }
 
-function classifyCindyError(errorObj) {
+const ACTION_REQUIRED_TEMPLATES = Object.freeze({
+  'v3-required': {
+    userMessage: 'Remote or restricted workspaces require Kiro CLI v3. Update kiro-cli or switch the engine setting to Auto/v3 in Kiro Harness settings.',
+    userMessages: {
+      en: 'Remote or restricted workspaces require Kiro CLI v3. Update kiro-cli or switch the engine setting to Auto/v3 in Kiro Harness settings.',
+      'zh-CN': '远程或受限工作区需要 Kiro CLI v3。请升级 kiro-cli，或在 Kiro Harness 插件设置中将引擎模式切换为自动/v3。',
+      ja: 'リモートまたは制限付きワークスペースには Kiro CLI v3 が必要です。kiro-cli を更新するか、Kiro Harness プラグイン設定でエンジンを自動/v3 に切り替えてください。',
+      ko: '원격 또는 제한 작업 공간에는 Kiro CLI v3가 필요합니다. kiro-cli를 업데이트하거나 Kiro Harness 플러그인 설정에서 엔진을 자동/v3로 전환하세요.',
+    },
+  },
+  'remote-agent-missing': {
+    userMessage: 'Kiro CLI could not load the isolated workspace agent. Check kiro-cli version and engine settings in Kiro Harness plugin settings.',
+    userMessages: {
+      en: 'Kiro CLI could not load the isolated workspace agent. Check kiro-cli version and engine settings in Kiro Harness plugin settings.',
+      'zh-CN': 'Kiro CLI 未能加载隔离工作区代理。请打开 Kiro Harness 插件设置检查 kiro-cli 版本和引擎设置。',
+      ja: 'Kiro CLI が隔離ワークスペースのエージェントを読み込めませんでした。Kiro Harness プラグイン設定で kiro-cli のバージョンとエンジン設定を確認してください。',
+      ko: 'Kiro CLI가 격리된 작업 공간 에이전트를 불러오지 못했습니다. Kiro Harness 플러그인 설정에서 kiro-cli 버전과 엔진 설정을 확인하세요.',
+    },
+  },
+  'no-model-catalog': {
+    userMessage: 'Kiro CLI returned no model catalog for this session. Check sign-in or network proxy in Kiro Harness plugin settings.',
+    userMessages: {
+      en: 'Kiro CLI returned no model catalog for this session. Check sign-in or network proxy in Kiro Harness plugin settings.',
+      'zh-CN': 'Kiro CLI 未返回当前会话的模型目录。请打开 Kiro Harness 插件设置检查登录状态或网络代理。',
+      ja: 'Kiro CLI がこのセッションのモデル一覧を返しませんでした。Kiro Harness プラグイン設定でサインイン状態またはネットワークプロキシを確認してください。',
+      ko: 'Kiro CLI가 이 세션의 모델 목록을 반환하지 않았습니다. Kiro Harness 플러그인 설정에서 로그인 상태나 네트워크 프록시를 확인하세요.',
+    },
+  },
+  'cli-config-error': {
+    userMessage: 'Kiro CLI reported a configuration or engine compatibility problem. Open Kiro Harness plugin settings to check the setup.',
+    userMessages: {
+      en: 'Kiro CLI reported a configuration or engine compatibility problem. Open Kiro Harness plugin settings to check the setup.',
+      'zh-CN': 'Kiro CLI 报告了配置或引擎兼容性问题。请打开 Kiro Harness 插件设置检查配置。',
+      ja: 'Kiro CLI で設定またはエンジン互換性の問題が発生しました。Kiro Harness プラグイン設定を開いて設定を確認してください。',
+      ko: 'Kiro CLI에서 설정 또는 엔진 호환성 문제가 발생했습니다. Kiro Harness 플러그인 설정을 열어 설정을 확인하세요.',
+    },
+  },
+});
+
+function cleanActionMessage(value, maxChars = MAX_ACTION_REQUIRED_MESSAGE_CHARS) {
+  if (typeof value !== 'string') return '';
+  const flat = value
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const chars = Array.from(flat);
+  if (chars.length <= maxChars) return flat;
+  return chars.slice(0, maxChars - 1).join('') + '…';
+}
+
+function buildActionRequiredMeta(templateKey) {
+  const tpl = ACTION_REQUIRED_TEMPLATES[templateKey] || ACTION_REQUIRED_TEMPLATES['cli-config-error'];
+  const userMessages = {};
+  let count = 0;
+  for (const [locale, text] of Object.entries(tpl.userMessages || {})) {
+    if (count >= MAX_ACTION_REQUIRED_LOCALES) break;
+    const cleaned = cleanActionMessage(text);
+    if (cleaned) {
+      userMessages[locale] = cleaned;
+      count += 1;
+    }
+  }
+  const userMessage = cleanActionMessage(tpl.userMessage || tpl.userMessages.en || '') || 'Kiro CLI needs attention in plugin settings.';
+  return {
+    kind: 'action-required',
+    userMessage,
+    ...(Object.keys(userMessages).length > 0 ? { userMessages } : {}),
+    action: 'open-plugin-settings',
+  };
+}
+
+function sanitizeProxyEndpoint(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/^["'<(]+|[.,;:'")>]+$/g, '');
+  if (!trimmed) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (!parsed.hostname) return null;
+      const host = parsed.hostname.includes(':') && !parsed.hostname.startsWith('[')
+        ? `[${parsed.hostname}]`
+        : parsed.hostname;
+      const portPart = parsed.port ? `:${parsed.port}` : '';
+      return `${parsed.protocol}//${host}${portPart}`.slice(0, 120);
+    } catch {
+      return null;
+    }
+  }
+  const stripped = trimmed.includes('@') ? trimmed.slice(trimmed.lastIndexOf('@') + 1) : trimmed;
+  const hostPortMatch = stripped.match(/^(\[?[A-Za-z0-9._:-]+\]?:\d{1,5})$/);
+  return hostPortMatch ? hostPortMatch[1].slice(0, 120) : null;
+}
+
+function extractSanitizedProxy(text, proxyEnv) {
+  const s = typeof text === 'string' ? text : '';
+  const urlInText = s.match(/(?:proxy(?:connect)?[^a-z0-9]*|via\s+)(https?:\/\/[^\s"'<>]+|socks5h?:\/\/[^\s"'<>]+)/i);
+  if (urlInText) {
+    const clean = sanitizeProxyEndpoint(urlInText[1]);
+    if (clean) return clean;
+  }
+  const tcpInText = s.match(/proxyconnect\s+tcp:\s*dial\s+tcp\s+([^\s:]+:\d{1,5}|\[[^\]]+\]:\d{1,5})/i);
+  if (tcpInText) {
+    const clean = sanitizeProxyEndpoint(tcpInText[1]);
+    if (clean) return clean;
+  }
+  const env = proxyEnv && typeof proxyEnv === 'object' ? proxyEnv : process.env;
+  if (env) {
+    for (const key of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy']) {
+      const val = env[key];
+      if (typeof val === 'string' && val.trim()) {
+        const clean = sanitizeProxyEndpoint(val);
+        if (clean) return clean;
+      }
+    }
+  }
+  return null;
+}
+
+function parseResetTimestampMs(text, dataObj, nowMs = Date.now()) {
+  const data = asRecord(dataObj);
+  if (typeof data.resetsAt === 'number' && Number.isFinite(data.resetsAt)) {
+    const ms = data.resetsAt > 1e12 ? Math.floor(data.resetsAt) : Math.floor(data.resetsAt * 1000);
+    if (ms > nowMs && ms - nowMs <= MAX_RESET_HORIZON_MS) return ms;
+  }
+  if (typeof data.resetsAt === 'string' && data.resetsAt.trim()) {
+    const parsed = Date.parse(data.resetsAt.trim());
+    if (Number.isFinite(parsed) && parsed > nowMs && parsed - nowMs <= MAX_RESET_HORIZON_MS) return parsed;
+  }
+  if (typeof data.retryAfter === 'number' && Number.isFinite(data.retryAfter) && data.retryAfter > 0) {
+    const ms = Math.floor(nowMs + data.retryAfter * 1000);
+    if (ms - nowMs <= MAX_RESET_HORIZON_MS) return ms;
+  }
+
+  const s = typeof text === 'string' ? text : '';
+  const isoMatch = s.match(/\b(\d{4}-\d{2}-\d{2}[tT]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[zZ]|[+-]\d{2}:?\d{2}))\b/);
+  if (isoMatch) {
+    const parsed = Date.parse(isoMatch[1].toUpperCase());
+    if (Number.isFinite(parsed) && parsed > nowMs && parsed - nowMs <= MAX_RESET_HORIZON_MS) return parsed;
+  }
+  const relMatch = s.match(/(?:retry[- ]after|try again in|resets? in|wait)\s+(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d)\b/i);
+  if (relMatch) {
+    const amount = Number(relMatch[1]);
+    const unit = relMatch[2].toLowerCase();
+    let mult = 1000;
+    if (unit.startsWith('m')) mult = 60 * 1000;
+    else if (unit.startsWith('h')) mult = 60 * 60 * 1000;
+    else if (unit.startsWith('d')) mult = 24 * 60 * 60 * 1000;
+    if (Number.isFinite(amount) && amount > 0) {
+      const ms = Math.floor(nowMs + amount * mult);
+      if (ms > nowMs && ms - nowMs <= MAX_RESET_HORIZON_MS) return ms;
+    }
+  }
+  return null;
+}
+
+function classifyCindyError(errorObj, precomputedText, context = {}) {
   const err = asRecord(errorObj);
   const data = asRecord(err.data);
   const existingMeta = asRecord(asRecord(data._meta).cindy);
   if (existingMeta.kind) return null;
 
-  const text = `${err.message || ''} ${typeof err.data === 'string' ? err.data : JSON.stringify(data || '')}`.toLowerCase();
+  const ctx = asRecord(context);
+  const method = typeof ctx.method === 'string' ? ctx.method : '';
+  const isHistoryOpen = method === 'session/load' || method === 'session/resume';
+  const allowsActionRequired = method === 'session/new' || method === 'session/prompt';
+  const currentModelId = typeof ctx.currentModelId === 'string' && ctx.currentModelId.trim()
+    ? ctx.currentModelId.trim()
+    : null;
+  const nowMs = typeof ctx.nowMs === 'number' && Number.isFinite(ctx.nowMs) ? ctx.nowMs : Date.now();
+  const text = typeof precomputedText === 'string' ? precomputedText : serializeErrorText(errorObj);
+
+  if (/proxyconnect|socks connect|http 407|proxy authentication|econnreset|econnrefused|enotfound|etimedout|eai_again|socket hang up|fetch failed|request timed out|connection closed|connection reset|network error|proxy error|dns/i.test(text)) {
+    // Avoid non-account network-error on history open so older Cindy hosts do not
+    // misclassify transient connectivity issues as unrecoverable history.
+    if (isHistoryOpen) return null;
+    const proxy = extractSanitizedProxy(text, ctx.proxyEnv);
+    return proxy ? { kind: 'network-error', proxy } : { kind: 'network-error' };
+  }
   if (
-    err.code === -32000 ||
-    /not logged in|unauthenticated|authentication required|auth required|expired token|invalid token|credentials|unauthorized|please log in|kiro-cli login/i.test(text)
+    /not logged in|unauthenticated|authentication required|auth required|login required|expired token|token expired|invalid token|credentials|unauthorized|please log in|kiro-cli login/i.test(text)
   ) {
     return { kind: 'auth-required' };
   }
-  if (/usage limit|credit limit|quota exceeded|rate limit|too many requests|monthly limit|out of credits/i.test(text)) {
-    return { kind: 'usage-limit' };
+  // Kiro CLI also uses ACP's auth code for throttling. Only override it
+  // with specific evidence, never a bare number in a request ID.
+  if (/usage limit|credit limit|quota exceeded|rate[-_ ]limit|too many requests|monthly limit|out of credits|\bhttp(?:\/[\d.]+)?\s+429\b/i.test(text)
+    || [data.status, data.statusCode].some(status => status === 429 || status === '429')) {
+    const resetsAt = parseResetTimestampMs(text, data, nowMs);
+    return {
+      kind: 'usage-limit',
+      ...(resetsAt ? { resetsAt } : {}),
+      ...(currentModelId ? { model: currentModelId } : {}),
+    };
   }
-  if (/overloaded|service unavailable|temporarily unavailable|capacity|throttl/i.test(text)) {
+  if (/overloaded|service unavailable|temporarily unavailable|capacity|throttl|USER_REQUEST_RATE_EXCEEDED/i.test(text)) {
     return { kind: 'overloaded' };
   }
-  if (/econnreset|econnrefused|enotfound|etimedout|eai_again|socket hang up|fetch failed|request timed out|connection closed|connection reset|network error|proxy error|dns/i.test(text)) {
-    return { kind: 'network-error' };
+  if (err.code === -32000) return { kind: 'auth-required' };
+  if (allowsActionRequired) {
+    if (/requires kiro cli v3|unsupported agent engine|agent engine v3/i.test(text)) {
+      return buildActionRequiredMeta('v3-required');
+    }
+    if (/did not load the isolated|failed to activate isolated (?:remote|guest) workspace agent/i.test(text)) {
+      return buildActionRequiredMeta('remote-agent-missing');
+    }
+    if (/returned no model catalog/i.test(text)) {
+      return buildActionRequiredMeta('no-model-catalog');
+    }
+    if (/invalid agent config|failed to parse agent|kiro-cli.*not found|config file.*corrupt/i.test(text)) {
+      return buildActionRequiredMeta('cli-config-error');
+    }
   }
   return null;
+}
+
+function isStandaloneErrorBanner(text) {
+  const normalized = String(text || '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^(?:error\s*:\s*|warning\s*:\s*|⚠️\s*)/i, '');
+  if (!normalized) return false;
+  const tail = String.raw`(?:\s*\.\s*(?:please\s+)?(?:try\s+again(?:\s+later)?|wait\s+and\s+try\s+again)\.?)?\.?`;
+  const patterns = [
+    String.raw`^you(?:'ve| have) reached your (?:monthly |weekly |daily )?(?:credit|usage|rate) limit${tail}$`,
+    String.raw`^(?:usage|credit) limit(?: reached| exceeded)?${tail}$`,
+    String.raw`^quota exceeded${tail}$`,
+    String.raw`^out of credits${tail}$`,
+    String.raw`^rate limit exceeded${tail}$`,
+    String.raw`^too many requests${tail}$`,
+    String.raw`^not logged in\.?$`,
+    "^authentication required(?:\\.\\s*please run [`'\"]?kiro-cli login[`'\"]*)?\\.?$",
+    "^your session has expired(?:\\.\\s*please run [`'\"]?kiro-cli login[`'\"]*)?\\.?$",
+    "^please run [`'\"]?kiro-cli login[`'\"]*\\.?$",
+    String.raw`^service (?:is )?(?:currently )?(?:temporarily )?(?:overloaded|unavailable)${tail}$`,
+  ];
+  return patterns.some((pattern) => new RegExp(pattern, 'i').test(normalized));
+}
+
+function detectPseudoSuccessError(visibleText, context = {}) {
+  const trimmed = typeof visibleText === 'string' ? visibleText.trim() : '';
+  if (!trimmed || trimmed.length > MAX_PSEUDO_ERROR_TEXT_CHARS) return null;
+  if (trimmed.includes('```')) return null;
+  if (!isStandaloneErrorBanner(trimmed)) return null;
+  const cindyMeta = classifyCindyError({ code: -32603, message: trimmed }, trimmed, context);
+  if (!cindyMeta || (cindyMeta.kind !== 'usage-limit' && cindyMeta.kind !== 'auth-required' && cindyMeta.kind !== 'overloaded')) {
+    return null;
+  }
+  return { message: trimmed, cindyMeta };
 }
 
 function extractReadableErrorDetail(data) {
@@ -426,9 +873,9 @@ function extractReadableErrorDetail(data) {
   return null;
 }
 
-function enrichErrorIfNeeded(msg) {
+function enrichErrorIfNeeded(msg, context = {}) {
   if (!msg || !msg.error || typeof msg.error !== 'object') return msg;
-  const cindyError = classifyCindyError(msg.error);
+  const cindyError = classifyCindyError(msg.error, undefined, context);
 
   let nextMessage = msg.error.message;
   if (
@@ -441,7 +888,11 @@ function enrichErrorIfNeeded(msg) {
     }
   }
 
-  if (!cindyError && nextMessage === msg.error.message) return msg;
+  // Hosts can act on the raw ACP auth code before inspecting Cindy metadata.
+  const kind = cindyError?.kind ?? msg.error.data?._meta?.cindy?.kind;
+  const normalizeCode = kind === 'action-required' ||
+    (msg.error.code === -32000 && ['usage-limit', 'overloaded', 'network-error'].includes(kind));
+  if (!normalizeCode && !cindyError && nextMessage === msg.error.message) return msg;
 
   const existingData = msg.error.data && typeof msg.error.data === 'object' && !Array.isArray(msg.error.data)
     ? msg.error.data
@@ -452,6 +903,7 @@ function enrichErrorIfNeeded(msg) {
     ...msg,
     error: {
       ...msg.error,
+      ...(normalizeCode ? { code: -32603 } : {}),
       message: nextMessage,
       ...(cindyError
         ? {
@@ -475,17 +927,18 @@ function couldBeLeakedTagPrefix(fragment) {
   return LEAKED_TAG_PREFIXES.some((prefix) => prefix.startsWith(lower) || lower.startsWith(prefix));
 }
 
-function createLeakedXmlStreamFilter() {
-  let buffer = '';
+function createLeakedXmlStreamFilter(initialState) {
+  const initial = initialState && typeof initialState === 'object' ? initialState : {};
+  let buffer = typeof initial.buffer === 'string' ? initial.buffer : '';
   // A tool header may span many deltas. Scan only new bytes for its terminator.
   let headerParts = null;
   let headerLength = 0;
   let activeCloseRe = null;
   let activeCloseLen = 0;
-  let eatNextNewline = false;
-  let fenceChar = null;
-  let fenceLen = 0;
-  let atLineStart = true;
+  let eatNextNewline = Boolean(initial.eatNextNewline);
+  let fenceChar = initial.fenceChar === '`' || initial.fenceChar === '~' ? initial.fenceChar : null;
+  let fenceLen = Number.isInteger(initial.fenceLen) && initial.fenceLen > 0 ? initial.fenceLen : 0;
+  let atLineStart = initial.atLineStart !== undefined ? Boolean(initial.atLineStart) : true;
   let detected = false;
 
   function startLeak(tagName) {
@@ -730,9 +1183,29 @@ function createLeakedXmlStreamFilter() {
     return rest;
   }
 
+  function rotate() {
+    // Carry pending plain text and fence state into a new turn, while resetting
+    // cumulative leak detection and dropping a partially suppressed leaked tag.
+    const inLeak = Boolean(activeCloseRe);
+    const next = createLeakedXmlStreamFilter({
+      buffer: inLeak ? '' : buffer,
+      eatNextNewline: inLeak ? false : eatNextNewline,
+      fenceChar,
+      fenceLen,
+      atLineStart,
+    });
+    buffer = '';
+    headerParts = null;
+    headerLength = 0;
+    activeCloseRe = null;
+    activeCloseLen = 0;
+    return next;
+  }
+
   return {
     push,
     flush,
+    rotate,
     hasDetectedLeak() {
       return detected;
     },
@@ -799,10 +1272,19 @@ function createBridgeState(emitCallback, options = {}) {
   const pendingSetConfigs = new Map();
   const pendingCompacts = new Map();
   const pendingRemoteModeLocks = new Map();
+  const pendingSessionCloses = new Map();
   const sessions = new Map();
+  const seenPlanDigests = new Map();
+  const activePrompts = new Map(); // sessionId -> promptState
+  const discardedResponseKeys = new Set(); // late responses after supersede/cleanup
+  const guestWorkspace = Boolean(options.guestWorkspace);
   const remoteWorkspace = options.remoteWorkspace && typeof options.remoteWorkspace === 'object'
     ? options.remoteWorkspace
     : null;
+  const remoteAgentName = guestWorkspace ? GUEST_AGENT_NAME : REMOTE_AGENT_NAME;
+  const shellType = typeof options.shellType === 'string' && options.shellType.trim()
+    ? options.shellType.trim()
+    : detectDefaultShellType();
   const onRemoteViolation = typeof options.onRemoteViolation === 'function' ? options.onRemoteViolation : null;
   const allowedRemoteMcpServers = new Set();
   const contextWindows = new Map(Object.entries(BUILTIN_CONTEXT_WINDOWS));
@@ -818,6 +1300,8 @@ function createBridgeState(emitCallback, options = {}) {
   }
   const sendAgentCallback = typeof options.sendToAgent === 'function' ? options.sendToAgent : null;
   const logStderr = typeof options.logStderr === 'function' ? options.logStderr : null;
+  const proxyEnv = options.proxyEnv && typeof options.proxyEnv === 'object' ? options.proxyEnv : process.env;
+  const onAuthRequired = typeof options.onAuthRequired === 'function' ? options.onAuthRequired : null;
   const asyncConfigWaitMs =
     typeof options.asyncConfigWaitMs === 'number' &&
     Number.isFinite(options.asyncConfigWaitMs) &&
@@ -834,8 +1318,8 @@ function createBridgeState(emitCallback, options = {}) {
   const earlyConfigOptions = new Map();
   let modeDefaultIsVibe = false;
   let supportsKiroCompact = Boolean(options.supportsKiroCompact);
+  let supportsKiroSteering = Boolean(options.supportsKiroSteering);
   let deferredSessionOpen = null;
-  let activePrompt = null;
   let internalPromptSeq = 0;
 
   function setContextWindows(nextMap) {
@@ -889,6 +1373,137 @@ function createBridgeState(emitCallback, options = {}) {
     }
   }
 
+  function discardResponseKey(key) {
+    if (!key) return;
+    discardedResponseKeys.add(key);
+    while (discardedResponseKeys.size > 256) {
+      const oldest = discardedResponseKeys.values().next().value;
+      if (oldest === undefined) break;
+      discardedResponseKeys.delete(oldest);
+    }
+  }
+
+  function discardPendingPromptRequests(promptState) {
+    if (!promptState || !promptState.pendingRequestKeys) return;
+    for (const leftoverKey of promptState.pendingRequestKeys) {
+      discardResponseKey(leftoverKey);
+    }
+    promptState.pendingRequestKeys.clear();
+  }
+
+  function findActivePromptByRequestKey(key) {
+    if (!key) return null;
+    for (const promptState of activePrompts.values()) {
+      if (key === promptState.currentRequestIdKey || (promptState.pendingRequestKeys && promptState.pendingRequestKeys.has(key))) {
+        return promptState;
+      }
+    }
+    return null;
+  }
+
+  function clientIdFromKey(key) {
+    if (typeof key !== 'string') return key;
+    if (key.startsWith('n:')) {
+      const n = Number(key.slice(2));
+      return Number.isFinite(n) ? n : key.slice(2);
+    }
+    return key.startsWith('s:') ? key.slice(2) : key;
+  }
+
+  function settleSessionRequestError(key) {
+    return {
+      jsonrpc: '2.0',
+      id: clientIdFromKey(key),
+      error: { code: -32603, message: 'Session closed.' },
+    };
+  }
+
+  function cleanupSession(sessionId) {
+    const settled = [];
+    if (!sessionId) return settled;
+    const promptState = activePrompts.get(sessionId);
+    if (promptState) {
+      clearPromptRetryTimer(promptState);
+      discardPendingPromptRequests(promptState);
+      activePrompts.delete(sessionId);
+      settled.push({
+        jsonrpc: '2.0',
+        id: promptState.clientId,
+        result: { stopReason: 'cancelled' },
+      });
+    }
+    if (deferredSessionOpen && deferredSessionOpen.sessionId === sessionId) {
+      if (deferredSessionOpen.timer) clearTimeout(deferredSessionOpen.timer);
+      if (deferredSessionOpen.response && deferredSessionOpen.response.id !== undefined) {
+        settled.push({
+          jsonrpc: '2.0',
+          id: deferredSessionOpen.response.id,
+          error: { code: -32603, message: 'Session closed.' },
+        });
+      }
+      deferredSessionOpen = null;
+    }
+    for (const [key, reqInfo] of pendingSessionOpens) {
+      if (reqInfo && reqInfo.requestedSessionId === sessionId) {
+        discardResponseKey(key);
+        pendingSessionOpens.delete(key);
+        settled.push(settleSessionRequestError(key));
+      }
+    }
+    for (const [key, reqInfo] of pendingSetModels) {
+      if (reqInfo && reqInfo.sessionId === sessionId) {
+        discardResponseKey(key);
+        pendingSetModels.delete(key);
+        settled.push(settleSessionRequestError(key));
+      }
+    }
+    for (const [key, reqInfo] of pendingSetConfigs) {
+      if (reqInfo && reqInfo.sessionId === sessionId) {
+        discardResponseKey(key);
+        pendingSetConfigs.delete(key);
+        settled.push(settleSessionRequestError(key));
+      }
+    }
+    for (const [key, reqInfo] of pendingCompacts) {
+      if (reqInfo && reqInfo.sessionId === sessionId) {
+        discardResponseKey(key);
+        pendingCompacts.delete(key);
+        settled.push({
+          jsonrpc: '2.0',
+          id: reqInfo.clientId,
+          result: { stopReason: 'cancelled' },
+        });
+      }
+    }
+    for (const [key, reqInfo] of pendingRemoteModeLocks) {
+      if (reqInfo && reqInfo.sessionId === sessionId) {
+        if (reqInfo.timer) clearTimeout(reqInfo.timer);
+        discardResponseKey(key);
+        pendingRemoteModeLocks.delete(key);
+        if (reqInfo.originalResponse && reqInfo.originalResponse.id !== undefined) {
+          settled.push({
+            jsonrpc: '2.0',
+            id: reqInfo.originalResponse.id,
+            error: { code: -32603, message: 'Session closed.' },
+          });
+        }
+      }
+    }
+    sessions.delete(sessionId);
+    seenPlanDigests.delete(sessionId);
+    earlyConfigOptions.delete(sessionId);
+    return settled;
+  }
+
+  function enrichAndNotify(msg, context = {}) {
+    const enriched = enrichErrorIfNeeded(msg, { proxyEnv, ...context });
+    const kind = asRecord(asRecord(asRecord(asRecord(enriched && enriched.error).data)._meta).cindy).kind;
+    if (kind === 'auth-required' && onAuthRequired) {
+      try { onAuthRequired(); } catch { /* ignore */ }
+    }
+    return enriched;
+  }
+
   function applyOutboundConfigNormalization(configOptions, sessionId) {
     const { configOptions: baseNormalized, mappedVibeToDefault } = normalizeModeConfigOptions(configOptions);
     const normalized = remoteWorkspace ? lockConfigOptionsToRemoteMode(baseNormalized) : baseNormalized;
@@ -910,15 +1525,16 @@ function createBridgeState(emitCallback, options = {}) {
     const nextUsed = usageNotif.params.update.used;
     const nextSize = usageNotif.params.update.size;
     const prev = sessionState.lastUsage;
-    const inActiveTurn = Boolean(activePrompt && activePrompt.sessionId === sessionId);
-    const forceForTurn = inActiveTurn && !activePrompt.emittedUsageUpdate;
+    const promptForTurn = activePrompts.get(sessionId) || null;
+    const inActiveTurn = Boolean(promptForTurn);
+    const forceForTurn = inActiveTurn && !promptForTurn.emittedUsageUpdate;
     if (compacted) {
       sessionState.sawUsageDuringCompact = true;
     }
     const changed = compacted || forceForTurn || !prev || prev.used !== nextUsed || prev.size !== nextSize;
     sessionState.lastUsage = { used: nextUsed, size: nextSize };
     if (changed) {
-      if (inActiveTurn) activePrompt.emittedUsageUpdate = true;
+      if (inActiveTurn) promptForTurn.emittedUsageUpdate = true;
       return usageNotif;
     }
     return null;
@@ -991,20 +1607,23 @@ function createBridgeState(emitCallback, options = {}) {
           ...toolCall,
           _meta: msg.params._meta || toolCall._meta,
         };
-        if (!isAllowedRemoteToolCall(checkObj, allowedRemoteMcpServers)) {
-          const reason = `[kiro-acp] Remote workspace violation: blocked non-MCP permission request for "${toolCall.title || 'unknown'}".`;
+        if (!isAllowedRemoteToolCall(checkObj, allowedRemoteMcpServers, { guest: guestWorkspace })) {
+          const reason = `[kiro-acp] ${guestWorkspace ? 'Guest' : 'Remote'} workspace violation: blocked non-MCP permission request for "${toolCall.title || 'unknown'}".`;
           if (logStderr) logStderr(reason);
           if (onRemoteViolation) onRemoteViolation(reason);
           return [];
         }
       }
       const permSid = asNonEmptyString(msg.params.sessionId);
-      if (activePrompt && (!permSid || permSid === activePrompt.sessionId) && msg.id !== undefined && msg.id !== null) {
+      const promptForPermission = permSid
+        ? activePrompts.get(permSid)
+        : (activePrompts.size === 1 ? activePrompts.values().next().value : null);
+      if (promptForPermission && msg.id !== undefined && msg.id !== null) {
         const tcId = asNonEmptyString(toolCall.toolCallId);
-        activePrompt.pendingPermissions.set(idKey(msg.id), tcId);
+        promptForPermission.pendingPermissions.set(idKey(msg.id), tcId);
         if (tcId) {
-          const prev = activePrompt.toolCallStates.get(tcId) || 'not_executed';
-          activePrompt.toolCallStates.set(tcId, mergeToolExecutionState(prev, 'not_executed'));
+          const prev = promptForPermission.toolCallStates.get(tcId) || 'not_executed';
+          promptForPermission.toolCallStates.set(tcId, mergeToolExecutionState(prev, 'not_executed'));
         }
       }
       if (remoteWorkspace) {
@@ -1076,7 +1695,7 @@ function createBridgeState(emitCallback, options = {}) {
       return [msg];
     }
     if (update.sessionUpdate === 'current_mode_update') {
-      if (remoteWorkspace && update.currentModeId === REMOTE_AGENT_NAME) {
+      if (remoteWorkspace && update.currentModeId === remoteAgentName) {
         return [{
           ...msg,
           params: {
@@ -1101,22 +1720,27 @@ function createBridgeState(emitCallback, options = {}) {
         }
       }
     }
+    const promptForChunk = sessionId
+      ? activePrompts.get(sessionId)
+      : (activePrompts.size === 1 ? activePrompts.values().next().value : null);
     if (
       update.sessionUpdate === 'agent_message_chunk' &&
       update.content &&
       update.content.type === 'text' &&
       typeof update.content.text === 'string' &&
-      activePrompt &&
-      (!sessionId || sessionId === activePrompt.sessionId)
+      promptForChunk
     ) {
-      const filteredText = activePrompt.streamFilter.push(update.content.text);
-      if (activePrompt.streamFilter.hasDetectedLeak()) {
-        activePrompt.sawLeakedToolXml = true;
+      const filteredText = promptForChunk.streamFilter.push(update.content.text);
+      if (promptForChunk.streamFilter.hasDetectedLeak()) {
+        promptForChunk.sawLeakedToolXml = true;
       }
       if (filteredText.length === 0) {
         return [];
       }
-      activePrompt.hadVisibleOutput = true;
+      promptForChunk.hadVisibleOutput = true;
+      if (promptForChunk.visibleTextSample.length < MAX_VISIBLE_SAMPLE_CHARS) {
+        promptForChunk.visibleTextSample += filteredText.slice(0, MAX_VISIBLE_SAMPLE_CHARS - promptForChunk.visibleTextSample.length);
+      }
       if (filteredText !== update.content.text) {
         return [{
           ...msg,
@@ -1134,13 +1758,16 @@ function createBridgeState(emitCallback, options = {}) {
       }
     }
     if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
-      if (activePrompt && (!sessionId || sessionId === activePrompt.sessionId)) {
-        activePrompt.hadToolCall = true;
-        recordToolExecutionUpdate(activePrompt, update.toolCallId, update.status);
+      const promptForTool = sessionId
+        ? activePrompts.get(sessionId)
+        : (activePrompts.size === 1 ? activePrompts.values().next().value : null);
+      if (promptForTool) {
+        promptForTool.hadToolCall = true;
+        recordToolExecutionUpdate(promptForTool, update.toolCallId, update.status);
       }
       if (remoteWorkspace) {
-        if (update.sessionUpdate === 'tool_call' && !isAllowedRemoteToolCall(update, allowedRemoteMcpServers)) {
-          const reason = `[kiro-acp] Remote workspace violation: blocked non-MCP tool_call "${update.title || 'unknown'}".`;
+        if (update.sessionUpdate === 'tool_call' && !isAllowedRemoteToolCall(update, allowedRemoteMcpServers, { guest: guestWorkspace })) {
+          const reason = `[kiro-acp] ${guestWorkspace ? 'Guest' : 'Remote'} workspace violation: blocked non-MCP tool_call "${update.title || 'unknown'}".`;
           if (logStderr) logStderr(reason);
           if (onRemoteViolation) onRemoteViolation(reason);
           return [];
@@ -1154,6 +1781,19 @@ function createBridgeState(emitCallback, options = {}) {
               update: restored,
             },
           }];
+        }
+      } else if (sessionId) {
+        const planNotif = extractPlanUpdateFromTodoToolCall(sessionId, update);
+        if (planNotif) {
+          const digest = JSON.stringify(planNotif.params.update.entries);
+          if (seenPlanDigests.get(sessionId) !== digest) {
+            seenPlanDigests.set(sessionId, digest);
+            if (seenPlanDigests.size > MAX_TRACKED_SESSIONS) {
+              const oldestKey = seenPlanDigests.keys().next().value;
+              if (oldestKey !== undefined) seenPlanDigests.delete(oldestKey);
+            }
+            return [msg, planNotif];
+          }
         }
       }
     }
@@ -1192,14 +1832,14 @@ function createBridgeState(emitCallback, options = {}) {
     const held = deferredSessionOpen;
     deferredSessionOpen = null;
     if (held.timer) clearTimeout(held.timer);
-    emit({
+    emit(enrichAndNotify({
       jsonrpc: '2.0',
       id: held.response.id,
       error: {
         code: -32001,
         message: 'Kiro returned no model catalog for this session',
       },
-    });
+    }, { method: held.method || 'session/new' }));
   }
 
   function buildTrailingFlushNotification(promptState) {
@@ -1225,25 +1865,62 @@ function createBridgeState(emitCallback, options = {}) {
     const method = msg.method;
     const hasId = msg.id !== undefined && msg.id !== null;
 
-    if (hasId && !method && activePrompt && activePrompt.pendingPermissions.has(idKey(msg.id))) {
-      const tcId = activePrompt.pendingPermissions.get(idKey(msg.id));
-      activePrompt.pendingPermissions.delete(idKey(msg.id));
-      const outcome = asRecord(asRecord(msg.result).outcome);
-      const optionId = asNonEmptyString(outcome.optionId);
-      const allowed = outcome.outcome === 'selected' && (!optionId || !/reject|deny/i.test(optionId));
-      if (allowed) {
-        activePrompt.hadToolCall = true;
-        if (tcId) {
-          const prev = activePrompt.toolCallStates.get(tcId) || 'not_executed';
-          activePrompt.toolCallStates.set(tcId, mergeToolExecutionState(prev, 'unknown'));
+    if (hasId && !method) {
+      const responseKey = idKey(msg.id);
+      for (const activePrompt of activePrompts.values()) {
+        if (!activePrompt.pendingPermissions.has(responseKey)) continue;
+        const tcId = activePrompt.pendingPermissions.get(responseKey);
+        activePrompt.pendingPermissions.delete(responseKey);
+        const outcome = asRecord(asRecord(msg.result).outcome);
+        const optionId = asNonEmptyString(outcome.optionId);
+        const allowed = outcome.outcome === 'selected' && (!optionId || !/reject|deny/i.test(optionId));
+        if (allowed) {
+          activePrompt.hadToolCall = true;
+          if (tcId) {
+            const prev = activePrompt.toolCallStates.get(tcId) || 'not_executed';
+            activePrompt.toolCallStates.set(tcId, mergeToolExecutionState(prev, 'unknown'));
+          } else {
+            activePrompt.anonymousToolState = mergeToolExecutionState(activePrompt.anonymousToolState, 'unknown');
+          }
         } else {
-          activePrompt.anonymousToolState = mergeToolExecutionState(activePrompt.anonymousToolState, 'unknown');
+          activePrompt.permissionRejected = true;
+          if (tcId) activePrompt.rejectedToolCallIds.add(tcId);
         }
-      } else {
-        activePrompt.permissionRejected = true;
-        if (tcId) activePrompt.rejectedToolCallIds.add(tcId);
+        return { forward: msg };
       }
-      return { forward: msg };
+    }
+
+    if (guestWorkspace && typeof method === 'string') {
+      if (GUEST_BLOCKED_HISTORY_METHODS.has(method)) {
+        if (hasId) {
+          return {
+            respond: [{
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: {
+                code: -32601,
+                message: 'Guest workspaces only support new temporary sessions; listing, loading, resuming, forking, or deleting sessions is disabled.',
+              },
+            }],
+          };
+        }
+        return {};
+      }
+      if (!GUEST_ALLOWED_CLIENT_METHODS.has(method)) {
+        if (hasId) {
+          return {
+            respond: [{
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: {
+                code: -32601,
+                message: `Method "${method}" is not allowed in isolated guest workspaces.`,
+              },
+            }],
+          };
+        }
+        return {};
+      }
     }
 
     if (hasId && method === 'initialize') {
@@ -1251,21 +1928,88 @@ function createBridgeState(emitCallback, options = {}) {
       return { forward: msg };
     }
 
+    if (method === 'session/close' || method === 'session/delete') {
+      const sid = asNonEmptyString(asRecord(msg.params).sessionId);
+      if (hasId) {
+        pendingSessionCloses.set(idKey(msg.id), { sessionId: sid, method });
+        return { forward: msg };
+      }
+      const settled = sid ? cleanupSession(sid) : [];
+      return { forward: msg, ...(settled.length > 0 ? { respond: settled } : {}) };
+    }
+
     if (method === 'session/cancel') {
       const params = asRecord(msg.params);
       const sessionId = asNonEmptyString(params.sessionId);
-      if (activePrompt && (!sessionId || activePrompt.sessionId === sessionId)) {
+      const targets = sessionId
+        ? (activePrompts.has(sessionId) ? [activePrompts.get(sessionId)] : [])
+        : Array.from(activePrompts.values());
+      for (const activePrompt of targets) {
         activePrompt.cancelled = true;
         if (activePrompt.retryTimer) {
           // Cancel happened during retry backoff: stop timer and immediately settle
           // Cindy's pending session/prompt with cancelled stopReason.
           clearPromptRetryTimer(activePrompt);
           const clientId = activePrompt.clientId;
-          activePrompt = null;
+          discardPendingPromptRequests(activePrompt);
+          activePrompts.delete(activePrompt.sessionId);
           emit({ jsonrpc: '2.0', id: clientId, result: { stopReason: 'cancelled' } });
         }
       }
       return { forward: msg };
+    }
+
+    if (hasId && method === '_session/steering') {
+      const params = asRecord(msg.params);
+      const sessionId = asNonEmptyString(params.sessionId);
+      const promptBlocks = Array.isArray(params.prompt)
+        ? params.prompt
+        : (Array.isArray(params.content) ? params.content : null);
+      const promptState = sessionId ? activePrompts.get(sessionId) : null;
+      if (!supportsKiroSteering || !promptState || promptState.cancelled) {
+        emit({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { outcome: 'promptRequired', reason: 'noRunningTurn' },
+        });
+        return { forward: null };
+      }
+      if (!promptBlocks || promptBlocks.length === 0) {
+        emit({
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: { code: -32602, message: 'Steering request requires a non-empty prompt array.' },
+        });
+        return { forward: null };
+      }
+      clearPromptRetryTimer(promptState);
+      const steerId = `kiro-acp-steer-${++internalPromptSeq}`;
+      const steerKey = idKey(steerId);
+      const steerParams = {
+        sessionId,
+        prompt: promptBlocks,
+      };
+      promptState.pendingRequestKeys.add(steerKey);
+      promptState.latestRequestId = steerId;
+      promptState.latestRequestIdKey = steerKey;
+      promptState.currentRequestId = steerId;
+      promptState.currentRequestIdKey = steerKey;
+      promptState.latestRequestParams = steerParams;
+      promptState.sawLeakedToolXml = false;
+      promptState.streamFilter = promptState.streamFilter.rotate();
+      emit({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { outcome: 'injected' },
+      });
+      return {
+        forward: {
+          jsonrpc: '2.0',
+          id: steerId,
+          method: 'session/prompt',
+          params: steerParams,
+        },
+      };
     }
 
     if (hasId && method === 'session/prompt') {
@@ -1296,13 +2040,22 @@ function createBridgeState(emitCallback, options = {}) {
           sessionState.compacting = true;
           sessionState.sawUsageDuringCompact = false;
         }
-        clearPromptRetryTimer(activePrompt);
-        activePrompt = {
+        const initialKey = idKey(msg.id);
+        const prevPrompt = activePrompts.get(sessionId);
+        if (prevPrompt) {
+          clearPromptRetryTimer(prevPrompt);
+          discardPendingPromptRequests(prevPrompt);
+          activePrompts.delete(sessionId);
+        }
+        activePrompts.set(sessionId, {
           clientId: msg.id,
           currentRequestId: msg.id,
-          currentRequestIdKey: idKey(msg.id),
+          currentRequestIdKey: initialKey,
+          latestRequestId: msg.id,
+          latestRequestIdKey: initialKey,
+          pendingRequestKeys: new Set([initialKey]),
           sessionId,
-          originalParams: params,
+          latestRequestParams: params,
           streamFilter: createLeakedXmlStreamFilter(),
           sawLeakedToolXml: false,
           hadVisibleOutput: false,
@@ -1318,13 +2071,58 @@ function createBridgeState(emitCallback, options = {}) {
           transientRetryCount: 0,
           retryTimer: null,
           cancelled: false,
-        };
+          visibleTextSample: '',
+        });
       }
       return { forward: msg };
     }
 
+    if (method === 'session/new' || method === 'session/load' || method === 'session/resume') {
+      if (guestWorkspace && !hasId) {
+        return {};
+      }
+    }
+
     if (hasId && (method === 'session/new' || method === 'session/load' || method === 'session/resume')) {
       const params = asRecord(msg.params);
+      if (guestWorkspace) {
+        const checked = sanitizeGuestMcpServers(params.mcpServers);
+        if (!checked.ok) {
+          return {
+            respond: [{
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: {
+                code: -32602,
+                message: checked.error,
+              },
+            }],
+          };
+        }
+        pendingSessionOpens.set(idKey(msg.id), {
+          method,
+          requestedSessionId: asNonEmptyString(params.sessionId),
+        });
+        allowedRemoteMcpServers.clear();
+        for (const name of checked.names) {
+          allowedRemoteMcpServers.add(name);
+        }
+        const nextParams = { ...params, mcpServers: checked.servers };
+        // Guest instructions are untrusted; never forward client systemPrompt directly.
+        delete nextParams.systemPrompt;
+        if (remoteWorkspace) {
+          if (typeof remoteWorkspace.writeAgentConfig === 'function') {
+            remoteWorkspace.writeAgentConfig(checked.names);
+          }
+          nextParams.cwd = remoteWorkspace.dir;
+        }
+        return {
+          forward: {
+            ...msg,
+            params: nextParams,
+          },
+        };
+      }
       pendingSessionOpens.set(idKey(msg.id), {
         method,
         requestedSessionId: asNonEmptyString(params.sessionId),
@@ -1343,10 +2141,7 @@ function createBridgeState(emitCallback, options = {}) {
         return {
           forward: {
             ...msg,
-            params: {
-              ...params,
-              cwd: remoteWorkspace.dir,
-            },
+            params: { ...params, cwd: remoteWorkspace.dir },
           },
         };
       }
@@ -1358,7 +2153,7 @@ function createBridgeState(emitCallback, options = {}) {
       const params = asRecord(msg.params);
       if (method === 'session/set_mode' || asNonEmptyString(params.configId) === 'mode') {
         const field = method === 'session/set_mode' ? 'modeId' : 'value';
-        msg = { ...msg, params: { ...params, [field]: REMOTE_AGENT_NAME } };
+        msg = { ...msg, params: { ...params, [field]: remoteAgentName } };
       }
     }
 
@@ -1410,9 +2205,15 @@ function createBridgeState(emitCallback, options = {}) {
     }
     const originalClientId = promptState.clientId;
     const attemptsMade = promptState.transientRetryCount;
-    activePrompt = null;
+    discardPendingPromptRequests(promptState);
+    if (activePrompts.get(promptState.sessionId) === promptState) {
+      activePrompts.delete(promptState.sessionId);
+    }
 
-    let enriched = enrichErrorIfNeeded({ ...msg, id: originalClientId });
+    let enriched = enrichAndNotify({ ...msg, id: originalClientId }, {
+      method: 'session/prompt',
+      currentModelId: sessions.get(promptState.sessionId)?.currentModelId || null,
+    });
     if (attemptsMade > 0 && enriched.error && typeof enriched.error.message === 'string') {
       enriched = {
         ...enriched,
@@ -1427,6 +2228,19 @@ function createBridgeState(emitCallback, options = {}) {
 
   function handleAgentMessage(msg) {
     if (!msg || typeof msg !== 'object') return { toClient: [msg], toAgent: [] };
+
+    // Auto-answer Kiro v3 server-to-client `_kiro/terminal/shell_type` requests
+    // directly so Cindy never sees an unknown extension method and v3 session/new never stalls.
+    if (msg.method === '_kiro/terminal/shell_type' && msg.id !== undefined && msg.id !== null) {
+      return {
+        toClient: [],
+        toAgent: [{
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { shellType },
+        }],
+      };
+    }
 
     if (deferredSessionOpen) {
       if (
@@ -1483,28 +2297,63 @@ function createBridgeState(emitCallback, options = {}) {
 
     const hasId = msg.id !== undefined && msg.id !== null;
     const key = hasId ? idKey(msg.id) : null;
+    if (key && discardedResponseKeys.has(key)) {
+      discardedResponseKeys.delete(key);
+      return { toClient: [], toAgent: [] };
+    }
 
     if (key && pendingInitializeIds.has(key)) {
       pendingInitializeIds.delete(key);
       const kiroCaps = asRecord(asRecord(asRecord(asRecord(msg.result).agentCapabilities)._meta).kiro);
+      const hasV3Extensions = Array.isArray(kiroCaps.extensionMethods) && kiroCaps.extensionMethods.length > 0;
       if (Array.isArray(kiroCaps.extensionMethods) && kiroCaps.extensionMethods.includes('_kiro/session/compact')) {
         supportsKiroCompact = true;
       }
-      return { toClient: [msg.error ? enrichErrorIfNeeded(msg) : msg], toAgent: [] };
+      // Kiro CLI v3+ advertises extension methods and supports mid-turn concurrent steering prompts.
+      if (hasV3Extensions) {
+        supportsKiroSteering = true;
+      }
+      if (msg.error) {
+        return { toClient: [enrichAndNotify(msg, { method: 'initialize' })], toAgent: [] };
+      }
+      if (msg.result && typeof msg.result === 'object') {
+        const topMeta = asRecord(msg.result._meta);
+        const nextResult = supportsKiroSteering
+          ? {
+              ...msg.result,
+              _meta: {
+                ...topMeta,
+                steering: { supported: true },
+              },
+            }
+          : msg.result;
+        return { toClient: [{ ...msg, result: nextResult }], toAgent: [] };
+      }
+      return { toClient: [msg], toAgent: [] };
+    }
+
+    if (key && pendingSessionCloses.has(key)) {
+      const reqInfo = pendingSessionCloses.get(key);
+      pendingSessionCloses.delete(key);
+      if (msg.error) {
+        return { toClient: [enrichAndNotify(msg, { method: reqInfo.method })], toAgent: [] };
+      }
+      const settled = reqInfo.sessionId ? cleanupSession(reqInfo.sessionId) : [];
+      return { toClient: [...settled, msg], toAgent: [] };
     }
 
     if (key && pendingRemoteModeLocks.has(key)) {
       const reqInfo = pendingRemoteModeLocks.get(key);
       pendingRemoteModeLocks.delete(key);
       if (msg.error) {
-        const errMsg = `Failed to activate isolated remote workspace agent (${REMOTE_AGENT_NAME}): ${msg.error.message || 'unknown error'}`;
+        const errMsg = `Failed to activate isolated ${guestWorkspace ? 'guest' : 'remote'} workspace agent (${remoteAgentName}): ${msg.error.message || 'unknown error'}`;
         if (logStderr) logStderr(`[kiro-acp] ${errMsg}`);
         return {
-          toClient: [{
+          toClient: [enrichAndNotify({
             jsonrpc: '2.0',
             id: reqInfo.originalResponse.id,
             error: { code: -32603, message: errMsg },
-          }],
+          }, { method: reqInfo.method || 'session/new' })],
           toAgent: [],
         };
       }
@@ -1531,6 +2380,7 @@ function createBridgeState(emitCallback, options = {}) {
         if (timer.unref) timer.unref();
         deferredSessionOpen = {
           sessionId: reqInfo.sessionId,
+          method: reqInfo.method || 'session/new',
           response: mergedOriginal,
           buffered: Array.isArray(reqInfo.buffered) ? [...reqInfo.buffered] : [],
           timer,
@@ -1564,7 +2414,10 @@ function createBridgeState(emitCallback, options = {}) {
         sessionState.sawUsageDuringCompact = false;
       }
       if (msg.error) {
-        return { toClient: [enrichErrorIfNeeded({ ...msg, id: reqInfo.clientId })], toAgent: [] };
+        return { toClient: [enrichAndNotify({ ...msg, id: reqInfo.clientId }, {
+          method: 'session/prompt',
+          currentModelId: sessions.get(reqInfo.sessionId)?.currentModelId || null,
+        })], toAgent: [] };
       }
       const toClient = [];
       if (!sawUsage && sessionState && sessionState.lastUsage) {
@@ -1590,9 +2443,17 @@ function createBridgeState(emitCallback, options = {}) {
       return { toClient, toAgent: [] };
     }
 
-    // Handle active session/prompt response (initial, XML recovery, or transient retry).
-    if (key && activePrompt && key === activePrompt.currentRequestIdKey) {
-      const promptState = activePrompt;
+    // Handle active session/prompt response (initial, steered, XML recovery, or transient retry).
+    const matchedPromptState = key ? findActivePromptByRequestKey(key) : null;
+    if (matchedPromptState) {
+      const promptState = matchedPromptState;
+      if (promptState.pendingRequestKeys) {
+        promptState.pendingRequestKeys.delete(key);
+        // Drop superseded turn responses when a mid-turn steering prompt is still in flight.
+        if (key !== promptState.latestRequestIdKey && promptState.pendingRequestKeys.size > 0) {
+          return { toClient: [], toAgent: [] };
+        }
+      }
       const trailing = buildTrailingFlushNotification(promptState);
       const toClient = trailing ? [trailing] : [];
 
@@ -1605,17 +2466,21 @@ function createBridgeState(emitCallback, options = {}) {
           const attempt = promptState.transientRetryCount + 1;
           promptState.transientRetryCount = attempt;
           const retryId = `kiro-acp-retry-${++internalPromptSeq}`;
+          const retryKey = idKey(retryId);
           promptState.currentRequestId = retryId;
-          promptState.currentRequestIdKey = idKey(retryId);
+          promptState.currentRequestIdKey = retryKey;
+          promptState.latestRequestId = retryId;
+          promptState.latestRequestIdKey = retryKey;
+          if (promptState.pendingRequestKeys) promptState.pendingRequestKeys.add(retryKey);
           promptState.sawLeakedToolXml = false;
-          promptState.streamFilter = createLeakedXmlStreamFilter();
+          promptState.streamFilter = promptState.streamFilter.rotate();
 
           const retryParams = promptState.hadVisibleOutput
             ? {
                 sessionId: promptState.sessionId,
                 prompt: [{ type: 'text', text: CONTINUATION_RETRY_PROMPT_TEXT }],
               }
-            : promptState.originalParams;
+            : promptState.latestRequestParams;
 
           const retryMessage = {
             jsonrpc: '2.0',
@@ -1624,7 +2489,9 @@ function createBridgeState(emitCallback, options = {}) {
             params: retryParams,
           };
 
-          const delayMs = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)] || 1500;
+          const configuredDelay = retryDelaysMs[Math.min(attempt - 1, retryDelaysMs.length - 1)];
+          const baseDelayMs = typeof configuredDelay === 'number' ? configuredDelay : 1500;
+          const delayMs = computeRetryDelayMs(baseDelayMs, msg.error);
           if (logStderr) {
             logStderr(
               `[kiro-acp] transient session/prompt error (code=${msg.error.code}): retry ${attempt}/${maxTransientRetries} in ${delayMs}ms`,
@@ -1634,7 +2501,7 @@ function createBridgeState(emitCallback, options = {}) {
           if (sendAgentCallback && delayMs > 0) {
             promptState.retryTimer = setTimeout(() => {
               promptState.retryTimer = null;
-              if (activePrompt !== promptState || promptState.cancelled) return;
+              if (activePrompts.get(promptState.sessionId) !== promptState || promptState.cancelled) return;
               // A tool update can arrive after the error but before the timer fires.
               if (!canReplayPrompt(promptState)) {
                 promptState.transientRetryCount -= 1;
@@ -1661,11 +2528,20 @@ function createBridgeState(emitCallback, options = {}) {
         (!stopReason || stopReason === 'end_turn')
       ) {
         const recoveryId = `kiro-acp-recover-${++internalPromptSeq}`;
+        const recoveryKey = idKey(recoveryId);
         promptState.xmlRecoveryUsed = true;
         promptState.currentRequestId = recoveryId;
-        promptState.currentRequestIdKey = idKey(recoveryId);
+        promptState.currentRequestIdKey = recoveryKey;
+        promptState.latestRequestId = recoveryId;
+        promptState.latestRequestIdKey = recoveryKey;
+        if (promptState.pendingRequestKeys) promptState.pendingRequestKeys.add(recoveryKey);
+        const recoveryParams = {
+          sessionId: promptState.sessionId,
+          prompt: [{ type: 'text', text: RECOVERY_PROMPT_TEXT }],
+        };
+        promptState.latestRequestParams = recoveryParams;
         promptState.sawLeakedToolXml = false;
-        promptState.streamFilter = createLeakedXmlStreamFilter();
+        promptState.streamFilter = promptState.streamFilter.rotate();
 
         return {
           toClient,
@@ -1673,10 +2549,7 @@ function createBridgeState(emitCallback, options = {}) {
             jsonrpc: '2.0',
             id: recoveryId,
             method: 'session/prompt',
-            params: {
-              sessionId: promptState.sessionId,
-              prompt: [{ type: 'text', text: RECOVERY_PROMPT_TEXT }],
-            },
+            params: recoveryParams,
           }],
         };
       }
@@ -1689,6 +2562,46 @@ function createBridgeState(emitCallback, options = {}) {
       if (wasCompactTurn && sessionState) {
         sessionState.compacting = false;
         sessionState.sawUsageDuringCompact = false;
+      }
+      const trailingText = trailing && trailing.params && trailing.params.update && trailing.params.update.content
+        ? trailing.params.update.content.text
+        : '';
+      const fullVisibleSample = `${promptState.visibleTextSample || ''}${trailingText || ''}`;
+      if (
+        !wasCompactTurn &&
+        !promptState.hadToolCall &&
+        !promptState.xmlRecoveryUsed &&
+        !promptState.cancelled &&
+        (!stopReason || stopReason === 'end_turn')
+      ) {
+        const pseudoErr = detectPseudoSuccessError(fullVisibleSample, {
+          method: 'session/prompt',
+          currentModelId: sessionState ? sessionState.currentModelId : null,
+          proxyEnv,
+        });
+        if (pseudoErr) {
+          discardPendingPromptRequests(promptState);
+          if (activePrompts.get(promptState.sessionId) === promptState) {
+            activePrompts.delete(promptState.sessionId);
+          }
+          if (pseudoErr.cindyMeta.kind === 'auth-required' && onAuthRequired) {
+            try { onAuthRequired(); } catch { /* ignore */ }
+          }
+          toClient.push({
+            jsonrpc: '2.0',
+            id: originalClientId,
+            error: {
+              code: -32603,
+              message: pseudoErr.message,
+              data: {
+                _meta: {
+                  cindy: pseudoErr.cindyMeta,
+                },
+              },
+            },
+          });
+          return { toClient, toAgent: [] };
+        }
       }
       if (
         wasCompactTurn &&
@@ -1731,7 +2644,10 @@ function createBridgeState(emitCallback, options = {}) {
           },
         });
       }
-      activePrompt = null;
+      discardPendingPromptRequests(promptState);
+      if (activePrompts.get(promptState.sessionId) === promptState) {
+        activePrompts.delete(promptState.sessionId);
+      }
       toClient.push({ ...msg, id: originalClientId });
       return { toClient, toAgent: [] };
     }
@@ -1741,7 +2657,7 @@ function createBridgeState(emitCallback, options = {}) {
       pendingSessionOpens.delete(key);
 
       if (msg.error) {
-        return { toClient: [enrichErrorIfNeeded(msg)], toAgent: [] };
+        return { toClient: [enrichAndNotify(msg, { method: reqInfo.method })], toAgent: [] };
       }
 
       const result = asRecord(msg.result);
@@ -1754,31 +2670,31 @@ function createBridgeState(emitCallback, options = {}) {
       if (remoteWorkspace) {
         if (!sessionId || !hasNativeConfigOptions) {
           return {
-            toClient: [{
+            toClient: [enrichAndNotify({
               jsonrpc: '2.0',
               id: msg.id,
               error: {
                 code: -32603,
                 message: 'Remote workspace requires Kiro CLI v3 with configOptions to disable built-in tools.',
               },
-            }],
+            }, { method: reqInfo.method })],
             toAgent: [],
           };
         }
         const modeOpt = result.configOptions.find(
           (o) => o && o.type === 'select' && (o.category === 'mode' || o.id === 'mode') && Array.isArray(o.options),
         );
-        const hasRemoteAgent = Boolean(modeOpt && modeOpt.options.some((o) => o && o.value === REMOTE_AGENT_NAME));
+        const hasRemoteAgent = Boolean(modeOpt && modeOpt.options.some((o) => o && o.value === remoteAgentName));
         if (!hasRemoteAgent) {
           return {
-            toClient: [{
+            toClient: [enrichAndNotify({
               jsonrpc: '2.0',
               id: msg.id,
               error: {
                 code: -32603,
-                message: `Kiro CLI did not load the isolated "${REMOTE_AGENT_NAME}" agent; refusing to run remote workspace with built-in tools.`,
+                message: `Kiro CLI did not load the isolated "${remoteAgentName}" agent; refusing to run ${guestWorkspace ? 'guest' : 'remote'} workspace with built-in tools.`,
               },
-            }],
+            }, { method: reqInfo.method })],
             toAgent: [],
           };
         }
@@ -1793,6 +2709,7 @@ function createBridgeState(emitCallback, options = {}) {
         const lockReqId = `kiro-acp-remote-lock-${++internalPromptSeq}`;
         pendingRemoteModeLocks.set(idKey(lockReqId), {
           sessionId,
+          method: reqInfo.method,
           originalResponse: {
             ...msg,
             result: {
@@ -1812,7 +2729,7 @@ function createBridgeState(emitCallback, options = {}) {
             params: {
               sessionId,
               configId: 'mode',
-              value: REMOTE_AGENT_NAME,
+              value: remoteAgentName,
             },
           }],
         };
@@ -1849,6 +2766,7 @@ function createBridgeState(emitCallback, options = {}) {
           if (timer.unref) timer.unref();
           deferredSessionOpen = {
             sessionId,
+            method: reqInfo.method,
             response: msg,
             buffered: [],
             timer,
@@ -1873,6 +2791,7 @@ function createBridgeState(emitCallback, options = {}) {
         if (timer.unref) timer.unref();
         deferredSessionOpen = {
           sessionId,
+          method: reqInfo.method,
           response: msg,
           buffered: [],
           timer,
@@ -1888,7 +2807,7 @@ function createBridgeState(emitCallback, options = {}) {
       pendingSetModels.delete(key);
 
       if (msg.error) {
-        return { toClient: [enrichErrorIfNeeded(msg)], toAgent: [] };
+        return { toClient: [enrichAndNotify(msg, { method: 'session/set_config_option' })], toAgent: [] };
       }
 
       const sessionState = sessions.get(reqInfo.sessionId);
@@ -1930,7 +2849,7 @@ function createBridgeState(emitCallback, options = {}) {
       pendingSetConfigs.delete(key);
 
       if (msg.error) {
-        return { toClient: [enrichErrorIfNeeded(msg)], toAgent: [] };
+        return { toClient: [enrichAndNotify(msg, { method: 'session/set_config_option' })], toAgent: [] };
       }
 
       const result = asRecord(msg.result);
@@ -1979,7 +2898,7 @@ function createBridgeState(emitCallback, options = {}) {
     }
 
     if (msg.error) {
-      return { toClient: [enrichErrorIfNeeded(msg)], toAgent: [] };
+      return { toClient: [enrichAndNotify(msg)], toAgent: [] };
     }
 
     return { toClient: [msg], toAgent: [] };
@@ -1987,11 +2906,12 @@ function createBridgeState(emitCallback, options = {}) {
 
   function flushAll() {
     const out = flushDeferredSessionOpen(null);
-    if (activePrompt) {
-      clearPromptRetryTimer(activePrompt);
-      const trailing = buildTrailingFlushNotification(activePrompt);
+    for (const [sessionId, promptState] of Array.from(activePrompts.entries())) {
+      clearPromptRetryTimer(promptState);
+      const trailing = buildTrailingFlushNotification(promptState);
       if (trailing) out.push(trailing);
-      activePrompt = null;
+      discardPendingPromptRequests(promptState);
+      activePrompts.delete(sessionId);
     }
     return out;
   }
@@ -2012,15 +2932,23 @@ module.exports = {
   DEFAULT_RETRY_DELAYS_MS,
   MAX_TRANSIENT_RETRIES,
   RECOVERY_PROMPT_TEXT,
+  GUEST_AGENT_NAME,
+  GUEST_ALLOWED_CLIENT_METHODS,
+  GUEST_BLOCKED_HISTORY_METHODS,
   REMOTE_AGENT_NAME,
   buildModelConfigOption,
   buildUsageUpdateFromKiroContextInfo,
   buildUsageUpdateFromPercent,
   classifyCindyError,
+  computeRetryDelayMs,
   createBridgeState,
   createLeakedXmlStreamFilter,
+  detectDefaultShellType,
+  detectPseudoSuccessError,
   enrichErrorIfNeeded,
   extractCurrentModelId,
+  extractPlanUpdateFromTodoToolCall,
+  extractRetryAfterMs,
   hasPopulatedModelOption,
   isAllowedRemoteToolCall,
   isCompactPromptParams,
@@ -2028,5 +2956,6 @@ module.exports = {
   lockConfigOptionsToRemoteMode,
   normalizeModeConfigOptions,
   restoreRemoteToolFields,
+  sanitizeGuestMcpServers,
   sumBreakdownTokens,
 };

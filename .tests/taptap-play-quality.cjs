@@ -6,10 +6,12 @@ const { Readable } = require('node:stream');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
+const Module = require('node:module');
+const { pathToFileURL } = require('node:url');
 const { spawn } = require('node:child_process');
 const { guardLaunch } = require('../taptap-play/node/chrome-guard.cjs');
 const { setTimeout: wait } = require('node:timers/promises');
-const { QualityBrowsers, readLease } = require('../taptap-play/node/quality-browser.cjs');
+const { QualityBrowsers, connectClient, readLease } = require('../taptap-play/node/quality-browser.cjs');
 const ok = { code: 0, stdout: JSON.stringify({ browser: { used: true } }) };
 const run = (p, key, fn = async () => ok, timeout = 3000) => p.run(key, '/browser', timeout, fn);
 function fake(options) {
@@ -174,6 +176,117 @@ test('a failed graceful close falls back to killing only that browser', async ()
   assert.equal(opened.length, 2);
   await p.close();
   assert.deepEqual(closed, ['force-1', 2]);
+});
+
+// The real bundled self-check and review rehearsal, on a stand-in Playwright: CI has
+// neither the vendored copy nor Chrome. Nothing here repeats the expected switches, so
+// a CLI sync that changes them on one side only fails.
+const NODE_DIR = path.resolve(__dirname, '../taptap-play/node');
+const LEASE = { endpoint: 'ws://127.0.0.1:1234/0123456789abcdef', executablePath: '/mock/Chrome' };
+async function bundledQuality(t) {
+  const source = fs.readFileSync(path.join(NODE_DIR, 'taptap-play.mjs'), 'utf8');
+  const name = (file) => {
+    const found = [...source.matchAll(new RegExp(`^const (__mod\\d+_${file}_mjs) = `, 'gm'))];
+    assert.equal(found.length, 1, `${file}.mjs in the bundled CLI`);
+    return found[0][1];
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taptap-play-args-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'cli.mjs');
+  fs.writeFileSync(file, `${source}\nexport { ${name('quality_run')} as testMain, ${name('quality_review')} as testReview };\n`);
+  const { testMain: main, testReview: review } = await import(pathToFileURL(file).href);
+  // One finished size is enough to reach the rehearsal. Its steps fail on this page-less browser.
+  return (chromium) =>
+    main.runBrowser({
+      pw: { chromium },
+      executablePath: LEASE.executablePath,
+      server: {},
+      game: {},
+      profiles: [{ name: 'phone' }],
+      resume: () => ({ name: 'phone' }),
+      review: (launch) => review.runReview(launch, { server: {}, dir, game: {} }),
+    });
+}
+const pageless = () => ({
+  version: () => '1',
+  newContext: async () => {
+    throw Error('no pages here');
+  },
+  close: async () => {},
+});
+function standIn(t, chromium) {
+  const load = Module._load;
+  t.after(() => (Module._load = load));
+  Module._load = function (request, ...rest) {
+    if (request === path.resolve(NODE_DIR, '../vendor/playwright-core')) return { chromium };
+    if (request === './chrome-guard.cjs') return { guardLaunch: (exe, dir, ms, signal, start) => start() };
+    return load.call(this, request, ...rest);
+  };
+}
+async function requestedLaunches(t) {
+  const asked = [];
+  const quality = await bundledQuality(t);
+  await quality({
+    launch: async (options) => {
+      asked.push(options);
+      return pageless();
+    },
+  });
+  assert.equal(asked.length, 2, 'the main check and the rehearsal each ask for a browser');
+  return { quality, asked };
+}
+
+test('the resident browser starts with the switches of the bundled check and rehearsal', async (t) => {
+  const { asked } = await requestedLaunches(t);
+  let started;
+  standIn(t, {
+    launchServer: async (options) => {
+      started = options;
+      return new EventEmitter();
+    },
+  });
+  const server = await new QualityBrowsers().start(LEASE.executablePath, 1000);
+  server.emit('close');
+  assert.equal(started.executablePath, LEASE.executablePath);
+  assert.equal(started.headless, true);
+  for (const options of asked) assert.deepEqual(options.args, started.args);
+});
+
+test('the bundled check and its rehearsal both run on the resident browser', async (t) => {
+  const { quality } = await requestedLaunches(t);
+  const used = [];
+  const chromium = {
+    connect: async (endpoint) => {
+      used.push(endpoint);
+      return pageless();
+    },
+  };
+  standIn(t, chromium);
+  await connectClient(Readable.from([JSON.stringify(LEASE) + '\n']));
+  const { review } = await quality(chromium);
+  assert.equal(review.failed, undefined);
+  assert.ok(review.steps.length > 0, 'the rehearsal started');
+  assert.deepEqual(used, [LEASE.endpoint, LEASE.endpoint]);
+});
+
+test('any other launch request is refused before it reaches the resident browser', async (t) => {
+  const [good] = (await requestedLaunches(t)).asked;
+  const chromium = { connect: async () => assert.fail('connected') };
+  standIn(t, chromium);
+  await connectClient(Readable.from([JSON.stringify(LEASE) + '\n']));
+  const { args } = good;
+  const refused = [
+    ...args.map((_, i) => ({ ...good, args: args.filter((_, j) => j !== i) })),
+    { ...good, args: [...args, args.at(-1)] },
+    { ...good, args: [...args, '--disable-web-security'] },
+    { ...good, args: [...args].reverse() },
+    { ...good, args: undefined },
+    { ...good, headless: false },
+    { ...good, executablePath: '/other/Chrome' },
+    { ...good, channel: 'chrome' },
+    undefined,
+  ];
+  for (const options of refused) await assert.rejects(chromium.launch(options), /自检参数已变化/);
 });
 
 test(

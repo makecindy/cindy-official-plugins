@@ -226,19 +226,20 @@ function fakeAgent(){
 test('coordinates are pinned to the screen they were read on; a turned screen is refused, never tapped elsewhere',async()=>{
  const {agent,state,device}=fakeAgent();
  await agent.describe(device,{});
+ const taps=()=>{const types=state.inputs.map(i=>i.type);assert.deepEqual(types,types.map((_,i)=>i%2?'touch1-up':'touch1-down'));return types.length/2;};
  await agent.tap(device,{x:120,y:120,observe:'none'});
- assert.equal(state.inputs.length,1);
+ assert.equal(taps(),1);
  // Turned within the cache window: Baguette refuses the pinned session, nothing is sent.
  state.orientation='landscape-left';
  await assert.rejects(agent.tap(device,{x:120,y:120,observe:'none'}),e=>e.code==='SCREEN_CHANGED'&&e.execution==='not_executed');
  // Later, the turned screen is detected first and the model is asked to look again.
  state.t+=60000;
  await assert.rejects(agent.tap(device,{x:120,y:120,observe:'none'}),e=>e.code==='SCREEN_CHANGED'&&/874×402 landscape-left/.test(e.message));
- assert.equal(state.inputs.length,1);
+ assert.equal(taps(),1);
  // After looking at the new screen, the same point is accepted.
  await agent.describe(device,{});
  await agent.tap(device,{x:120,y:120,observe:'none'});
- assert.equal(state.inputs.length,2);
+ assert.equal(taps(),2);
 });
 
 // Replay: models guessed settle=2–3 s after each tap and then took a screenshot to see whether the page changed.
@@ -248,7 +249,7 @@ test('tap until returns as soon as the expected text is on screen, without a fix
  const result=await agent.tap(device,{x:120,y:120,until:'OK'});
  assert.equal(result.until.met,true);assert.equal(result.until.element.label,'OK');
  assert.equal(result.ui,undefined);assert.equal(result.screenshot,undefined);
- assert.ok(Date.now()-started<500);assert.equal(state.inputs.length,1);
+ assert.ok(Date.now()-started<500);assert.deepEqual(state.inputs.map(i=>i.type),['touch1-down','touch1-up']);
 });
 
 // Regression: a shadowed variable made every log line fail to parse, so `logs` always returned 0 lines.

@@ -5,6 +5,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { packageChanged } from '../.github/scripts/plugin-release-scope.mjs';
 
 const workflowRoot = new URL('../.github/workflows/', import.meta.url);
 const globalWorkflow = readFileSync(
@@ -313,6 +314,45 @@ test('Global submits the official Antigravity package and leaves the personal ID
   assert.match(ignored.summary, /another-plugin/);
   assert.deepEqual(detect('pull_request', noticeChanged, tooling), ['another-plugin'], 'still test changes to tooling');
   assert.deepEqual(detect('push', noticeChanged, shipped), ['another-plugin']);
+});
+
+test('package comparison ignores when each archive was created', (t) => {
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'cindy-package-clock-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const cwd = path.join(fixture, 'repo');
+  mkdirSync(path.join(cwd, 'plugin/tooling'), { recursive: true });
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const commit = () => {
+    git('add', '.');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false',
+      '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'fixture');
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q');
+  writeFileSync(path.join(cwd, 'plugin/.gitattributes'), 'tooling export-ignore\n');
+  writeFileSync(path.join(cwd, 'plugin/main.js'), '// base');
+  const base = commit();
+  writeFileSync(path.join(cwd, 'plugin/tooling/build.mjs'), '// not packaged');
+  const tooling = commit();
+  writeFileSync(path.join(cwd, 'plugin/main.js'), '// shipped');
+  const shipped = commit();
+  assert.equal(packageChanged('plugin', tooling, shipped, cwd), true, 'a shipped change must still be detected');
+
+  // Delay every archive by more than a second, so the two sides never share a timestamp by luck.
+  const bin = path.join(fixture, 'bin');
+  const calls = path.join(fixture, 'calls');
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, 'git'), `#!/bin/sh
+case " $* " in *" archive "*) echo archive >> "$ARCHIVE_CALLS"; sleep 1.1 ;; esac
+PATH="\${PATH#*:}" exec git "$@"
+`);
+  chmodSync(path.join(bin, 'git'), 0o755);
+  const { PATH } = process.env;
+  t.after(() => { process.env.PATH = PATH; delete process.env.ARCHIVE_CALLS; });
+  process.env.PATH = `${bin}:${PATH}`;
+  process.env.ARCHIVE_CALLS = calls;
+  assert.equal(packageChanged('plugin', base, tooling, cwd), false, 'identical packages must match at any time');
+  assert.equal(readFileSync(calls, 'utf8'), 'archive\narchive\n', 'both archives must go through the delay');
 });
 
 test('bulk warnings leave partial releases alone and require explicit dispatch for a full release', (t) => {
@@ -1181,7 +1221,6 @@ test('eval-bank sync workflow stays least-privilege, pinned, validates auth befo
     writeRepoFile('eval-lab/test/core.test.cjs', '// stub\n');
     writeRepoFile('.tests/plugin-contract.test.mjs', '// stub\n');
     writeRepoFile('.tests/localization.test.mjs', '// stub\n');
-    writeRepoFile('.tests/provisioning.test.mjs', '// stub\n');
     writeRepoFile('.tests/publish-workflows.test.mjs', '// stub\n');
     writeRepoFile('.github/scripts/check-source-size.mjs', '// stub\n');
     writeRepoFile('.github/scripts/check-frozen-plugins.mjs', '// stub\n');

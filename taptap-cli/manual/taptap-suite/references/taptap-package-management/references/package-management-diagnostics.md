@@ -12,7 +12,7 @@
 | Windows 客户端 | 单个 `.exe` 或包含启动程序的 ZIP | `upload-pc-package` | `windows`（`windows`，按分支选择） |
 | Tap 小游戏 | 含 `game.json` 的目录或 ZIP | `upload-mini-app-package` | `main`（`mini_app`），作为 APK 附加玩法时用 `apk_mini_game_play` |
 | H5（含 PC 入口） | 含 `index.html` 的目录或 ZIP | `upload-h5-package` | `main`（`h5`，使用 H5 版本 ID） |
-| TapTap 制造 | 制造地图版本 | 在 TapTap 制造中上传，再用 `app +bind-spark-version` 绑定 | `main`（`spark`） |
+| 普通星火、TapTap 制造 | 地图版本 | 从包体库选版本，用 `app +bind-spark-version` 绑定 | `main`（`spark`） |
 
 - 选了 PC 平台却只有 APK 时，请先确认目标。Android 用 `upload-apk`，Windows 客户端需要 Windows 构建产物。H5 开通 PC 入口仍使用同一个 H5 版本，无需上传 Windows 包。
 - 预览 Windows ZIP 时，`launch_exe` 应填写包内相对路径，例如 `bin/game.exe`。使用 `inherit_launch_configs:true` 时会检查同分支继承的每个启动文件。预览和执行都会拦截错包或缺失的启动文件。
@@ -23,10 +23,14 @@
 1. 先调 `package-management get-available-package-types`，拿本次实际返回的 `available_package_types`。
 2. `available_package_types` 为空时不要重试同一个命令；按响应的 `empty_reason` 分流（`declared_package_types` 只是创建声明的核对值，不代表可上传类型）：
    - `package_type_undeclared`：还没保存创建时的包体类型，也没有已绑定的 APK/PC 包体。先与用户确认方向，再用 `call_tool(name:"qualification save-draft", args:{developer_id:"<developerId>", app_id:"<appId>", data:{app_features:{package_types:["<类型>"]}}, idempotency_key:"<package-type-key>", dry_run:true})` 预览；用户确认后复用同一参数与 key 加 `yes:true` 执行，补存创建时的同一类型，读回后重调本接口；不要猜类型、不要新建游戏、不要改用其它类型试探。跨域恢复口径见 [前置条件与账号状态恢复](taptap-suite/references/prerequisite-recovery.md)。
-   - `declared_not_applicable`：已保存声明与当前形态或包体状态冲突（例如声明 `spark` 但应用仍是 H5、仍有 H5 包体）。不要尝试切换或清空类型。先调 `call_tool(name:"package-management diagnose-package-type", args:{developer_id:"<developerId>", app_id:"<appId>"})`，按返回的 `suggestedAction` 分流：
-     - `recover_declaration`：把 `nextCommand`（`recover-package-type-declaration`，受控恢复命令）交给用户，说明这是平台受控的声明修正（evidence-bound），不是自行切换类型；需人工确认后执行。若命令不存在，先让用户在本机终端运行 `taptap-cli update` 刷新能力目录再试。
-     - `contact_support`：没有可自动判定的修复目标，只说明冲突并请平台协助，不要重试切换或重建游戏。
-     - H5 上传在冲突时会于任何写请求之前直接失败并给出同一恢复提示；不要重复上传、换类型或重建游戏来绕过。
+   - `declared_not_applicable`：已保存声明与当前形态、小游戏主体或包体状态冲突（例如声明 `h5` 但小游戏主体未开通，或声明 `spark` 但应用仍是 H5）。不要尝试切换或清空类型。先调 `call_tool(name:"package-management diagnose-package-type", args:{developer_id:"<developerId>", app_id:"<appId>"})`，按返回的 `suggestedAction` 与 `diagnosticCode` 分流（优先映射服务端 `empty_detail`：`mini_app_uninitialized` → `mini_app_uninitialized`、`native_binding_conflict` → `native_package_bound`、`category_conflict` → `category_conflict`、`form_conflict` → `declaration_form_conflict`，同时保留原始 `emptyDetail`；旧服务端未下发时自动回退只读交叉探测）：
+     - `suggestedAction=recover_declaration`：把 `nextCommand`（`recover-package-type-declaration`，受控恢复命令）交给用户，说明这是平台受控的声明修正（evidence-bound），不是自行切换类型；需人工确认后执行。若命令不存在，先让用户在本机终端运行 `taptap-cli update` 刷新能力目录再试。
+     - `suggestedAction=contact_support`：没有可自动判定的修复目标，按 `diagnosticCode` 给出对应恢复路径，并直接引用输出里的 `webUrl`、`recoverySteps` 与 `verifyCommand`：
+       - `mini_app_uninitialized`：小游戏主体未开通或新建 H5 自动开通未完成。确认原包体类型仍为 `h5`/`mini_app` 后，把 `nextCommand`（`package-management get-or-create-mini-app` 的 `dry_run:true` 预览）展示给用户确认，明确告知该入口与 Web 共用相同的 `KEY_TAP_MINI_APP` 开通权限/白名单限制且不代签协议；用户确认后以相同参数加 `yes:true` 执行。若遇 403/权限或协议阻断，引导用户打开 `webUrl` 核对开通状态或联系平台支持；开通完成后**无需在网页手动上传首包**，直接执行 `verifyCommand`（重跑 `diagnose-package-type`）确认 `availablePackageTypes` 非空后再回 CLI 上传。
+       - `native_package_bound`：主槽位已绑定 APK/Windows 原生主包体，不能通过 H5 声明上传 H5 首包，也不能靠网页补证据或 recovery 覆盖原生绑定；引导用户打开 `webUrl` 核对主包体绑定与声明，确需调整声明时联系平台支持，处理后再跑 `verifyCommand`。
+       - `category_conflict`：小游戏容器已生效类目与已保存声明不一致且无自动修复目标；引导用户打开 `webUrl` 核对应用形态并联系平台支持确认修正，处理后再跑 `verifyCommand`。
+       - `declaration_form_conflict`：已保存声明与当前应用形态/平台设置冲突；引导用户打开 `webUrl` 核对声明、应用形态与主包体绑定（Web 不能直接改 exclusive 声明），核对完成后重跑 `verifyCommand`，仍无修复目标或形态本身冲突时联系平台支持。
+     - H5 上传在冲突时会于任何写请求之前直接失败并按同一 `diagnosticCode` 口径给出可执行提示（命中 `mini_app_uninitialized` 时直接指向 `get-or-create-mini-app` 预览与 `verifyCommand`）；不要重复上传、换类型或重建游戏来绕过。
    - `form_has_no_upload_target`：当前形态（Tap 制造 / UrhoX 小游戏 / 关卡分发）不承载可上传包体，补声明也不会产生可用类型。只说明结论，不要引导补声明或换类型。
    - `launcher_only`：纯启动器分发，本来就不承载包体，不需要上传。
    - 字段缺省：矩阵非空时属正常（没有需要解释的成因）；矩阵为空而字段缺省时可能是旧服务，刷新能力信息后重读一次，仍缺省就只说明“包体矩阵为空且原因未下发”，不得据此放宽上传或绑定。
@@ -50,7 +54,7 @@
 
 ### B. 小游戏能力未开通
 
-1. 开通状态只看 `package-management list-mini-app-packages`：明确报「小游戏功能尚未开通」= 未开通；返回列表（含空列表）就是已开通；权限、网络等其它失败只说明本次无法确认，按实际错误处理，不据此改口说未开通。`available_package_types` 不含 `mini_app` 不能当未开通的证据——它同时叠加了创建声明与附加用途，APK 主包体但 main 未绑 APK、或声明与形态冲突时都会缺 `mini_app`（缺数组时先按 A.2 的 `empty_reason` 分流）。
+1. 开通状态只看 `package-management list-mini-app-packages`：明确报「未开启小游戏」（如 HTTP 400 `请求参数无效（未开启小游戏）`）或「小游戏功能尚未开通」= 未开通；返回列表（含空列表）就是已开通；权限、网络等其它失败只说明本次无法确认，按实际错误处理，不据此改口说未开通。`available_package_types` 不含 `mini_app` 不能当未开通的证据——它同时叠加了创建声明与附加用途，APK 主包体但 main 未绑 APK、或声明与形态冲突时都会缺 `mini_app`（缺数组时先按 A.2 的 `empty_reason` 分流）。
 2. 只有已确认原类型及附加用途允许 Tap 小游戏，且用户明确要求开通时，才展示开通影响并等待确认，之后调用 `package-management get-or-create-mini-app`。
 3. 开通成功后用 `package-management list-mini-app-packages` 能返回列表验证即可，不要再用 `get-available-package-types` 验证。APK 主包体游戏要等 main 槽位绑好 APK 后（服务端已放行该附加用途），`mini_app` 才会重新出现在类型列表里。
 4. 用户取消或未确认时，不继续查小游戏列表或二维码。
@@ -66,12 +70,12 @@
 3. 如果用户没有指定类型且可用类型多于一个，必须用文字候选问用户想自测哪个包体类型。选项只能来自本次返回的 `available_package_types`，例如当前只可用 APK、Windows 时，只展示 APK、Windows；不要补充不可见的小游戏 / H5 / TapTap 制造。
 4. 如果只有一个可用类型，可以直接进入该类型流程；如果没有任何可用类型，按「A. 查包体库状态」第 2 步的 `empty_reason` 说明成因，不要只回一句“当前应用没有可用的包体库入口”。
 5. **APK / Windows 没有二维码 operation**。用户要自测 APK 或 Windows 时，只解释 `package-management list-apk-packages` / `list-pc-packages` 返回的候选与状态，并引导用户在开发者中心对应包体页面发起自测；不要调用 `get-test-qr-code`。
-6. **小游戏 / H5 / TapTap 制造自测二维码**：
+6. **小游戏 / H5 / 星火地图自测二维码**
    - 小游戏：从 `package-management list-mini-app-packages` 里选 `stage=dev` 的候选（审核/线上版本没有自测二维码入口），取它的 `package_id`。
    - H5：从 `package-management list-h5-packages` 里选目标版本，取它的 `package_id`。
-   - TapTap 制造：从 `package-management list-spark-versions` 里选目标版本，取它的 `version_code`。
+   - 普通星火和 TapTap 制造：从 `package-management list-spark-versions` 里选目标版本，取它的 `version_code`。
 7. 无论用顶层 `test-qr-code` 还是动态 `get-test-qr-code`，`package_id` 和 `version_code` **互斥，只能传其中一个**。多个候选时先让用户按版本/时间选择，再传选中的 ID。
-8. 需要二维码图片时，直接调用顶层 `call_tool(name:"test-qr-code", args:{dev_id:"<developerId>", app_id:"<appId>", data:{package_id:"<packageId>"}, output:"artifacts/test-qr-<packageId>.png"})`；TapTap 制造改传 `data:{version_code:"<sparkVersionCode>"}`。该命令一次完成获取 URI 和生成 PNG，不要先调用动态 `get-test-qr-code` 再重复获取。把返回的 `data.file_path` 作为图片附件展示给用户扫码。只有明确需要原始 URI 时才单独使用动态命令。
+8. 需要二维码图片时，直接调用顶层 `call_tool(name:"test-qr-code", args:{dev_id:"<developerId>", app_id:"<appId>", data:{package_id:"<packageId>"}, output:"artifacts/test-qr-<packageId>.png"})`；星火地图改传 `data:{version_code:"<sparkVersionCode>"}`。该命令一次完成获取 URI 和生成 PNG，不要先调用动态 `get-test-qr-code` 再重复获取。把返回的 `data.file_path` 作为图片附件展示给用户扫码。只有明确需要原始 URI 时才单独使用动态命令。
    - 默认文件名已按目标区分；需要指定位置时使用当前目录内的相对路径，例如 `artifacts/test-qr-<packageId>.png`。
    - `data` 不是合法 JSON 时先修正引号、空值或文件编码再重试，不要原样重发。
    - `param=--output` 不等于文件重名：若消息为路径无效，先修正为当前目录内的安全相对路径；若消息为文件已存在且不能确认内容相同，保留原文件并使用新的目标文件名。不要靠重试或 `force` 绕过。

@@ -27,6 +27,7 @@ function readChatPage() {
   const paths={
     pen:['M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7','M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z'],
     languages:['m5 8 6 6','m4 14 6-6 2-3','M2 5h12','M7 2h1','m22 22-5-10-5 10','M14 18h6'],
+    captions:['M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z','M7 15h4','M15 15h2','M7 11h2','M13 11h4'],
     globe:['M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20','M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20','M2 12h20'],
     up:['m5 12 7-7 7 7','M12 19V5'],down:['m6 9 6 6 6-6'],check:['M20 6 9 17l-5-5'],
     copy:['M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2','M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2'],
@@ -43,19 +44,20 @@ function readChatPage() {
     return svg;
   }
   const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;};
-  const en={defaultModel:'Default model',chooseModel:'Choose model',newChat:'New chat',translatePage:'Translate',showOriginal:'Original',reloadPage:'Refresh this page, then try again.',translateHint:'Translate this page into your language',originalHint:'Remove the translations',settings:'Settings',back:'Back',target:'Translate to',webMode:'Display',bilingual:'Bilingual',translationOnly:'Translation only',autoSite:'Translate this site automatically',autoSiteHint:'Applies to {{site}}',selectionButton:'Show Cindy button when selecting text',autoVideo:'Turn on subtitles automatically for videos',translationModel:'Model for translation and subtitles',translationModelHint:'Chosen for Cindy Chrome in Cindy',changeInCindy:'Change in Cindy',tabGroups:'Group the tabs Cindy opens',tabGroupsHint:'When Cindy operates your browser, the tabs it opens go into a red "Cindy automation" group. Your own tabs are never moved.',ask:'Ask about this page…',emptyTitle:'Ask about this page',emptyBody:'Cindy reads the page you are viewing when you send.',suggest:['Summarize this page','List the key points','Explain the hard parts in simple words'],privacy:'Page text is sent to your AI when you send.',restricted:'Open a webpage to chat about it',partial:'Only part of this page was read.',noText:'No readable text on this page. Image-only pages and browser PDFs are not supported yet.',upgrade:'Update Cindy Chrome in Cindy to use webpage chat.',stopped:'Stopped',send:'Send',stop:'Stop',thinking:'Reading the page…',copy:'Copy',copied:'Copied'};
-  const zh={defaultModel:'默认模型',chooseModel:'选择模型',newChat:'新聊天',translatePage:'翻译',showOriginal:'原文',reloadPage:'请刷新这个网页后再试。',translateHint:'把这个网页翻译成你的语言',originalHint:'去掉译文',settings:'设置',back:'返回',target:'翻译为',webMode:'显示方式',bilingual:'双语',translationOnly:'仅译文',autoSite:'此网站自动翻译',autoSiteHint:'适用于 {{site}}',selectionButton:'选中文字时显示 Cindy 按钮',autoVideo:'打开视频时自动开启字幕',translationModel:'翻译和字幕使用的模型',translationModelHint:'在 Cindy 中为 Cindy Chrome 选择',changeInCindy:'在 Cindy 中更改',tabGroups:'把 Cindy 打开的标签页放进分组',tabGroupsHint:'Cindy 自动操作浏览器时，它打开的标签页会归入红色的「Cindy 自动操作」分组。你自己的标签页不会被移动。',ask:'问问当前网页…',emptyTitle:'问问这个网页',emptyBody:'发送时，Cindy 会读取你正在看的网页。',suggest:['总结这个网页','列出关键要点','用简单的话解释难懂的部分'],privacy:'发送时会把网页文字交给你配置的 AI。',restricted:'打开一个网页后即可提问',partial:'本次只读取了部分网页内容。',noText:'当前网页没有可读取的文字，暂不支持纯图片页面和浏览器 PDF。',upgrade:'请在 Cindy 中更新 Cindy Chrome 插件后使用网页聊天。',stopped:'已停止',send:'发送',stop:'停止',thinking:'正在阅读网页…',copy:'复制',copied:'已复制'};
+  const en={defaultModel:'Default model',chooseModel:'Choose model',newChat:'New chat',translatePage:'Translate',showOriginal:'Original',subtitles:'Subtitles',subtitlesHint:'Translate video subtitles',subtitleSettingsHint:'Open subtitle settings',reloadPage:'Refresh this page, then try again.',translateHint:'Translate this page into your language',originalHint:'Remove the translations',settings:'Settings',back:'Back',target:'Translate to',webMode:'Display',bilingual:'Bilingual',translationOnly:'Translation only',autoSite:'Translate this site automatically',autoSiteHint:'Applies to {{site}}',selectionButton:'Show Cindy button when selecting text',autoVideo:'Turn on subtitles automatically for videos',playerSubtitleButton:'Show subtitle button in video player',translationModel:'Model for translation and subtitles',translationModelHint:'Chosen for Cindy Chrome in Cindy',changeInCindy:'Change in Cindy',tabGroups:'Group the tabs Cindy opens',tabGroupsHint:'When Cindy operates your browser, the tabs it opens go into a red "Cindy automation" group. Your own tabs are never moved.',ask:'Ask about this page…',emptyTitle:'Ask about this page',emptyBody:'Cindy reads the page you are viewing when you send.',suggest:['Summarize this page','List the key points','Explain the hard parts in simple words'],privacy:'Page text is sent to your AI when you send.',restricted:'Open a webpage to chat about it',partial:'Only part of this page was read.',noText:'No readable text on this page. Image-only pages and browser PDFs are not supported yet.',upgrade:'Update Cindy Chrome in Cindy to use webpage chat.',stopped:'Stopped',send:'Send',stop:'Stop',thinking:'Reading the page…',copy:'Copy',copied:'Copied'};
+  const zh={defaultModel:'默认模型',chooseModel:'选择模型',newChat:'新聊天',translatePage:'翻译',showOriginal:'原文',subtitles:'字幕',subtitlesHint:'翻译视频字幕',subtitleSettingsHint:'打开字幕设置',reloadPage:'请刷新这个网页后再试。',translateHint:'把这个网页翻译成你的语言',originalHint:'去掉译文',settings:'设置',back:'返回',target:'翻译为',webMode:'显示方式',bilingual:'双语',translationOnly:'仅译文',autoSite:'此网站自动翻译',autoSiteHint:'适用于 {{site}}',selectionButton:'选中文字时显示 Cindy 按钮',autoVideo:'打开视频时自动开启字幕',playerSubtitleButton:'在播放器内显示字幕按钮',translationModel:'翻译和字幕使用的模型',translationModelHint:'在 Cindy 中为 Cindy Chrome 选择',changeInCindy:'在 Cindy 中更改',tabGroups:'把 Cindy 打开的标签页放进分组',tabGroupsHint:'Cindy 自动操作浏览器时，它打开的标签页会归入红色的「Cindy 自动操作」分组。你自己的标签页不会被移动。',ask:'问问当前网页…',emptyTitle:'问问这个网页',emptyBody:'发送时，Cindy 会读取你正在看的网页。',suggest:['总结这个网页','列出关键要点','用简单的话解释难懂的部分'],privacy:'发送时会把网页文字交给你配置的 AI。',restricted:'打开一个网页后即可提问',partial:'本次只读取了部分网页内容。',noText:'当前网页没有可读取的文字，暂不支持纯图片页面和浏览器 PDF。',upgrade:'请在 Cindy 中更新 Cindy Chrome 插件后使用网页聊天。',stopped:'已停止',send:'发送',stop:'停止',thinking:'正在阅读网页…',copy:'复制',copied:'已复制'};
   let locale='en',copy=en,tab=null,activeTabId=null,windowId,revision=0,lookup=0,pending=null,ready=false,configured=false,features=[];
   const chats=new Map();let current=null;
   // Model picker state. selection = a configuration copy ({providerId,modelId,agent,effort?,fast?,favoriteUid?});
   // null = follow the plugin's model setting in Cindy.
   let selection=null,modelData={state:'idle',models:[],favorites:[],recents:[],preferences:'unsupported'},memory={},picker=null;
   $('new-chat').append(icon('pen',17));
-  // One-click page translation on every page; video subtitles stay in the video player itself.
-  // Page translation runs in the page without opening its panel; the button shows the state.
-  let pageState='idle';
-  function paintTools(){$('tools-label').textContent=pageState==='on'?copy.showOriginal:copy.translatePage;$('tools-icon').replaceChildren(icon(pageState==='busy'?'loader':'languages',15));$('tools').classList.toggle('busy',pageState==='busy');$('tools').classList.toggle('on',pageState==='on');$('tools').title=pageState==='on'?copy.originalHint:copy.translateHint;$('tools').disabled=!tab||pageState==='busy';$('tools').hidden=!tab;}
-  async function readPageState(){const asked=tab;pageState='idle';paintTools();if(!asked)return;try{const r=await chrome.tabs.sendMessage(asked.id,{type:'cindy-page',action:'state'});if(tab===asked&&pageState==='idle'&&r?.translated){pageState='on';paintTools();}}catch{}}
+  // One-click page translation on every page; video subtitles also appear here when the page has no in-player Cindy button.
+  // Page translation runs in the page without opening its panel; the buttons show the state.
+  let pageState='idle',videoAvailable=false,videoState='idle';
+  function paintTools(){$('tools-label').textContent=pageState==='on'?copy.showOriginal:copy.translatePage;$('tools-icon').replaceChildren(icon(pageState==='busy'?'loader':'languages',15));$('tools').classList.toggle('busy',pageState==='busy');$('tools').classList.toggle('on',pageState==='on');$('tools').title=pageState==='on'?copy.originalHint:copy.translateHint;$('tools').disabled=!tab||pageState==='busy';$('tools').hidden=!tab;
+    $('video-tools-label').textContent=copy.subtitles;$('video-tools-icon').replaceChildren(icon(videoState==='busy'?'loader':'captions',15));$('video-tools').classList.toggle('busy',videoState==='busy');$('video-tools').classList.toggle('on',videoState==='on');$('video-tools').title=videoState==='on'?copy.subtitleSettingsHint:copy.subtitlesHint;$('video-tools').disabled=!tab||videoState==='busy';$('video-tools').hidden=!tab||!videoAvailable;}
+  async function readPageState(keep=false){const asked=tab;if(!keep){pageState='idle';videoAvailable=false;videoState='idle';paintTools();}if(!asked)return;try{const r=await chrome.tabs.sendMessage(asked.id,{type:'cindy-page',action:'state'});if(tab!==asked)return;if(pageState!=='busy')pageState=r?.translated?'on':'idle';videoAvailable=r?.video===true;if(videoState!=='busy')videoState=r?.videoActive?'on':'idle';paintTools();}catch{if(!keep&&tab===asked)paintTools();}}
   $('page-icon').append(icon('globe',13));$('send').append(icon('up',15,2.25));
 
   function setStatus(text,error=false){$('status').textContent=text||'';$('status').classList.toggle('error',!!text&&error);}
@@ -92,7 +94,7 @@ function readChatPage() {
   function paintStream(){if(!streamNode)return;const list=$('messages'),atEnd=list.scrollHeight-list.scrollTop-list.clientHeight<48;
     streamNode.replaceChildren(streamText?markdown(streamText):el('span','thinking',copy.thinking));if(atEnd)list.scrollTop=list.scrollHeight;}
   chrome.runtime.onMessage?.addListener(m=>{if(m?.type==='cindy-learning-progress'&&m.id===pending&&typeof m.progress?.text==='string'){streamText=m.progress.text;paintStream();}});
-  function controls(){const busy=!!pending;$('stop').hidden=!busy;$('send').hidden=busy;$('send').disabled=!tab||!ready||!$('question').value.trim();$('new-chat').hidden=!current?.messages.length;$('new-chat').disabled=busy;$('tools').disabled=!tab||pageState==='busy';$('question').disabled=busy;$('model').disabled=busy;}
+  function controls(){const busy=!!pending;$('stop').hidden=!busy;$('send').hidden=busy;$('send').disabled=!tab||!ready||!$('question').value.trim();$('new-chat').hidden=!current?.messages.length;$('new-chat').disabled=busy;$('tools').disabled=!tab||pageState==='busy';$('video-tools').disabled=!tab||videoState==='busy';$('question').disabled=busy;$('model').disabled=busy;}
   function cancel(){if(pending){const id=pending;pending=null;streamNode=null;streamText='';chrome.runtime.sendMessage({type:'cindy-cancel',id}).catch(()=>{});controls();render();}}
   async function refresh(forcePageState=false){const generation=++lookup;const [next]=await chrome.tabs.query({active:true,windowId});if(generation!==lookup)return;
     activeTabId=next?.id??null;
@@ -198,6 +200,14 @@ function readChatPage() {
     catch{if(tab===asked){pageState=was;setStatus(copy.reloadPage,true);}}
     paintTools();
   };
+  $('video-tools').onclick=async()=>{
+    const asked=tab;if(!asked||videoState==='busy')return;const was=videoState;videoState='busy';paintTools();setStatus('');
+    try{const r=await chrome.tabs.sendMessage(asked.id,{type:'cindy-page',action:'video'});if(tab!==asked)return;
+      if(!r){videoState=was;setStatus(copy.reloadPage,true);}
+      else{videoState=r.videoActive?'on':'idle';if(typeof r.video==='boolean')videoAvailable=r.video;if(r.translated===false&&pageState==='on')pageState='idle';if(!r.ok)setStatus(U.error(r.error,locale),true);}}
+    catch{if(tab===asked){videoState=was;setStatus(copy.reloadPage,true);}}
+    paintTools();
+  };
   // ---- Settings: the same preferences the page panel used, so pages pick them up as before ----
   $('settings').append(icon('gear',17));
   const L=globalThis.CindyLearning;
@@ -236,7 +246,7 @@ function readChatPage() {
     let origin='';try{origin=tab?new URL(tab.url).origin:'';}catch{}
     if(origin)group.append(toggleRow(copy.autoSite,copy.autoSiteHint.replace('{{site}}',new URL(origin).hostname),prefs.autoSites?.[origin]===true,v=>savePrefs({autoSites:{[origin]:v?true:undefined}})));
     const group2=el('div','setting-group');
-    group2.append(toggleRow(copy.selectionButton,'',prefs.selectionButton===true,v=>savePrefs({selectionButton:v})),toggleRow(copy.autoVideo,'',prefs.autoVideo!==false,v=>savePrefs({autoVideo:v})));
+    group2.append(toggleRow(copy.selectionButton,'',prefs.selectionButton===true,v=>savePrefs({selectionButton:v})),toggleRow(copy.autoVideo,'',prefs.autoVideo!==false,v=>savePrefs({autoVideo:v})),toggleRow(copy.playerSubtitleButton,'',prefs.playerSubtitleButton!==false,v=>savePrefs({playerSubtitleButton:v})));
     // Tab groups need Chrome's optional tabGroups permission: the switch shows whether it is granted,
     // and asks Chrome only when turned on (the click is the user gesture Chrome requires).
     const group3=el('div','setting-group');
@@ -251,8 +261,9 @@ function readChatPage() {
     view.append(group,group2);if(group3.childElementCount)view.append(group3);
     view.hidden=false;$('messages').hidden=true;document.querySelector('footer').hidden=true;$('settings').setAttribute('aria-pressed','true');
   }
-  function hideSettings(){$('settings-view').hidden=true;$('messages').hidden=false;document.querySelector('footer').hidden=false;$('settings').setAttribute('aria-pressed','false');}
+  function hideSettings(){$('settings-view').hidden=true;$('messages').hidden=false;document.querySelector('footer').hidden=false;$('settings').setAttribute('aria-pressed','false');readPageState(true);}
   $('settings').onclick=()=>$('settings-view').hidden?showSettings():hideSettings();
+  chrome.storage?.onChanged?.addListener((changes,area)=>{if(area==='local'&&changes?.cindyReadingPreferences)readPageState(true);});
   // The page panel's settings button opens the side panel here.
   chrome.runtime.onMessage?.addListener(m=>{if(m?.type==='cindy-sidepanel-view'&&m.view==='settings'){chrome.storage.session?.remove('sidepanelView').catch(()=>{});showSettings();}});
   window.addEventListener('pagehide',cancel);

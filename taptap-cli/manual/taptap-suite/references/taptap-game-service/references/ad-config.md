@@ -1,6 +1,19 @@
 # 广告配置资源
 
-可使用对应的 game-service 资源命令（以 `taptap-cli schema game-service ad-config --names` 为准）：
+查询或修改本次送审的「小游戏广告」开关，转 [游戏资料的小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告)。广告位配置不能代表本次版本的选择。广告变现不可用时引导查看开通情况，不主动建议关闭广告。
+
+## 广告接入渠道
+
+仅咨询时不查账号、不创建广告位。未说明包体时，问清游玩方式就停，不列接入渠道，不凭 ZIP 后缀判断。已知包体时只介绍对应渠道。
+
+- H5、TapTap 制造（UrhoX）在开发者中心「广告变现」开通，在「游戏资料」选包并确认本次版本的广告开关。仅问开通时不要求创建广告位或获取 ID。技术接入才查 `taptap-cli development docs ads`，菜单名称以上述入口为准。
+- Tap 小游戏（`mini_app`）走 [Dirichlet 接入指南](https://ssp.dirichlet.cn/docs/mini-program-guide/)，不适用版本广告开关，不调用下方命令。
+
+不从版本开关推断广告位或线上展示情况，不从广告可用推断已签约。
+
+## 开发者中心广告位
+
+用 `taptap-cli game-service ad-config --help` 查看当前环境已注册的广告位命令。
 
 ```bash
 taptap-cli game-service ad-config get --dev-id <developerId> --app-id <appId>

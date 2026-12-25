@@ -9,8 +9,12 @@ Use the CLI's checks and `next` steps. No separate CLI installation is needed.
 - `init` → `init_game`. For existing projects, use `manage_game` with `overview` and a workspace-relative `dir`. Use `brief` for the project brief.
 - `wishes` → `manage_game` with `wishes_list`, `wishes_show`, `wishes_save`, `wishes_check`, `wishes_link` or `wishes_comment`. Pass the original post ID as `wishId`.
 - `dev` → `preview_game`. Edits reload automatically. Use `view: "wall"` to compare sizes or tap Play on the card to test on a phone.
+  The device is the real App interface: the demo first, a tap or **Play** to take over, ✕ at the top left to exit, then **Continue** or **Watch demo**. Walk through all four after a change, upright and sideways. The App's buttons cover the top, bottom and right, so keep controls and text inside the `safe` values the game receives. **What the App shows** in the guide lists what each state sends.
+  For hard-to-reach states, register actions like `window.xdPreview?.panel({ Retry: () => restartLevel() })`. The plugin injects the helper into local game previews including phone play. Check **Preview tools** in the guide. In desktop **Saves**, back up the latest game save, test a clean start and restore. Check a normal build without shortcuts too.
+  If Studio says **Simplified view**, it could not reach TapTap Play. Go online and reload before judging the layout.
 - `quality` → `verify_game` for screenshots and retests. `check` → `check_game`. Send an attachment or local image to `set_cover` to see it in Studio.
 - `publish` → `publish_game`. Cindy shows sign-in, wish and publication cards. Use `wishReply` for a custom `--message` preview. Leave choices on these cards to the author.
+  Before publishing or updating, fill all 14 platform languages (`zh-CN`, `en`, plus the remaining 12 platform locales) and development model / token metadata (`devModel`, `modelCredits`, and measured `usage` when available, or `tokenExceptions` such as `no-counter` / `human-only`) in `game.json` by default — both are non-blocking (`check_game` warns when incomplete). In Cindy, call `cindy_helper`'s `get_session_runtime` (empty args) to read `effective.model` rather than guessing; never fabricate token counts or include raw logs.
 - `recommend apply` → `manage_game` with `recommend_apply`. For other commands, use the corresponding `manage_game` action.
 
 ## Publishing a revision

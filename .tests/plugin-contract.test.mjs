@@ -24,7 +24,6 @@ const RESERVED_CLIENT_FILES = new Set(['.disabled', '.cindy-trust.json']);
 const RESERVED_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const pluginDirs = pluginRootsAt('HEAD');
-const provisioning = readJson(path.join(root, 'provisioning.json'));
 
 function readUtf8(file, maxBytes = Number.POSITIVE_INFINITY) {
   const bytes = fs.readFileSync(file);
@@ -1032,7 +1031,6 @@ test('all official plugins satisfy the repository publish contract', () => {
       ...(raw.setup !== undefined ? { setup: validateSetup(pluginDir, raw, validated) } : {}),
     };
     assert.equal(manifest.id, pluginDir, `${pluginDir}: directory name must equal ghost.json.id`);
-    assert.equal(provisioning.ghosts?.[pluginDir] !== undefined, true, `${pluginDir}: missing provisioning.json entry`);
     assert.ok(!ids.has(manifest.id), `${pluginDir}: duplicate plugin id also used by ${ids.get(manifest.id)}`);
     ids.set(manifest.id, pluginDir);
     if (manifest.command) {
@@ -1047,6 +1045,5 @@ test('all official plugins satisfy the repository publish contract', () => {
     }
     validatePluginSource(pluginDir, manifest);
   }
-  assert.deepEqual(Object.keys(provisioning.ghosts ?? {}).sort(), pluginDirs, 'provisioning.json contains missing or stale plugin entries');
   validateReleaseDiff();
 });

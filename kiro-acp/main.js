@@ -12,8 +12,14 @@
  *   main -> { type: 'snapshot-updated', snapshot }
  *   main -> { type: 'locale-changed' }
  *   page -> { type: 'path-request', reqId, op: 'set' | 'clear', path? }
+ *   page -> { type: 'engine-mode-request', reqId, mode }
+ *   main -> { type: 'engine-mode-ack', reqId }
+ *   main -> { type: 'engine-mode-result', reqId, result, snapshot? }
  *   main -> { type: 'path-ack', reqId }
  *   main -> { type: 'path-result', reqId, result, snapshot? }
+ *   page -> { type: 'diagnostics-request', reqId }
+ *   main -> { type: 'diagnostics-ack', reqId }
+ *   main -> { type: 'diagnostics-result', reqId, diagnostics }
  */
 (function () {
   'use strict';
@@ -22,6 +28,9 @@
   var HARNESS_ID = 'kiro';
   var DETECT_TIMEOUT_MS = 30000;
   var MODELS_TIMEOUT_MS = 70000;
+  var USAGE_DETAIL_TIMEOUT_MS = 55000;
+  var DIAGNOSTICS_TIMEOUT_MS = 20000;
+  var ENGINE_MODE_TIMEOUT_MS = 10000;
   var MODELS_MIN_INTERVAL_MS = 60000;
   var MODELS_RETRY_MS = 4000;
   var MAX_REMEMBERED_REQUESTS = 32;
@@ -33,6 +42,7 @@
   var MODES = ['default', 'acceptEdits', 'auto', 'plan'];
   var PATH_METHODS = { set: 'setKiroPath', clear: 'clearKiroPath' };
   var PATH_ERRORS = ['invalid-path', 'not-found', 'not-kiro', 'not-executable', 'not-runnable', 'store-failed'];
+  var ENGINE_MODES = ['auto', 'v3', 'v2'];
 
   var ACCOUNT_METHOD_ID = 'kiro-cli';
   var ACCOUNT_METHOD_LABELS = {
@@ -54,6 +64,7 @@
   var lastError = null;
   var lastCheckedAt = 0;
   var lastUsageDetail = null;
+  var engineMode = 'auto';
   var usageGeneration = 0;
   var usageRequestSeq = 0;
   var inflight = null;
@@ -247,6 +258,7 @@
       version: shortString(raw.version, 64),
       source: SOURCES.indexOf(raw.source) !== -1 ? raw.source : undefined,
       auth: sanitizeAuth(raw.auth),
+      engineMode: ENGINE_MODES.indexOf(raw.engineMode) !== -1 ? raw.engineMode : 'auto',
     };
     if (!result.available) {
       result.reason = REASONS.indexOf(raw.reason) !== -1 ? raw.reason : 'not-installed';
@@ -275,6 +287,7 @@
       error: lastError,
       checkedAt: lastCheckedAt,
       usageDetail: lastUsageDetail,
+      engineMode: engineMode,
     };
   }
 
@@ -408,6 +421,7 @@
         var previousVersion = lastResult && lastResult.version;
         var previous = lastResult;
         lastResult = sanitizeResult(response.result);
+        engineMode = lastResult.engineMode;
         if (usageScopeChanged(previous, lastResult)) forgetUsage();
         if (lastResult.path !== previousPath || lastResult.version !== previousVersion) {
           if (previousPath || previousVersion) forgetModels();
@@ -473,6 +487,41 @@
       });
   }
 
+  function runEngineModeRequest(mode) {
+    if (ENGINE_MODES.indexOf(mode) === -1) {
+      return Promise.resolve({ ok: false, error: 'invalid-mode' });
+    }
+    return Promise.resolve()
+      .then(function () {
+        return cindy.node.request({
+          method: 'setEngineMode',
+          params: { mode: mode },
+          timeoutMs: ENGINE_MODE_TIMEOUT_MS,
+        });
+      })
+      .catch(function (error) {
+        return { ok: false, error: 'rpc-error', message: String((error && error.message) || error) };
+      })
+      .then(function (response) {
+        if (!response || response.ok !== true || !response.result || typeof response.result !== 'object') {
+          return {
+            ok: false,
+            error: 'worker-failed',
+            message: shortString(response && (response.message || response.errorCode), 200),
+          };
+        }
+        var raw = response.result;
+        if (raw.ok === true && ENGINE_MODES.indexOf(raw.mode) !== -1) {
+          return { ok: true, mode: raw.mode };
+        }
+        return {
+          ok: false,
+          error: raw.error === 'invalid-mode' || raw.error === 'store-failed' ? raw.error : 'store-failed',
+          message: shortString(raw.detail || raw.message, 200),
+        };
+      });
+  }
+
   function runUsageDetailRequest(force) {
     var generation = usageGeneration;
     var seq = ++usageRequestSeq;
@@ -481,7 +530,7 @@
         return cindy.node.request({
           method: 'usageDetail',
           params: { force: force === true },
-          timeoutMs: 30000,
+          timeoutMs: USAGE_DETAIL_TIMEOUT_MS,
         });
       })
       .catch(function (error) {
@@ -501,6 +550,29 @@
           return rpcFail;
         }
         lastUsageDetail = response.result;
+        return response.result;
+      });
+  }
+
+  function runDiagnosticsRequest() {
+    return Promise.resolve()
+      .then(function () {
+        return cindy.node.request({
+          method: 'diagnostics',
+          params: { locale: locale },
+          timeoutMs: DIAGNOSTICS_TIMEOUT_MS,
+        });
+      })
+      .catch(function (error) {
+        return { ok: false, message: String((error && error.message) || error) };
+      })
+      .then(function (response) {
+        if (!response || response.ok !== true || !response.result || typeof response.result !== 'object') {
+          return {
+            ok: false,
+            error: shortString(response && (response.message || response.errorCode), 200) || 'worker-failed',
+          };
+        }
         return response.result;
       });
   }
@@ -536,6 +608,22 @@
         return;
       }
 
+      if (data.type === 'engine-mode-request') {
+        channel.postMessage({ type: 'engine-mode-ack', reqId: data.reqId });
+        if (!remember(data.reqId)) return;
+        var requestedMode = typeof data.mode === 'string' ? data.mode : '';
+        runEngineModeRequest(requestedMode).then(function (result) {
+          if (result && result.ok) {
+            engineMode = result.mode;
+            if (lastResult) lastResult = Object.assign({}, lastResult, { engineMode: result.mode });
+          }
+          var reply = { type: 'engine-mode-result', reqId: data.reqId, result: result };
+          if (lastResult) reply.snapshot = snapshot();
+          channel.postMessage(reply);
+        });
+        return;
+      }
+
       if (data.type === 'usage-request') {
         channel.postMessage({ type: 'usage-ack', reqId: data.reqId });
         if (!remember(data.reqId)) return;
@@ -545,6 +633,19 @@
             reqId: data.reqId,
             usageDetail: usageDetail,
             snapshot: snapshot(),
+          });
+        });
+        return;
+      }
+
+      if (data.type === 'diagnostics-request') {
+        channel.postMessage({ type: 'diagnostics-ack', reqId: data.reqId });
+        if (!remember(data.reqId)) return;
+        runDiagnosticsRequest().then(function (diagnostics) {
+          channel.postMessage({
+            type: 'diagnostics-result',
+            reqId: data.reqId,
+            diagnostics: diagnostics,
           });
         });
       }

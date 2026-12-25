@@ -21,8 +21,10 @@
  *          modes?, defaultMode?, sessionId? }
  *      | { supported: false, reason: 'not-installed' | 'not-signed-in' } | { supported: true, error, detail? }
  *     Asks agy over ACP in the plugin's one dedicated session (see agy-models.js); `tier` is the
- *     subscription tier name agy reports.
- *   accountStatus({ harnessId, accountDir? }) -> { state: 'signed-in', identity?, plan?, fingerprint?, verification? } | { state: 'signed-out' } | null
+ *     subscription tier name agy reports. A listing that names no model is reported as an error, so
+ *     Cindy keeps the models it has. While the original login is signed out it lists with a signed-in
+ *     added account: the one whose last status named the most models, then by directory.
+ *   accountStatus({ harnessId, accountDir? }) -> { state: 'signed-in', identity?, plan?, fingerprint?, models?, verification? } | { state: 'signed-out' } | null
  *     Cindy's engine accounts (the engine publishes `accounts: { methods: [{ id: 'oauth-personal', kind: 'browser' }] }`):
  *     reads either the original agy login (no `accountDir`) or an isolated account directory Cindy created.
  *     `identity.email` and `fingerprint` come from agy's own log of the check, for both alike.
@@ -114,6 +116,8 @@ const verificationUrls = new Map();
 const verificationProbes = new Map();
 const rememberedPlans = new Map();
 const signedInAccountDirs = new Set();
+// Added account directory -> how many models its last status named (a paid plan names more than a trial).
+const accountModelCounts = new Map();
 let maintenanceActive = false;
 let customPathPending = 0;
 let modelSourceRevision = 0;
@@ -130,6 +134,24 @@ function clearAccountCaches() {
   accountStatusReads.clear();
   rememberedPlans.clear();
   signedInAccountDirs.clear();
+  accountModelCounts.clear();
+}
+
+/**
+ * The signed-in added accounts to list models with while the original login is signed out: the
+ * one whose last status named the most models first, then by directory. The catalog then does not
+ * depend on which account's status check happened to finish first.
+ */
+function fallbackAccountOrder() {
+  return [...signedInAccountDirs].sort((a, b) =>
+    (accountModelCounts.get(b) || 0) - (accountModelCounts.get(a) || 0) || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** A listing that names no model is a failed one: publishing it would empty Cindy's model list. */
+function usableListing(result) {
+  if (result.error || (Array.isArray(result.models) && result.models.length > 0)) return result;
+  const { models: _noModels, ...rest } = result;
+  return { ...rest, error: 'list-failed', detail: 'agy listed no models.' };
 }
 
 async function detectWithGateway(locale) {
@@ -175,6 +197,8 @@ function runAccountLogin(accountDir, timeoutMs) {
   };
   const run = Promise.resolve(account.login(options, () => {
     reply({ jsonrpc: '2.0', method: 'progress', params: { stage: 'waiting-for-browser' } });
+  }, (id) => {
+    reply({ jsonrpc: '2.0', method: 'login-recovery', params: { id } });
   })).then((result) => {
     if (result && result.ok) {
       if (result.tier && typeof result.tier.name === 'string' && result.tier.name.trim()) {
@@ -269,6 +293,8 @@ const handlers = {
         if (status?.state !== 'signed-in' || status.verification || status.plan === account.GATEWAY_PLAN) return null;
         const report = await readUsageReport({
           ...(accountDir ? { accountDir } : {}),
+          // Only an actual /usage success may clear a pending verification.
+          allowStatusLine: !verificationUrls.has(key),
           ...(preview ? { onUsage(usage) {
             if (usageReads.get(key) === read) reply({ jsonrpc: '2.0', method: 'cindy/harness-usage-preview', params: { requestId, usage } });
           } } : {}),
@@ -330,9 +356,11 @@ const handlers = {
             if (result && result.state === 'signed-in') {
               const wasKnown = signedInAccountDirs.has(accountDir);
               signedInAccountDirs.add(accountDir);
+              if (Array.isArray(result.models)) accountModelCounts.set(accountDir, result.models.length);
               if (!wasKnown) reply({ jsonrpc: '2.0', method: 'account-ready', params: {} });
             } else if (result && result.state === 'signed-out') {
               signedInAccountDirs.delete(accountDir);
+              accountModelCounts.delete(accountDir);
               rememberedPlans.delete(key);
             }
           } else if (result?.state === 'signed-in') {
@@ -377,6 +405,9 @@ const handlers = {
     const message = cleanLoginMessage(result && result.detail);
     return { ok: false, error, ...(message ? { message } : {}) };
   },
+  recoverLogin(params) {
+    return account.recoverLogin(params?.id);
+  },
   async accountLoginCancel(params) {
     if (params && params.harnessId !== undefined && params.harnessId !== HARNESS_ID) return { ok: true };
     const accountDir = params && params.accountDir !== undefined ? params.accountDir : null;
@@ -391,14 +422,16 @@ const handlers = {
         if (revision === modelSourceRevision && typeof primary.sessionId === 'string') {
           rememberModelSession(primary.sessionId);
         }
-        return primary;
+        return usableListing(primary);
       }
       if (primary && primary.reason === 'not-signed-in') {
         // Default login is signed out: fall back to a signed-in isolated account so Cindy still
         // learns the model catalog and working modes, while reporting defaultSignedOut to main.js.
-        for (const dir of [...signedInAccountDirs]) {
+        let failedListing = null;
+        for (const dir of fallbackAccountOrder()) {
           if (accountDirProblem(dir) || !hasVerifiedIsolatedSignIn(dir)) {
             signedInAccountDirs.delete(dir);
+            accountModelCounts.delete(dir);
             continue;
           }
           const options = { accountDir: dir };
@@ -408,11 +441,17 @@ const handlers = {
             if (revision === modelSourceRevision && typeof fallback.sessionId === 'string') {
               rememberModelSession(fallback.sessionId, options);
             }
-            const { sessionId: _unusedSession, tier: _unusedTier, ...catalog } = fallback;
-            return { ...catalog, defaultSignedOut: true };
+            const { sessionId: _unusedSession, tier: _unusedTier, ...catalog } = usableListing(fallback);
+            if (!catalog.error) return { ...catalog, defaultSignedOut: true };
+            failedListing = failedListing || { ...catalog, defaultSignedOut: true };
+            continue;
           }
-          if (fallback && fallback.reason === 'not-signed-in') signedInAccountDirs.delete(dir);
+          if (fallback && fallback.reason === 'not-signed-in') {
+            signedInAccountDirs.delete(dir);
+            accountModelCounts.delete(dir);
+          }
         }
+        if (failedListing) return failedListing;
       }
       return primary;
     } catch (error) {

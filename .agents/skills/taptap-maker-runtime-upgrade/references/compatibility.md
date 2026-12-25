@@ -21,6 +21,15 @@
 | V7 / c58a81a；0.0.37 增量 | Console 实例身份包含版本、分发来源、入口路径。 | 同版本 standalone、同版本另一插件目录不能被当当前 Cindy 服务复用；正确同入口仍可复用。检查身份生成与 health 验证两端，不只改文件名。测试“不会复用同版本”；F/N，跨会话并发和停服所有权需 D。 |
 | V8 / 0.0.37 用户确认的最小策略 | cindy_plugin 下 getConsoleHtml 无模型设置入口、readModelSettings 返回空配置；configured/resolvedUiVisionModels 固定 Server；写 models/ui-vision API 拒绝。 | 页面加载没有残留按钮空引用；GET 不露自定义密钥，非 GET 不写配置，Server 不可用明确 503；不降级 chatgpt-web，standalone 分支原行为不变。测试“识图固定 Server”，加隔离 HOME 真实 HTTP 冒烟。没有旧配置迁移、生成桥接或素材开关跨进程接管。 |
 
+### 0.0.48 增量复核（2026-12-22）
+
+| 组 / 新包证据 | 结论 | 本次测试 |
+| --- | --- | --- |
+| A：getMakerProjectKind / extractProjectSliceFlag / requireRegularMakerProject；V1–V4、V6–V9、V12 锚点 | 切片判型先于不可逆副作用；未知/失败 fail-open；三态、BLACKLISTED、权限缓存、不可逆重放保护与虚拟 stdin PAT 保留。 | 正式 0.0.48 隔离实测与配方反推；F/S。 |
+| B：workbench-winter、本地音频 canvas、runtimeExitedWithSupervisor；V8 七个锚点 | 冬景仅 UI 偏好，不松绑 cindy_plugin 模型设置隐藏/固定 Server 识图；陈旧 Web 会话仅匹配时退役，不误杀不匹配 PID。 | 0.0.48 配方与测试锚点；正式包只读/隔离实测；F/S。 |
+| C：22 个动态工具、maker_local_preview screenshot/tab、音频工具 schema/描述变化 | 工具名无增删；screenshot 属写盘操作，受 maker_call_tool 可写会话门禁保护，不属于付费媒体开关；全部音频工具仍在既有音频开关内。 | 宿主模拟 + 真实 Runtime tools/list；F/N。 |
+| D：插件 2.1.37、vendor 0.0.48（59 文件）、LICENSE/依赖、四语言 locale、双语维护文档 | 包版本严格高于 origin/main；无新增依赖；locale 键集合不变；双语文档同步。 | 门禁单测与 vendor 校验；S。 |
+
 ### V9：0.0.39 云端 Git 修复
 
 repairCloudWorkspace 保留 outcomeUnknown；push/formatBuildResult/main.js 贯通 unknown，删除未知结果的 retry_tool，并兼容新旧云端阻塞消息。升级时验证：超时后复查失败或仍脏只提交一次，最终 unknown/automatic_retry:false，先核对再操作；复查干净保留上游 repaired；成功云端提交但本地合并失败不谎报合并成功。当前为 F + 宿主模拟，不宣称生产云端故障实测。
@@ -55,7 +64,7 @@ repairCloudWorkspace 保留 outcomeUnknown；push/formatBuildResult/main.js 贯�
 | T4 / 2407dd5、0a05682、891868e、bdc6bdd | status detail/skip_remote_sync 与 normalizeMakerPluginGuidance；固定工具别名和目录快照。 | PAT+auth 同时缺失先匹配；Python/LSP 未就绪、已就绪、建议升级三态；不要提示用独立 CLI/npm 覆盖随包 Runtime。状态摘要仍有 /tracking，目录快照不是实时可用性保证；实际工具名/schema 对照新包，固定内部名不能绕开 maker_build。F/S/N。 |
 | T5 / 9aa6527、a887ccc | maker_ads_guide 固定 resources/read；Maker 专属广告召回。 | 真实新包资源存在且含当前广告 API 指引；只读会话可调用，不改项目；不要因为泛平台广告问题就召回 Maker。F/N/S。 |
 | T6 / 577da80 | Runtime build 前安全快进：仅本地 main 落后；异常在 commit/push 前停止。 | behind 可 ff-only；分叉、非 main、状态未知、覆盖未提交修改不提交/推送；push 失败不 build，push 后 build 失败不能说代码未提交。测试“仅在落后远端时快进”；F，真实仓库副作用测试需隔离目标和授权。 |
-| M1 / 3e0dffb、a12cdc5 | main.js callMakerTool 三类默认开，开关只拦截后续对应请求、不隐藏目录。 | 生图 generate_image/batch_generate_images/edit_image；视频 create_video_task；音频 text_to_music/text_to_sound_effect/batch_sound_effects/text_to_dialogue/audition_voices_for_character/confirm_character_voice；query_video_task 不拦。新版本新增工具逐个分类，不默认所有素材工具都覆盖。F。 |
+| M1 / 3e0dffb、a12cdc5 | main.js callMakerTool 三类默认开，开关只拦截后续对应请求、不隐藏目录。 | 生图 generate_image/batch_generate_images/edit_image；视频 create_video_task；音频 text_to_music/text_to_sound_effect/batch_sound_effects/text_to_dialogue/audition_voices_for_character/confirm_character_voice；query_video_task 不拦。新版本新增工具逐个分类，不默认所有素材工具都覆盖。0.0.48 复核：22 个工具名未增删，maker_local_preview(action="screenshot") 为本地截屏写盘而非付费媒体，仍由 maker_call_tool 可写门禁保护；text_to_sound_effect 增加 reference_image 但不改变音频开关归属。F。 |
 | M2 / 6602807、431213e、a301b67、a12cdc5 | 设置读取失败/损坏/关闭均 fail-closed，最终结构化 not_executed；身份恢复重试再次读开关。 | 三类各测不发送、零 call；在二维码与重试之间关闭开关，不再发送原工具；不自动转其它插件、不取消已提交任务。测试“身份恢复期间关闭”“设置异常”；F。 |
 | M3 / 3e0dffb | settings.js 加载期间禁用；读改写仅更新目标键并保留其他偏好；保存失败恢复显示且禁用要求核对。 | 旧 image 偏好保留，新类别默认开，损坏/HTTP 错误不能放行；互斥保存，不假报已保存。模拟页面测试 + 设置页 D；不要重构为跨进程共享策略。 |
 | U1 / 41d53ce、df08857 | previewUrlFromResult 校验官方 https maker_url、/app/、localDev=1；加 hide_chat，sessionId 随宿主预览传递，返回可点击 markdown。 | 不打开伪造 host/任意 URL，不调系统浏览器；预览打开失败保留构建成功，不能重新构建。远端网页预览不等于 UrhoX 本地原生窗口；F/D。 |

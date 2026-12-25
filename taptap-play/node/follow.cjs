@@ -34,6 +34,9 @@ const FINAL = new Set(['community', 'test_ready', 'live', 'approved', 'rejected'
 // 作者该知道的节点：进入时叫醒一次，让 AI 把卡片挪到最新处并说一句
 const REPORT = new Set(['community', 'test_ready', 'manual', 'live', 'approved', 'rejected', 'ask_author', 'removed']);
 const GAME_ID_RE = /^u-[A-Za-z0-9]{10}$/;
+// 早期作品用短名当编号（如 blast-maze），格式同 CLI 的 OPEN_WORK_ID_RE。编号会拼进文件名和自动化命令，只认这两种；settings 留给设置文件。
+const WORK_ID_RE = /^(?:u-[A-Za-z0-9]{10}|(?!u-|gh-|settings$)[a-z0-9][a-z0-9-]{1,31})$/;
+const isWorkId = id => typeof id === 'string' && WORK_ID_RE.test(id);
 const LEGACY_STAGE = { queued: 'queued', reviewing: 'reviewing', changes_requested: 'needs_changes', approved: 'approved', rejected: 'rejected', withdrawn: 'withdrawn', none: 'none' };
 const LEGACY_ACTION = { queued: 'wait', reviewing: 'wait', changes_requested: 'fix', approved: 'done', rejected: 'ask_author', withdrawn: 'idle', none: 'idle' };
 
@@ -45,7 +48,7 @@ function defaultFollowDir() {
 
 function createStore(dir = defaultFollowDir()) {
   const file = (id, kind) => {
-    if (!GAME_ID_RE.test(String(id || ''))) throw new Error(`不是游戏 ID：${id}`);
+    if (!isWorkId(id)) throw new Error(`不是游戏 ID：${id}`);
     return path.join(dir, kind ? `${id}.${kind}.json` : `${id}.json`);
   };
   const read = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
@@ -73,7 +76,7 @@ function createStore(dir = defaultFollowDir()) {
     list() {
       let names = [];
       try { names = fs.readdirSync(dir); } catch {}
-      return names.filter(n => /^u-[A-Za-z0-9]{10}\.json$/.test(n)).map(n => read(path.join(dir, n))).filter(Boolean);
+      return names.filter(n => n.endsWith('.json') && isWorkId(n.slice(0, -5))).map(n => read(path.join(dir, n))).filter(Boolean);
     },
     settings: () => ({ autoFollow: true, autoFix: true, ...(read(path.join(dir, 'settings.json')) || {}) }),
     putSettings(patch) {
@@ -184,7 +187,7 @@ function summarize(res) {
 
 const ACTIVE_APP = new Set(['queued', 'reviewing', 'changes_requested']);
 // 评审还在进行、需要继续跟进的阶段（summarize 的 stage 与旧版申请状态）。
-const ACTIVE_STAGE = new Set(['queued', 'reviewing', 'needs_changes', 'awaiting_decision', 'changes_requested']);
+const ACTIVE_STAGE = new Set(['queued', 'reviewing', 'needs_changes', 'needs_reply', 'awaiting_decision', 'changes_requested']);
 // 一旦看到申请，直到拿到结束状态前都要读评审结果，即使 status 已不再显示进行中的申请。
 function needsReview(st, previous, applicationId) {
   const g = st?.game || {};
@@ -351,5 +354,5 @@ const isAuthError = e => e === 'authorization_pending' || e === 'unauthorized' |
 
 module.exports = {
   createStore, defaultFollowDir, dirLock, holdLock, summarize, observe, decide, needsReview, nextCheckMs, isAuthError,
-  ERROR_BACKOFF, MAX_AUTO_FIX_ROUNDS, GAME_ID_RE,
+  ERROR_BACKOFF, MAX_AUTO_FIX_ROUNDS, GAME_ID_RE, isWorkId,
 };

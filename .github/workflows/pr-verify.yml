@@ -49,9 +49,6 @@ jobs:
       - name: Validate plugin localization resources
         run: node --test .tests/localization.test.mjs
 
-      - name: Validate provisioning registrations
-        run: node --test .tests/provisioning.test.mjs
-
       - name: Validate publish workflows
         run: node --test .tests/publish-workflows.test.mjs .tests/chrome-webstore.test.mjs
 

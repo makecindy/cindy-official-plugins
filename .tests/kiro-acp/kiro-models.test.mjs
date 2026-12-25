@@ -262,3 +262,126 @@ test('listModels combines a real-shaped CLI catalog with ACP models with and wit
     ['auto', '1M ctx'], ['claude-test', '0.5x credits · Balanced'],
   ]);
 });
+
+test('#746 a structured throttle on session/new does not sign the model probe out', async (t) => {
+  const { kiroPath } = makeMockAcpBinary(t, [
+    "require('node:readline').createInterface({ input: process.stdin }).on('line', line => {",
+    '  const { id, method } = JSON.parse(line);',
+    "  const error = { code: -32000, message: 'Internal error', data: { reason: 'USER_REQUEST_RATE_EXCEEDED' } };",
+    "  console.log(JSON.stringify(method === 'initialize' ? { id, result: {} } : { id, error }));",
+    '});',
+  ].join('\n'));
+  await assert.rejects(kiroModels.listModels({}, { kiroPath, skipCliCatalog: true }), { code: -32000 });
+});
+
+test('verifyExistingSession waits for ACP exit before removing its private cwd', async (t) => {
+  const { kiroPath } = makeMockAcpBinary(t, `
+    const rl = require('node:readline').createInterface({ input: process.stdin });
+    rl.on('line', line => {
+      const { id, method } = JSON.parse(line);
+      console.log(JSON.stringify({ id, result: method === 'session/new' ? { sessionId: 'verified' } : {} }));
+    });
+    rl.on('close', () => setTimeout(() => process.exit(0), 200));
+  `);
+  const remove = fs.rmSync;
+  let child;
+  let cwd;
+  let cleanupCalled = false;
+  t.after(() => { if (cwd) remove(cwd, { recursive: true, force: true }); });
+  t.mock.method(fs, 'rmSync', (dir, options) => {
+    if (dir === cwd) {
+      cleanupCalled = true;
+      // Simulate Windows refusing to delete the cwd of a live process.
+      if (child.exitCode === null && child.signalCode === null) {
+        throw Object.assign(new Error('working directory is in use'), { code: 'EBUSY' });
+      }
+    }
+    return remove(dir, options);
+  });
+  // Observe the real child and its actual private working directory.
+  const makeTemp = fs.mkdtempSync;
+  t.mock.method(fs, 'mkdtempSync', (...args) => (cwd = makeTemp(...args)));
+  assert.equal(await kiroModels.verifyExistingSession(kiroPath, { onSpawn: value => { child = value; } }), true);
+  assert.equal(cleanupCalled, true);
+  assert.equal(child.exitCode, 0);
+  assert.equal(fs.existsSync(cwd), false);
+});
+
+test('verifyExistingSession kills a stuck ACP child after the shutdown grace period', async (t) => {
+  const { kiroPath } = makeMockAcpBinary(t, `
+    const rl = require('node:readline').createInterface({ input: process.stdin });
+    rl.on('line', line => {
+      const { id, method } = JSON.parse(line);
+      console.log(JSON.stringify({ id, result: method === 'session/new' ? { sessionId: 'verified' } : {} }));
+    });
+    rl.on('close', () => setInterval(() => {}, 1000));
+  `);
+  let child;
+  assert.equal(await kiroModels.verifyExistingSession(kiroPath, { onSpawn: value => { child = value; } }), true);
+  assert.equal(child.signalCode, 'SIGKILL');
+});
+
+test('verifyExistingSession preserves ACP verification results if temporary cleanup fails', async (t) => {
+  const { kiroPath } = makeMockAcpBinary(t, `
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method } = JSON.parse(line);
+      if (method === 'session/new' && process.env.MOCK_PROBE_FAILURE === '1') {
+        return console.log(JSON.stringify({ id, error: { code: -32000, message: 'ThrottlingException' } }));
+      }
+      console.log(JSON.stringify({ id, result: method === 'session/new' ? { sessionId: 'verified' } : {} }));
+    });
+  `);
+  const remove = fs.rmSync;
+  const tempDirs = [];
+  const makeTemp = fs.mkdtempSync;
+  t.mock.method(fs, 'mkdtempSync', (...args) => {
+    const dir = makeTemp(...args);
+    tempDirs.push(dir);
+    return dir;
+  });
+  t.after(() => { for (const dir of tempDirs) remove(dir, { recursive: true, force: true }); });
+  t.mock.method(fs, 'rmSync', (dir, options) => {
+    if (tempDirs.includes(dir)) throw Object.assign(new Error('temporary directory still locked'), { code: 'EPERM' });
+    return remove(dir, options);
+  });
+  assert.equal(await kiroModels.verifyExistingSession(kiroPath), true);
+  await assert.rejects(kiroModels.verifyExistingSession(kiroPath, {
+    env: { ...process.env, MOCK_PROBE_FAILURE: '1' },
+  }), { code: -32000, message: 'ThrottlingException' });
+});
+
+test('listModels auto-answers v3 _kiro/terminal/shell_type during probing', async (t) => {
+  const { kiroPath, dir } = makeMockAcpBinary(t, `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
+    let pendingNew = null;
+    rl.on('line', (line) => {
+      const req = JSON.parse(line);
+      if (req.id === 700) {
+        if (pendingNew !== null) {
+          const id = pendingNew;
+          pendingNew = null;
+          send({ jsonrpc: '2.0', id, result: { sessionId: 's-shell', configOptions: [
+            { id: 'model', category: 'model', type: 'select', currentValue: 'auto',
+              options: [{ value: 'auto', name: 'Auto', description: 'shell=' + (req.result && req.result.shellType) }] },
+          ] } });
+        }
+        return;
+      }
+      if (req.method === 'initialize') {
+        send({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      } else if (req.method === 'session/new') {
+        pendingNew = req.id;
+        send({ jsonrpc: '2.0', id: 700, method: '_kiro/terminal/shell_type', params: {} });
+      } else if (req.method === 'session/close') {
+        send({ jsonrpc: '2.0', id: req.id, result: {} });
+      }
+    });
+  `);
+
+  const result = await kiroModels.listModels({}, { kiroPath, cwd: dir, probeTimeoutMs: 10_000 });
+  assert.equal(result.supported, true);
+  assert.equal(result.models.length, 1);
+  assert.match(result.models[0].description, /^shell=(zsh|bash|fish|sh|powershell)$/);
+});

@@ -32,7 +32,8 @@
 | `windows-exclusive` | Windows 素材 | `logo`、`cover`、`cover_vertical`、`library_hero`(游戏库背景壁纸)、`logoless_banner`、`logoless_vertical_banner` 以及 `min_*`/`rec_*` 系列硬件配置 |
 | `platform-status` | 游戏类型与分发 | `app_platforms`、`itunes_id`(iOS)、`steam_id`(PC)、`region_flag_android/ios/pc`；状态 label 和可选值受游戏类型、平台与当前资料条件影响，必须使用字段返回的 `current_value` / `options`，不能硬编码 |
 | `release-settings` | 发布设置 | `release_schedule`（立即 / 精确定时；优先使用）、兼容字段 `release_method` / `release_time`、按平台发行时间组（`expected_launch_time_exact_*`/`expected_launch_time_vague_*`，见下文「按平台发行时间」） |
-| `package` | 游戏包体 | `package`（选择/切换主包体，结构化字段，详见"包体切换"流程）、APK 包体配置：`apk_anti_addiction_status`、`apk_sandbox_authorized`、`apk_whatsnew`、`apk_update_mode`、`apk_force_update_in_app` |
+| `package` | 游戏包体 | `package`（选择/切换主包体，结构化字段，详见"包体切换"流程）、[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告) `miniapp_ad_enabled`（按本次包体返回）、APK 包体配置：`apk_anti_addiction_status`、`apk_sandbox_authorized`、`apk_whatsnew`、`apk_update_mode`、`apk_force_update_in_app` |
+
 | `developer-info` | 开发者信息 | `developer_type`(厂商类型)、`author_name`、`publisher_name`、`developer_message` |
 | `other-settings` | 其他设置 | `download_site`(官网)、`chatting_*`(社群信息)、`is_proxy_required`(需网络工具)、`is_google_play_required`、`supported_vr`、`android_version`(Android 系统版本)、`pc_game_anti_addiction_status`(PC 防沉迷)、`pc_whatsnew`(Windows 包体更新日志) |
 
@@ -44,14 +45,14 @@
 很多字段只在特定平台 / 游戏类型 / 包体状态下可见，受 `visibleWhen` 控制。`get-app-module` 返回的 fields 已按当前可见性投影——**永远以工具返回为准**，但你要能用下列规则向用户解释「为什么这一项不用填」：
 
 - **平台维度**：平台和游戏类型只用于解释工具已经返回的字段，不能用于自行推导字段集合。每次读取 `platform-status`、`release-settings` 和目标模块，以字段实际 `visible`、`current_value`、`options`、`value_labels` 为准；`steam_id`、`itunes_id`、Windows 素材、Android 兼容性和 iOS 覆盖素材是否出现都以本次返回为准。
-- **分发状态（`region_flag_*`）**：可选值由「分发类型 × 平台 × 门槛」决定，一律以字段当次返回的 `options` / `value_labels` 为准，不要硬套「0 / 4 = 正式上线」；两者区别在准入条件（`0` 需版号；`4` 为无版号试玩形式，页面展示【测试】标签），文案不体现为两个状态名。旧版文案里的「开放试玩 / 提供游玩」均指现在的「正式上线」，仅作兼容词保留。`app_platforms` / `itunes_id` / `steam_id` 不是分发状态入口。
-  - **可见性**：含移动端平台才见 `region_flag_android` / `region_flag_ios`；含 Windows 包体槽才见 `region_flag_pc`。
-  - **`normal` 分发分支（不含 H5 / Spark / 应用拉起分发，不能仅由 `is_level=false` 推断）**：android / pc 需已通过版号（`game-license` approved）或非游戏应用才可选「0 正式上线」，否则只能「4 正式上线（试玩形式）」；iOS 需 Apple ID 且 AppStore 已开放才可选 0（小游戏包豁免 Apple ID）。
-  - **H5 / Spark**：android / pc 为 `[1,3,4]`、iOS 为 `[1,3,0]`，0/4 都是「正式上线」；4 在页面上带【测试】标签。H5 完成备案、是否为关卡的状态变化后仍保持此规则；H5 的 PC 平台只允许 `PC_OFFICIAL`，不允许 `PC_STEAM`，PC 状态不允许 `0`。
-  - **应用拉起型关卡**：仅 `[1,0]`（PC 不支持时无选项）；**未知分发类型**：仅 `[1]`。
-  - 用户说「正式上线」但无版号时，落到「4 正式上线（试玩形式）」或提示不可选，先引导补版号，不要硬写 0。
-- **游戏类型维度**：关卡游戏的简介 / 素材降级为建议；`level_game_launch_link` 仅应用拉起型关卡可见且必填。TapMaker / urhox 引擎游戏和 H5 PC 分发豁免 Windows EXE、启动器、PC 防沉迷、Windows 更新日志与 PC 系统配置；选择 PC 平台后仍以接口返回为准处理 Windows 图片素材。TapMaker / urhox 中竖版游戏封面图 `cover_vertical` 必填，其余 Windows 图片素材非必填，且不渲染首发时间——遇到这类游戏不要追问用户为什么不填这些豁免项。
-  - 「关卡游戏」与「TapMaker / urhox」可能同时成立并驱动不同豁免——不要自己给游戏归类，以各模块当次返回的字段 `visible` / `state` 为准（`state="required"` 才是必填）。
+- **分发状态**。先看 `app_platforms` 已选平台和可选项，再核对可见的 `region_flag_*` 及各自的 `options`、`value_labels`。选择手机后核对 Android 和 iOS。选择官方 PC 后核对 `region_flag_pc`，该字段不要求已绑定 Windows 包。仅关联 Steam 时用 `steam_id` 展示和跳转。
+  - `1` 敬请期待，`3` 预约，`0` 和 `4` 都可显示为正式上线。无版号游戏可能以试玩形式公开并展示【测试】标签，不要当成玩家测试计划。
+  - **普通分发**。Android 和官方 PC 按版号或非游戏应用条件提供 `0` 或 `4`。iOS 核对 Apple ID 和 App Store 预订或上线状态，已绑小游戏包时核对实际豁免。APK 的 `play_on:["ios"]` 只核对附加小游戏，不能据此否定 App Store 入口。
+  - **H5 和星火分发**在 Android 和官方 PC 用 `4` 开放，iOS 用 `0`。H5 和 TapTap 制造可选官方 PC。普通星火和 Tap 小游戏在非关卡时可选官方 PC，关卡只能保留已选或恢复已发布的官方 PC。Tap 小游戏包不能直接用于 PC 下载，需另核对 Windows 包体和权限。小游戏不加 Steam。H5 的 PC 平台只允许 `PC_OFFICIAL`，不允许 `PC_STEAM`。
+  - **应用拉起型关卡**。按启动链接和实际返回的 `[1,0]` 核对，PC 不支持时无选项。分发类型未知时不推断开放值。
+
+- **关卡身份**与游戏形态分开看。关卡的简介和素材为建议项，`level_game_launch_link` 仅应用拉起型关卡可见且必填。
+- **官方 PC** 上 H5、普通星火和制造都复用主包，无需 EXE、启动器或 Windows 系统配置。按实际 `visible`、`state="required"` 补齐 PC 素材（`state="required"` 才是必填），制造需竖版封面 `cover_vertical`，其余 Windows 图片素材非必填，不要求填写首发时间，也不要追问用户为什么不填这些豁免项。不要自己给游戏归类，以各模块当次返回的字段为准。
 - **包体状态维度**：PC 防沉迷状态 / PC 更新日志仅在已选 PC（EXE）包体时可见；根级上线方式优先读写 `release_schedule`，旧 `release_time` 仅 `release_method=1`（定时上线）时可见。
 
 **Windows 系统配置要求**（`windows-exclusive` 的 `min_*` / `rec_*` 系列，共 16 个字段）：

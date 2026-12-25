@@ -4,7 +4,9 @@
 
 在支持的 Cindy 版本上，Google 要求验证账号时，任务内会自动展开扫码卡。扫码或点开链接即可前往 Google 官方页面；插件在本机核对原会话与本次检查的 Google 账号。等待期间切换账号或无法确认身份时，任务继续等待；原账号恢复后，任务在原对话继续。任务结束时清理临时诊断日志。
 
-在 Cindy 0.1.148 或更高版本的「插件」市场安装 Antigravity。打开插件设置检测或安装 `agy`，也可在此为 `agy` 设置代理与网络相关的环境变量（`HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY`、`GODEBUG`、`SSL_CERT_FILE`、`SSL_CERT_DIR`，代理地址不能包含账号密码；留空则沿用 Cindy 默认环境）；账号统一在「设置 → 模型供应商 → Antigravity」里添加和管理，可以登录多个 Google 账号、查看各自的用量并在账号之间分配任务。然后从模型选择器选择 Antigravity 运行任务；模型列表会优先展示直选模型，将 Antigravity 内置的 Orchestrator 编排模式（不支持调节思考档位）排在末尾并附带说明。远程调用和分享需要支持插件引擎分享的宿主。这类任务里 Antigravity 可以提问和显示步骤，agy 1.5.18 及以上还能启动子 Agent 和设定时提醒；Antigravity 自带的文件、命令和浏览器工具在这类任务里保持关闭，由任务所在电脑上的 Cindy 工具代替。在 macOS、Windows 和 Linux 上，默认账号和新增账号使用 agy 1.5.19 及以上版本时，这类任务统一由 Antigravity 默认 Agent 运行，并通过 hooks 和独立的 Gemini 目录（保留空的全局 `config/` 并链接账号的 `antigravity-cli` 数据目录，兼容文件令牌登录、SSH 会话及历史恢复）隔离本机全局 MCP 服务与插件，避免自定义 Agent 的四倍 Gemini 配额消耗。当 `agy` 将 MCP 工具返回的图片、视频或超长输出落盘到当前会话自身的 `.system_generated/steps/` 目录时，fail-closed 的 `PreToolUse` 校验闸门仅对这些经核实的当前会话落盘文件放行 `read_file`，在保持宿主机文件完全隔离的前提下支持跨机读图与审片。旧版 agy 仍使用受限的自定义 Agent。两种方式下，Antigravity 都仍会把它所用主目录里技能的名称和说明告诉模型（默认账号即你自己的 `~/.agents/skills`）。这类任务还会接收 Cindy 为整个会话传来的指令（ACP `systemPrompt`，例如支持传递的 Cindy 版本中的自定义提示词），追加到 Agent 的指令里；本机任务暂不接收。
+在 Cindy 0.1.148 或更高版本的「插件」市场安装 Antigravity。打开插件设置检测或安装 `agy`，也可在此为 `agy` 设置代理与网络相关的环境变量（`HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY`、`GODEBUG`、`SSL_CERT_FILE`、`SSL_CERT_DIR`，代理地址不能包含账号密码；留空则沿用 Cindy 默认环境）；账号统一在「设置 → 模型供应商 → Antigravity」里添加和管理，可以登录多个 Google 账号、查看各自的用量并在账号之间分配任务。每个账号只会分到其套餐提供的模型；原有登录退出时，模型列表取自提供模型最多的已登录账号。然后从模型选择器选择 Antigravity 运行任务；模型列表会优先展示直选模型，将 Antigravity 内置的 Orchestrator 编排模式（不支持调节思考档位）排在末尾并附带说明。远程调用和分享需要支持插件引擎分享的宿主。这类任务里 Antigravity 可以提问和显示步骤，agy 1.5.18 及以上还能启动子 Agent 和设定时提醒；Antigravity 自带的文件、命令和浏览器工具在这类任务里保持关闭，由任务所在电脑上的 Cindy 工具代替。在 macOS、Windows 和 Linux 上，默认账号和新增账号使用 agy 1.5.19 及以上版本时，这类任务统一由 Antigravity 默认 Agent 运行，并通过 hooks 和独立的 Gemini 目录（保留空的全局 `config/` 并链接账号的 `antigravity-cli` 数据目录，兼容文件令牌登录、SSH 会话及历史恢复）隔离本机全局 MCP 服务与插件，避免自定义 Agent 的四倍 Gemini 配额消耗。当 `agy` 将 MCP 工具返回的图片、视频或超长输出落盘到当前会话自身的 `.system_generated/steps/` 目录时，fail-closed 的 `PreToolUse` 校验闸门仅对这些经核实的当前会话落盘文件放行 `read_file`，在保持宿主机文件完全隔离的前提下支持跨机读图与审片。旧版 agy 仍使用受限的自定义 Agent。两种方式下，Antigravity 都仍会把它所用主目录里技能的名称和说明告诉模型（默认账号即你自己的 `~/.agents/skills`）。这类任务还会接收 Cindy 为整个会话传来的指令（ACP `systemPrompt`，例如支持传递的 Cindy 版本中的自定义提示词），追加到 Agent 的指令里；本机任务暂不接收。
+
+在 macOS 和 Linux 上，agy 1.5.32 的登录页可能一片空白。保持 Cindy 登录流程运行，关闭空白标签页，回到 Cindy 点「重新打开」。只有这个本地登录页会改用 HTTP。如果页面正常，点「不用了」后继续登录即可。此功能需要系统安装 `lsof` 和网址打开工具（`open` 或 `xdg-open`）。
 
 从 agy 1.5.26 起，ACP 服务器默认采用懒加载。本机任务以及远程和分享任务都会请求直接加载该任务登记的 MCP 服务器，让已按预算压缩的 Cindy 工具保持直连调用，避免退回 `call_mcp_tool`。在远程和分享任务中，如果 agy 仍走懒加载入口，hook 会校验目标服务器是否在该任务中登记。
 
@@ -18,9 +20,17 @@ Antigravity 生成的图片一保存就会显示在 Cindy 里，本机任务和�
 
 该引擎只用于本机，插件只接收短期会话凭证。上游需接受 Cindy 使用的 Gemini API 密钥认证方式。系统受管配置优先，此时独立连接会停止启动。如需调整受管配置，请联系管理员。网关发现失败并回退至内置列表时，插件会停止会话，避免把请求交给其它模型。
 
+Gateway 开关按本机 Cindy 账号和插件来源分别保存。从按路径保存开关的版本升级后，请在移动安装目录前先打开一次插件设置。如果安装目录已经改变，请检查开关，必要时重新开启。
+
 ## 系统管理的 Enterprise Gateway
 
 当官方 `agy` 在账号检查中明确报告已通过 Enterprise Gateway 认证时，插件会在账号信息中标注 Enterprise Gateway。若同次检查还能确认网关地址，账号名称会显示 `Gateway · gateway.example.test` 这样的主机名。插件不会展示路径、查询参数或密钥，也不会把 Google 订阅额度当作企业余额。网关和密钥仍由 `agy` 使用的企业配置管理，切换 Google 账号不能覆盖管理员策略。
+
+## Gemini 额度
+
+Cindy 优先通过 `agy` 的 `/usage` 查询额度。在 macOS 和 Linux 上，如果打印模式提示当前地区无法使用 Antigravity，Cindy 会尝试从同一账号的 [CLI 状态栏](https://antigravity.google/docs/cli/statusline/) 读取 Gemini 的五小时和每周额度。需要系统提供 `/usr/bin/script` 和 `/usr/bin/mkfifo`，且当前 `agy` 版本能在状态栏中提供额度数据。无需打开 Gemini 窗口。
+
+查询时会短暂启动本地终端会话，不发送模型请求，也不保存 CLI 设置。Cindy 只接收额度信息。未读到的额度保持未知，Google 登录和账号验证流程不变。
 
 ## Windows 11 上其他应用也开始卡顿
 

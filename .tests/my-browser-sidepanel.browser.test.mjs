@@ -9,8 +9,8 @@ test('sidepanel chats with the active page and cancels stale work',{skip:!proces
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true});t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width:320,height:720}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>{
-    window.fixture={tab:{id:1,url:'https://example.test/one',title:'First page'},calls:[],listeners:{},hold:false,stored:{},favorites:[]};const f=window.fixture;
-    window.chrome={permissions:{contains:async()=>f.granted===true,request:async a=>{f.calls.push({permission:'request',...a});f.granted=f.allow===true;return f.granted;},remove:async a=>{f.calls.push({permission:'remove',...a});f.granted=false;return true;}},storage:{local:{get:async()=>({...f.stored}),set:async v=>Object.assign(f.stored,v),remove:async k=>{delete f.stored[k];}}},windows:{getCurrent:async()=>({id:9})},tabs:{query:async()=>[f.tab],sendMessage:async(id,m)=>{f.calls.push({tab:id,...m});return m.type==='cindy-page'&&m.action==='translate'?{ok:true,translated:true}:{ok:true};},onActivated:{addListener:fn=>f.listeners.active=fn},onUpdated:{addListener:fn=>f.listeners.update=fn}},scripting:{executeScript:async()=>[{frameId:0,documentId:'document-1',result:{text:'Answer: 42',source:{url:f.tab.url,title:f.tab.title}}}]},runtime:{onMessage:{addListener:fn=>{const prev=f.listeners.runtime;f.listeners.runtime=m=>{prev?.(m);fn(m);};}},sendMessage:async message=>{
+    window.fixture={tab:{id:1,url:'https://example.test/one',title:'First page'},calls:[],listeners:{},hold:false,stored:{},favorites:[],hasVideo:false,videoActive:false};const f=window.fixture;
+    window.chrome={permissions:{contains:async()=>f.granted===true,request:async a=>{f.calls.push({permission:'request',...a});f.granted=f.allow===true;return f.granted;},remove:async a=>{f.calls.push({permission:'remove',...a});f.granted=false;return true;}},storage:{local:{get:async()=>({...f.stored}),set:async v=>{const oldValue=f.stored.cindyReadingPreferences;Object.assign(f.stored,v);if(v.cindyReadingPreferences)f.listeners.storage?.({cindyReadingPreferences:{oldValue,newValue:v.cindyReadingPreferences}},'local');},remove:async k=>{delete f.stored[k];}},onChanged:{addListener:fn=>f.listeners.storage=fn}},windows:{getCurrent:async()=>({id:9})},tabs:{query:async()=>[f.tab],sendMessage:async(id,m)=>{f.calls.push({tab:id,...m});if(m.type==='cindy-page'&&m.action==='state')return {ok:true,translated:false,video:f.hasVideo&&f.stored.cindyReadingPreferences?.playerSubtitleButton===false,videoActive:f.videoActive};if(m.type==='cindy-page'&&m.action==='video'){f.videoActive=true;return {ok:true,translated:false,video:f.hasVideo&&f.stored.cindyReadingPreferences?.playerSubtitleButton===false,videoActive:true};}return m.type==='cindy-page'&&m.action==='translate'?{ok:true,translated:true}:{ok:true};},onActivated:{addListener:fn=>f.listeners.active=fn},onUpdated:{addListener:fn=>f.listeners.update=fn}},scripting:{executeScript:async()=>[{frameId:0,documentId:'document-1',result:{text:'Answer: 42',source:{url:f.tab.url,title:f.tab.title}}}]},runtime:{onMessage:{addListener:fn=>{const prev=f.listeners.runtime;f.listeners.runtime=m=>{prev?.(m);fn(m);};}},sendMessage:async message=>{
       f.calls.push(message);if(message.type==='cindy-cancel')return {ok:true};
       if(message.request.op==='preferences')return new Promise(resolve=>f.releasePrefs=()=>resolve({ok:true,target:'fr'}));
       if(message.request.op==='config')return {ok:true,locale:'zh-CN',features:['webpage-chat-v1','webpage-chat-models-v1']};
@@ -42,6 +42,28 @@ test('sidepanel chats with the active page and cancels stale work',{skip:!proces
   await page.evaluate(()=>{fixture.stored.cindyReadingPreferences={...fixture.stored.cindyReadingPreferences,autoVideo:false,videoMode:'translation'};});
   await page.getByRole('switch',{name:'选中文字时显示 Cindy 按钮'}).uncheck();await page.getByRole('switch',{name:'选中文字时显示 Cindy 按钮'}).check();
   await page.waitForFunction(()=>fixture.stored.cindyReadingPreferences?.selectionButton===true);
+  // In-player subtitle button switch defaults to on and updates independently of autoVideo.
+  await page.evaluate(()=>{fixture.hasVideo=true;});
+  const playerButton=page.getByRole('switch',{name:'在播放器内显示字幕按钮'});
+  assert.equal(await playerButton.isChecked(),true);
+  await playerButton.uncheck();
+  await page.waitForFunction(()=>fixture.stored.cindyReadingPreferences?.playerSubtitleButton===false);
+  assert.equal(await page.evaluate(()=>fixture.stored.cindyReadingPreferences.autoVideo),false);
+  // While the in-player button is hidden on a video page, the side panel header exposes a manual Subtitles button.
+  await page.getByRole('button',{name:'返回'}).click();
+  await page.locator('#video-tools').waitFor({state:'visible'});
+  assert.equal(await page.locator('#video-tools').innerText(),'字幕');
+  for(const scheme of ['light','dark']){await page.emulateMedia({colorScheme:scheme});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=320),'side panel header fits 320px with both Translate and Subtitles buttons');}
+  await page.locator('#video-tools').click();
+  await page.waitForFunction(()=>document.querySelector('#video-tools').classList.contains('on'));
+  assert.ok(await page.evaluate(()=>fixture.calls.some(c=>c.type==='cindy-page'&&c.action==='video'&&c.tab===1)));
+  assert.ok(await page.evaluate(()=>!fixture.calls.some(c=>c.type==='cindy-ui')));
+  await page.locator('#settings').click();
+  await page.evaluate(()=>fixture.releasePrefs());
+  await page.waitForFunction(()=>!document.querySelector('.setting-select').disabled);
+  const playerButtonAgain=page.getByRole('switch',{name:'在播放器内显示字幕按钮'});
+  await playerButtonAgain.check();
+  await page.waitForFunction(()=>fixture.stored.cindyReadingPreferences?.playerSubtitleButton===true);
   // A change keeps the other preferences the page scripts use.
   assert.equal(await page.evaluate(()=>fixture.stored.cindyReadingPreferences.videoMode),'translation');
   await page.locator('.setting-select').selectOption('ja');
@@ -56,6 +78,7 @@ test('sidepanel chats with the active page and cancels stale work',{skip:!proces
   await page.getByRole('radio',{name:'仅译文'}).click();
   await page.waitForFunction(()=>fixture.stored.cindyReadingPreferences?.webMode==='translation');
   await page.getByRole('button',{name:'返回'}).click();
+  await page.waitForFunction(()=>document.querySelector('#video-tools').hidden===true);
   // The page panel's settings button lands on these settings.
   await page.evaluate(()=>fixture.listeners.runtime({type:'cindy-sidepanel-view',view:'settings'}));
   await page.getByRole('button',{name:'返回'}).waitFor();

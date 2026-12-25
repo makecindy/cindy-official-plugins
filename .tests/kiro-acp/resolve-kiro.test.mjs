@@ -20,6 +20,17 @@ function makeMockKiro(t, scriptBody) {
   return { dir, binDir, home, kiroPath, env: { HOME: home, PATH: `${binDir}:/usr/bin:/bin` } };
 }
 
+test('clearUsageCache removes the cached usage file', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-usage-clear-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const options = { cacheRoot: dir };
+  const file = resolveKiro.usageCacheFile(options);
+  resolveKiro.writeUsageCache({ updatedAt: 1 }, options);
+  assert.equal(fs.existsSync(file), true);
+  resolveKiro.clearUsageCache(options);
+  assert.equal(fs.existsSync(file), false);
+});
+
 test('parseKiroVersion extracts SemVer from CLI output', () => {
   assert.equal(resolveKiro.parseKiroVersion('kiro-cli 3.8.2'), '3.8.2');
   assert.equal(resolveKiro.parseKiroVersion('kiro-cli v3.9.0-beta.1\n'), '3.9.0-beta.1');
@@ -200,4 +211,27 @@ test('Windows falls back to the profile only when LOCALAPPDATA is missing', () =
   assert.ok(!dirs({ LOCALAPPDATA: 'D:/Redirected' }).includes(fallback));
   assert.ok(!dirs({ LOCALAPPDATA: 'relative' }).some(dir => dir.endsWith('Kiro-Cli')));
   assert.ok(!resolveKiro.candidateDirs({ platform: 'darwin', env }).includes(fallback));
+});
+
+
+test('engine mode defaults to auto, persists valid modes, and falls back safely on invalid files', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-engine-mode-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const options = { env: { HOME: dir } };
+
+  assert.equal(resolveKiro.readEngineMode(options), 'auto');
+  assert.deepEqual(resolveKiro.writeEngineMode('v2', options), { ok: true, mode: 'v2' });
+  assert.equal(resolveKiro.readEngineMode(options), 'v2');
+  assert.deepEqual(resolveKiro.writeEngineMode('v3', options), { ok: true, mode: 'v3' });
+  assert.equal(resolveKiro.readEngineMode(options), 'v3');
+  assert.deepEqual(resolveKiro.writeEngineMode('bogus', options), { ok: false, error: 'invalid-mode' });
+  assert.equal(resolveKiro.readEngineMode(options), 'v3');
+
+  const file = resolveKiro.engineModeFile(options);
+  fs.writeFileSync(file, JSON.stringify({ mode: 'unknown' }));
+  assert.equal(resolveKiro.readEngineMode(options), 'auto');
+  fs.writeFileSync(file, '{invalid');
+  assert.equal(resolveKiro.readEngineMode(options), 'auto');
+  fs.writeFileSync(file, 'x'.repeat(5000));
+  assert.equal(resolveKiro.readEngineMode(options), 'auto');
 });

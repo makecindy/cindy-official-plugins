@@ -1,4 +1,4 @@
-// Vendored from akiiwa-games/magpie-agentcompass-router src/quota-loader.js at 7549882db0fb239ba346b5561ecdc5cbcad255ff (MIT), itself ported from AgentCompass.
+// Vendored from akiiwa-games/magpie-agentcompass-router src/quota-loader.js at 123e529dc62c220c8ff7d9ab974fec02792bb651 (MIT), itself ported from AgentCompass.
 // Only the import paths differ from the source; regenerate with scripts/vendor_engine.mjs rather than edit.
 /**
  * Explicit Quota Snapshot Loader for Bun (`magpie.hooks` & `/v1/systemone`)
@@ -10,6 +10,7 @@
  * 2. Explicit `options.quotasPath` / `options.quotaFile` / `options.magpieConfigDir` when explicitly configured by the user
  */
 
+import { logWarning } from "./catalog.mjs";
 import { normalizeQuotaSnapshot } from "./quota.mjs";
 
 const nodeFs = globalThis.process?.getBuiltinModule?.("node:fs") || null;
@@ -31,6 +32,9 @@ const TIMESTAMP_KEYS = [
   "lastSuccessAt",
   "last_ok_at",
   "lastOkAt",
+  "asOf",
+  "readAt",
+  "at",
 ];
 
 let cachedPath = "";
@@ -86,7 +90,7 @@ function describeSchemaProblem(parsed, nowMs) {
 function reportLoad(signature, message) {
   if (signature === reportedSignature) return;
   reportedSignature = signature;
-  if (message) console.warn(`agentcompass: ${message}`);
+  if (message) logWarning(message);
 }
 
 function hasExplicitTimestamp(item) {
@@ -208,6 +212,8 @@ export function loadLiveQuotas(options = {}, nowMs = Date.now()) {
   } catch {
     return loadFailed(qPath, "invalid_json", null, nowMs);
   }
+  // A saved `/v1/magpie/quotas` answer is its list, so a later failure can stand beside the last good accounts.
+  if (parsed?.object === "list" && Array.isArray(parsed.data)) parsed = parsed.data;
   const problem = describeSchemaProblem(parsed, nowMs);
   if (problem) return loadFailed(qPath, "wrong_schema", problem, nowMs);
 

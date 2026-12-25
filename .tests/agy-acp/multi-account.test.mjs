@@ -84,6 +84,21 @@ function afterGate(file, finish) {
   }, 10);
 }
 
+if (args.includes('--no-server') && process.env.FAKE_STATUS_LOG) {
+  const config = JSON.parse(args[args.indexOf('--settings') + 1]);
+  const tok = readToken();
+  fs.appendFileSync(process.env.FAKE_STATUS_LOG, JSON.stringify({ home: process.env.HOME, forceFile,
+    tty: process.stdin.isTTY, cwd: process.cwd(), credits: config.useG1Credits }) + '\\n');
+  const emit = frame => require('node:child_process').execFileSync('/bin/sh', ['-c', config.statusLine.command],
+    { input: JSON.stringify(frame), timeout: 1500 });
+  emit({ agent_state: 'authenticating', quota: {} });
+  emit({ agent_state: 'initializing', email: tok.id_token_email, quota: {
+    'gemini-5h': { remaining_fraction: tok.fake_remaining, reset_time: '2099-01-01T01:00:00Z' },
+    'gemini-weekly': { remaining_fraction: 0 }, '3p-5h': { remaining_fraction: 1 },
+  } });
+  process.exit(0);
+}
+
 if (args.at(-1) === '/usage') {
   // Record stdin closed check and env for assertions.
   const tok = readToken();
@@ -109,6 +124,11 @@ if (args.at(-1) === '/usage') {
     process.stdout.write(JSON.stringify({ conversation_id: '', status: 'ERROR', response: '',
       error: 'Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.\\n\\n' +
         'Please verify your account in your browser to continue:\\n' + fs.readFileSync(process.env.FAKE_USAGE_VERIFY, 'utf8') }));
+    process.exit(1);
+  }
+  if (process.env.FAKE_PRINT_ERROR && fs.existsSync(process.env.FAKE_PRINT_ERROR)) {
+    process.stdout.write(JSON.stringify({ status: 'ERROR', num_turns: 0,
+      error: fs.readFileSync(process.env.FAKE_PRINT_ERROR, 'utf8') }));
     process.exit(1);
   }
   const rem = typeof tok.fake_remaining === 'number' ? tok.fake_remaining : 0.75;
@@ -164,6 +184,7 @@ function saveSignIn() {
     id_token_email: spec.email,
     tier_display_name: spec.tier,
     fake_remaining: spec.remaining,
+    ...(Array.isArray(spec.models) ? { models: spec.models } : {}),
   }), { mode: 0o600 });
   if (process.env.FAKE_WRITE_DECOY_ON_AUTH === '1' && geminiDir) {
     const decoyDir = path.join(geminiDir, appDataName);
@@ -171,6 +192,18 @@ function saveSignIn() {
     fs.writeFileSync(path.join(decoyDir, 'decoy-state'), 'non-empty', { mode: 0o600 });
   }
   return spec;
+}
+
+/** The ACP options of a session: the account's own plan models when its sign-in names them. */
+function configOptionsFor(tok) {
+  const models = Array.isArray(tok.models)
+    ? tok.models.map((id) => ({ value: id, name: id }))
+    : [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }];
+  return [
+    { id: 'model', category: 'model', type: 'select', currentValue: models.length ? models[0].value : '', options: models },
+    { id: 'mode', category: 'mode', type: 'select', currentValue: 'default',
+      options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }] },
+  ];
 }
 
 if (args.length === 1 && args[0] === 'login') {
@@ -208,6 +241,11 @@ process.stdin.on('data', (chunk) => {
         },
       });
     } else if (method === 'authenticate') {
+      if (logFile && process.env.FAKE_ONBOARDING) {
+        const listener = require('node:net').createServer();
+        listener.listen(0, '127.0.0.1', () => fs.appendFileSync(logFile, 'I1217 12:00:00.123456      84 manager.go:1220] Opening browser for Google sign-in: '
+          + 'http://127.0.0.1:' + listener.address().port + '/onboarding?login=true&acpOnboarding=1\\n'));
+      }
       if (process.env.FAKE_LOGIN_HANG === '1') continue;
       const spec = saveSignIn();
       afterGate(process.env.FAKE_AUTH_GATE, () => send({ id, result: { _meta: { antigravity: { tier: { name: spec.tier } } } } }));
@@ -234,7 +272,8 @@ process.stdin.on('data', (chunk) => {
         } else {
           logSignedIn(tok);
           send({ id, result: method === 'session/list' ? { sessions: [] }
-            : { _meta: { antigravity: { tier: { name: tok.tier_display_name || 'Google AI Pro' } } } } });
+            : { _meta: { antigravity: { tier: { name: tok.tier_display_name || 'Google AI Pro' } } },
+              ...(Array.isArray(tok.models) ? { configOptions: configOptionsFor(tok) } : {}) } });
         }
       });
     } else if (method === 'session/new') {
@@ -247,14 +286,12 @@ process.stdin.on('data', (chunk) => {
         send({
           id,
           result: {
-            sessionId: 'sess-' + (tok.id_token_email || 'default'),
+            // An account that names its plan models gets a session id agy can resume, as real agy does.
+            sessionId: 'sess-' + (Array.isArray(tok.models)
+              ? (tok.id_token_email || 'default').replace(/[^A-Za-z0-9._:-]/g, '-')
+              : (tok.id_token_email || 'default')),
             _meta: { antigravity: { tier: { name: tok.tier_display_name || 'Google AI Pro' } } },
-            configOptions: [
-              { id: 'model', category: 'model', type: 'select', currentValue: 'gemini-4-neon',
-                options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }] },
-              { id: 'mode', category: 'mode', type: 'select', currentValue: 'default',
-                options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }] },
-            ],
+            configOptions: configOptionsFor(tok),
           },
         });
       }
@@ -667,6 +704,73 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     assert.ok((await poll()).result.windows.length, 'next refresh starts immediately');
   });
 
+  test('statusLine reads only active, unexpired Gemini fractions and preserves a real zero', () => {
+    const { geminiGroup } = require(path.join(root, 'agy-status-line.js'));
+    const now = Date.parse('2026-02-10T00:00:00Z');
+    const quota = { 'gemini-5h': { remaining_fraction: 0, reset_in_seconds: 60 },
+      'gemini-weekly': { remaining_fraction: 1 }, '3p-5h': { remaining_fraction: 0.8 } };
+    assert.deepEqual(geminiGroup({ quota }, now).buckets, [
+      { window: '5h', remaining_fraction: 0, reset_time: '2026-02-10T00:01:00.000Z' },
+      { window: 'weekly', remaining_fraction: 1 },
+    ]);
+    for (const agent_state of ['authenticating', 'error']) assert.equal(geminiGroup({ agent_state, quota }), null);
+    for (const invalid of [
+      { remaining_fraction: 0.5, disabled: true }, { remaining_amount: 3 }, { remaining_fraction: '0.4' },
+      { remaining_fraction: -1 }, { remaining_fraction: 1.1 }, { remaining_fraction: 0.2, reset_time: 'invalid' },
+      { remaining_fraction: 0.8, reset_time: '2026-02-09T00:00:00Z' },
+    ]) assert.equal(geminiGroup({ quota: { 'gemini-5h': invalid } }, now), null);
+  });
+
+  test('statusLine skips unsupported systems and exhausted time budgets', async () => {
+    const { readStatusLine } = require(path.join(root, 'agy-status-line.js'));
+    assert.equal(await readStatusLine(process.execPath, { platform: 'win32' }, Date.now() + 5000), null);
+    assert.equal(await readStatusLine(process.execPath, { platform: 'darwin' }, Date.now() - 1), null);
+  });
+
+  test('statusLine fallback preserves account isolation and model scope when print mode cannot report quota', {
+    skip: !['linux', 'darwin'].includes(process.platform) || !fs.existsSync('/usr/bin/script') || !fs.existsSync('/usr/bin/mkfifo'),
+  }, async t => {
+    const fx = makeMultiFixture(t);
+    const log = path.join(fx.dir, 'status.log');
+    const error = path.join(fx.dir, 'print-error');
+    const verify = path.join(fx.dir, 'verify');
+    const worker = startWorker({ ...fx.env, FAKE_STATUS_LOG: log, FAKE_PRINT_ERROR: error, FAKE_USAGE_VERIFY: verify });
+    t.after(() => worker.close());
+    const accountDir = path.join(fx.dir, 'isolated account');
+    const params = { harnessId: 'agy', accountDir };
+    fs.mkdirSync(path.dirname(tokenFileOf(accountDir)), { recursive: true });
+    fs.writeFileSync(tokenFileOf(accountDir), JSON.stringify({ id_token_email: 'user@example.test', fake_remaining: 0.42 }));
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'default@example.test', fake_remaining: 0.91 }));
+    const usage = async () => (await worker.call('usage', params)).result;
+    assert.equal((await usage()).windows[0].remainingPercent, 42);
+    fs.writeFileSync(error, 'Authentication required');
+    assert.equal(await usage(), null);
+    assert.equal(fs.existsSync(log), false);
+    fs.writeFileSync(error, 'Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.');
+    const result = await usage();
+    assert.deepEqual(result.windows.map(w => [w.windowMinutes, w.remainingPercent, w.models]), [
+      [300, 42, ['gemini-4-neon']], [10080, 0, ['gemini-4-neon']],
+    ]);
+    assert.equal(result.windows[0].resetsAt, Date.parse('2099-01-01T01:00:00Z'));
+    assert.ok(!JSON.stringify(result).includes('example.test'));
+    const probe = JSON.parse(fs.readFileSync(log, 'utf8'));
+    assert.equal(probe.home, accountDir);
+    assert.equal(probe.forceFile, true);
+    assert.equal(probe.credits, false);
+    assert.equal(probe.tty, true);
+    assert.equal(fs.existsSync(probe.cwd), false);
+
+    // A later print error must not clear a pending Google verification.
+    const page = 'https://accounts.google.com/v3/signin/continue?plt=fixture&continue=' +
+      'https://developers.google.com/gemini-code-assist/auth/auth_success_gemini';
+    fs.writeFileSync(verify, page);
+    assert.equal(await usage(), null);
+    fs.unlinkSync(verify);
+    assert.equal(await usage(), null);
+    assert.equal((await worker.call('accountStatus', params)).result.verification.url, page);
+    assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1);
+  });
+
   test('an account Google wants verified reports the verification page and becomes usable once verified', async (t) => {
     // Basis: a newly added Google account can be signed in yet refused by Google until verified in a
     // browser; Cindy showed no quota and no reason. Minimal failing input: /usage answers agy's
@@ -822,6 +926,107 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     assert.equal(new Set(statusLogs).size, statusLogs.length);
     assert.ok(statusLogs.every((file) => path.basename(path.dirname(file)).startsWith('cindy-agy-status-')));
     await waitFor(() => statusLogs.every((file) => !fs.existsSync(path.dirname(file))), 8_000, 'status logs removed');
+  });
+
+  // Why: a trial plan offers fewer models than a paid one. Without each account's own models in its
+  // status, Cindy sent paid-only models to the trial account, where agy quietly ran its default model;
+  // and the catalog listed while the original login was signed out came from whichever account's
+  // status check had finished first.
+  test('each added account reports its own models, and the signed-out fallback lists with the account offering the most', async (t) => {
+    const fx = makeMultiFixture(t);
+    const trial = path.join(fx.dir, 'a-trial');
+    const pro = path.join(fx.dir, 'b-pro');
+    fs.mkdirSync(trial, { recursive: true });
+    fs.mkdirSync(pro, { recursive: true });
+    const worker = startWorker(fx.env);
+    t.after(() => worker.close());
+
+    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({
+      email: 'trial@example.test', tier: 'Google AI Pro Trial', remaining: 0.5, models: ['gemini-helium', 'gemini-hydrogen'],
+    }));
+    assert.equal((await worker.call('accountLogin', { harnessId: 'agy', accountDir: trial, methodId: 'oauth-personal' })).result.ok, true);
+    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({
+      email: 'pro@example.test', tier: 'Google AI Pro', remaining: 0.5, models: ['gemini-4-neon', 'gemini-helium', 'gemini-hydrogen'],
+    }));
+    assert.equal((await worker.call('accountLogin', { harnessId: 'agy', accountDir: pro, methodId: 'oauth-personal' })).result.ok, true);
+
+    // No model-list session yet: the status names no models, and Cindy keeps treating the account as before.
+    assert.equal((await worker.call('accountStatus', { harnessId: 'agy', accountDir: trial })).result.models, undefined);
+
+    // Reading each account's quota opens its own model-list session.
+    assert.notEqual((await worker.call('usage', { harnessId: 'agy', accountDir: trial })).result, null);
+    assert.notEqual((await worker.call('usage', { harnessId: 'agy', accountDir: pro })).result, null);
+
+    const trialStatus = (await worker.call('accountStatus', { harnessId: 'agy', accountDir: trial })).result;
+    const proStatus = (await worker.call('accountStatus', { harnessId: 'agy', accountDir: pro })).result;
+    assert.deepEqual(trialStatus.models, ['gemini-helium', 'gemini-hydrogen']);
+    assert.deepEqual(proStatus.models, ['gemini-4-neon', 'gemini-helium', 'gemini-hydrogen']);
+
+    // The trial account signed in first and sorts first by directory, yet the catalog is the paid one.
+    const catalog = (await worker.call('listModels', {})).result;
+    assert.equal(catalog.defaultSignedOut, true);
+    assert.deepEqual(catalog.models.map((m) => m.id), ['gemini-4-neon', 'gemini-helium', 'gemini-hydrogen']);
+    assert.deepEqual((await worker.call('listModels', {})).result.models.map((m) => m.id), catalog.models.map((m) => m.id));
+  });
+
+  // Why: an empty listing replaced the models Cindy showed, and the signed-out fallback stopped at it.
+  test('a listing that names no model is a failure: the fallback tries the next account and never returns an empty list', async (t) => {
+    const fx = makeMultiFixture(t);
+    const empty = path.join(fx.dir, 'a-empty');
+    const listed = path.join(fx.dir, 'b-listed');
+    fs.mkdirSync(empty, { recursive: true });
+    fs.mkdirSync(listed, { recursive: true });
+    const worker = startWorker(fx.env);
+    t.after(() => worker.close());
+
+    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({ email: 'empty@example.test', models: [] }));
+    assert.equal((await worker.call('accountLogin', { harnessId: 'agy', accountDir: empty, methodId: 'oauth-personal' })).result.ok, true);
+    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({ email: 'listed@example.test', models: ['gemini-helium'] }));
+    assert.equal((await worker.call('accountLogin', { harnessId: 'agy', accountDir: listed, methodId: 'oauth-personal' })).result.ok, true);
+
+    const catalog = (await worker.call('listModels', {})).result;
+    assert.equal(catalog.defaultSignedOut, true);
+    assert.deepEqual(catalog.models.map((m) => m.id), ['gemini-helium']);
+
+    // With only the empty account left, the listing fails instead of answering with no models.
+    fs.rmSync(tokenFileOf(listed), { force: true });
+    const failed = (await worker.call('listModels', {})).result;
+    assert.equal(failed.supported, true);
+    assert.equal(failed.error, 'list-failed');
+    assert.equal(failed.models, undefined);
+
+    // The original login listing no model fails the same way.
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'default@example.test', models: [] }));
+    const primary = (await worker.call('listModels', {})).result;
+    assert.equal(primary.error, 'list-failed');
+    assert.equal(primary.models, undefined);
+  });
+
+  test('agy 1.5.32 offers one private recovery for a pending login and invalidates it on cancel', {
+    skip: !fs.existsSync(process.platform === 'darwin' ? '/usr/sbin/lsof' : '/usr/bin/lsof'),
+  }, async t => {
+    const fx = makeMultiFixture(t, {
+      FAKE_LOGIN_HANG: '1', FAKE_AGY_VERSION: '1.5.32',
+      FAKE_ONBOARDING: '1',
+    });
+    const accountDir = path.join(fx.dir, 'added');
+    fs.mkdirSync(accountDir);
+    const worker = startWorker(fx.env);
+    t.after(() => worker.close());
+    const params = { harnessId: 'agy', methodId: 'oauth-personal', accountDir };
+    const pending = worker.call('accountLogin', params);
+    const offers = () => worker.notifications.filter(n => n.method === 'login-recovery');
+    await waitFor(() => offers().length > 0, 8_000, 'recovery offered');
+    const { id } = offers()[0].params;
+    assert.equal(typeof id, 'string');
+    assert.deepEqual(offers()[0].params, { id });
+    assert.doesNotMatch(JSON.stringify(offers()), /127\.0|onboarding/);
+    assert.equal((await worker.call('accountLogin', params)).result.error, 'busy');
+    assert.equal((await worker.call('recoverLogin', { id: 'stale' })).result.ok, false);
+    await worker.call('accountLoginCancel', { harnessId: 'agy', accountDir });
+    assert.equal((await pending).result.error, 'cancelled');
+    assert.equal((await worker.call('recoverLogin', { id })).result.ok, false);
+    assert.equal(offers().length, 1);
   });
 
   test('agy 1.6 opens Google via CLI login with the default or isolated home, then reads each account over ACP', async t => {
@@ -1106,6 +1311,52 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     assert.equal(snapshot.account, undefined);
     assert.deepEqual(received.filter((message) => /^account-|^harness-usage/.test(message.type)), []);
     assert.ok(!nodeCalls.some((method) => ['login', 'logout', 'cancelLogin', 'account', 'usage'].includes(method)));
+  });
+
+  // Why: an empty listing used to replace the published models, so the picker lost the selected model.
+  test('main.js keeps the published models when a later listing names none', async () => {
+    class Channel { constructor() { this.onmessage = null; } postMessage() {} }
+    const puts = [];
+    const saved = [];
+    const hostListeners = [];
+    let listed = [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }];
+    let listings = 0;
+    const context = vm.createContext({
+      BroadcastChannel: Channel,
+      setTimeout,
+      clearTimeout,
+      cindy: {
+        request: async () => ({ ok: true, context: { locale: 'en', uiLocale: 'en' } }),
+        node: {
+          request: async (request) => {
+            if (request.method === 'detect') return { ok: true, result: { available: true, version: '1.5.18' } };
+            if (request.method === 'listModels') {
+              listings += 1;
+              return { ok: true, result: { supported: true, models: listed, modes: ['default'] } };
+            }
+            return { ok: false };
+          },
+        },
+        onHostMessage: (listener) => { hostListeners.push(listener); return () => {}; },
+      },
+      fetch: async (url, init) => {
+        if (url === '/kv' && !init) return { ok: true, json: async () => ({}) };
+        if (url === '/kv') saved.push(JSON.parse(init.body));
+        if (url === '/harnesses') puts.push(JSON.parse(init.body).harnesses[0]);
+        return { ok: true, status: 200 };
+      },
+    });
+    vm.runInContext(fs.readFileSync(path.join(root, 'main.js'), 'utf8'), context, { filename: 'main.js' });
+    await waitFor(() => puts.some((entry) => entry.models && entry.models.length === 1), 3_000, 'models published');
+
+    listed = [];
+    const publishedBefore = puts.length;
+    hostListeners[0]({ type: 'event', name: 'node-notification', method: 'account-ready', params: {} });
+    await waitFor(() => listings === 2, 3_000, 'second listing');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(puts.slice(publishedBefore).every((entry) => entry.models && entry.models.length === 1), 'no entry without models');
+    assert.deepEqual(puts.at(-1).models, [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }]);
+    assert.ok(saved.every((state) => !Array.isArray(state.models) || state.models.length === 1), 'the saved list is kept');
   });
 
   test('isolation guard aborts login before overwriting default keyring when agy ignores file storage', async (t) => {

@@ -26,6 +26,8 @@ import './baguette/defaults-routes.test.cjs';
 import './baguette/control-model.test.cjs';
 import './baguette/vendor-syntax.test.cjs';
 import './baguette/agent-tools.test.cjs';
+import './baguette/input-sessions.test.cjs';
+import './baguette/shared-reads.test.cjs';
 import './baguette/idle-in-use.test.cjs';
 import './baguette/task-view.test.cjs';
 import './baguette/remote-viewer.test.cjs';

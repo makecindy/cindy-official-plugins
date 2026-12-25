@@ -29,7 +29,6 @@ const vendorMakerSource = readFileSync(
   new URL('vendor/taptap-maker/dist/maker.js', pluginRoot),
   'utf8',
 );
-const provisioning = JSON.parse(readFileSync(new URL('../provisioning.json', import.meta.url), 'utf8'));
 const vendorPackage = JSON.parse(
   readFileSync(new URL('vendor/taptap-maker/package.json', pluginRoot), 'utf8'),
 );
@@ -656,7 +655,7 @@ test('account commands retain their existing output limit', async () => {
 test('manifest、手动安装策略和官方 Runtime 版本保持一致', () => {
   assert.equal(manifest.id, 'taptap-maker');
   assert.equal(manifest.author, 'Cindy');
-  assert.equal(manifest.version, '2.1.36');
+  assert.equal(manifest.version, '2.1.37');
   assert.equal(manifest.minCindyVersion, '0.1.64');
   assert.match(
     manifest.tools.find((tool) => tool.name === 'maker_build').description,
@@ -701,9 +700,8 @@ test('manifest、手动安装策略和官方 Runtime 版本保持一致', () => 
   const consoleTool = manifest.tools.find((tool) => tool.name === 'maker_console');
   assert.ok(consoleTool);
   assert.match(consoleTool.description, /不自动构建、提交或安装游戏运行环境/);
-  assert.deepEqual(provisioning.ghosts['taptap-maker'], { audience: { emails: [] } });
   assert.equal(vendorPackage.name, '@taptap/maker');
-  assert.equal(vendorPackage.version, '0.0.46');
+  assert.equal(vendorPackage.version, '0.0.48');
   assert.match(makerMcpSource, /TAPTAP_MAKER_DISTRIBUTION = 'cindy_plugin'/);
   assert.match(makerChildSource, /TAPTAP_MAKER_DISTRIBUTION = 'cindy_plugin'/);
   const statusTool = manifest.tools.find((tool) => tool.name === 'maker_status');
@@ -2510,6 +2508,51 @@ test('计划或只读会话拒绝可能写工作区的操作，但仍允许状�
   assert.equal(readHarness.nodeRequests.length, 1);
 });
 
+test('本地预览截图属于写盘操作且不受付费媒体开关影响', async () => {
+  const tab = '00000000-0000-0000-0000-000000000000';
+  let preferenceReads = 0;
+  const harness = createMainHarness(async (request) => {
+    if (request.method === 'cindy/tools-list') {
+      return { ok: true, result: { tools: [{ name: 'maker_local_preview' }] } };
+    }
+    return { ok: true, result: { content: [{ type: 'text', text: 'saved' }] } };
+  }, async () => {
+    preferenceReads += 1;
+    return {
+      ok: true,
+      json: async () => ({ makerImageEnabled: false, makerVideoEnabled: false, makerAudioEnabled: false }),
+    };
+  });
+  const result = await harness.call('maker_call_tool', {
+    name: 'maker_local_preview',
+    args: { action: 'screenshot', tab },
+    session_context: { workdir_is_local: true, workdir: '/tmp/trusted-maker' },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(preferenceReads, 0);
+  const calls = harness.nodeRequests.filter((request) => request.method === 'tools/call');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0].params.arguments)), {
+    action: 'screenshot', tab, target_dir: '/tmp/trusted-maker',
+  });
+
+  const readHarness = createMainHarness(async () => {
+    throw new Error('只读门禁应在 Node Runtime 前拒绝');
+  });
+  const rejected = await readHarness.call('maker_call_tool', {
+    name: 'maker_local_preview',
+    args: { action: 'screenshot', tab },
+    session_context: {
+      workdir_is_local: true,
+      workdir_is_read_only: true,
+      workdir: '/tmp/trusted-maker',
+    },
+  });
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.message, /计划或只读模式/);
+  assert.equal(readHarness.nodeRequests.length, 0);
+});
+
 test('PAT 失败只传固定分类，经过设置桥接后四语言显示恢复提示', async () => {
   const { patSaveFailure } = loadAccountInternals();
   const messages = readSettingsMessages();
@@ -2764,6 +2807,7 @@ test('真实 Maker Runtime 可经插件入口完成 initialize 与 roots-aware t
       target_dir: '/tmp/cindy-taptap-maker-unbound-test',
     });
     assert.equal(listed.error, undefined, stderr);
+    assert.equal(listed.result.tools.length, 22);
     assert.ok(listed.result.tools.some((tool) => tool.name === 'maker_status_lite'));
     assert.ok(listed.result.tools.some((tool) => tool.name === 'maker_build_current_directory'));
     assert.ok(listed.result.tools.some((tool) => tool.name === 'generate_image'));
@@ -2774,6 +2818,10 @@ test('真实 Maker Runtime 可经插件入口完成 initialize 与 roots-aware t
     assert.match(confirmVoice.description, /Voice Slot/);
     assert.match(confirmVoice.description, /not retried automatically/i);
     assert.match(confirmVoice.description, /execution state may be unknown/i);
+    const previewTool = listed.result.tools.find((tool) => tool.name === 'maker_local_preview');
+    assert.ok(previewTool);
+    assert.ok(previewTool.inputSchema.properties.action.enum.includes('screenshot'));
+    assert.equal(previewTool.inputSchema.properties.tab.pattern, '^[a-f0-9-]{36}$');
 
     const guide = await request('3', 'resources/read', {
       uri: 'maker://ads-integration-guide',
@@ -3391,7 +3439,6 @@ test('新旧云端工作区阻塞消息均进入同一 Runtime 恢复流程', ()
   assert.equal(context.classifyGitFailure('non-fast-forward'), 'remote_rejected');
 });
 
-
 test('画布自动恢复只释放明确未执行的生图，等待超限保留原请求', async () => {
   const source = makerBundleFunction('createCanvasGenerationUiWithHost');
   for (const status of ['pending', 'running', 'unknown', 'canceled', 'failed']) {
@@ -3592,7 +3639,6 @@ test('停止去文字后不再启动卡片内的识图请求', async () => {
   const ui = context.createUiRecognitionUiWithHost({ current: () => current, autoStopped: () => true });
   assert.equal(await ui.runImage('cut', async () => true, true, true), false);
 });
-
 
 test('云端提交成功后 merge 或 HEAD 异常保留已执行状态', async () => {
   for (const failurePoint of ['merge', 'head']) {

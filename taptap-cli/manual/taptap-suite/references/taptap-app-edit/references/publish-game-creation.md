@@ -15,8 +15,8 @@
 
 必须先拿到：
 
-1. 厂商角色（developer / author / publisher）：确认当前账号与该厂商的关系，不能从上下文默认或沿用历史对话。
-2. 游戏名称：必须由用户明确确认。用户的一句话同时可能是名称、题材或版本描述时，先澄清它是不是最终名称；不能从 `test.apk`、`demo.zip` 这类通用文件名猜。
+1. 游戏归属厂商。使用本次已选定的 `developerId` 作为 `--dev-id`。归属不明时按 `taptap-identity` 用 `taptap-cli developer +list` 查找可用厂商，有多个匹配时请用户选择。
+2. 游戏名称。必须由用户明确确认。用户的一句话同时可能是名称、题材或版本描述时，先澄清它是不是最终名称。不能从包体文件名猜。
 3. 游戏类型：必须有玩法上下文并映射到后台枚举；仅有名称时先追问玩法，有上下文后给 2-3 个推荐及判断依据，让用户选。
 4. 包体类型：必须由用户在 APK / 小游戏 / PC / H5 之间确认，或由实际上传包识别；不能从名称、游戏类型或“极速版”等表述推断。
 
@@ -24,17 +24,27 @@
 
 每个字段都要保留上下文来源：用户直接给出、用户从候选中选择，或工具从实际包体识别。只有模型推测、没有用户确认或工具证据的值，一律视为缺失。
 
-### 1.1 选择题优先
+### 1.1 开发和发行分工
+
+普通创建不询问厂商类型，省略 `developer_role`，默认 `developer`，即“开发商和发行商（厂商）”。该字段只描述归属厂商在这款游戏中的分工，与账号权限无关。
+
+只有用户主动说明开发和发行由不同厂商承担时，才按归属厂商的职责填入 `--data`。
+
+| 归属厂商的职责 | `developer_role` | 用户明确提供另一方名称时 |
+| --- | --- | --- |
+| 仅负责开发（开发商） | `author` | 用 `publisher_name` 填发行商名称 |
+| 仅负责发行（发行商） | `publisher` | 用 `author_name` 填开发商名称 |
+
+只有用户已提到分工且双方职责不清时，才问“这款游戏由哪家厂商开发、哪家厂商发行？”用 `schema app create` 核对支持的字段。未提供另一方名称时省略对应字段，不猜名称，也不拿归属厂商的名字代填。
+
+### 1.2 选择题优先
 
 用户只给了大方向、风格或玩法灵感时，优先使用当前宿主提供的可选择控件降低输入负担：
 
 - 宿主适配：Claude Code 使用 `AskUserQuestion`；Codex 仅在宿主已提供 `request_user_input` 时使用；其他宿主使用等价选择控件。不要调用宿主未提供的工具。
 - 控件优先：每轮只提交一个问题和当前组件支持的互斥选项；只有宿主没有选择控件时，才用编号文本提供相同选项。
-- 逐步引导：一次只生成或确认一条创建必填信息，顺序为「厂商角色 → 游戏名称 → 游戏类型 → 包体类型 → 创建确认」。不要在同一轮同时展示多个字段和最终确认。用户选中当前项后立即记录，下一轮再问下一项。
-- 歧义优先：例如用户说“帮我创建游戏，是电瓶车送外卖极速版本”，第一轮只给以下选择，不附带游戏类型、包体方向或创建摘要：
-  - **正式游戏名**：将“电瓶车送外卖极速版本”作为最终游戏名。
-  - **玩法 / 版本描述**：下一轮根据这段描述提供 2-3 个游戏名候选。
-  不能直接推导为「名称=电瓶车送外卖极速版本、类型=休闲、包体=H5」。
+- 确定游戏归属后，按「游戏名称 → 游戏类型 → 包体类型 → 创建确认」逐项推进。跳过已明确的字段，每轮只问一个缺项。
+- 用户说“帮我创建游戏，`<用户原话>`”且这段话也像玩法或版本描述时，先问它是正式游戏名还是描述。若为描述，下一轮根据原话提供 2-3 个游戏名候选。不要从中推断游戏类型或包体方向。
 - 名称候选：给 2-3 个可直接写入「游戏名称」的最终名称，不要只给命名风格。
 - 游戏类型候选：给 2-3 个后台枚举可映射的中文类型，并说明一句判断依据。
 - 包体类型：只在名称和游戏类型明确之后再确认；四选一且不得漏项 APK / 小游戏 / PC / H5，用一句话解释如何区分：APK=安卓手机安装包；小游戏=Tap 运行的小游戏包；PC=Windows 客户端包；H5=浏览器运行的 H5 游戏包。
@@ -42,7 +52,7 @@
 
 - 用户选定后记录当前答案并停止本轮；下一轮只追问下一个缺失字段，不要一次性铺开所有创建规则。
 - 简介 / 首页推荐语 / 开发者的话等描述文案留到创建成功后交接 `taptap-app-edit` 处理，创建阶段不写。
-- 名称、游戏类型、厂商角色以及必选的包体类型确认后，先用带稳定 `idempotency_key` 的 `app create-app` dry-run 预览；用户已经明确确认创建时，首个真实创建命令复用相同 `data` 和同一个 key，并加 `yes:true`，不要先触发一次确认失败。
+- 归属厂商、名称、游戏类型和包体类型确定后，用带稳定 `idempotency_key` 的 `app create-app` `dry_run:true` 预览，再按[创建计划确认](#7-创建计划确认)执行。
 
 ### 2. 包体类型判断
 
@@ -68,7 +78,7 @@ H5 创建属性与包体组合：
 
 - `is_level` 省略或显式 `false` 创建非关卡游戏；用户明确要求「关卡 / 创意工坊」时才传 `is_level:true`，且当前仅支持 `package_type:"h5"`。不能从 H5 文件、题材或玩法推断关卡，也不能用普通资料保存改变已有游戏身份。
 - 非关卡 H5 游戏在预览和创建时都显式传 `is_level:false`。调用前读取 `schema app create-app` 核对该字段；如果接口不支持明确指定游戏身份，停止创建并说明原因，不通过省略字段继续执行。
-- H5 + APK、H5 + Windows、H5 + Tap 小游戏均拦截创建；要求只保留 H5，或将另一类包体用于另一个游戏，`is_level` 不改变互斥规则。
+- H5 默认手机，需官方 PC 时在创建后选平台，复用 H5 包。H5 + APK、H5 + Windows、H5 + Tap 小游戏均拦截创建；要求只保留 H5，或将另一类包体用于另一个游戏，`is_level` 不改变互斥规则。
 - APK + Windows 可保留并继续规划；APK + Tap 小游戏、Windows + Tap 小游戏、三者同时提供时也先保留附件。创建前必须确定唯一 `package_type` 和每份附加包体的明确用途，附加用途只接受当前服务端明确支持的槽位、平台和权限；无法确认则停止创建。不把附件保留解释为可同时绑定，也不承诺创建后再选主包类型。
 - 曝光与发布入口以创建后实际分发状态为准；非关卡 H5 游戏按非关卡游戏资质规则准备材料，不能沿用关卡豁免。
 
@@ -124,21 +134,17 @@ H5 创建属性与包体组合：
 
 ### 5. 创建后推进方式
 
-推进方式是创建成功后的问题，不再作为创建前必填项。创建前只收集游戏名称、游戏类型、包体类型和轻量素材说明；创建成功后由 CLI 固定提供三个推进方式（开预约 / 玩家测试 / 正式上线）供用户选择，这些后续任务不得反向影响创建判断。
+创建成功后沿用原请求的目标。只有目标未定时，才让用户从实际可用的方向中选择。这些后续任务不得反向影响创建判断。
 
 | 推进方式 | 含义 | 创建后的引导路径 |
 | --- | --- | --- |
 | 开预约 | 游戏尚未准备上线，希望先展示游戏页并收集玩家预约反馈 | 创建后先由 `taptap-app-edit` 完善当前可见的基础信息和素材，再继续配置预约内容；开预约不要求传包或完成资质 |
-| 玩家测试 | 游戏希望先开小范围邀请测试或公开测试，验证内容和玩家反馈 | 创建后由 `taptap-materials` 盘点并逐项上传物料和对应包体，再由 `taptap-app-edit` 完善资料与合规项，最后交接玩家测试计划流程（不得用改 `region_flag_*` 代替测试） |
-| 正式上线 | 游戏准备走提交审核和上线流程；这是目标方向，不是提交审核确认 | 创建后由 `taptap-materials` 盘点并逐项上传物料和对应包体，再由 `taptap-app-edit` 连续分析并补齐资料、合规项和分发状态；只有用户随后明确说“提交审核 / 提审”才进入提审流程 |
+| 玩家测试 | 游戏希望先开小范围邀请测试或公开测试，验证内容和玩家反馈 | 先按[测试计划](taptap-suite/references/taptap-test-plan/MANUAL.md)核对适用范围。仅在支持且用户选定后按授权转 `taptap-materials` 上传物料和包体，再由 `taptap-app-edit` 补齐资料与合规项，交接测试计划。不得改 `region_flag_*` 代替测试 |
+| 正式上线 | 游戏准备走提交审核和上线流程 | 只有方向选择时先准备资料、合规项和分发状态，单独提审需明确授权。用户原请求已明确要带包发布时，按[带包发布](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#带包发布)继续 |
 
-选项展示规则：
-
-- 服务端不再返回 `intent_options`，CLI 在创建成功后固定提供上表三个推进方式：开预约 / 玩家测试 / 正式上线。
-- 三个推进方式是固定的，不依赖服务端返回，也不根据包体类型生成替代列表；标题和描述保持上表口径，不做业务改写或重新排序。
-- 无论选择哪种推进方式，正式发布前都要单独确认工具返回且可见的 `region_flag_*` 分发状态；不要把“发布版本”和“调整分发状态”合并成一个隐含动作。
-- “正式上线”选项只记录后续目标。用户另行明确要求提审时，转 app-edit 手册处理游戏资料审核。
-- 推进方式只影响创建后的任务清单，不改变创建游戏最小条件：游戏名称、游戏类型、包体类型。
+- 说明可用方向，不依赖 `intent_options`。H5 或关卡不支持玩家测试计划。开发者自测转 `taptap-package-management` 生成指定版本二维码，面向玩家的正式开放按实际分发状态核对。
+- 方向选择只影响后续任务。保留用户点名的平台，按[发布范围](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#发布范围)核对已选和可选平台，核实各端可见的 `region_flag_*` 和动态选项。沿用已授权的开放范围，超出范围时再确认。不要从创建请求推断已经开启 PC，发布版本也不会自动改变入口。
+- 推进方式只影响创建后的任务清单，不改变[创建所需的最小字段](#1-收集最小字段)。
 
 ### 6. 素材与说明
 
@@ -171,6 +177,7 @@ H5 创建属性与包体组合：
 
 创建流程最后一步为「创建计划确认」。创建前必须给用户确认摘要：
 
+- 游戏归属厂商。用户明确指定分工时列出开发商、发行商及已提供的名称
 - 游戏名称，以及它来自用户明确名称还是已确认的名称候选
 - 游戏类型（中文标签），以及对应的玩法依据和用户确认结果
 - 包体类型，以及用户选择或包体识别依据
@@ -185,9 +192,9 @@ H5 创建属性与包体组合：
 
 创建前判断和候选整理由当前 Agent 与剩余确定性读取能力共同完成：
 
-- 有旧入口参数或用户目标不清时，忽略入口 ID 的历史语义，按“游戏名称 → 游戏类型 → 包体方向”逐项向用户确认，不猜发布意图。
-- 有上传包体时先用 `call_tool(name:"materials +inspect", args:{_positional:["<目录或压缩包>"]})` 盘点并判断包体方向；有图片时只做宿主视觉用途判断。创建前还没有 `appId`，不得读取字段级动态规格（`app get-app-module` 是 app-scoped 的）：按[游戏物料要求](taptap-suite/references/material-requirements.md)「没有 `appId`」口径只说明通常需要的素材并提供官方指南，不给固定尺寸表；逐项 `image_spec` / `video_spec` 核对放到创建成功后的 `taptap-app-edit` handoff。模糊或低置信度候选必须让用户确认。
-- 对补充说明或文案文件，只生成 `title`、`description`、`developer_message`、`promotion_text`、`category`、`age_grade`、`developer_type` 候选，并说明来源和置信度。创建所需的名称、类型和包体方向仍要逐项确认；一句话推荐语最终由 `taptap-app-edit` 写入「首页推荐语」。
+- 有来源不明的入口参数或用户目标不清时，忽略入口 ID 的历史语义，按“游戏名称 → 游戏类型 → 包体方向”逐项向用户确认，不猜发布意图。
+- 有上传包体时先用 `call_tool(name:"materials +inspect", args:{_positional:["<目录或压缩包>"]})` 盘点并判断包体方向；有图片时只做宿主视觉用途判断。创建前还没有 `appId`，不得读取字段级动态规格（`app get-module` 是 app-scoped 的）：按[游戏物料要求](taptap-suite/references/material-requirements.md)「没有 `appId`」口径只说明通常需要的素材并提供官方指南，不给固定尺寸表；逐项 `image_spec` / `video_spec` 核对放到创建成功后的 `taptap-app-edit` handoff。模糊或低置信度候选必须让用户确认。
+- 对补充说明或文案文件，只生成 `title`、`description`、`developer_message`、`promotion_text`、`category`、`age_grade` 候选，并说明来源和置信度。创建所需的名称、类型和包体方向仍要逐项确认。创建后的资料字段 `developer_type` 和「首页推荐语」交给 `taptap-app-edit` 处理。
 - Agent 直接对照当前创建目标、包体、图片和文案清单报告材料缺口；候选不代表已经创建游戏。只有用户确认的创建字段可以写入请求，创建后的资料字段补全统一转入 `taptap-app-edit`。
 - 当前 metadata 已禁用 `get-compliance-status`；真实资质检查在创建后转 `taptap-qualification`。
 
@@ -195,92 +202,72 @@ H5 创建属性与包体组合：
 
 1. 先进入创建规划，不直接创建：整理已知信息、缺失字段、推荐游戏类型、包体类型判断、创建后任务清单。
 2. 一句话存在“名称还是描述”的歧义时，第一轮只用选择控件确认名称语义；用户选择后，下一轮再基于玩法上下文提供游戏类型候选；类型确认后，下一轮才提供包体类型选项。每轮只推进一项。
-3. 只有 `title`、`category`、`developer_role` 以及用户选择后才携带的 `package_type` 均有明确上下文来源时，才调用带稳定 `--idempotency-key` 的 `app create-app --dry-run` 检查最终请求。
+3. 确定 `developer_id`、`title`、`category` 和 `package_type` 后，生成本次创建专用的 `idempotency_key`，调用 `app create-app` 的 `dry_run:true` 检查最终请求。
 4. 创建确认摘要必须说明：分发状态在创建后由 `taptap-app-edit` 按 platform-status 读取并与用户确认。
 5. 创建确认摘要不显示 `publishMode`、`quick`、`regular`、“快速发布 / 常规发布”、“创建方式”或“发布形态”；只在包体选项旁说明具体影响。
 6. icon 未提供时不在创建预览中展示；创建成功后再说明系统默认图标仅用于完成游戏创建，不代表已通过素材审核，并建议替换为符合要求的正式图标。截图、简介等其他资料缺口也在创建成功后交接。
-7. 用户明确确认后，第二次命令复用完全相同的 `--data`，追加稳定的 `--idempotency-key` 和 `--yes`；标准流程只能是“预览一次 → 确认后创建一次”，不得省略 `--yes` 后再进行第三次重试。
+7. 用户明确确认后，复用预览时完全相同的 `--dev-id`、`--data` 和 `--idempotency-key`，把 `--dry-run` 换成 `--yes`。标准流程为“预览一次 → 确认后创建一次”，不得省略 `--yes` 后再进行第三次重试。
 8. 命中同名游戏时停止，不重复创建。
-9. 创建成功拿到 appId 后，进入创建后 handoff：先交接创建信息和首批物料，再转 `taptap-app-edit` 先 `analyze-app-status` 总体体检（blockers / warnings / suggestions），并读取实际可见的 `region_flag_*` 状态，然后按当前包体能力过滤并展示推进方式；不要把回答停在“去编辑资料”链接。
+9. 创建成功后沿用回执的 `app_id`，直接按[创建后下一步](#8-创建后下一步)交接。不要靠名称重新匹配或重复创建。
 10. `create-app` 返回 `TOOL_NOT_IN_SCOPE` 时立即停止。只说明当前 CLI 服务执行范围未开放创建能力并保留已确认的创建摘要；不要继续尝试直接工具、Raw API、网页或浏览器自动化。
 
 ### 8. 创建后下一步
 
-创建成功后必须告诉用户下一步，而不是只说“创建成功”：
-
-创建后推进计划必须参考 `taptap-app-edit` 现有 handoff 逻辑。
+创建成功后必须告诉用户下一步，不只是说“创建成功”。先交接创建信息和首批物料，再转 `taptap-app-edit` 用 `app analyze-status` 区分必填缺项、风险和建议，并读取实际可见的 `region_flag_*` 状态；不要把回答停在“去编辑资料”链接。
 
 创建后 handoff 顺序：
 
-- 创建成功后不能只输出「编辑资料 · 提交审核」链接。
-- 也不能立刻跳到“检查资料缺口 / 上传包体 / 检查资质”的最终清单。
+- 创建成功后不能只输出「编辑资料 · 提交审核」链接，也不能立刻跳到“检查资料缺口 / 上传包体 / 检查资质”的最终清单。
 - 创建时未提供 icon 的，在这里说明系统默认图标仅用于完成游戏创建，不代表已通过素材审核，并建议替换为符合要求的正式图标；创建预览阶段不要提前说明。
-- 同轮按[游戏物料要求](taptap-suite/references/material-requirements.md)主动汇总实际可见素材字段、动态规格和缺失项。
-- 同轮主动提示：“请按规范完善游戏图标、简介、开发者的话、游戏截图、宣传图、实机视频及当前可见且适用的首页推荐素材选项。系统默认图标仅用于完成游戏创建，不代表已通过素材审核；如未替换为符合要求的正式图标，可能导致素材审核不通过并影响首页或编辑推荐展示。哪些资料必须补齐，以当前资料要求、提交前检查结果及适用的官方物料规范为准。”
-- 如果本次缺失项包含图片素材，紧接着询问用户是否有可用的本地素材或真实游戏截图；用户确认没有本地素材后，再询问是否需要为图标、宣传图或 Windows 素材生成本地候选图，并转 `taptap-asset-library`。不得为缺失的游戏截图生成虚构画面，必须要求用户提供真实游戏截图。
+- 同轮按[游戏物料要求](taptap-suite/references/material-requirements.md)主动汇总实际可见素材字段、动态规格和缺失项，并主动提示用户按规范完善游戏图标、简介、开发者的话、游戏截图、宣传图、实机视频及当前可见且适用的首页推荐素材和推荐语。哪些资料必须补齐，以当前资料要求、提交前检查结果及适用的官方物料规范为准。
+- 如果本次缺失项包含图片素材，紧接着询问用户是否有可用的本地素材或真实游戏截图；用户确认没有本地素材后，再询问是否需要为图标、宣传图或 Windows 素材生成本地候选图，并转 `taptap-asset-library`。**不得为缺失的游戏截图生成虚构画面，必须要求用户提供真实游戏截图。**
 - 分发状态读取由 `taptap-app-edit` 的 platform-status 流程执行；创建流程内不自行调用模块读取命令。
-- 完成分发状态读回后，仍只展示创建接口真实返回的推进选项；若接口未返回选项，不根据分发状态或包体类型补造候选。
-- 用户选定后，再按该推进方式给出后续队列，并继续路由到资料编辑、包体上传命令、包体管理与自测或玩家测试计划。
+- 交给 `taptap-app-edit` 核对[发布范围](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#发布范围)。首次发布 H5 要区分已选手机和可增开的官方 PC，绑包后复核。沿用用户已明确的目标，未定时再按[创建后推进方式](#5-创建后推进方式)介绍可用方向。H5 或关卡不支持玩家测试计划，开发者自测用包体二维码。
+- 说明当前仅创建了草稿，发布版本不会自动改变分发入口。入口仍显示“敬请期待”且用户已选带包正式发布时，交由 `taptap-app-edit` 在提审前用 `play_on` 核对平台和包号，保存开放设置，随版本审核生效。
+- 已有图片、视频或包体时，沿用本轮未变文件的盘点结果；未盘点或有变化再用 `call_tool(name:"materials", args:{_positional:["+inspect","<目录或zip>"]})` 盘点。按 manifest 上传已确认素材；[带包发布](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#带包发布)时由发布流程上传一次包体，已有回执则传递包号。文案文件由 Agent 直接读取并交给 `taptap-app-edit`，也不负责创建 app。
 - 给用户的“下一步 / 准备清单”只做业务抽象，描述动作与目标，不贴原始命令或接口地址。
 - 链接只能作为辅助入口附在末尾；给用户可点击链接时必须使用 CLI 当前 server 返回或推导出的完整页面 URL，不得写死开发、测试或生产域名。不要把链接当作唯一下一步，也不要用“去页面继续补”结束。
-- 如果用户已有本地图片、视频或包体目录 / zip，创建成功拿到 appId 后转 `taptap-materials`，先执行 `materials +inspect`，再按 manifest 逐项上传。文案文件由 Agent 直接读取并交给 `taptap-app-edit`，也不负责创建 app。
 
-创建成功后的推荐输出形态：
+给用户说明业务动作和结果。页面入口从[当前服务和游戏标识](taptap-suite/references/shared-execution.md#人工页面交接和链接输出)核对，不能只给链接。
 
 ```text
-已创建游戏草稿：<游戏名>
-厂商：<厂商名称>
-游戏类型：<中文类型名称>
-包体类型：<Android 安装包 / Windows 安装包 / H5 / Tap 小游戏>
-若创建时未提供游戏图标：系统默认图标仅用于完成游戏创建，不代表已通过素材审核；请替换为符合要求的正式图标。
-
-分发状态：<按实际查询结果说明各平台当前阶段，例如 Android：敬请期待；未确认时明确说明>
-
-下一步：
-<固定列出三个推进方式：开预约 / 玩家测试 / 正式上线，让用户选择；不要根据包体类型生成替代列表。>
-
-确认后，我会按该方向生成准备清单，再继续处理资料、素材、包体、资质和提审。
-当前缺少图片素材时，我会先确认你是否有可用的本地素材或真实游戏截图。若没有本地素材，可以在你确认后为图标、宣传图或 Windows 素材生成本地候选图；游戏截图必须来自真实游戏画面。
-如果你已有本地图片、视频或包体目录，会先进入 taptap-materials 盘点和逐项上传流程；先执行 `call_tool(name:"materials", args:{_positional:["+inspect","<目录或zip>"]})`，再根据 manifest 和 handoff 确认每个文件路径和用途。
-文案文件请直接交给我读取；我会按 taptap-app-edit 流程读取当前值、展示候选并在你确认后修改。
-页面入口：[编辑资料 · 提交审核](https://<current-server-host>/v3/<developerId>/app/<appId>/store/update)
+已创建《<游戏名>》草稿（<appId>），归属<厂商>，<游戏类型>，<包体方向>。
+<已选平台、当前分发状态和与本次包匹配的其他选择>
+<必补项和风险。使用默认图标时说明替换建议>
+<适用的建议和当前需要用户决定的事>
+<下一步和已核实的资料编辑入口>
 ```
 
 ### H5 创建的返回边界
 
-以下示例区分“本地 dry-run”和“真实创建成功”；占位符不能作为真实请求参数。不得把已有游戏的 appId 填入模拟回包冒充创建结果；推进方式由 CLI 固定提供，不依赖服务端返回的 `intent_question` / `intent_options`。`--dry-run` 返回的请求详情是内部执行信息，不回显给用户，面向用户只做业务抽象。
-
-```text
-call_tool(name:"app create-app", args:{developer_id:"<developerId>", data:{title:"<gameTitle>", category:"<category>", developer_role:"<developer|author|publisher>", package_type:"h5", is_level:false}, idempotency_key:"<create-key>", dry_run:true})
-```
+以普通非关卡 H5 游戏为例，将已确认的游戏名和类型枚举等值填入以下 JSON，保存到当前目录下的 `<request_path>`。只把创建参数写入文件。
 
 ```json
 {
-  "data": {
-    "operationId": "createApp",
-    "request": {
-      "method": "POST",
-      "path": "/app/v1/create-app",
-      "query": {"developer_id": "<developerId>"},
-      "body": {
-        "title": "<gameTitle>",
-        "category": "<category>",
-        "developer_role": "<developer|author|publisher>",
-        "package_type": "h5",
-        "is_level": false
-      }
-    }
-  }
+  "title": "<title>",
+  "category": "<category>",
+  "package_type": "h5",
+  "is_level": false
 }
 ```
 
-用户明确确认后，使用同一份输入执行：
+用选定厂商的 `<developerId>` 和为本次创建生成的 `<create-key>` 预览。`dry_run:true` 只返回请求预览，核对 `data.operationId` 为 `createApp`，`data.request.body` 与创建计划一致。面向用户只展示业务摘要。
 
 ```text
-call_tool(name:"app create-app", args:{developer_id:"<developerId>", data:"@create-app.json", idempotency_key:"<stable-key>", yes:true})
+call_tool(name:"app create-app", args:{
+  developer_id:"<developerId>", data:"@<request_path>",
+  idempotency_key:"<create-key>", dry_run:true})
 ```
 
-只有创建接口真实返回 `created: true` 后，才可把本次返回的 `app_id` 视为新游戏标识：
+用户明确确认后，使用同一份输入和幂等键执行。
+
+```text
+call_tool(name:"app create-app", args:{
+  developer_id:"<developerId>", data:"@<request_path>",
+  idempotency_key:"<create-key>", yes:true})
+```
+
+只有创建接口真实返回 `created: true` 后，才可把本次返回的 `app_id` 视为新游戏标识。不得用已有游戏的 ID 模拟创建结果。以下为成功回执的部分字段。
 
 ```json
 {
@@ -297,8 +284,6 @@ call_tool(name:"app create-app", args:{developer_id:"<developerId>", data:"@crea
 
 创建后保留 appId 和用户已确认的输入。`package_type_saved:false` 表示类型尚未保存，转 `taptap-qualification` 在同一 appId 补存原选择；不重复创建或更换类型。字段缺失不能当作已保存，补存后以最新读回为准。
 
-继续上传前，调用 `package-management get-available-package-types`，核对 `declared_package_types` 与创建选择一致；调用 `analyze-app-status` 核对实际 `is_level`：非关卡 H5 游戏为 `false`，显式关卡为 `true`。创建响应中的 `is_level` 也是实际值，不是输入回显；缺失表示未知。声明或身份缺失、不符、查询失败时停止上传、绑定和提审，只读重查或交接核查。
-
-推进方式由 CLI 固定提供（开预约 / 玩家测试 / 正式上线），不再依赖服务端返回的 `intent_question` / `intent_options`。
+继续上传前，调用 `package-management get-available-package-types`，核对 `declared_package_types` 与创建选择一致；用本次 `app analyze-status` 的结果核对实际 `is_level`：非关卡 H5 游戏为 `false`，显式关卡为 `true`。创建响应中的 `is_level` 也是实际值，不是输入回显；缺失表示未知。声明或身份缺失、不符、查询失败时停止上传、绑定和提审，只读重查或交接核查。
 
 H5 包体、完整物料包或目录的上传统一转 `taptap-materials`。Tap 小游戏 zip 同样走 `upload-mini-app-package`，上传产出 `miniAppArtifactId` 但不创建包体记录；分包测试不在 CLI 进行。

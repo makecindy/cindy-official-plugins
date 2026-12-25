@@ -1,4 +1,4 @@
-// Vendored from akiiwa-games/magpie-agentcompass-router src/profiler-core.js at 7549882db0fb239ba346b5561ecdc5cbcad255ff (MIT), itself ported from AgentCompass.
+// Vendored from akiiwa-games/magpie-agentcompass-router src/profiler-core.js at 123e529dc62c220c8ff7d9ab974fec02792bb651 (MIT), itself ported from AgentCompass.
 // Only the import paths differ from the source; regenerate with scripts/vendor_engine.mjs rather than edit.
 /**
  * Multi-Protocol Request Extractor & Task Profile Schema
@@ -11,7 +11,7 @@
  * Pure ES2022 module (zero Node-only imports) so it runs identically in both Bun and `moejs`.
  */
 
-import { DIFFICULTY_ORDER } from "./catalog.mjs";
+import { DIFFICULTY_ORDER, pyRound } from "./catalog.mjs";
 import { FIVE_AXES, validateAxisDemand } from "./axis-scores.mjs";
 import { analyzeTurnState } from "./continuity.mjs";
 
@@ -29,7 +29,6 @@ export const WORK_KINDS = [
   "live_loop",
   "gui_control",
 ];
-export const PROFILE_KINDS = [...WORK_KINDS, "other_or_mixed"];
 export const SECONDARY_KINDS = ["none", ...WORK_KINDS];
 
 /**
@@ -61,30 +60,34 @@ export const WORK_KIND_SIGNATURES = {
 };
 
 export const PROFILE_INTEGERS = { primary_level: [1, 3], secondary_level: [0, 3] };
-export const REQUIRED_BOOL_FLAGS = ["local_only", "needs_visual", "wants_fast"];
+export const REQUIRED_BOOL_FLAGS = ["needs_repo_files", "local_only", "needs_visual", "wants_fast"];
 export const ACCESS_LEVELS = ["read-only", "write"];
 export const HOURS_RANGE = [0.05, 24.0];
 export const TASK_COUNTS = ["1", "2", "3", ">3"];
 export { DIFFICULTY_ORDER };
 
 export const WORK_KIND_QUESTION =
-  "Primary observable activity of the assignment (choose the core deliverable; ignore role/receipt boilerplate): creative_ideation = cross-domain association, de-novo concept/mechanism invention, creative writing, dialogue, open brainstorming; architecture_reasoning = first-principles system architecture, mathematical/formal proof, rigorous trade-off critique or planning without editing code; code_implementation = write, fix, refactor, or test backend, CLI, library, algorithm, data/experiment script, or config code; frontend_ui = implement or restyle user-facing UI, web/desktop views, CSS, animations, charts, or interactive components; code_audit = independent read-only code, PR, diff, branch, security, or release review/audit (even when saving a report file); exploration_forensics = read-only codebase mapping, log/database/metric forensics, or runtime root-cause diagnosis without modifying code; web_research = open-web, literature, vendor, documentation, or multi-source public fact gathering and synthesis; visual_analysis = static offline inspection of images, photos, screenshots, mockups, OCR, UI layout diffs, or fine-grained visual styling/material classification; text_processing = bounded rule-based text cleaning, translation, formatting, mechanical extraction, or summarization; live_loop = low-latency observe-act loop attached to a live external text/API stream (live market, ticket polling, live chat); gui_control = operate a live desktop, browser, or mobile GUI via screenshots, mouse clicks, and keyboard actions.";
+  "Primary observable activity of the assignment (choose the core deliverable; ignore role/receipt boilerplate): creative_ideation = cross-domain association, de-novo concept/mechanism invention, creative writing, dialogue, open brainstorming; architecture_reasoning = first-principles system architecture, mathematical/formal proof, rigorous trade-off critique or planning without editing code; code_implementation = write, fix, refactor, or add or change tests for backend, CLI, library, algorithm, data/experiment script, or config code; frontend_ui = implement or restyle user-facing UI, web/desktop views, CSS, animations, charts, or interactive components; code_audit = independent read-only code, PR, diff, branch, security, or release review/audit (even when saving a report file); exploration_forensics = read-only codebase mapping, log/database/metric forensics, runtime root-cause diagnosis, or executing existing checks or tests to report results without modifying code or tests; web_research = open-web, literature, vendor, documentation, or multi-source public fact gathering and synthesis; visual_analysis = static offline inspection of images, photos, screenshots, mockups, OCR, UI layout diffs, or fine-grained visual styling/material classification; text_processing = bounded rule-based text cleaning, translation, formatting, mechanical extraction, or summarization; live_loop = low-latency observe-act loop attached to a live external text/API stream (live market, ticket polling, live chat); gui_control = operate a live desktop, browser, or mobile GUI via screenshots, mouse clicks, and keyboard actions.";
 export const PRIMARY_LEVEL_QUESTION =
   "Depth of the primary work_kind (1..3), based on task complexity rather than prompt length: 1 = routine/localized (small script or config tweak, checklist/runbook, coarse OCR, simple lookup or formatting); 2 = standard module/analysis (implement, fix, or audit a production module with tests, standard UI page/chart or mockup diff, structured research synthesis); 3 = frontier/coupled/fine-grained (cross-module concurrency/protocol architecture, de-novo cross-domain invention, design-led UI system, or fine-grained outfit/material/lighting visual classification).";
 export const SECONDARY_KIND_QUESTION =
-  'Optional second distinct work_kind ONLY when a single worker must execute a genuinely composite task spanning two atomic domains (e.g. code_implementation + creative_ideation for inventing a novel mechanism and coding it, frontend_ui + gui_control for coding UI and clicking through a live browser); use "none" whenever the task belongs to one primary domain (including normal test running, git/CLI usage, or reading files before coding).';
+  "Optional second distinct work_kind ONLY when a single worker must execute a genuinely composite task spanning two atomic domains (e.g. code_implementation + creative_ideation for inventing a novel mechanism and coding it, frontend_ui + gui_control for coding UI and clicking through a live browser); use \"none\" whenever the task belongs to one primary domain (including normal test running, git/CLI usage, or reading files before coding).";
 export const SECONDARY_LEVEL_QUESTION =
-  'Depth of secondary_kind: MUST be 0 when secondary_kind is "none"; otherwise 1..3 rating only the secondary part\'s own depth.';
+  "Depth of secondary_kind: MUST be 0 when secondary_kind is \"none\"; otherwise 1..3 rating only the secondary part's own depth.";
 export const ACCESS_QUESTION =
-  'Whether this brief only reads, inspects, reviews, diagnoses, or returns output in its reply without modifying workspace files or state ("read-only"), or creates, edits, or deletes workspace files or runs mutating commands ("write"). code_audit is ALWAYS "read-only" (even when saving a review report file); local repository code_implementation and frontend_ui are ALWAYS "write".';
+  "Whether this brief only reads, inspects, reviews, diagnoses, or returns output without modifying repository files or state (\"read-only\"), or creates, edits, or deletes repository/workspace files or runs mutating commands (\"write\"). code_audit is ALWAYS \"read-only\" (even when saving a review report file); saving a review or research report via --output or to an output/_tmp/ path without modifying repository files does not by itself make access \"write\" (it stays \"read-only\"); code_implementation and frontend_ui on a repository's files are ALWAYS \"write\".";
+// Two facts, answered apart. A copy of the repository on another computer satisfies the first and never the second:
+// only local_only keeps work off every runner that has a computer of its own.
+export const NEEDS_REPO_FILES_QUESTION =
+  "True when the task reads, runs, reviews, or changes existing files of the project repository that the brief does not inline (source, tests, docs, a diff or branch of it). False when all required inputs are inlined in the prompt or fetched from the public web—even if the brief has a workspace header or names a local output path.";
 export const LOCAL_ONLY_QUESTION =
-  "True when the task explicitly depends on existing un-inlined files, directories, repositories, processes, or GUI on this machine. False when all required inputs are inlined in the prompt or fetched from the public web—even if the brief has a workspace header or names a local output path.";
+  "True ONLY when a packaged snapshot of the Git repository(ies) (including local uncommitted changes, unpushed commits, and additional read-only Git repositories via --ref-workspace) on another computer cannot perform the requested work, because it needs this machine's: (1) running processes, daemons, local services (localhost ports), desktop GUI, installed apps, or hardware; (2) credentials, signed-in accounts, or network/server access (e.g. git push/gh with this machine's sign-in, ssh, VPS, Perforce, internal/deployment servers); (3) runtime behaviour specific to the operating system this machine runs (work needing an OS this machine does not run is false); or (4) existing non-Git/Perforce files outside the packaged Git repository(ies) or files ignored by git read as inputs (local logs, caches, databases, state directories, captures). False when a packaged Git snapshot elsewhere suffices: editing tracked files, running the repo's own tests, reviewing local uncommitted diffs or unpushed commits, or read-only code audits spanning multiple local Git repositories (without needing this machine's exclusive git history/branches or committing directly into the original worktree); naming local absolute/worktree paths, --output / output / _tmp/ report paths, or rule/skill docs (boilerplate—an output path by itself never creates a local_only dependency; judge local_only by inputs and runtime dependencies); merely naming source files of a GUI/daemon component (tray/deploy.py) without using the running instance; negated/offline/mock constraints (e.g. do not push, offline mocks only); or tasks whose inputs are inlined or on the public web.";
 export const NEEDS_VISUAL_QUESTION =
-  "True when the worker must inspect images, photos, screenshots, mockups, or operate a GUI (always true for visual_analysis and gui_control); false for pure text/code work.";
+  "True ONLY when completing the task requires directly viewing, inspecting, or understanding visual content (images, photos, screenshots, design mockups, video frames—whether attached, in the repository, or fetched to compare visually) or operating a live GUI (always true for visual_analysis and gui_control). False when completing the task requires no direct visual inspection—including text-only web research about image style libraries, open datasets, video source URLs, or UI/rendering documentation, as well as pure text/code work.";
 export const WANTS_FAST_QUESTION =
-  'True ONLY when the assignment affirmatively requests fast mode, priority service tier, urgent/ASAP turnaround, or a pre-reset quota sprint (e.g. "pre-reset sprint", "before quota resets", "重置前冲刺") for the task itself, and does not negate or opt out of fast mode (e.g. "do not use fast mode", "no fast mode", or "not urgent" -> false). False for action adverbs inside runtime steps (e.g. "click Save immediately when the button appears"), ordinary mentions of quota/reset without requesting fast execution, or ordinary tasks without an explicit speed/fast request.';
+  "True ONLY when the assignment affirmatively requests fast mode, priority service tier, urgent/ASAP turnaround, or a pre-reset quota sprint (e.g. \"pre-reset sprint\", \"before quota resets\", \"重置前冲刺\") for the task itself, and does not negate or opt out of fast mode (e.g. \"do not use fast mode\", \"no fast mode\", or \"not urgent\" -> false). False for action adverbs inside runtime steps (e.g. \"click Save immediately when the button appears\"), ordinary mentions of quota/reset without requesting fast execution, or ordinary tasks without an explicit speed/fast request.";
 export const TASK_COUNT_QUESTION =
-  'How many independent parallel tasks the brief bundles ("1" when it is a single task, including multi-step sequential workflows like investigate-fix-test, implement+tests, or review+report; "2", "3", or ">3" ONLY when different workers could produce separate deliverables in parallel without waiting on one another).';
+  "How many independent parallel tasks the brief bundles (\"1\" when it is a single task, including multi-step sequential workflows like investigate-fix-test, implement+tests, or review+report; \"2\", \"3\", or \">3\" ONLY when different workers could produce separate deliverables in parallel without waiting on one another).";
 
 /** The classifier's schema (`task_intake.TASK_PROFILE_SCHEMA`). Integers carry minimum/maximum, never an integer enum (Gemini's protobuf schema rejects those). */
 export const TASK_PROFILE_SCHEMA = {
@@ -95,6 +98,7 @@ export const TASK_PROFILE_SCHEMA = {
     secondary_kind: { type: "string", enum: [...SECONDARY_KINDS], description: SECONDARY_KIND_QUESTION },
     secondary_level: { type: "integer", minimum: 0, maximum: 3, description: SECONDARY_LEVEL_QUESTION },
     access: { type: "string", enum: [...ACCESS_LEVELS], description: ACCESS_QUESTION },
+    needs_repo_files: { type: "boolean", description: NEEDS_REPO_FILES_QUESTION },
     local_only: { type: "boolean", description: LOCAL_ONLY_QUESTION },
     needs_visual: { type: "boolean", description: NEEDS_VISUAL_QUESTION },
     wants_fast: { type: "boolean", description: WANTS_FAST_QUESTION },
@@ -103,11 +107,11 @@ export const TASK_PROFILE_SCHEMA = {
       minimum: HOURS_RANGE[0],
       maximum: HOURS_RANGE[1],
       description:
-        "Active worker-hours this task needs at an ordinary agent pace (quick check, runbook, or small review = 0.1-0.25; standard investigation, bug fix, or 1-5 file feature with tests = 0.3-0.6; wide 8+ file refactor or broad survey = 1-3; multi-stage build or sustained live loop = 4 or more). Estimate work, never money, quota or balances; brief length and boilerplate add nothing. Use 0.5 when the text gives no basis.",
+        "Active worker-hours this task needs at an ordinary agent pace (quick check, runbook, or small review = 0.05-0.2; standard investigation, bug fix, or 1-5 file feature with tests = 0.1-0.35; wide 8+ file refactor or broad survey = 0.15-0.4; multi-stage build or sustained live loop = 0.5-0.8). Estimate work, never money, quota or balances; brief length and boilerplate add nothing. Use 0.17 when the text gives no basis.",
     },
     task_count: { type: "string", enum: [...TASK_COUNTS], description: TASK_COUNT_QUESTION },
   },
-  required: ["work_kind", "primary_level", "secondary_kind", "secondary_level", "access", "local_only", "needs_visual", "wants_fast", "expected_hours", "task_count"],
+  required: ["work_kind", "primary_level", "secondary_kind", "secondary_level", "access", "needs_repo_files", "local_only", "needs_visual", "wants_fast", "expected_hours", "task_count"],
 };
 
 const isInt = (value) => typeof value === "number" && Number.isInteger(value);
@@ -289,6 +293,7 @@ export function noTextProfile(facts = {}) {
     secondary_kind: "none",
     secondary_level: 0,
     access: "read-only",
+    needs_repo_files: false,
     local_only: gui,
     needs_visual: image,
     wants_fast: false,
@@ -350,13 +355,13 @@ export function validateProfile(raw) {
   const access = raw.access;
   if (!ACCESS_LEVELS.includes(access)) throw new Error(`task.profile.access must be one of ${ACCESS_LEVELS.join(", ")}`);
   if (profile.read_only_review === true && access === "write") throw new Error("task.profile.access 'write' contradicts read_only_review / work_kind 'code_audit'");
-  if (profile.local_only === true && ["code_implementation", "frontend_ui"].includes(workKind) && access === "read-only") {
-    throw new Error(`task.profile.access 'read-only' contradicts local '${workKind}'`);
+  if ((profile.local_only || profile.needs_repo_files) && ["code_implementation", "frontend_ui"].includes(workKind) && access === "read-only") {
+    throw new Error(`task.profile.access 'read-only' contradicts '${workKind}' on this machine or on a repository's files`);
   }
   profile.access = access;
   if (raw.expected_hours !== undefined && raw.expected_hours !== null) {
     if (typeof raw.expected_hours !== "number" || !Number.isFinite(raw.expected_hours)) throw new Error("task.profile.expected_hours must be a finite number");
-    profile.expected_hours = Math.round(Math.min(Math.max(raw.expected_hours, HOURS_RANGE[0]), HOURS_RANGE[1]) * 100) / 100;
+    profile.expected_hours = pyRound(Math.min(Math.max(raw.expected_hours, HOURS_RANGE[0]), HOURS_RANGE[1]), 2);
   }
   if (typeof raw.reason === "string" && raw.reason.trim()) profile.reason = raw.reason.trim().slice(0, 300).trimEnd();
   profile.task_count = taskCountBucket(raw.task_count);

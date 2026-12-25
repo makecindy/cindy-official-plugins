@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -758,4 +759,42 @@ test('Gateway entry sends prompts only after host authentication and never after
       await proc.close();
     }
   }
+});
+
+test('Gateway mode survives relocation and stays separate across owners and namespaces', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-mode-scope-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { gatewayMode, saveGatewayMode } = require(path.join(pluginRoot, 'gateway-mode.js'));
+  const env = { HOME: dir, XDG_CONFIG_HOME: dir, LOCALAPPDATA: dir };
+  const install = (base, owner, ns) => path.join(dir, base, 'owners', owner, 'cindy-brain', '_ns', ns, 'cindy-antigravity-acp');
+  const before = install('before', 'alice', 'local');
+  const after = install('after', 'alice', 'local');
+  assert.equal(saveGatewayMode('gateway', env, before).ok, true);
+  assert.equal(gatewayMode(env, after), 'gateway');
+  assert.equal(gatewayMode(env, path.join(after, '0.9.1')), 'gateway');
+  assert.equal(gatewayMode(env, install('after', 'bob', 'local')), 'api');
+  assert.equal(gatewayMode(env, install('after', 'alice', '_root')), 'api');
+  assert.equal(gatewayMode(env, install('after', 'alice', 'team')), 'api');
+  assert.equal(saveGatewayMode('api', env, after).ok, true);
+  assert.equal(gatewayMode(env, before), 'api');
+});
+
+test('Gateway mode migrates the matching legacy file only and fails closed on corruption', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-mode-legacy-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { gatewayMode, saveGatewayMode } = require(path.join(pluginRoot, 'gateway-mode.js'));
+  const env = { HOME: dir, XDG_CONFIG_HOME: dir, LOCALAPPDATA: dir };
+  const config = path.dirname(require(path.join(pluginRoot, 'resolve-agy.js')).configFilePath({ env }));
+  fs.mkdirSync(config, { recursive: true });
+  const install = path.join(dir, 'owners', 'alice', 'cindy-brain', '_ns', '_root', 'cindy-antigravity-acp');
+  const legacy = path.join(config, 'auth-mode-' + createHash('sha256').update(install).digest('hex').slice(0, 24));
+  fs.writeFileSync(legacy, 'broken');
+  assert.equal(gatewayMode(env, install), 'invalid');
+  fs.writeFileSync(legacy, 'gateway');
+  assert.equal(gatewayMode(env, install), 'gateway');
+  assert.equal(fs.existsSync(legacy), false);
+  assert.equal(gatewayMode(env, path.join(dir, 'moved', path.relative(dir, install))), 'gateway');
+  assert.equal(saveGatewayMode('api', env, install).ok, true);
+  fs.writeFileSync(legacy, 'gateway');
+  assert.equal(gatewayMode(env, install), 'api');
 });

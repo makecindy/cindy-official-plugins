@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { readSharedRateLimit } from './pr-heartbeat-gate.mjs';
+import { readSharedRateLimit, recheckPendingLine } from './pr-heartbeat-gate.mjs';
 import { ghJson } from './lib/gh.mjs';
 import state from './lib/actions-gate-state.cjs';
 import standard from './lib/actions-events.cjs';
@@ -131,7 +131,10 @@ async function applySubscription(checkpoint, payload) {
       const count = (record.attempts[event.id]?.count || 0) + 1;
       record.attempts[event.id] = { count, after: now + Math.min(3600000, 60000 * 2 ** Math.min(6, count - 1)) };
     }
-    return save(0, 'allowed');
+    const result = save(0, 'allowed');
+    const pendingLine = recheckPendingLine(payload, () =>
+      !diagnostic && record.allowed.every(event => record.attempts[event.id].count <= 2));
+    return [...result, pendingLine];
   } catch (error) {
     record.failures++;
     record.retryAt = now + Math.min(3600000, 60000 * 2 ** Math.min(record.failures - 1, 6));
@@ -159,8 +162,8 @@ async function evaluate() {
 }
 
 try {
-  const [code, reason] = await evaluate();
-  process.stdout.write('Actions check: ' + reason + '\n');
+  const [code, reason, pendingLine = ''] = await evaluate();
+  process.stdout.write('Actions check: ' + reason + '\n' + pendingLine);
   if (code !== 1 && !reason.startsWith('REST backoff') && reason !== 'probe unavailable') process.stdout.write('CINDY_PRECHECK_OK\n');
   process.exitCode = code;
 } catch {

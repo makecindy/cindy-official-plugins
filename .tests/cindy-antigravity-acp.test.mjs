@@ -8,5 +8,7 @@ import './agy-acp/request-usage.test.mjs';
 import './agy-acp/download.test.mjs';
 import './agy-acp/generated-images.test.mjs';
 import './agy-acp/host-routing.test.mjs';
+import './agy-acp/gateway-steering.test.mjs';
 import './agy-acp/env-vars.test.mjs';
 import './agy-acp/reference-prices.test.mjs';
+import './agy-acp/login-recovery.test.mjs';

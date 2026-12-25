@@ -17,6 +17,7 @@ function writeSession(deviceSet,session){
 function forgetSession(deviceSet){try{fs.rmSync(sessionFile(deviceSet),{force:true});}catch{}}
 function hasSession(deviceSet){const value=readSession(deviceSet);return typeof value.token==='string'&&/^[0-9a-f]{64}$/.test(value.token)&&Number.isInteger(value.port)&&value.port>1023&&value.port<=65535;}
 let active=null;
+let nextServerId=0;
 let controls=null;
 // An open page's authenticated status polls count even without a live stream.
 // Keep a short grace after opening, polling or stream disconnection.
@@ -33,7 +34,7 @@ function configureLive(count){liveViewers=count;}
 function freePort(){return new Promise((resolve,reject)=>{const server=net.createServer();server.once('error',reject);server.listen(0,'127.0.0.1',()=>{const port=server.address().port;server.close(error=>error?reject(error):resolve(port));});});}
 function probe(url){return new Promise((resolve,reject)=>{const request=http.get(url,{timeout:1500},response=>{response.resume();response.on('end',()=>response.statusCode===200?resolve():reject(Error('Viewer HTTP '+response.statusCode)));});request.once('timeout',()=>request.destroy(Error('Viewer timed out')));request.once('error',reject);});}
 async function stopViewer(){
- const current=active;if(!current)return {stopped:false};active=null;current.stopped=true;clearTimeout(current.restartTimer);current.clipboard?.close();
+ const current=active;if(!current)return {stopped:false};active=null;current.stopped=true;clearTimeout(current.restartTimer);clearTimeout(current.idleTimer);current.clipboard?.close();
  const child=current.child;
  if(!child||child.exitCode!==null||child.signalCode!==null)return {stopped:true};
  await new Promise(resolve=>{const timer=setTimeout(()=>child.kill('SIGKILL'),3000);child.once('close',()=>{clearTimeout(timer);resolve();});child.kill('SIGTERM');});
@@ -41,17 +42,18 @@ async function stopViewer(){
 }
 // The host gives a stopping worker about 2 s before SIGKILL, less than shutting
 // devices down takes; a serve child it never stopped is re-parented to launchd and
-// keeps capturing. Exit paths drop it first, and a new worker reaps any left over.
+// keeps capturing. Exit paths drop it first, and a new worker reaps any left over,
+// including the input sessions the Agent's gestures keep open (input-sessions.cjs).
 function abandonViewer(){
- const current=active;if(!current)return;active=null;current.stopped=true;clearTimeout(current.restartTimer);current.clipboard?.close();
+ const current=active;if(!current)return;active=null;current.stopped=true;clearTimeout(current.restartTimer);clearTimeout(current.idleTimer);current.clipboard?.close();
  const child=current.child;if(child&&child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
 }
-function orphanedServes(binary,deviceSet,listing){
+function orphaned(binary,deviceSet,listing){
  return String(listing).split('\n').map(line=>line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/))
-  .filter(m=>m&&m[2]==='1'&&m[3].startsWith(binary+' serve ')&&m[3].includes(' --device-set '+deviceSet+' ')).map(m=>Number(m[1]));
+  .filter(m=>m&&m[2]==='1'&&['serve','input'].some(command=>m[3].startsWith(binary+' '+command+' '))&&(m[3]+' ').includes(' --device-set '+deviceSet+' ')).map(m=>Number(m[1]));
 }
 function reapOrphans(binary,deviceSet,{list=()=>execFileSync('/bin/ps',['-axww','-o','pid=,ppid=,command='],{encoding:'utf8',timeout:5000}),kill=pid=>process.kill(pid,'SIGTERM')}={}){
- let pids=[];try{pids=orphanedServes(binary,deviceSet,list());}catch{return [];}
+ let pids=[];try{pids=orphaned(binary,deviceSet,list());}catch{return [];}
  for(const pid of pids){try{kill(pid);}catch{/* already gone */}}
  return pids;
 }
@@ -91,11 +93,14 @@ async function ready(current){
 // `persist: false` is for Live Screen, which only needs the native server: it
 // must not write the saved viewer address, or a worker restart would read it as
 // the user wanting the desktop viewer open again.
-async function startViewer(binary,deviceSet,children,clipboardAction,{persist=true}={}){
+// `reads: true` is for the Agent's reads: they never keep a server, so anybody
+// else who asks for it takes it over before the first await.
+async function startViewer(binary,deviceSet,children,clipboardAction,{persist=true,reads=false}={}){
+ if(active&&!reads)active.readsOnly=false;
  if(active&&!active.stopped){if(active.starting)return active.starting;if(active.parked)await restartNative(active);return ready(active);}
  const previousPort=active?.port;
  if(active)await stopViewer();
- const current={binary,deviceSet,children,child:null,log:'',error:null,stopped:false,parked:false,crashes:[],lastExit:null,restartTimer:null};active=current;
+ const current={id:++nextServerId,binary,deviceSet,children,child:null,log:'',error:null,stopped:false,parked:false,crashes:[],lastExit:null,restartTimer:null,readsOnly:reads,reading:0,idleTimer:null};active=current;
  // Reserve the shared server before the first await. Its bridge is part of the
  // same startup, so all devices receive one completely initialized owner.
  current.starting=(async()=>{
@@ -133,7 +138,7 @@ function residentKb(pid){
 }
 async function recycleIfBloated({rssKb=residentKb,now=Date.now()}={}){
  const current=active;
- if(!current||current.stopped||current.parked||current.restartPromise||viewing(now))return false;
+ if(!current||current.stopped||current.parked||current.restartPromise||current.reading>0||viewing(now))return false;
  const child=current.child;
  if(!child||child.exitCode!==null||child.signalCode!==null)return false;
  const kb=rssKb(child.pid);
@@ -211,13 +216,61 @@ async function openViewer(binary,deviceSet,children,udid,clipboardAction,locale)
 // The native server's own loopback address (no capability: it is never handed
 // out); Live Screen connects its device stream there.
 async function nativeBase(binary,deviceSet,children,clipboardAction){return (await startViewer(binary,deviceSet,children,clipboardAction,{persist:false})).base;}
+// The same server for one Agent read (shared-reads.cjs). A server that only reads
+// ever used stops when they pause; one a viewer or Live Screen took over stays.
+const READS_IDLE_MS=120000;
+async function acquireReads(binary,deviceSet,children,clipboardAction,{idleMs=READS_IDLE_MS}={}){
+ // A server that keeps crashing waits for the user to open the viewer again.
+ if(active?.parked)throw Error('Viewer server is parked');
+ let current=active;const child=current?.child;
+ const up=current&&!current.stopped&&!current.starting&&!current.restartPromise&&child&&child.exitCode===null&&child.signalCode===null;
+ if(!up)current=await startViewer(binary,deviceSet,children,clipboardAction,{persist:false,reads:true});
+ if(current.stopped||active!==current)throw Error('Viewer stopped');
+ clearTimeout(current.idleTimer);current.reading++;
+ const token={id:current.id,generation:current.generation,base:current.base};
+ let released=false;
+ return {base:current.base,token,release(){
+  if(released)return;released=true;current.reading--;
+  if(!current.reading)stopWhenIdle(current,idleMs);
+ }};
+}
+function stopWhenIdle(current,idleMs){
+ clearTimeout(current.idleTimer);
+ if(current.stopped||!current.readsOnly)return;
+ current.idleTimer=setTimeout(()=>{
+  if(active!==current||!current.readsOnly||current.reading)return;
+  // A page that was just closed may still come back to this address.
+  if(viewing())return stopWhenIdle(current,idleMs);
+  stopViewer().catch(()=>{});
+ },idleMs);
+ current.idleTimer.unref?.();
+}
+// Stops a server that no longer answers, unless a viewer or Live Screen uses it,
+// or a newer server / generation has already replaced the one that was probed.
+async function retireReads(target){
+ const current=active;
+ if(!current||current.stopped||!current.readsOnly||current.starting||current.restartPromise||viewing())return false;
+ if(target!==undefined){
+  if(typeof target==='string'){if(current.base!==target)return false;}
+  else if(target&&typeof target==='object'){
+   const hasKey=target.id!==undefined||target.generation!==undefined||target.base!==undefined;
+   if(!hasKey)return false;
+   if(target.id!==undefined&&current.id!==target.id)return false;
+   if(target.generation!==undefined&&current.generation!==target.generation)return false;
+   if(target.base!==undefined&&current.base!==target.base)return false;
+  }else return false;
+ }
+ await stopViewer();
+ return true;
+}
 // The controller address for a device while the viewer already runs, without
 // starting anything; null when it is not running.
 function existingViewerUrl(udid,locale){
  if(!active||active.stopped||active.parked||!active.clipboard)return null;
  // Handing out the desktop address is opening the viewer, however it got here.
+ active.readsOnly=false;
  persistSession(active,active.deviceSet);
  active.clipboard.devices.add(udid);
  return active.clipboard.base+'/control?udid='+encodeURIComponent(udid)+'&lang='+(locale==='zh-CN'?'zh-CN':'en')+'#'+active.clipboard.fragment;
 }
-module.exports={openViewer,nativeBase,configureLive,stopViewer,abandonViewer,reapOrphans,recycleIfBloated,configureControls,viewing,VIEWER_GRACE_MS,forgetSession,hasSession,existingViewerUrl};
+module.exports={openViewer,nativeBase,acquireReads,retireReads,configureLive,stopViewer,abandonViewer,reapOrphans,recycleIfBloated,configureControls,viewing,VIEWER_GRACE_MS,forgetSession,hasSession,existingViewerUrl};

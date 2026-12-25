@@ -165,6 +165,29 @@ test('missing optional platform metadata still permits verified unchanged instal
   assert.equal((await apps.info({udid:A},{appPath:source})).matchesLocal,false);assert.equal(comparisons,2);
 });
 
+test('install reads metadata once before comparison and hashes only inside verification',async t=>{
+  const root=await temporary(t),source=path.join(root,'Build.app'),installed=path.join(root,'Installed.app');
+  const metadata={CFBundleIdentifier:'test.example.game',CFBundleExecutable:'Game',CFBundleSupportedPlatforms:['iPhoneSimulator']};
+  for(const folder of [source,installed]){
+    await fs.mkdir(folder);await fs.writeFile(path.join(folder,'Game'),'same');
+  }
+  const stream=t.mock.method(syncFs,'createReadStream');
+  let plists=0,lookups=0;
+  const apps=require(path.join(dir,'apps.cjs')).createApps({Failure,
+    sim:async args=>{assert.equal(args[0],'get_app_container');lookups++;return {stdout:installed};},
+    run:async file=>{if(file.endsWith('plutil')){plists++;return {stdout:JSON.stringify(metadata)};}return {stdout:''};}});
+  const install=()=>apps.install({udid:A},{appPath:source},{terminate:async()=>assert.fail('unexpected termination')});
+  const first=await install();
+  assert.equal(first.matchesLocal,true);
+  assert.deepEqual([plists,stream.mock.callCount()],[3,2],'one preflight plus fresh identities on both sides');
+  const again=await install();
+  assert.equal(again.verificationReused,true);
+  assert.deepEqual([plists,stream.mock.callCount()],[4,2],'a valid receipt needs no executable stream');
+  await fs.rm(path.join(source,'Game'));await fs.mkdir(path.join(source,'Game'));
+  await assert.rejects(install(),e=>e.execution==='not_executed');
+  assert.equal(lookups,2,'invalid executable fails before selecting an installation target');
+});
+
 test('installation comparison is already a pollable locked job, then settles as unchanged, sync or full',async t=>{
   for(const mode of ['unchanged','sync','full']){
     const root=await temporary(t),source=path.join(root,'Build.app'),installed=path.join(root,'Installed.app');
@@ -630,6 +653,26 @@ test('a log wait timeout includes the current screenshot without a separate requ
   assert.equal(result.met,false);assert.ok(result.screenshot.path);
 });
 
+test('observation polls spend only the remaining wait interval before the timeout screenshot',async t=>{
+  for(const [name,selector] of [['element',{id:'missing'}],['stable',{stable:1}]])
+    for(const cost of [950,1000])await t.test(name+' read taking '+cost+' ms',async()=>{
+      const delays=[];let polls=0;
+      const f=agentFixture({clockStep:0,onDelay(ms,state){delays.push(ms);state.advance(ms);},
+        onCommand(_file,args,options,state){
+          if(state.time()<1000&&(args[0]==='describe-ui'||args[0]==='screenshot')){
+            polls++;state.advance(Math.min(cost,options.timeout));
+          }else if(args[0]==='screenshot'){
+            state.advance(70);
+          }
+        }});
+      const result=await f.agent.waitFor(f.device,{...selector,timeout:1,_deadline:5000});
+      assert.equal(result.met,false);assert.equal(result.waitedMs,1000);
+      assert.deepEqual(delays,cost===950?[50]:[]);assert.equal(polls,1);
+      assert.ok(result.screenshot.path,'timeout still supplies a fresh screenshot');
+      assert.equal(result.timing.screenshotMs,70);
+    });
+});
+
 test('all wait outcomes retain their result when slow optional images exhaust the shared host budget',async()=>{
   for(const mode of ['log-timeout','log-match','id-timeout','stable-timeout','ocr-timeout']) {
     const f=agentFixture({clockStep:0,frames:mode==='log-match'?[JSON.stringify({eventMessage:'ready'})+'\n']:[],
@@ -704,7 +747,7 @@ test('slow capture after a real input acknowledgement consumes only observation 
   const result=await f.agent.tap(f.device,{x:50,y:50,observe:'screenshot',settle:0,_deadline:110000});
   assert.equal(result.execution,'executed');assert.ok(result.screenshot.error);assert.equal(result.observation,'unconfirmed');
   assert.ok(result.timing.observationMs<=12000);assert.ok(f.state.time()<=12000);
-  assert.equal(f.state.inputs.filter(i=>i.type==='tap').length,1);
+  assert.deepEqual(f.state.inputs.map(i=>i.type),['touch1-down','touch1-up']);
   const count=f.state.inputs.length;
   await assert.rejects(f.agent.screenshot(f.device,{_deadline:f.state.time()+1000}));
   assert.equal(f.state.inputs.length,count,'independent observation cannot send input');
@@ -735,6 +778,8 @@ test('scroll execution distinguishes first rejection, prior swipes, uncertain AC
   for(const prior of [false,true])for(const execution of ['not_executed','unknown']){
     let swipes=0;
     const f=agentFixture({onInput:s=>{
+      // The refused contact is each swipe's first; everything else (moves, lifts) is accepted.
+      if(s.inputs.at(-1).type!=='touch1-down')return {ok:true};
       swipes++;
       if(prior&&swipes===1)return {ok:true};
       return {ok:false,error:'input refused',execution};
@@ -744,10 +789,10 @@ test('scroll execution distinguishes first rejection, prior swipes, uncertain AC
     assert.equal(swipes,prior?2:1);
   }
   for(const phase of ['before','after']){
-    const f=agentFixture({clockStep:0,onCommand:(_file,args,_opts,s)=>{if(phase==='before'&&args[0]==='describe-ui')s.advance(1000);},onInput:s=>{if(phase==='after')s.advance(900);}});
+    const f=agentFixture({clockStep:0,onCommand:(_file,args,_opts,s)=>{if(phase==='before'&&args[0]==='describe-ui')s.advance(1000);},onInput:s=>{if(phase==='after'&&s.inputs.at(-1).type==='touch1-up')s.advance(900);}});
     f.state.treeChildren=[{role:'AXButton',label:'Other',frame:{x:0,y:50,width:50,height:50}}];
     await assert.rejects(f.agent.gesture(f.device,{kind:'scroll_to',text:'Target',_deadline:1000}),e=>e.execution===(phase==='before'?'not_executed':'executed'));
-    assert.equal(f.state.inputs.length,phase==='before'?0:1);
+    assert.equal(f.state.inputs.filter(i=>i.type==='touch1-down').length,phase==='before'?0:1);
   }
 });
 

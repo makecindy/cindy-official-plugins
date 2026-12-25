@@ -34,7 +34,7 @@
 # 无 review_id 时定位活动（分页需要实际读取）
 call_tool(name:"game-sign list-activities", args:{
   developer_id:"<developerId>", app_id:"<appId>",
-  data:{page:1, page_size:20}, page_all:true, page_limit:1000})
+  data:{page:1, page_size:100}, page_all:true, page_limit:1000})
 
 # 读活动/审核状态
 call_tool(name:"game-sign get-activity", args:{
@@ -47,7 +47,9 @@ call_tool(name:"game-sign get-config", args:{
   data:{review_id:"<reviewId>"}})
 ```
 
-优先复用已记录的 `review_id`；否则完整分页后核对标题与时间，同标题多候选让用户选择。覆盖不完整时停止创建，不把未找到当成不存在。
+有 `review_id` 直接查详情。无编号定位或创建前查重时，按标题和签到起止时间核对当前游戏的完整列表，可复用最新结果；多个候选请用户选定。
+
+同标题、同时段的活动尚未结束（含草稿）时，请用户选择沿用或另建。分页不全或上次创建结果未知时，先核实再创建；不把未找到当成不存在。
 
 ## 1. 创建活动主体
 
@@ -77,10 +79,26 @@ call_tool(name:"game-sign create-activity", args:{
 
 ## 2. 本地图片交接
 
-- 累计签到奖品图：144×144 PNG；集卡封面：342×426 PNG；集卡奖品图：216×216 PNG；奖品图使用透明背景，活动头图用游戏 16:9 宣传图。
-- 图片格式、尺寸、比例不符合用途要求时，先说明具体差异，优先准备符合规格的素材；裁剪、缩放、去背景或换用途需沿用对应授权，不擅自处理。透明背景按素材展示要求准备；不能仅因没有透明通道就断言保存或提审一定失败。操作是否被拒绝以实际校验结果为准；也不能因为保存成功就把不合规格的图片说成合格。只在用户已明确要求保留当前素材作草稿、且实际操作允许时保存，并列明素材待办。
-- 本地图片交给 `taptap-materials` 的 `upload` shortcut，交接时带游戏、`review_id`、目标天数/`award_id`/`card_id` 和用途；回传 `data.url` 与 `data.info` 后写目标字段（奖励 `picture`、卡片 `cover_url`），不修改游戏资料，不要求用户复制 URL。按对应用途校验图片规格，不能借用商店图标规格。
-- 上传成功不代表符合展示要求；上传预览没有远端 URL，不能提前假设上传结果。
+每日奖励图、卡片封面与集卡奖品图使用签到权限上传。活动头图沿用游戏 16:9 宣传图，不通过签到上传。先确认游戏、活动、目标天数或卡片、图片用途，保留已有的 review_id、award_id 或 card_id。已有且经确认适用于该目标的 HTTPS 图片可直接复用。
+
+| 用途 | `purpose` | PNG 尺寸 | 保存字段 | 用 `get-config` 回读 |
+| --- | --- | --- | --- | --- |
+| 每日奖励图片 | `award` | 144×144 | `save-award` 的 `picture` | 对应天数的奖励 |
+| 卡片封面 | `card_cover` | 342×426 | `save-card` 的 `cover_url` | 对应卡片的封面 |
+| 集卡奖品图片 | `card_prize` | 216×216 | `save-card` 的 `award.picture_url` | 对应卡片的奖品明细 |
+
+每张 PNG 最多 10 MiB。奖品图按展示要求准备透明背景，不能仅凭缺少透明通道判断保存或提审会失败。规格不符时说明差异，裁剪、缩放、去背景或更换用途需有相应授权。封面与奖品图即使共用原稿，也要分别准备对应尺寸。
+
+```text
+call_tool(name:"game-sign upload-image", args:{
+  developer_id:"<developerId>", app_id:"<appId>",
+  data:{purpose:"award", image:"<local-reward-path>"},
+  idempotency_key:"<image-intent-key>", dry_run:true})
+```
+
+预览不会产生远端地址。确认同一目标与用途已获授权后，保留原参数，将 `dry_run` 换为 `yes:true`。从 `data.result` 核对宽高、大小与格式，只把 `data.result.url` 填入上表指定字段，无需用户复制地址。缺少命令、权限不足或结果未知时保留待办，不回退到通用 `upload` 或要求商店资料权限。
+
+上传不会保存奖励、修改游戏资料或提审。继续配置时单独预览保存请求，沿用覆盖该用途的已有授权，执行后回读核对。字段缺失时列为待核实，不根据上传回执推断页面已更新。
 
 ## 3. 每日奖励
 

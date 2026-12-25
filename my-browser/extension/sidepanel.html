@@ -3,7 +3,10 @@
 <body>
 <!-- Chrome's own panel header already shows the Cindy icon and name. -->
 <header class="bar">
-  <button id="tools" class="tool-button" type="button"><span id="tools-icon"></span><span id="tools-label"></span></button>
+  <div class="bar-tools">
+    <button id="tools" class="tool-button" type="button"><span id="tools-icon"></span><span id="tools-label"></span></button>
+    <button id="video-tools" class="tool-button" type="button" hidden><span id="video-tools-icon"></span><span id="video-tools-label"></span></button>
+  </div>
   <button id="new-chat" class="icon-button" type="button" hidden></button>
   <button id="settings" class="icon-button" type="button"></button>
 </header>
