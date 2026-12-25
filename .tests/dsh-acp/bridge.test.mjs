@@ -30,7 +30,7 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === '--version') {
   if (process.env.FAKE_DSH_BROKEN === '1') {
-    process.stderr.write('dsh requires Node.js >= 24.9.0\\n');
+    process.stderr.write('dsh requires Node.js ^24.22.3 or >=26.13.1\\n');
     process.exit(1);
   }
   process.stdout.write('dsh 0.2.2\\n');
@@ -286,7 +286,7 @@ describe('dsh-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
     assert.equal(zh.result.reason, 'not-installed');
     assert.equal(
       zh.result.message,
-      '未找到 DeepSeek Harness。请先安装：npm i -g @deepseek-ai/dsh（需要 Node.js 24.9 或更高版本）',
+      '未找到 DeepSeek Harness。请先安装：npm i -g @deepseek-ai/dsh（需要 Node.js ^24.22.3 或 >=26.13.1）',
     );
     assert.equal(zh.result.path, undefined);
     const en = await worker.call({ jsonrpc: '2.0', id: 'b', method: 'detect', params: { locale: 'fr' } });
@@ -302,7 +302,7 @@ describe('dsh-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
     assert.equal(response.result.available, false);
     assert.equal(response.result.reason, 'not-runnable');
     assert.ok(samePath(response.result.path, fixture.dshPath));
-    assert.match(response.result.detail, /exit code 1: dsh requires Node\.js >= 24\.9\.0/);
+    assert.match(response.result.detail, /exit code 1: dsh requires Node\.js \^24\.22\.3 or >=26\.13\.1/);
     await worker.close();
   });
 
@@ -437,8 +437,8 @@ describe('dsh-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
   });
 
   test('main.js publishes detection with PUT /harnesses and answers the settings page', async (t) => {
-    const ZH = '未找到 DeepSeek Harness。请先安装：npm i -g @deepseek-ai/dsh（需要 Node.js 24.9 或更高版本）';
-    const EN = 'DeepSeek Harness was not found. Install it first: npm i -g @deepseek-ai/dsh (requires Node.js 24.9 or later)';
+    const ZH = '未找到 DeepSeek Harness。请先安装：npm i -g @deepseek-ai/dsh（需要 Node.js ^24.22.3 或 >=26.13.1）';
+    const EN = 'DeepSeek Harness was not found. Install it first: npm i -g @deepseek-ai/dsh (requires Node.js ^24.22.3 or >=26.13.1)';
     const channels = [];
     class TrackedChannel extends BroadcastChannel {
       constructor(name) {
