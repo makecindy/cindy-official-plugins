@@ -1,7 +1,7 @@
 {
   "name": "Miaoquxiang WebXR 스튜디오",
   "description": "자연어로 VR/AR 기기용 WebXR 장면을 만드세요. Cindy에서 미리 보거나, HTTPS로 배포한 작품을 Quest나 PICO 등 호환 기기의 브라우저에서 열 수 있습니다. Windows에 호환 RayNeo 안경을 연결해 Miaoquxiang XR 브라우저에서 체험할 수도 있습니다.",
-  "whenToUse": "로컬 WebXR 수업과 인터랙티브 장면을 만들거나 편집하고, 변경 사항을 저장하거나 되돌리고, 빌드와 실행 문제를 확인하고, PC에서 미리 보거나 Quest 및 PICO 등에서 열 작품의 HTTPS 배포를 준비할 때 사용합니다.",
+  "whenToUse": "로컬 WebXR 수업과 인터랙티브 장면을 만들거나 편집하고, 변경 사항을 저장하거나 되돌리고, 빌드와 실행 문제를 확인하고, PC에서 미리 보거나 Quest 및 PICO용 HTTPS 배포를 준비할 때 사용합니다. 공개된 작품을 먀오취샹 WebXR 커뮤니티 카탈로그에 제출할 때도 사용합니다.",
   "mainView": {
     "title": "Miaoquxiang WebXR 스튜디오"
   },
