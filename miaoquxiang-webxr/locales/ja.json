@@ -1,0 +1,21 @@
+{
+  "name": "Miaoquxiang WebXR スタジオ",
+  "description": "自然な言葉で VR・AR デバイス向けの WebXR シーンを作成できます。Cindy でプレビューし、HTTPS で公開した作品は Quest や PICO などの対応ブラウザーで開けます。対応する RayNeo グラスを Windows PC に接続し、Miaoquxiang XR ブラウザーで体験することもできます。",
+  "whenToUse": "ローカルの WebXR 教材やインタラクティブなシーンの作成と編集、変更の保存と取り消し、ビルドや実行時のエラーの確認、PC でのプレビュー、Quest や PICO などのデバイスに向けた HTTPS 配信の準備に使用します。",
+  "mainView": {
+    "title": "Miaoquxiang WebXR スタジオ"
+  },
+  "taskView": {
+    "title": "作品プレビュー"
+  },
+  "tools": {
+    "project_action": {
+      "description": "Cindy が指定したローカルの WebXR プロジェクトを操作します。checkpoint で編集前の状態を保存し、seal で今回の変更を確定します。build_preview はビルド後に Cindy のサイドバーでプレビューを開きます。ユーザーが Windows に接続した対応 XR グラスでの体験を希望する場合は、glasses_preview で Miaoquxiang XR ブラウザーに渡します。ページ上でユーザーが「XR に入る」を選択します。diagnostics はビルドと実行時のエラー、undo は直近の変更の取り消し、status は状態の確認です。.webxr に書き込み、取り消し時は対象のソースファイルを復元または削除します。",
+      "parameters": {
+        "/properties/checkpointId": {
+          "description": "seal と undo には、今回の checkpoint が返した ID を使用します。"
+        }
+      }
+    }
+  }
+}

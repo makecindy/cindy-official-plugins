@@ -1,0 +1,21 @@
+{
+  "name": "妙趣象 WebXR 创作",
+  "description": "用自然语言创作面向 VR/AR 设备的 WebXR 场景。可在 Cindy 中预览，也可用 Quest、PICO 等兼容设备的 WebXR 浏览器打开已部署的 HTTPS 作品。连接兼容雷鸟眼镜的 Windows 电脑可通过妙趣象 XR 浏览器试玩。",
+  "whenToUse": "创建或修改本机 WebXR 教学场景和三维互动作品，保存、撤销或检查构建与运行错误，打开电脑预览，或为 Quest、PICO 等设备准备 HTTPS 部署。",
+  "mainView": {
+    "title": "妙趣象 WebXR 创作"
+  },
+  "taskView": {
+    "title": "作品试玩"
+  },
+  "tools": {
+    "project_action": {
+      "description": "操作宿主指定的当前本机 WebXR 工程。checkpoint 保存修改前快照，seal 封存本轮改动，build_preview 构建并打开 Cindy 侧栏预览。用户明确要求在 Windows 上连接的兼容眼镜中试玩时，可用 glasses_preview 把构建交给妙趣象 XR 浏览器，用户仍需在网页点击「进入 XR」。diagnostics 读取构建及网页运行错误，undo 恢复最近一轮修改，status 查询状态。工具会写入 .webxr，撤销会恢复或移除本轮涉及的源码文件。",
+      "parameters": {
+        "/properties/checkpointId": {
+          "description": "seal 和 undo 使用本轮 checkpoint 返回的 ID。"
+        }
+      }
+    }
+  }
+}

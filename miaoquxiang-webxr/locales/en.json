@@ -1,0 +1,21 @@
+{
+  "name": "Miaoquxiang WebXR Studio",
+  "description": "Create WebXR scenes for VR and AR devices using natural language. Preview in Cindy or open an HTTPS-hosted project in a compatible browser on devices such as Quest or PICO. Use Miaoquxiang XR Browser on Windows to try the project on compatible RayNeo glasses.",
+  "whenToUse": "Create or edit local WebXR lessons and interactive scenes, save or undo changes, inspect build and runtime errors, open a desktop preview, or prepare an HTTPS deployment for devices such as Quest and PICO.",
+  "mainView": {
+    "title": "Miaoquxiang WebXR Studio"
+  },
+  "taskView": {
+    "title": "Project Preview"
+  },
+  "tools": {
+    "project_action": {
+      "description": "Work on the local WebXR project provided by Cindy. checkpoint saves a snapshot before edits, seal records the work, and build_preview builds and opens a desktop preview in Cindy’s sidebar. Use glasses_preview when the user asks to try a project on compatible glasses connected to Windows. It hands the build to Miaoquxiang XR Browser. The user selects Enter XR on the page. diagnostics reads build and browser errors, undo restores the latest changes, and status reads project state. Writes to .webxr. Undo may restore or remove affected source files.",
+      "parameters": {
+        "/properties/checkpointId": {
+          "description": "For seal and undo, use the ID returned by checkpoint for this round of edits."
+        }
+      }
+    }
+  }
+}
