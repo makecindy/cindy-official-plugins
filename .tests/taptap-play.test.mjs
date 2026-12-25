@@ -3962,3 +3962,140 @@ test('Studio preview tools and local checkpoint survive a reload, without changi
   assert.equal(await tab.evaluate(() => window.level), '5');
   assert.equal(fs.readFileSync(path.join(game, 'index.html'), 'utf8'), html);
 });
+
+test('manage_game sync checks status first and pulls only when behind platform optimization', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'play-sync-action-'));
+  const game = path.join(tmp, 'game');
+  fs.mkdirSync(game);
+  fs.writeFileSync(path.join(game, 'game.json'), '{}');
+  const logFile = path.join(tmp, 'cli-log.jsonl');
+  const cli = path.join(tmp, 'mock-sync-cli.cjs');
+  fs.writeFileSync(cli, `
+    const fs = require('fs');
+    const args = process.argv.slice(2);
+    fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(args) + '\\n');
+    const state = fs.existsSync(${JSON.stringify(path.join(tmp, 'state.json'))})
+      ? JSON.parse(fs.readFileSync(${JSON.stringify(path.join(tmp, 'state.json'))}, 'utf8')) : { behind: false };
+    if (args[0] === 'whoami') return console.log(JSON.stringify({ ok: true, user: { id: 1, nickname: 'Dev' } }));
+    if (args[0] === 'status') {
+      return console.log(JSON.stringify({
+        ok: true,
+        game: { id: ${JSON.stringify(GID)}, title: 'Sync Demo' },
+        sync: state.behind
+          ? { behind: true, reason: 'platform_optimization', localSnapshot: 's1', remoteSnapshot: 's2', optimization: { note: 'ja/ko polish', changedFiles: ['locales/en.json'] } }
+          : { behind: false, reason: null, localSnapshot: 's2', remoteSnapshot: 's2' },
+      }));
+    }
+    if (args[0] === 'pull') {
+      return console.log(JSON.stringify({ ok: true, game: ${JSON.stringify(GID)}, snapshot: 's2', merged: ['locales/en.json'] }));
+    }
+    console.log(JSON.stringify({ ok: true }));
+  `);
+  const worker = startWorker(tmp, cli);
+  t.after(async () => { await worker.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  const unbound = await worker.request('game/manage', { workdir: tmp, dir: 'game', action: 'sync' });
+  assert.equal(unbound.ok, true);
+  assert.equal(unbound.bound, false);
+  assert.equal(unbound.reason, 'not_bound');
+
+  fs.writeFileSync(path.join(game, '.taptap-play.json'), JSON.stringify({ game: GID, snapshot: 's2' }));
+  const upToDate = await worker.request('game/manage', { workdir: tmp, dir: 'game', action: 'sync' });
+  assert.equal(upToDate.ok, true);
+  assert.equal(upToDate.synced, false);
+  assert.equal(upToDate.upToDate, true);
+
+  fs.writeFileSync(path.join(tmp, 'state.json'), JSON.stringify({ behind: true }));
+  const overview = await worker.request('game/manage', { workdir: tmp, dir: 'game', action: 'overview' });
+  assert.equal(overview.sync?.behind, true);
+  assert.match(overview.syncNotice || '', /manage_game\(action="sync"\)/);
+
+  const synced = await worker.request('game/manage', { workdir: tmp, dir: 'game', action: 'sync' });
+  assert.equal(synced.ok, true);
+  assert.equal(synced.synced, true);
+  assert.equal(synced.snapshot, 's2');
+  assert.equal(synced.previousSync?.reason, 'platform_optimization');
+
+  const invoked = fs.readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.equal(invoked.filter(a => a[0] === 'pull').length, 1);
+});
+
+test('publish_game stale_base shows sync recovery card, merges then retries publish or reports conflicts', async () => {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const runScenario = async (syncResult) => {
+    const messages = [];
+    const calls = [];
+    const saved = new Map();
+    let dispatch;
+    let publishCount = 0;
+    const community = { snapshot: 's3', channel: 'p', check: 'passed', url: 'https://play.example/p/' + GID };
+    const cindy = {
+      request: strictHostRequest,
+      send: async msg => { messages.push(msg); return { ok: true }; },
+      onHostMessage: fn => { dispatch = fn; },
+      node: { request: async req => {
+        const { method, params } = req;
+        calls.push(req);
+        if (method === 'game/publish') {
+          publishCount++;
+          if (publishCount === 1) {
+            return {
+              ok: true,
+              result: {
+                ok: false,
+                error: 'stale_base',
+                game: { id: GID, title: '弹射球星' },
+                gameDir: '/workspace/game-a',
+                current: {
+                  snapshot: 's2',
+                  reason: 'platform_optimization',
+                  optimization: { note: '优化英日翻译', changedFiles: ['locales/en.json', 'locales/ja.json'] },
+                },
+              },
+            };
+          }
+          return { ok: true, result: { ok: true, snapshot: { id: 's3', check: 'passed' }, game: { id: GID, title: '弹射球星', status: 'live', community }, gameDir: '/workspace/game-a' } };
+        }
+        if (method === 'game/manage' && params.action === 'sync') {
+          return { ok: true, result: syncResult };
+        }
+        if (method === 'card/save') saved.set(params.callId, params.state);
+        if (method === 'card/delete') saved.delete(params.callId);
+        if (method === 'card/get') return { ok: true, result: { state: saved.get(params.callId) } };
+        return { ok: true, result: {} };
+      } },
+    };
+    vm.runInNewContext(plugin, { cindy });
+    await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'stale-1', args: { dir: 'game-a', public: true, session_context: localSessionContext() } });
+    const firstReply = messages.find(m => m.type === 'tool-result' && m.callId === 'stale-1');
+    assert.equal(firstReply.result.ok, false);
+    assert.equal(firstReply.result.error, 'stale_base');
+    assert.equal(firstReply.result.pending, 'sync_before_publish');
+    const firstCard = messages.filter(m => m.type === 'card-update').at(-1);
+    assert.match(firstCard.html, /sync_and_publish/);
+    assert.match(firstCard.html, /优化英日翻译/);
+
+    await dispatch({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'stale-1' });
+    return { messages, calls, publishCount };
+  };
+
+  // Happy path: lossless sync then publish succeeds
+  const okRun = await runScenario({ ok: true, synced: true, snapshot: 's2' });
+  assert.equal(okRun.publishCount, 2);
+  assert.ok(okRun.calls.some(c => c.method === 'game/manage' && c.params.action === 'sync'));
+  const okCards = okRun.messages.filter(m => m.type === 'card-update').map(m => m.html).join('\n');
+  assert.match(okCards, /play\.example\/p\//);
+
+  // Conflict path: sync returns local_changes, stops before republishing and surfaces conflict keys + incomingDir
+  const conflictRun = await runScenario({
+    ok: false,
+    error: 'local_changes',
+    conflicts: [{ path: 'locales/en.json', conflictKeys: ['ui.start'] }],
+    incomingDir: '/workspace/game-a/.taptap-play/incoming/s2',
+  });
+  assert.equal(conflictRun.publishCount, 1);
+  const lastConflictCard = conflictRun.messages.filter(m => m.type === 'card-update').at(-1);
+  assert.match(lastConflictCard.html, /locales\/en\.json/);
+  assert.match(lastConflictCard.html, /ui\.start/);
+  assert.match(lastConflictCard.html, /incoming\/s2/);
+});

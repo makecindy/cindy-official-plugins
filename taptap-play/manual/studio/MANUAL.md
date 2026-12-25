@@ -16,6 +16,14 @@ Use the CLI's checks and `next` steps. No separate CLI installation is needed.
 - `publish` → `publish_game`. Cindy shows sign-in, wish and publication cards. Use `wishReply` for a custom `--message` preview. Leave choices on these cards to the author.
 - `recommend apply` → `manage_game` with `recommend_apply`. For other commands, use the corresponding `manage_game` action.
 
+## Syncing before edits
+
+Before modifying a published game folder (one that has `.taptap-play.json`), call `manage_game({ action: "sync", dir })` (or inspect `overview` first).
+
+- If the platform published a localization or quality optimization while you were away, `sync` pulls the live snapshot and performs a lossless 3-way merge with any local edits (JSON key-level for `locales/*.json` and `game.json`, line-level for code).
+- If both local and platform modified the exact same key or line, local files are never overwritten: remote copies are saved under `.taptap-play/incoming/<snapshot>/` and returned in `conflicts` so you can inspect and merge them cleanly.
+- If `publish_game` returns `stale_base`, do not pass `--force`; run `manage_game({ action: "sync", dir })` (or let the author click **Sync & publish** on the card) first so platform optimizations are preserved.
+
 ## Publishing a revision
 
 Check the account, game, community build and open request first. Neither `autoFix` nor approval for another build authorizes publication or review.

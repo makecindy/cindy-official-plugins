@@ -1505,6 +1505,7 @@ async function handlePublish(params) {
   // 公开授权必须由调用方明确给出：旧调用、旧项目说明和升级前保存的授权卡都没有它，CLI 会在上传前拒绝。
   args.push('--public');
   if (params.submitForReview === true) args.push('--submit-review');
+  if (params.autoSync === true) args.push('--auto-sync');
   if (params.force) args.push('--force');
   const timeoutMs = ((waitSec ?? 180) + 45) * 1000;
   const res = await runProjectCli(args, { cwd: key, server: params.server, timeoutMs, creatorApproval: params.creatorApproval }, 325000, timeoutMs);
@@ -1561,7 +1562,22 @@ async function projectOverview(cwd, server) {
     state: record.state, autoFix: record.autoFix !== false, checkedAt: followStore.gate(id)?.checkedAt,
   } : null;
   if (status.testBuild) delete status.testBuild.qr;
-  return { ...status, request: 'overview', dir: cwd, bound, wishId: project?.wishId, account, tracking, quality: qualityHint(cwd) };
+  const syncNotice = status.sync?.behind
+    ? (status.sync.reason === 'platform_optimization'
+        ? 'The platform published an optimization for this game since your last pull. Run manage_game(action="sync") before editing so your changes build on top of it.'
+        : 'A newer version exists on TapTap Play. Run manage_game(action="sync") before editing so local files stay up to date.')
+    : null;
+  return {
+    ...status,
+    request: 'overview',
+    dir: cwd,
+    bound,
+    wishId: project?.wishId,
+    account,
+    tracking,
+    ...(syncNotice ? { syncNotice } : {}),
+    quality: qualityHint(cwd),
+  };
 }
 
 function manageDirectory(params) {
@@ -1597,6 +1613,36 @@ async function handleManage(params) {
   const needDir = !['whoami', 'login', 'logout', 'list', 'guide', 'wishes_list', 'wishes_show'].includes(action);
   const cwd = needDir ? manageDirectory(params) : (params.workdir || process.cwd());
   if (action === 'overview') return projectOverview(cwd, params.server);
+  if (action === 'sync') {
+    const { readProject } = await loadPlayHost();
+    const project = readProject(cwd);
+    if (!project?.game) {
+      return { ok: true, request: 'sync', dir: cwd, bound: false, synced: false, behind: false, reason: 'not_bound' };
+    }
+    const syncOpts = { cwd, server: params.server, timeoutMs: 60000 };
+    const st = await runProjectCli(['status', '.'], syncOpts, 55000);
+    if (st.ok === false || st.error) {
+      if ((st.error === 'authorization_pending' || st.status === 'pending') && st.verifyUrl) {
+        st.qrAuthPngBase64 = makeQrBase64(st.verifyUrl);
+      }
+      return { ...st, request: 'sync', dir: cwd };
+    }
+    if (!st.sync?.behind) {
+      return { ok: true, request: 'sync', dir: cwd, bound: true, game: st.game, sync: st.sync, synced: false, upToDate: true };
+    }
+    const pullArgs = ['pull', '.'];
+    if (params.source && ['auto', 'live', 'author'].includes(params.source)) pullArgs.push('--source', params.source);
+    if (params.force) pullArgs.push('--force');
+    const pulled = await runProjectCli(pullArgs, syncOpts, 55000);
+    return {
+      ...pulled,
+      request: 'sync',
+      dir: cwd,
+      bound: true,
+      synced: pulled.ok !== false && !pulled.error,
+      previousSync: st.sync,
+    };
+  }
   let args;
   let timeoutMs = 60000;
   let extra = {};
@@ -1638,6 +1684,7 @@ async function handleManage(params) {
       args = ['pull', '.'];
       if (params.gameId) args.push('--game', String(params.gameId));
       if (params.snapshot) args.push('--snapshot', snapArg(params.snapshot));
+      if (params.source && ['auto', 'live', 'author'].includes(params.source)) args.push('--source', params.source);
       if (params.force) args.push('--force');
       break;
     // 版本：历史、对比、测试链接
@@ -1725,7 +1772,7 @@ async function handleManage(params) {
       throw new Error(`不支持的操作：${action}`);
   }
   const options = { cwd, server: params.server, timeoutMs };
-  const res = ['status', 'recommend_leave', 'release', 'wishes_save'].includes(action)
+  const res = ['status', 'pull', 'recommend_leave', 'release', 'wishes_save'].includes(action)
     ? await runProjectCli(args, options, timeoutMs - 5000) : await runCli(args, options);
   if ((res.error === 'authorization_pending' || res.status === 'pending') && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);

@@ -1574,7 +1574,7 @@ function readProject(dir){
 function writeProject(dir, data){
   const file = projectPath(dir);
   const clean = {};
-  for (const k of ['api', 'game', 'code', 'url', 'base', 'pending', 'ignore']) if (data[k] !== undefined) clean[k] = data[k];
+  for (const k of ['api', 'game', 'code', 'url', 'base', 'pending', 'lastSyncedOptimization', 'ignore']) if (data[k] !== undefined) clean[k] = data[k];
   for (const [k, v] of Object.entries(data)) if (!(k in clean) && v !== undefined) clean[k] = v;
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(clean, null, 2) + '\n');
