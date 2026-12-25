@@ -53,13 +53,13 @@ test('kiro-acp.js relays ACP JSON-RPC verbatim and flushes final stdout before e
   assert.deepEqual(response.result.argv, ['acp']);
 });
 
-test('kiro-acp.js fails closed with exit code 78 for host-tools-only workspaces', async () => {
+test('kiro-acp.js fails closed with exit code 78 when host-tools-only is missing the remote workspace flag', async () => {
   const relay = spawnRelay(['--cindy-host-tools-only'], {});
   let stderr = '';
   relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
   const code = await new Promise((resolve) => relay.once('close', resolve));
   assert.equal(code, 78);
-  assert.match(stderr, /not enabled/i);
+  assert.match(stderr, /require[s]? --cindy-remote-workspace/i);
 });
 
 test('kiro-acp.js launches remote workspace in isolated cindy-remote sandbox with v3 trusted flags', async (t) => {
