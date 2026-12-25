@@ -14,7 +14,10 @@ const AVCC={'1178x2556':'01640033ffe1001727640033ac1314100128050792e6a0404040f08
   '1206x2622':'01640033ffe1001627640033ac13143c04c0149e6a9a81010103c20108f801000428ee3cb0fdf8f800'};
 const envelope=(type,bytes)=>Buffer.concat([Buffer.from([type]),Buffer.from(bytes)]);
 const avcc=size=>envelope(1,Buffer.from(AVCC[size],'hex'));
-const until=async(check,ms=2000)=>{const end=Date.now()+ms;while(!check()){if(Date.now()>end)throw Error('timed out');await new Promise(r=>setTimeout(r,5));}};
+// Counts its 5 ms polls, not elapsed time: a stalled process has not had its chance to send yet.
+const until=async(check,ms=2000)=>{for(let polls=ms/5;!check();polls--){if(polls<=0)throw Error('timed out');await new Promise(r=>setTimeout(r,5));}};
+// With setTimeout and setInterval mocked: time passes only here, and each due timer's sends finish before the next.
+const pass=async(t,ms)=>{for(let i=0;i<ms;i+=50){t.mock.timers.tick(50);await new Promise(r=>setImmediate(r));}};
 const list=()=>[
   {udid:PHONE,name:'iPhone 18 Pro',state:'Booted',runtime:'com.apple.CoreSimulator.SimRuntime.iOS-27-0',deviceType:'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro',platform:'ios'},
   {udid:PAD,name:'iPad Pro',state:'Booting',runtime:'com.apple.CoreSimulator.SimRuntime.iOS-27-0',deviceType:'com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5',platform:'ios'},
@@ -36,7 +39,8 @@ class FakeSocket{
   answer(orientation,litPanel){if(this.pending.length)this.reply(orientation,litPanel);}
 }
 function fixture(t,{enabled=true,orientation='portrait',panel,size='1178x2556',devices=list(),tasks=null,request=null}={}){
-  const calls=[],touches=[],sendTouch=[];let on=enabled,offset=0;const busy={times:0};
+  const calls=[],touches=[],sendTouch=[];let on=enabled,clock=Date.now();// Moves only through advance().
+  const busy={times:0};
   const state={enabled:()=>on,set:v=>{on=v;}};
   const runtime={
     assertEnabled:async()=>{if(!on)throw Object.assign(Error('paused'),{code:'RUNTIME_DISABLED'});},
@@ -47,7 +51,7 @@ function fixture(t,{enabled=true,orientation='portrait',panel,size='1178x2556',d
   const agent={press:async(d,p)=>{calls.push(['android.press',p.button]);return {execution:'executed'};},typeText:async(d,p)=>{calls.push(['android.type',p]);return {execution:'executed'};},release:async()=>{calls.push(['android.release']);}};
   const model={width:1080,height:2400};
   let sink=null,control=null,streamed=null;
-  const live=L.createLiveScreen({devices:async()=>devices,tasks,controls:()=>runtime,appleBase:async()=>'http://127.0.0.1:9',appleHost:true,now:()=>Date.now()+offset,
+  const live=L.createLiveScreen({devices:async()=>devices,tasks,controls:()=>runtime,appleBase:async()=>'http://127.0.0.1:9',appleHost:true,now:()=>clock,
     android:()=>({devices:{target:async()=>({udid:DROID,model,endpoint:{port:1}})},agent}),
     serve:({sink:s,control:c,res,signal})=>{sink=s;control=c;s.begin('application/x-cindy-android-avcc');return new Promise(resolve=>{streamed=resolve;signal.addEventListener('abort',resolve,{once:true});});},
     rpc:async(endpoint,method,body)=>{sendTouch.push(body.touches);return {};},
@@ -55,8 +59,8 @@ function fixture(t,{enabled=true,orientation='portrait',panel,size='1178x2556',d
     hinge:async()=>panel?{ok:true,foldable:true,litPanel:panel}:{ok:true,foldable:false},
     // As on iPhone Duo, a foldable's stream reports its hinge only after the first frame.
     WebSocket:class extends FakeSocket{constructor(url){super(url);setImmediate(()=>{this.binary(avcc(size));if(panel)this.text({type:'hinge',angleDegrees:180});this.answer(orientation,panel);});}}});
-  t.after(()=>live.stop());
-  return {live,calls,touches,sendTouch,busy,state,sink:()=>sink,control:()=>control,end:()=>streamed?.(),advance:ms=>{offset+=ms;}};
+  t.after(()=>{t.mock.timers.reset();live.stop();});// Real timers first: mocked ones cannot clear them.
+  return {live,calls,touches,sendTouch,busy,state,sink:()=>sink,control:()=>control,end:()=>streamed?.(),advance:ms=>{clock+=ms;}};
 }
 // Reads [u32 length][message] off the frame URL.
 function fetchStream(url){
@@ -140,7 +144,9 @@ test('an unfetched URL expires, and the frame server only answers GET for the ex
 test('the stream sends screen JSON before the first frame, starts on a keyframe and follows orientation',async t=>{
   const f=fixture(t,{orientation:'landscape-left'});
   const opened=await f.live.request('liveScreen.open',{id:PHONE});
-  const ws=FakeSocket.all.at(-1),stream=await fetchStream(opened.url);t.after(()=>stream.close());
+  // Counted before the stream opens: from then on a pause may already send a probe.
+  const ws=FakeSocket.all.at(-1),probes=()=>ws.probes,initial=probes();
+  const stream=await fetchStream(opened.url);t.after(()=>stream.close());
   await until(()=>stream.messages().length>=2);
   assert.ok(ws.sent.filter(m=>m.type==='force_idr').length>=2,'a keyframe is requested for the new viewer');
   ws.binary(envelope(3,[9]));// A delta before the keyframe cannot be decoded.
@@ -151,7 +157,6 @@ test('the stream sends screen JSON before the first frame, starts on a keyframe 
   assert.deepEqual(messages.slice(1).map(m=>m[0]),[1,2,3]);
   assert.deepEqual([...messages[2]],[2,1,2,3],'frames are Baguette envelopes as is');
   // Frames are followed by one orientation probe once they pause; a still screen sends nothing and is not probed.
-  const probes=()=>ws.probes,initial=probes();
   await until(()=>probes()>initial,2500);
   // A frame during the probe (a turn still moving) asks for one more as soon as it answers.
   ws.binary(envelope(3,[4]));await new Promise(r=>setTimeout(r,300));
@@ -295,10 +300,10 @@ test('a foldable offers its postures, and its inner panel turns the device a qua
 test('a requested turn the picture follows shows at once; one the App refuses does not',async t=>{
   const f=fixture(t);
   const opened=await f.live.request('liveScreen.open',{id:PHONE});
-  const ws=FakeSocket.all.at(-1),stream=await fetchStream(opened.url);t.after(()=>stream.close());
+  const ws=FakeSocket.all.at(-1),probes=()=>ws.probes,connected=probes();
+  const stream=await fetchStream(opened.url);t.after(()=>stream.close());
   await until(()=>stream.messages().length>=1);
   const rotations=()=>stream.messages().filter(m=>m[0]===0x10).map(m=>screenOf(m).rotation);
-  const probes=()=>ws.probes,connected=probes();
   ws.binary(envelope(2,[1]));await until(()=>stream.messages().length>=2);
   // The pause after this frame sends a probe; it is still unanswered when the turn starts.
   await until(()=>probes()>connected,2500);
@@ -310,7 +315,7 @@ test('a requested turn the picture follows shows at once; one the App refuses do
   ws.binary(envelope(2,[2]));for(let i=0;i<11;i++)ws.binary(envelope(3,[2]));
   await new Promise(r=>setTimeout(r,50));
   assert.equal(rotations().length,before);
-  ws.binary(envelope(3,[2]));
+  f.advance(1);ws.binary(envelope(3,[2]));// The turn shows after that probe was asked.
   await until(()=>rotations().at(-1)===1);
   // A probe asked before the turn still reads portrait: it is ignored and asked again.
   await ws.reply('portrait');
@@ -342,9 +347,9 @@ test('a device shut down while shown ends its stream; a still screen that runs d
 
 test('the orientation probe never shares the stream with touches, so a slow probe holds none',async t=>{
   const f=fixture(t);const opened=await f.live.request('liveScreen.open',{id:PHONE});
-  const ws=FakeSocket.all.at(-1),stream=await fetchStream(opened.url);t.after(()=>stream.close());
+  const ws=FakeSocket.all.at(-1),asked=ws.probes,stream=await fetchStream(opened.url);t.after(()=>stream.close());
   ws.binary(envelope(2,[1]));
-  const asked=ws.probes;await until(()=>ws.probes>asked,2500);
+  await until(()=>ws.probes>asked,2500);
   // Unanswered (Baguette takes 1–2 s): the touch still goes out at once.
   await f.live.request('liveScreen.input',{id:PHONE,events:[{kind:'touch',touches:[{id:0,x:0.5,y:0.5,phase:'began'}]}]});
   assert.equal(ws.sent.at(-1).type,'touch1-down');
@@ -412,18 +417,20 @@ test('a turn that failed to start never turns the picture later',async t=>{
 test('a turn shown early is checked against the device and undone when a locked App did not turn',async t=>{
   const f=fixture(t);
   const opened=await f.live.request('liveScreen.open',{id:PHONE});
-  const ws=FakeSocket.all.at(-1),stream=await fetchStream(opened.url);t.after(()=>stream.close());
+  const ws=FakeSocket.all.at(-1),connected=ws.probes,stream=await fetchStream(opened.url);t.after(()=>stream.close());
   await until(()=>stream.messages().length>=1);
   const rotations=()=>stream.messages().filter(m=>m[0]===0x10).map(m=>screenOf(m).rotation);
   ws.binary(envelope(2,[1]));await until(()=>stream.messages().length>=2);
-  await until(()=>ws.probes>=1,2500);await ws.reply('portrait');
+  await until(()=>ws.probes>connected,2500);await ws.reply('portrait');
   await f.live.request('liveScreen.input',{id:PHONE,events:[{kind:'press',button:'orientation-landscape'}]});
   // A video keeps the picture changing, with or without a turn.
+  const early=ws.pending.length;f.advance(1);
   for(let i=0;i<13;i++)ws.binary(envelope(3,[2]));
   await until(()=>rotations().at(-1)===1);
-  const asked=ws.probes;
-  await until(()=>ws.probes>asked,2500);
-  await ws.reply('portrait');
+  // A probe asked before the turn proves nothing; the first one asked after it undoes the turn.
+  for(let i=0;i<early;i++)await ws.reply('portrait');
+  assert.equal(rotations().at(-1),1);
+  await until(()=>ws.pending.length,2500);await ws.reply('portrait');
   await until(()=>rotations().at(-1)===0);
 });
 
@@ -500,9 +507,9 @@ test('Vision Pro: one finger pinches where it touches, two turn the head, and Re
     ['viewer_spatial','began','reset',0,0],['viewer_spatial','ended','reset',0,0]]);
   assert.ok(f.calls.every(([,p])=>p.aspect===1920/1080));
   // A finger held still pinches before it moves or lifts.
-  f.calls.length=0;
+  f.calls.length=0;t.mock.timers.enable({apis:['setTimeout','setInterval']});
   await f.live.request('liveScreen.input',{id:VISION,events:[touch('began',.6,.6)]});
-  await until(()=>f.calls.length===1,2000);
+  await pass(t,500);
   assert.deepEqual(strip(f.calls),[['viewer_spatial','began','interact',.6,.6]]);
   await f.live.request('liveScreen.input',{id:VISION,events:[touch('ended',.6,.6)]});
   assert.deepEqual(strip(f.calls).at(-1),['viewer_spatial','ended','interact',.6,.6]);
@@ -512,21 +519,22 @@ test('a held TV swipe or Vision Pro pinch keeps its native contact alive until t
   // The native helpers lift a contact after 750 ms without input; a still finger sends nothing.
   const f=fixture(t,{size:'1920x1080'});
   await f.live.request('liveScreen.open',{id:TV});
+  const devices=list().map(d=>d.udid===VISION?{...d,state:'Booted'}:d);
+  const v=fixture(t,{size:'1920x1080',devices});
+  await v.live.request('liveScreen.open',{id:VISION});
+  t.mock.timers.enable({apis:['setTimeout','setInterval']});
   await f.live.request('liveScreen.input',{id:TV,events:[touch('began',.5,.5),touch('moved',.7,.5)]});
-  await new Promise(r=>setTimeout(r,700));
+  await pass(t,700);
   const held=f.calls.filter(c=>c[0]==='viewer_trackpad');
   assert.ok(held.length>=4,`heartbeat samples while held: ${held.length}`);
   assert.ok(held.slice(1).every(([,p])=>p.phase==='changed'&&p.x===.7&&p.y===.5&&p.gesture===held[0][1].gesture));
   await f.live.request('liveScreen.input',{id:TV,events:[touch('ended',.7,.5)]});
-  const count=f.calls.length;await new Promise(r=>setTimeout(r,400));
+  const count=f.calls.length;await pass(t,400);
   assert.equal(f.calls.length,count,'no samples after the lift');
   assert.equal(f.calls.at(-1)[1].phase,'ended');
 
-  const devices=list().map(d=>d.udid===VISION?{...d,state:'Booted'}:d);
-  const v=fixture(t,{size:'1920x1080',devices});
-  await v.live.request('liveScreen.open',{id:VISION});
   await v.live.request('liveScreen.input',{id:VISION,events:[touch('began',.6,.6)]});
-  await new Promise(r=>setTimeout(r,1300));
+  await pass(t,1300);
   const pinch=v.calls.filter(c=>c[0]==='viewer_spatial');
   assert.equal(pinch[0][1].phase,'began');
   assert.ok(pinch.length>=3&&pinch.slice(1).every(([,p])=>p.phase==='changed'&&p.mode==='interact'&&p.x===.6),`held pinch samples: ${pinch.length}`);
