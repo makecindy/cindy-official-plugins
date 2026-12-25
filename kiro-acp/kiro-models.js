@@ -18,7 +18,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { classifyCindyError } = require('./bridge.js');
+const { classifyCindyError, detectDefaultShellType } = require('./bridge.js');
 const {
   classifyModelGroup,
   formatContextShort,
@@ -265,11 +265,10 @@ function connect(child, deadline, onNotification) {
         if (typeof onNotification === 'function') onNotification(message);
       } else if (!disconnectError && message && message.id !== undefined && typeof message.method === 'string') {
         try {
-          child.stdin.write(JSON.stringify({
-            jsonrpc: '2.0',
-            id: message.id,
-            error: { code: -32601, message: 'Not supported' },
-          }) + '\n');
+          const reply = message.method === '_kiro/terminal/shell_type'
+            ? { jsonrpc: '2.0', id: message.id, result: { shellType: detectDefaultShellType() } }
+            : { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Not supported' } };
+          child.stdin.write(JSON.stringify(reply) + '\n');
         } catch {
           // ignore write errors during shutdown
         }
