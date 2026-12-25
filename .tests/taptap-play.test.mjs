@@ -907,6 +907,54 @@ test('自动发现和初始化都拒绝越过工作区的游戏目录', async ()
   }
 });
 
+test('任务在 worktree 里时，同一项目主目录里的游戏可以试玩，项目外和伪造的 worktree 照旧拒绝', async () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-project-')));
+  const project = path.join(tmp, 'project');
+  const workdir = path.join(project, '.cindy-worktrees', 'task');
+  const game = path.join(project, 'repos', 'ace', 'game');
+  const outside = path.join(tmp, 'outside', 'demo');
+  const git = (...args) => execFileSync('git', ['-C', project, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { stdio: 'ignore' });
+  for (const dir of [game, outside]) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'game.json'), '{"title":"Game"}');
+  }
+  git('init');
+  git('commit', '--allow-empty', '-m', 'init');
+  git('worktree', 'add', '--detach', workdir);
+  fs.symlinkSync(outside, path.join(project, 'repos', 'escape'), 'junction');
+  const worker = startWorker(tmp);
+  try {
+    const relative = path.relative(workdir, game);
+    for (const dir of [relative, game]) {
+      const preview = await worker.request('preview/start', { workdir, dir, sessionId: 'task', requireGame: true });
+      assert.equal(preview.gameDir, game);
+    }
+    // 之后不带目录也认得这个任务打开过的游戏
+    assert.equal((await worker.request('preview/start', { workdir, sessionId: 'task', requireGame: true })).gameDir, game);
+    // 不指定目录时只在工作区里找，不会翻出别的游戏
+    assert.equal((await worker.request('preview/start', { workdir, requireGame: true })).error, 'no_game');
+    // 新游戏仍只建在工作区里
+    await assert.rejects(worker.request('game/init', { workdir, dir: '../../repos/new' }), /目录越界/);
+    for (const dir of [outside, '../../repos/escape', '../../..']) {
+      await assert.rejects(worker.request('preview/start', { workdir, dir }), /目录越界/);
+    }
+
+    const forged = path.join(tmp, 'forged');
+    fs.mkdirSync(forged);
+    fs.copyFileSync(path.join(workdir, '.git'), path.join(forged, '.git'));
+    await assert.rejects(worker.request('preview/start', { workdir: forged, dir: game }), /目录越界/);
+    const fake = path.join(forged, 'fake', '.git', 'worktrees', 'x');
+    fs.mkdirSync(fake, { recursive: true });
+    fs.writeFileSync(path.join(forged, '.git'), `gitdir: ${fake}\n`);
+    fs.writeFileSync(path.join(fake, 'gitdir'), `${path.join(forged, '.git')}\n`);
+    fs.writeFileSync(path.join(fake, 'commondir'), `${path.join(project, '.git')}\n`);
+    await assert.rejects(worker.request('preview/start', { workdir: forged, dir: game }), /目录越界/);
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('Studio 仅监听回环，手机试玩和两种工作台预览可用', async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-studio-'));
   const scaffold = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-studio-init-'));

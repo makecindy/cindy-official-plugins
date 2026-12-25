@@ -8,7 +8,7 @@
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
   "version": "0.15.1",
   "author": "zqchris",
-  "releaseNotes": "Synced bundled taptap-play CLI (1.0.0+82faa08ccd) with the updated first-screen transfer and weak-network loading gates, shared first-visible-frame probe, complete First screen size guidance in the creator guide, and upstreamed 3-way pull conflict & symlink hardening. Updated Studio's first-load estimate hint to clarify that exceeding the limit affects recommendation review rather than blocking direct /p/ publishing.",
+  "releaseNotes": "Tasks running in a Git worktree can now preview, check and publish games kept elsewhere in the same project, such as repos/<game>. New games are still created in the task's own workspace, and folders outside the project stay blocked. The preview tool now tells Agents to use the Play card for phone tests instead of starting their own server.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
@@ -97,14 +97,14 @@
     },
     {
       "name": "preview_game",
-      "description": "Open the live preview in Cindy, inside the real TapTap Play App interface. A game starts as a demo, the player taps to take over, exits with ✕ and can continue. Follow what the App shows in the CLI guide. Compare review sizes with wall or use the Play card to test on a phone.",
+      "description": "Open the live preview in Cindy, inside the real TapTap Play App interface. A game starts as a demo, the player taps to take over, exits with ✕ and can continue. Follow what the App shows in the CLI guide. Compare review sizes with wall or use the Play card to test on a phone. Use this whenever the creator should try the game: the card also plays on a phone away from this network, so there is no need to start a server, LAN address or tunnel.",
       "parameters": {
         "type": "object",
         "properties": {
           "dir": {
             "type": "string",
             "title": "Game Directory",
-            "description": "Optional relative path to the game folder inside the workspace. Omit to auto-detect."
+            "description": "Optional path to the game folder, in the workspace or elsewhere in the same project. Relative paths start at the workspace. Omit to auto-detect in the workspace."
           },
           "view": {
             "type": "string",
@@ -182,7 +182,7 @@
           "dir": {
             "type": "string",
             "title": "Game Directory",
-            "description": "Optional relative path to the game folder inside the workspace."
+            "description": "Optional path to the game folder, in the workspace or elsewhere in the same project."
           }
         }
       }
@@ -213,7 +213,7 @@
           "dir": {
             "type": "string",
             "title": "Game Directory",
-            "description": "Optional relative path to the game folder inside the workspace."
+            "description": "Optional path to the game folder, in the workspace or elsewhere in the same project."
           },
           "confirm": {
             "type": "string",
@@ -232,7 +232,7 @@
           "dir": {
             "type": "string",
             "title": "Game Directory",
-            "description": "Optional relative path to the game folder inside the workspace."
+            "description": "Optional path to the game folder, in the workspace or elsewhere in the same project."
           },
           "quick": {
             "type": "boolean",
@@ -261,7 +261,7 @@
           "dir": {
             "type": "string",
             "title": "Game Directory",
-            "description": "Optional relative path to the game folder inside the workspace."
+            "description": "Optional path to the game folder, in the workspace or elsewhere in the same project."
           },
           "force": {
             "type": "boolean",
@@ -409,7 +409,7 @@
           "dir": {
             "type": "string",
             "title": "Game Directory",
-            "description": "Optional relative path to the game folder inside the workspace."
+            "description": "Optional path to the game folder, in the workspace or elsewhere in the same project."
           },
           "snapshot": {
             "type": "string",
