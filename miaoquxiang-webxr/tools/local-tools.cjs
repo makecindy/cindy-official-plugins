@@ -6,15 +6,34 @@ const { workspaceMethods } = require('./workspace.cjs');
 
 class LocalTools {
   constructor(options = {}) {
-    this.previews = new Previews();
     this.lan = new LanPreview(options.lan);
+    const prune = async dir => {
+      try {
+        await project.pruneProjectBuilds(dir, {
+          maxBuilds: options.maxBuilds,
+          keepBuildIds: canonical => this.protectedBuildIds(canonical),
+        });
+      } catch (error) {
+        if (error?.code !== 'PROJECT_BUSY') {
+          process.stderr.write('BUILD_PRUNE_FAILED dir=' + dir + ' ' + error.message + '\n');
+        }
+      }
+    };
+    this.previews = new Previews({
+      ...options.previews,
+      isProtected: session => this.lan.current?.dir === session.dir && this.lan.current?.buildId === session.buildId,
+      onEvict: prune,
+    });
     this.methods = {
       'template/list': () => project.listTemplates(),
       'project/create': project.createProject,
       'project/checkpoint': project.checkpoint,
       'project/seal': project.seal,
       'project/undo': project.undo,
-      'project/build': project.build,
+      'project/build': input => project.build(input, {
+        maxBuilds: options.maxBuilds,
+        keepBuildIds: dir => this.protectedBuildIds(dir),
+      }),
       'project/diagnostics': project.diagnostics,
       'project/status': input => {
         const dir = project.projectDir(input.dir);
@@ -22,11 +41,31 @@ class LocalTools {
       },
       ...workspaceMethods(options.documentsFolder, options.openWorkFolder),
       'preview/start': input => this.previews.start(input),
-      'preview/stop': input => this.previews.stop(input),
+      'preview/stop': async input => {
+        const result = await this.previews.stop(input);
+        await prune(project.projectDir(input.dir));
+        return result;
+      },
       'lan/state': () => this.lan.state(),
-      'lan/start': input => this.lan.start(input),
+      'lan/start': async input => {
+        const previous = this.lan.current;
+        const started = await this.lan.start(input);
+        if (previous && (previous.dir !== started.dir || previous.buildId !== started.buildId)) {
+          await this.previews.trim();
+          await prune(previous.dir);
+        }
+        return started;
+      },
       'lan/copy': input => this.lan.copy(input),
-      'lan/stop': input => this.lan.stop(input),
+      'lan/stop': async input => {
+        const previous = this.lan.current;
+        const stopped = await this.lan.stop(input);
+        if (previous) {
+          await this.previews.trim();
+          await prune(previous.dir);
+        }
+        return stopped;
+      },
       'clipboard/copy-selection': async ({ text }) => {
         if (typeof text !== 'string' || !text || Buffer.byteLength(text, 'utf8') > 65536)
           project.fail('CLIPBOARD_SELECTION_INVALID', '请选择要复制的文字，单次最多 64 KiB。');
@@ -34,6 +73,15 @@ class LocalTools {
         return { copied: true };
       },
     };
+  }
+
+  protectedBuildIds(dir) {
+    const ids = new Set();
+    for (const session of this.previews.sessions.values()) {
+      if (session.dir === dir) ids.add(session.buildId);
+    }
+    if (this.lan.current?.dir === dir) ids.add(this.lan.current.buildId);
+    return ids;
   }
 
   async call(method, params = {}) {

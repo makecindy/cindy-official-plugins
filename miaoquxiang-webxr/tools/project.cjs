@@ -610,28 +610,154 @@ function buildRevision(hashes) {
   return hash(JSON.stringify(Object.keys(hashes).sort().map(name => [name, hashes[name]])));
 }
 
-async function build({ dir: input }) {
+const defaultMaxBuilds = 3;
+
+function readBuildOrder(dir, buildId) {
+  try {
+    const manifest = readRecord(dir, '.webxr/builds/' + buildId + '/manifest.json');
+    if (plainObject(manifest) && Number.isSafeInteger(manifest.order) && manifest.order >= 0) {
+      return manifest.order;
+    }
+  } catch {}
+  const stat = safeEntry(dir, '.webxr/builds/' + buildId);
+  return stat ? stat.mtimeMs : 0;
+}
+
+function nextBuildOrder(dir) {
+  const buildsEntry = safeEntry(dir, '.webxr/builds');
+  let maxOrder = 0;
+  if (buildsEntry) {
+    if (!buildsEntry.isDirectory()) fail('INVALID_PROJECT_STATE', '构建记录目录无效。');
+    for (const item of fs.readdirSync(path.join(metadata(dir), 'builds'), { withFileTypes: true })) {
+      if (!isUuid(item.name) || item.isSymbolicLink() || !item.isDirectory()) continue;
+      const order = readBuildOrder(dir, item.name);
+      if (order > maxOrder) maxOrder = order;
+    }
+  }
+  return Math.max(Date.now(), maxOrder + 1);
+}
+
+function canReuseBuild(dir, state, hashes) {
+  const attempt = state.attempt;
+  if (attempt?.status !== 'succeeded' || !isUuid(attempt.buildId)) return false;
+  const { buildId } = attempt;
+  let manifest;
+  try {
+    manifest = readRecord(dir, '.webxr/builds/' + buildId + '/manifest.json');
+  } catch (error) {
+    if (error?.code === 'LINK_UNSUPPORTED') throw error;
+    return false;
+  }
+  if (!plainObject(manifest) || manifest.buildId !== buildId) return false;
+  try {
+    validateInventory(manifest.hashes);
+  } catch {
+    return false;
+  }
+  if (!same(manifest.hashes, hashes)) return false;
+  if (!safeEntry(dir, '.webxr/builds/' + buildId + '/site')?.isDirectory()) return false;
+  try {
+    return same(inventory(collect(path.join(metadata(dir), 'builds', buildId, 'site'))), manifest.hashes);
+  } catch (error) {
+    if (error?.code === 'LINK_UNSUPPORTED') throw error;
+    return false;
+  }
+}
+
+function pruneBuilds(dir, state, { maxBuilds = defaultMaxBuilds, keepBuildIds } = {}) {
+  const limit = Number.isInteger(maxBuilds) && maxBuilds >= 1 ? maxBuilds : defaultMaxBuilds;
+  const buildsEntry = safeEntry(dir, '.webxr/builds');
+  if (!buildsEntry) return [];
+  if (!buildsEntry.isDirectory()) fail('INVALID_PROJECT_STATE', '构建记录目录无效。');
+  const protectedIds = new Set(keepBuildIds || []);
+  if (isUuid(state.attempt?.buildId)) protectedIds.add(state.attempt.buildId);
+  const buildsRoot = path.join(metadata(dir), 'builds');
+  const entries = [];
+  for (const item of fs.readdirSync(buildsRoot, { withFileTypes: true })) {
+    if (!isUuid(item.name) || item.isSymbolicLink() || !item.isDirectory()) continue;
+    entries.push({ buildId: item.name, order: readBuildOrder(dir, item.name) });
+  }
+  entries.sort((a, b) => b.order - a.order || b.buildId.localeCompare(a.buildId));
+  const retained = new Set();
+  for (const entry of entries) {
+    if (protectedIds.has(entry.buildId)) retained.add(entry.buildId);
+  }
+  for (const entry of entries) {
+    if (retained.size >= limit) break;
+    retained.add(entry.buildId);
+  }
+  const removed = [];
+  for (const entry of entries) {
+    if (retained.has(entry.buildId)) continue;
+    try {
+      if (!safeEntry(dir, '.webxr/builds/' + entry.buildId)?.isDirectory()) continue;
+      fs.rmSync(path.join(buildsRoot, entry.buildId), { recursive: true, force: true });
+      removed.push(entry.buildId);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        process.stderr.write('BUILD_PRUNE_FAILED build=' + entry.buildId + ' ' + error.message + '\n');
+      }
+    }
+  }
+  return removed;
+}
+
+async function pruneProjectBuilds(input, options = {}) {
+  const dir = projectDir(input);
+  return locked(dir, 'prune', state => {
+    const keep = typeof options.keepBuildIds === 'function' ? options.keepBuildIds(dir) : options.keepBuildIds;
+    return pruneBuilds(dir, state, { maxBuilds: options.maxBuilds, keepBuildIds: keep });
+  });
+}
+
+async function build({ dir: input }, options = {}) {
   const dir = projectDir(input);
   return locked(dir, 'build', async state => {
     checkRecovery(state);
+    const keep = typeof options.keepBuildIds === 'function' ? options.keepBuildIds(dir) : options.keepBuildIds;
+    let files;
+    let hashes;
+    try {
+      files = collect(dir);
+      hashes = inventory(files);
+    } catch (error) {
+      const buildId = id();
+      error.details = { ...error.details, dir, buildId };
+      state.attempt = { buildId, status: 'failed', startedAt: new Date().toISOString(), code: error.code || 'BUILD_FAILED', message: error.message, details: error.details, diagnostics: error.details?.diagnostics || [], completedAt: new Date().toISOString() };
+      saveJSON(stateFile(dir), state);
+      throw error;
+    }
+    if (canReuseBuild(dir, state, hashes)) {
+      pruneBuilds(dir, state, { maxBuilds: options.maxBuilds, keepBuildIds: keep });
+      return { dir, ...state.attempt, files: files.size };
+    }
     const buildId = id();
     const buildRoot = path.join(metadata(dir), 'builds', buildId);
+    const order = nextBuildOrder(dir);
     state.attempt = { buildId, status: 'building', startedAt: new Date().toISOString() };
     saveJSON(stateFile(dir), state);
     try {
       safeEntry(dir, '.webxr/builds/' + buildId);
-      const files = collect(dir);
-      const hashes = inventory(files);
       const snapshot = path.join(buildRoot, 'site');
       copyFiles(files, snapshot);
       const { diagnostics } = await validateSnapshot(snapshot, files);
       if (!same(hashes, inventory(collect(dir)))) fail('SOURCE_CHANGED', '构建期间源码发生变化，请重新构建当前作品。');
-      saveJSON(path.join(buildRoot, 'manifest.json'), { buildId, hashes });
+      saveJSON(path.join(buildRoot, 'manifest.json'), { buildId, hashes, order });
       const revision = buildRevision(hashes);
       state.attempt = { ...state.attempt, status: 'succeeded', revision, diagnostics, completedAt: new Date().toISOString() };
       saveJSON(stateFile(dir), state);
+      pruneBuilds(dir, state, { maxBuilds: options.maxBuilds, keepBuildIds: keep });
       return { dir, ...state.attempt, files: files.size };
     } catch (error) {
+      try {
+        if (safeEntry(dir, '.webxr/builds/' + buildId)?.isDirectory()) {
+          fs.rmSync(buildRoot, { recursive: true, force: true });
+        }
+      } catch (cleanupError) {
+        if (cleanupError?.code !== 'ENOENT') {
+          process.stderr.write('BUILD_CLEANUP_FAILED build=' + buildId + ' ' + cleanupError.message + '\n');
+        }
+      }
       error.details = { ...error.details, dir, buildId };
       state.attempt = { ...state.attempt, status: 'failed', code: error.code || 'BUILD_FAILED', message: error.message, details: error.details, diagnostics: error.details?.diagnostics || [], completedAt: new Date().toISOString() };
       saveJSON(stateFile(dir), state);
@@ -691,5 +817,5 @@ function diagnostics({ dir: input, buildId }) {
 
 module.exports = {
   ToolError, fail, hash, buildRevision, collect, inventory, same, readState, projectDir, writeAtomic, safeEntry, regularFile,
-  listTemplates, createProject, checkpoint, seal, undo, build, readyBuild, diagnostics, shareFiles, diagnosticLimit,
+  listTemplates, createProject, checkpoint, seal, undo, build, pruneProjectBuilds, readyBuild, diagnostics, shareFiles, diagnosticLimit,
 };

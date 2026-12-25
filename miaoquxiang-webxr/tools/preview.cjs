@@ -55,27 +55,63 @@ function browserReporter(endpoint, buildId) {
   })();`;
 }
 
+const defaultMaxPerProject = 2;
+const defaultMaxTotal = 8;
+
+async function closeServer(server) {
+  if (!server.listening) return;
+  await new Promise((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  });
+}
+
 class Previews {
-  constructor() {
+  constructor(options = {}) {
     this.sessions = new Map();
+    this.clock = 0;
+    this.maxPerProject = Number.isInteger(options.maxPerProject) && options.maxPerProject >= 1 ? options.maxPerProject : defaultMaxPerProject;
+    this.maxTotal = Number.isInteger(options.maxTotal) && options.maxTotal >= 1 ? options.maxTotal : defaultMaxTotal;
+    this.isProtected = typeof options.isProtected === 'function' ? options.isProtected : () => false;
+    this.onEvict = typeof options.onEvict === 'function' ? options.onEvict : null;
   }
 
   async start(input) {
     const build = readyBuild(input.dir);
     const key = build.dir + ':' + build.buildId;
-    if (this.sessions.has(key)) return this.describe(this.sessions.get(key));
+    if (this.sessions.has(key)) {
+      const existing = this.sessions.get(key);
+      if (existing.server.listening) {
+        existing.lastUsedAt = ++this.clock;
+        return this.describe(existing);
+      }
+      this.sessions.delete(key);
+    }
     const prefix = '/' + build.buildId + '/' + crypto.randomBytes(16).toString('hex') + '/';
     const endpoint = prefix + '__diagnostics';
     const buildRelative = '.webxr/builds/' + build.buildId;
     const reportRelative = buildRelative + '/runtime.jsonl';
     const reportFile = path.join(build.dir, reportRelative);
     let origin;
+    let session;
     let quotaReported = false;
     const server = http.createServer((request, response) => {
+      if (session) {
+        session.activeRequests += 1;
+        let finished = false;
+        const release = () => {
+          if (finished) return;
+          finished = true;
+          session.activeRequests -= 1;
+        };
+        response.once('finish', release);
+        response.once('close', release);
+      }
       response.setHeader('Cache-Control', 'no-store');
       response.setHeader('X-Content-Type-Options', 'nosniff');
       const reject = (status, message) => response.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' }).end(message);
       if (request.headers.host !== origin.slice(7)) return reject(403, '预览来源无效');
+      if (session) session.lastUsedAt = ++this.clock;
       let pathname;
       try {
         pathname = decodeURIComponent(new URL(request.url, origin).pathname);
@@ -167,8 +203,13 @@ class Previews {
       server.listen(0, '127.0.0.1', resolve);
     });
     origin = 'http://127.0.0.1:' + server.address().port;
-    const session = { key, server, dir: build.dir, buildId: build.buildId, url: origin + prefix + 'index.html' };
+    session = {
+      key, server, dir: build.dir, buildId: build.buildId,
+      url: origin + prefix + 'index.html',
+      lastUsedAt: ++this.clock, activeRequests: 0,
+    };
     this.sessions.set(key, session);
+    await this.trim(key);
     return this.describe(session);
   }
 
@@ -176,15 +217,47 @@ class Previews {
     return { dir: session.dir, buildId: session.buildId, url: session.url };
   }
 
+  async trim(keepKey) {
+    const evictedDirs = new Set();
+    const eligible = candidates => candidates
+      .filter(session => session.key !== keepKey && session.activeRequests === 0 && !this.isProtected(session))
+      .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+    const evictOne = async victim => {
+      this.sessions.delete(victim.key);
+      evictedDirs.add(victim.dir);
+      try {
+        await closeServer(victim.server);
+      } catch (error) {
+        process.stderr.write('PREVIEW_EVICT_FAILED build=' + victim.buildId + ' ' + error.message + '\n');
+      }
+    };
+    const dirs = new Set([...this.sessions.values()].map(session => session.dir));
+    for (const dir of dirs) {
+      while (true) {
+        const group = [...this.sessions.values()].filter(session => session.dir === dir);
+        if (group.length <= this.maxPerProject) break;
+        const [victim] = eligible(group);
+        if (!victim) break;
+        await evictOne(victim);
+      }
+    }
+    while (this.sessions.size > this.maxTotal) {
+      const [victim] = eligible([...this.sessions.values()]);
+      if (!victim) break;
+      await evictOne(victim);
+    }
+    if (this.onEvict) {
+      for (const dir of evictedDirs) await this.onEvict(dir);
+    }
+    return [...evictedDirs];
+  }
+
   async stop({ dir, buildId }) {
     const selected = [...this.sessions.values()].filter(session => session.dir === fs.realpathSync(dir) && (!buildId || session.buildId === buildId));
     if (!selected.length) fail('PREVIEW_NOT_RUNNING', '当前工作进程没有这个预览。');
     for (const session of selected) {
-      await new Promise((resolve, reject) => {
-        session.server.close(error => error ? reject(error) : resolve());
-        session.server.closeAllConnections();
-      });
       this.sessions.delete(session.key);
+      await closeServer(session.server);
     }
     return { stopped: selected.map(session => session.buildId) };
   }
