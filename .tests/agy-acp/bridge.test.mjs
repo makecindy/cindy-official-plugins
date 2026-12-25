@@ -695,6 +695,24 @@ describe('agy-acp plugin', { concurrency: 12, timeout: 20_000 }, () => {
     }
   });
 
+  test('local agy-acp started in a ..cache subdirectory of the plugin dir still isolates and cleans up', async (t) => {
+    const cwdFile = path.join(os.tmpdir(), `agy-acp-cwd-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
+    t.after(() => fs.rmSync(cwdFile, { force: true }));
+    const fixture = makeFixture(t, { extraEnv: { FAKE_AGY_CWDFILE: cwdFile } });
+    const pluginCacheDir = path.join(root, '..cache');
+    fs.mkdirSync(pluginCacheDir, { recursive: true });
+    t.after(() => fs.rmSync(pluginCacheDir, { recursive: true, force: true }));
+
+    const bridge = await launchLocalBridgeCwd(t, fixture, pluginCacheDir);
+    const bridgeCwd = JSON.parse(fs.readFileSync(cwdFile, 'utf8'));
+    assert.ok(!sameResolvedPath(bridgeCwd.cwd, pluginCacheDir), 'a ..-prefixed plugin subdirectory is still treated as inside the plugin dir');
+    assert.ok(!sameResolvedPath(bridgeCwd.cwd, os.tmpdir()), 'isolated cwd is not shared os.tmpdir()');
+    assert.deepEqual(bridgeCwd.files, [], 'isolated cwd must stay empty so agy watches nothing there');
+    bridge.child.stdin.end();
+    assert.equal((await bridge.closed).code, 0);
+    assert.ok(!fs.existsSync(bridgeCwd.cwd), 'isolated bridge cwd is removed after exit');
+  });
+
   test('local agy-acp started in a normal project dir inherits that cwd and leaves no temp cwd dir', async (t) => {
     const cwdFile = path.join(os.tmpdir(), `agy-acp-cwd-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
     t.after(() => fs.rmSync(cwdFile, { force: true }));

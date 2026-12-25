@@ -132,12 +132,14 @@ function isPathInside(child, parent) {
   const from = process.platform === 'win32' ? realParent.toLowerCase() : realParent;
   const to = process.platform === 'win32' ? realChild.toLowerCase() : realChild;
   const relative = path.relative(from, to);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
 }
 
 function readableDirectory(target) {
   try {
-    return Boolean(target) && fs.statSync(target).isDirectory();
+    if (!target || !fs.statSync(target).isDirectory()) return false;
+    fs.accessSync(target, fs.constants.R_OK);
+    return true;
   } catch {
     return false;
   }
