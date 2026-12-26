@@ -39,7 +39,7 @@ const MAX_CONFIG_BYTES = 4 * 1024 * 1024;
  * Tools that neither touch this computer's files nor run commands or code here: task lists and
  * goals, sub-agents and their shared task board (they get the same tools as the agent), web
  * access (network only), the skill catalogue (the user's own dsh skills, read-only) and the tool
- * plumbing itself. Checked against dsh 0.2.2-rc.1 and 0.2.2-rc.5.
+ * plumbing itself. Checked against dsh 0.2.2-rc.1, 0.2.2-rc.5 and 0.3.0-rc.5.
  */
 const SAFE_TOOL_IDS = new Set([
   'tool-skill',
@@ -52,6 +52,7 @@ const SAFE_TOOL_IDS = new Set([
   'tool-goal',
   'tool-web',
   'tool-executor-native',
+  'tool-registry-native',
 ]);
 
 /**
@@ -67,6 +68,7 @@ const GUEST_SAFE_TOOL_IDS = new Set([
   'tool-todo',
   'tool-goal',
   'tool-executor-native',
+  'tool-registry-native',
 ]);
 const GUEST_MUST_DISABLE_IDS = new Set([
   'plugin-manager',

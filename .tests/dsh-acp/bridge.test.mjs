@@ -52,7 +52,7 @@ if (isRemote && args.length === 5 && args[4] === '--dump-config') {
   const overlay = fs.readFileSync(args[3], 'utf8');
   // The overlay may be checked out with CRLF line endings; dsh reads it either way.
   const off = (id) => new RegExp('^- id: ' + id + '\\r?\\n  disabled: true\\r?$', 'm').test(overlay);
-  const tools = ['tool-bash', 'tool-fs', 'tool-workflow', 'tool-todo', 'tool-skill', 'tool-web', 'skill', 'web-fetch-http', ...(process.env.FAKE_DSH_EXTRA_TOOL ? [process.env.FAKE_DSH_EXTRA_TOOL] : [])];
+  const tools = ['tool-bash', 'tool-fs', 'tool-workflow', 'tool-todo', 'tool-skill', 'tool-web', 'tool-registry-native', 'skill', 'web-fetch-http', ...(process.env.FAKE_DSH_EXTRA_TOOL ? [process.env.FAKE_DSH_EXTRA_TOOL] : []), ...(process.env.FAKE_DSH_LEGACY_TOOLS === '1' ? ['tool-working-directory', 'tool-executor-ptc'] : [])];
   process.stdout.write('- id: llm\\n  name: llm\\n' + tools.map((id) => '- id: ' + id + '\\n  name: x\\n' + (off(id) ? '  disabled: true\\n' : '')).join(''));
   process.exit(0);
 }
@@ -376,6 +376,22 @@ describe('dsh-acp plugin', { concurrency: true, timeout: 20_000 }, () => {
     assert.match(bridge.stderr.text(), /tool-new-shell/);
     assert.equal(readPid(fixture.pidFile), null, 'the ACP process was never launched');
   });
+
+  // Why: dsh 0.2.2-rc.x still ships tool-working-directory and tool-executor-ptc; the overlays must
+  // keep switching them off so older installs are not refused by the fail-closed check.
+  for (const mode of ['remote', 'guest']) {
+    test(`${mode}-workspace mode still disables the tools of dsh 0.2.2-rc.x`, async (t) => {
+      const fixture = makeFixture(t, { extraEnv: { FAKE_DSH_LEGACY_TOOLS: '1' } });
+      const args = mode === 'guest' ? ['--cindy-remote-workspace', '--cindy-guest-workspace'] : ['--cindy-remote-workspace'];
+      const bridge = startBridge(fixture.env, args);
+      bridge.child.stdin.write(INITIALIZE);
+      await waitFor(() => bridge.stdout.bytes().length >= EXPECTED_RESPONSE.length, 8_000, 'initialize response');
+      assert.ok(bridge.stdout.bytes().equals(EXPECTED_RESPONSE), `stdout was ${JSON.stringify(bridge.stdout.text())}`);
+      bridge.child.stdin.end();
+      const { code } = await bridge.closed;
+      assert.equal(code, 0);
+    });
+  }
 
   // Why: a dsh from before `--patch` cannot take the overlay; it must not fall back to a normal launch.
   test('remote-workspace mode refuses a dsh that does not accept the overlay', async (t) => {
