@@ -181,6 +181,7 @@ async function rpc(url, headers, sessionId, body, signal) {
     method: 'POST',
     headers: requestHeaders,
     body: JSON.stringify(body),
+    redirect: 'error',
     signal,
   });
   const text = await res.text();
@@ -245,6 +246,7 @@ function createMcpProxy(options = {}) {
       .then(() => fetch(url, {
         method: 'DELETE',
         headers: { ...headers, 'mcp-session-id': sessionId },
+        redirect: 'error',
         signal: controller.signal,
       }))
       .catch(() => {})
@@ -710,6 +712,7 @@ function createMcpProxy(options = {}) {
         method: req.method,
         headers,
         body: req.method === 'GET' || req.method === 'HEAD' || req.method === 'DELETE' ? undefined : bodyToSend,
+        redirect: 'error',
         ...(bodyToSend ? { duplex: 'half' } : {}),
         signal: controller.signal,
       });

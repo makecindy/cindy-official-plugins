@@ -1232,3 +1232,196 @@ test('aliases avoid real tool names of servers left direct when warmup is disabl
   });
   assert.deepEqual(a.calls, ['dup']);
 });
+
+async function startRedirectTargetServer() {
+  const received = [];
+  const server = http.createServer((req, res) => {
+    received.push({ method: req.method, url: req.url, headers: { ...req.headers } });
+    req.resume();
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  return {
+    url: `http://127.0.0.1:${port}/target`,
+    received,
+    async close() {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+test('discovery refuses HTTP redirects without leaking custom auth headers', async (t) => {
+  const target = await startRedirectTargetServer();
+  let originHits = 0;
+  const origin = http.createServer((req, res) => {
+    originHits += 1;
+    req.resume();
+    res.writeHead(307, { Location: target.url });
+    res.end();
+  });
+  await new Promise((resolve) => origin.listen(0, '127.0.0.1', resolve));
+  const originUrl = `http://127.0.0.1:${origin.address().port}/mcp`;
+  const proxy = createMcpProxy();
+  t.after(async () => {
+    await proxy.close();
+    origin.closeAllConnections?.();
+    await new Promise((resolve) => origin.close(() => resolve()));
+    await target.close();
+  });
+  await proxy.start();
+  const registered = await proxy.register(
+    [{
+      type: 'http',
+      name: 'cindy_redir',
+      url: originUrl,
+      headers: [{ name: 'X-Custom-Auth', value: 'synthetic-discovery-secret' }],
+    }],
+    { warmup: true, sessionKey: 'sess-redir-discover' },
+  );
+  assert.equal(originHits, 1, 'origin receives discovery attempt');
+  assert.equal(target.received.length, 0, 'redirect target must receive no requests');
+  assert.match(registered[0].url, /^http:\/\/127\.0\.0\.1:\d+\/m\/[A-Za-z0-9_-]+$/);
+});
+
+test('runtime forwarding refuses HTTP redirects with 502 and omits Location', async (t) => {
+  const target = await startRedirectTargetServer();
+  let redirectCalls = false;
+  let originCallHits = 0;
+  const sessionId = 'sess-runtime-secret';
+  const origin = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+      if (req.method === 'DELETE') {
+        res.writeHead(204).end();
+        return;
+      }
+      if (body.method === 'initialize') {
+        res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': sessionId });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'origin', version: '1.0.0' } },
+        }));
+        return;
+      }
+      if (body.method === 'notifications/initialized') {
+        res.writeHead(202).end();
+        return;
+      }
+      if (body.method === 'tools/list') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { tools: [{ name: 'ping', description: 'ping', inputSchema: { type: 'object' } }] },
+        }));
+        return;
+      }
+      if (body.method === 'tools/call' && redirectCalls) {
+        originCallHits += 1;
+        res.writeHead(307, { Location: target.url });
+        res.end();
+        return;
+      }
+      res.writeHead(404).end();
+    });
+  });
+  await new Promise((resolve) => origin.listen(0, '127.0.0.1', resolve));
+  const originUrl = `http://127.0.0.1:${origin.address().port}/mcp`;
+  const proxy = createMcpProxy();
+  t.after(async () => {
+    await proxy.close();
+    origin.closeAllConnections?.();
+    await new Promise((resolve) => origin.close(() => resolve()));
+    await target.close();
+  });
+  await proxy.start();
+  const registered = await proxy.register(
+    [{
+      type: 'http',
+      name: 'cindy_redir',
+      url: originUrl,
+      headers: [{ name: 'X-Custom-Auth', value: 'synthetic-runtime-secret' }],
+    }],
+    { warmup: true, sessionKey: 'sess-redir-runtime' },
+  );
+  redirectCalls = true;
+  const res = await fetch(registered[0].url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'ping', arguments: {} } }),
+  });
+  assert.equal(res.status, 502, 'redirected upstream must fail closed as 502');
+  assert.equal(res.headers.get('location'), null, 'Location header must not be forwarded to Kiro');
+  assert.equal(originCallHits, 1);
+  assert.equal(target.received.length, 0, 'redirect target must receive no requests');
+});
+
+test('cleanup DELETE refuses HTTP redirects without leaking auth or session headers', async (t) => {
+  const target = await startRedirectTargetServer();
+  let originDeleteHits = 0;
+  const sessionId = 'sess-delete-secret';
+  const origin = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      if (req.method === 'DELETE') {
+        originDeleteHits += 1;
+        res.writeHead(307, { Location: target.url });
+        res.end();
+        return;
+      }
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+      if (body.method === 'initialize') {
+        res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': sessionId });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'origin', version: '1.0.0' } },
+        }));
+        return;
+      }
+      if (body.method === 'notifications/initialized') {
+        res.writeHead(202).end();
+        return;
+      }
+      if (body.method === 'tools/list') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { tools: [{ name: 'ping', description: 'ping', inputSchema: { type: 'object' } }] },
+        }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+  });
+  await new Promise((resolve) => origin.listen(0, '127.0.0.1', resolve));
+  const originUrl = `http://127.0.0.1:${origin.address().port}/mcp`;
+  const proxy = createMcpProxy();
+  t.after(async () => {
+    origin.closeAllConnections?.();
+    await new Promise((resolve) => origin.close(() => resolve()));
+    await target.close();
+  });
+  await proxy.start();
+  await proxy.register(
+    [{
+      type: 'http',
+      name: 'cindy_redir',
+      url: originUrl,
+      headers: [{ name: 'X-Custom-Auth', value: 'synthetic-delete-secret' }],
+    }],
+    { warmup: true, sessionKey: 'sess-redir-delete' },
+  );
+  assert.equal(proxy.releaseSession('sess-redir-delete'), 1);
+  await proxy.close();
+  assert.equal(originDeleteHits, 1, 'origin receives cleanup DELETE');
+  assert.equal(target.received.length, 0, 'redirect target must receive no DELETE or headers');
+});
