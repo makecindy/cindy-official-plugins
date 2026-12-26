@@ -8607,6 +8607,17 @@ test('follow errors tell unreadable card records apart from an automation owned 
     assert.equal(savedCard(rt, opened.callId).scheduleError,
       fill(zhCopy.prScheduleFailed, { detail: fill(zhCopy.prFollowOtherTask, { id: 'patrol' }) }));
   }
+  // A dedicated follow-up rebound to the publishing task is not reported as another task's.
+  {
+    const { hostApi, rows } = followScheduler({ supportsDedicatedSession: true });
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true, independentFollow: true } } });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    const { scheduleId, scheduleTargetSessionId } = savedCard(rt, opened.callId);
+    assert.ok(scheduleTargetSessionId);
+    rows.get(scheduleId).targetSessionId = 's1';
+    const refreshed = await rt.tool({ card_id: opened.callId });
+    assert.ok(JSON.stringify(refreshed.reply).includes(zhCopy.prOwnershipUnknown));
+  }
   // Card records that cannot be read say so; nothing is started.
   {
     const { hostApi, calls } = followScheduler();

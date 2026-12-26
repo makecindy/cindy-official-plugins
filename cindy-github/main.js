@@ -7719,7 +7719,10 @@ function ownedFollowSchedule(row, card) {
 /** Why these schedules were refused: all owned by other tasks, or not enough evidence to tell. */
 function ownershipErrorText(rows, card) {
   var ownerId = prFollowOwnerSessionId(card);
-  var foreign = rows.filter(function (row) { return row && row.id && row.targetSessionId && row.targetSessionId !== ownerId; });
+  var foreign = rows.filter(function (row) {
+    // A dedicated follow-up rebound to the card's own task is not another task's.
+    return row && row.id && row.targetSessionId && row.targetSessionId !== ownerId && row.targetSessionId !== card.sessionId;
+  });
   return foreign.length && foreign.length === rows.length
     ? t('prFollowOtherTask', { id: foreign[0].id })
     : t('prOwnershipUnknown');
