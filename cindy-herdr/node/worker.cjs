@@ -1,8 +1,12 @@
 'use strict';
 
 const net = require('node:net');
+const { randomUUID } = require('node:crypto');
+const { createRemoteBridges, bridgeAvailable } = require('./remote-bridge.cjs');
+const { createRemoteWatch } = require('./remote-watch.cjs');
 const readline = require('node:readline');
 const { defaultSocketPath, socketEndpoint } = require('./socket-path.cjs');
+const { createRemoteCli, MachineError } = require('./remote-cli.cjs');
 
 const DEFAULT_TIMEOUT_MS = 120000;
 // Herdr 自己的等待（参数里的 timeout_ms）先到点并返回 timeout；worker 的 socket
@@ -543,8 +547,12 @@ async function reconcileNewPanes(paneIds, previousPaneIds, socket, backlog, sinc
   for (const paneId of fresh) {
     if (liveArrived(paneId)) continue;
     try {
-      const agent = await callOnce('agent.get', { pane_id: paneId }, 15000);
-      const status = agent && (agent.status || agent.agent_status);
+      // callOnce 已解开 result。普通 shell 分屏没有 agent，不需要反复补查。
+      const result = await callOnce('agent.get', { target: paneId }, 15000).catch(function (error) {
+        if (error.code === 'agent_not_found') return { agent: null };
+        throw error;
+      });
+      const status = result.agent && result.agent.agent_status;
       reconcileRetries[paneId] = 0;
       if (!stillCurrent()) {
         // 主动退订：到此为止。连接被新订阅替换：把还没核对的 pane
@@ -669,11 +677,11 @@ function schedulePaneRefresh() {
 
 // --- tmux backend --------------------------------------------------------
 // tmux 不是 shell：参数一律作为 argv 元素直传 spawn，不经 shell，没有注入面。
-// 字段分隔符用 ASCII Unit Separator(31)：路径里可以有 |、换行、制表符，但不可能
-// 有 31，比 | 分列安全。解析时校验列数，对不上就整行报错而不是错位。
 const { spawn } = require('node:child_process');
 
-const TMUX_FIELD_SEP = String.fromCharCode(31);
+// tmux 3.5a 即便在 UTF-8 模式也会把 0x1f 转义为字面量 \037。
+// 每个 worker 用随机可打印分隔符，字段碰撞仍由 parseTmuxRows 的列数检查拒绝。
+const TMUX_FIELD_SEP = randomUUID();
 const TMUX_TIMEOUT_MS = 8000;
 const TMUX_CAPTURE_TIMEOUT_MS = 15000;
 const TMUX_CAPTURE_MAX_CHARS = 120000;
@@ -744,7 +752,8 @@ function runTmux(args, timeoutMs, input) {
   return new Promise(function (resolve, reject) {
     let child;
     try {
-      child = spawn('tmux', args, {
+      // worker 可能没有 LANG 或继承 LC_ALL=C。让 tmux 客户端保留 UTF-8 输出。
+      child = spawn('tmux', ['-u', ...args], {
         // 有 stdin 内容时必须开管道：字面文本经 stdin 进 load-buffer，
         // 不经过 argv，单独的 ';' 也就不会被 tmux 当成命令分隔符。
         stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe']
@@ -1062,7 +1071,361 @@ async function tmuxSend(target, params, deadline) {
 
 // --- RPC ----------------------------------------------------------------
 
+// Remote observation grants are intentionally scoped to this worker lifetime. An
+// opaque binding identifies a single enabled catalog entry, not a display name.
+const grants = new Map();
+const pendingGrants = new Map();
+// Read-only panel cache, populated only by a currently authorized watch.
+// At most 32 x 128 KiB of serialized metadata, expiring after five minutes.
+// Never cache terminal text, titles, commands, cwd, or arbitrary response keys.
+const panelCache = new Map();
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const CACHE_MAX_BYTES = 128 * 1024;
+let cacheTimer, snapshotVersion = 0;
+function expireCache() {
+  clearTimeout(cacheTimer);
+  const now = Date.now();
+  let next = Infinity;
+  for (const [id, value] of panelCache) {
+    if (now - value.capturedAt >= CACHE_TTL_MS) panelCache.delete(id);
+    else next = Math.min(next, value.capturedAt + CACHE_TTL_MS);
+  }
+  if (next !== Infinity) {
+    cacheTimer = setTimeout(expireCache, Math.max(1, next - now));
+    cacheTimer.unref();
+  }
+}
+function scopedCache(id) {
+  const cached = panelCache.get(id);
+  const grant = grants.get(id);
+  if (!cached || !grant || cached.binding !== grant.binding || cached.session !== grant.session ||
+      Date.now() - cached.capturedAt >= CACHE_TTL_MS) return null;
+  return cached;
+}
+const cacheFields = {
+  workspaces: ['workspace_id','label','focused','pane_count','tab_count','active_tab_id','agent_status'],
+  tabs: ['workspace_id','tab_id','label','focused','pane_count'],
+  panes: ['workspace_id','tab_id','pane_id','terminal_id','label','agent','agent_status','focused'],
+  agents: ['workspace_id','tab_id','pane_id','terminal_id','name','agent','agent_status']
+};
+function retainPanelSnapshot(result) {
+  const snapshot = {};
+  for (const [key, fields] of Object.entries(cacheFields)) {
+    if (!Array.isArray(result.snapshot?.[key])) return;
+    snapshot[key] = result.snapshot[key].map(row => {
+      const projected = {};
+      for (const field of fields) {
+        if (['string','boolean','number'].includes(typeof row[field])) projected[field] = row[field];
+      }
+      return projected;
+    });
+  }
+  const cached = { machine: result.machine, session: result.session, binding: result.binding,
+    capturedAt: result.capturedAt, version: result.version, truncated: result.truncated, snapshot };
+  if (Buffer.byteLength(JSON.stringify(cached)) > CACHE_MAX_BYTES) {
+    // A large snapshot remains available on explicit refresh; do not present a
+    // partial change as a complete list or keep an indefinitely stale cache.
+    panelCache.delete(result.machine);
+  } else panelCache.set(result.machine, cached);
+  expireCache();
+}
+async function cachedSnapshot(params) {
+  // Even a cache-only request must detect disabled/deleted/rebound profiles.
+  await remote.boundProfile(params);
+  const cached = scopedCache(params.machine);
+  return cached?.binding === params.binding && cached.session === params.session ? cached : null;
+}
+
+let recent = [];
+const MAX_CHANGES = 128;
+const CHANGE_TTL = 60 * 60 * 1000;
+let expiryTimer;
+function scheduleExpiry() {
+  clearTimeout(expiryTimer);
+  if (!recent.length) return;
+  expiryTimer = setTimeout(() => {
+    recent = recent.filter(row => Date.now() - row.at < CHANGE_TTL);
+    scheduleExpiry();
+  }, Math.max(1, recent[0].at + CHANGE_TTL - Date.now()));
+  expiryTimer.unref();
+}
+function revoke(id) {
+  bridges.stop(id);
+  panelCache.delete(id);
+  expireCache();
+  pendingGrants.delete(id);
+  grants.delete(id);
+  recent = recent.filter(item => item.machine !== id);
+  scheduleExpiry();
+  watch.remove(id);
+}
+// A profile binding outlives subscriptions. Version grants independently so
+// a stale view cannot restore a revoked subscription or undo a newer choice.
+const revisions = new Map();
+const remote = createRemoteCli(30000, id => {
+  revoke(id);
+  revisions.delete(id);
+});
+const visiblePanels = new Map();
+let presenceTimer;
+function syncPresence() {
+  clearTimeout(presenceTimer);
+  const now = Date.now();
+  for (const [id, until] of visiblePanels) if (until <= now) visiblePanels.delete(id);
+  for (const grant of grants.values()) {
+    if (watch.status(grant.machine).enabled) {
+      watch.set({ ...grant, enabled: true, foreground: visiblePanels.size > 0 });
+    }
+  }
+  if (visiblePanels.size) {
+    presenceTimer = setTimeout(syncPresence, Math.max(1, Math.min(...visiblePanels.values()) - now));
+    presenceTimer.unref();
+  }
+}
+function presence({ panelId, visible }) {
+  if (typeof panelId !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(panelId) || typeof visible !== 'boolean') return false;
+  if (!visible) visiblePanels.delete(panelId);
+  else if (visiblePanels.size < 64 || visiblePanels.has(panelId)) visiblePanels.set(panelId, Date.now() + 35000);
+  syncPresence();
+  return true;
+}
+function stopAllWatches() {
+  for (const id of new Set([...grants.keys(), ...pendingGrants.keys()])) revoke(id);
+  revisions.clear();
+  return { stopped: true };
+}
+function bridgeGrant(machine, session, binding) {
+  const grant = grants.get(machine);
+  return grant?.realtime && grant.session === session && grant.binding === binding ? grant : null;
+}
+const bridges = createRemoteBridges({
+  resolveProfile: async (machine, session, binding) => {
+    if (!bridgeGrant(machine, session, binding)) return null;
+    const profile = await remote.boundProfile({ machine, session, binding });
+    return bridgeGrant(machine, session, binding) ? profile : null;
+  },
+  onHint(machine, session, binding) {
+    if (bridgeGrant(machine, session, binding)) watch.hint(machine);
+  },
+  onStatus(machine, session, binding, state, code) {
+    const grant = bridgeGrant(machine, session, binding);
+    if (!grant) return;
+    grant.transport = state; grant.transportCode = code || null;
+    watch.streaming(machine, state === 'live');
+    if (code === 'MACHINE_AUTH_REQUIRED' || code === 'MACHINE_HOST_KEY') watch.pause(machine, code);
+    else if (state === 'live') watch.hint(machine); // confirm the baseline *after* subscribe ACK
+  }
+});
+const watch = createRemoteWatch({
+  snapshot: async (params, { signal }) => {
+    let result;
+    try {
+      result = await remote.snapshot(params, { signal, bound: true });
+    } catch (e) {
+      // Failure in the polling direction also pauses the live transport.
+      if (!signal.aborted && ['MACHINE_AUTH_REQUIRED','MACHINE_HOST_KEY'].includes(e.code)) {
+        bridges.stop(params.machine);
+        const grant = bridgeGrant(params.machine, params.session, params.binding);
+        if (grant) { grant.transport = 'polling'; grant.transportCode = e.code; }
+        watch.streaming(params.machine, false);
+      }
+      throw e;
+    }
+    if (!signal.aborted && bridgeGrant(params.machine, params.session, params.binding)) {
+      // No partial list of subscriptions; fallback polling handles large sessions.
+      bridges.reconcile(params.machine, params.session, params.binding,
+        result.truncated ? null : result.snapshot.panes.map(row => row.pane_id));
+    }
+    const grant = grants.get(params.machine);
+    if (!signal.aborted && grant?.binding === params.binding && grant.session === params.session &&
+        result.binding === params.binding && result.session === params.session && result.machine === params.machine) {
+      result.capturedAt = Date.now();
+      result.version = ++snapshotVersion;
+      retainPanelSnapshot(result);
+    }
+    const view = viewRequests.get(params.machine);
+    if (view && grants.get(params.machine) === view.grant && !signal.aborted) view.snapshot = result;
+    return result;
+  },
+  onChanges(batch) {
+    const grant = grants.get(batch.machine);
+    if (!grant || grant.binding !== batch.binding || grant.session !== batch.session) return;
+    const at = Date.now();
+    const receipt = randomUUID();
+    const rows = batch.changes.slice(0, 32).map(change => ({
+      machine: grant.machine, session: grant.session, machineLabel: batch.machineLabel, at, kind: change.kind,
+      workspace_id: change.workspace_id, workspaceLabel: change.workspaceLabel,
+      pane_id: change.pane_id, tab_id: change.tab_id, terminal_id: change.terminal_id,
+      agentLabel: change.agentLabel, receipt, grantId: grant.grantId
+    }));
+    if (!rows.length) return;
+    recent = recent.filter(item => at - item.at < CHANGE_TTL).concat(rows).slice(-MAX_CHANGES);
+    scheduleExpiry();
+    notify('herdr/remote-change', { receipt });
+  }
+});
+function watchStatus(id) {
+  const grant = grants.get(id);
+  if (!revisions.has(id)) revisions.set(id, randomUUID());
+  return { ...watch.status(id), revision: revisions.get(id), snapshotVersion: scopedCache(id)?.version || null, automation: grant?.automation === true,
+    realtime: grant?.realtime === true, transport: grant?.transport || 'polling', transportCode: grant?.transportCode || null };
+}
+async function profiles(params) {
+  presence(params);
+  const list = await remote.machines(true);
+  const available = bridgeAvailable();
+  return { machines: list.machines.map(row => ({ ...row, bridgeAvailable: available, watch: watchStatus(row.id) })) };
+}
+async function setWatch(params) {
+  const { machine, session, binding, enabled, automation, realtime } = params;
+  if (typeof machine !== 'string' || machine === 'local' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,511}$/.test(machine)
+      || typeof session !== 'string' || !session || session.length > 512
+      || typeof binding !== 'string' || !binding || binding.length > 512) throw new MachineError('MACHINE_TARGET_INVALID');
+  const grant = grants.get(machine);
+  const edit = enabled === undefined;
+  // Only a dedicated start action creates a grant. Edits change one flag.
+  if (edit ? !((typeof automation === 'boolean' && realtime === undefined) ||
+               (typeof realtime === 'boolean' && automation === undefined))
+           : typeof enabled !== 'boolean' || automation !== undefined || realtime !== undefined) {
+    throw new MachineError('MACHINE_TARGET_INVALID');
+  }
+  if (typeof params.revision !== 'string' || revisions.get(machine) !== params.revision ||
+      (grant && (grant.binding !== binding || grant.session !== session)) ||
+      (edit && !grant) || (enabled === true && grant)) throw new MachineError('MACHINE_STALE_WATCH');
+  if (enabled === false) {
+    // Local revocation works even when discovery and SSH are both down.
+    revoke(machine);
+    revisions.set(machine, randomUUID());
+    return watchStatus(machine);
+  }
+  if (realtime && !bridgeAvailable()) throw new MachineError('MACHINE_BRIDGE_UNAVAILABLE');
+  if (!grant && grants.size + pendingGrants.size >= 32) throw new MachineError('MACHINE_OUTPUT_LIMIT');
+  const pending = { binding };
+  pendingGrants.set(machine, pending);
+  try {
+    const profile = await remote.boundProfile(params);
+    if (pendingGrants.get(machine) !== pending || revisions.get(machine) !== params.revision) throw new MachineError('MACHINE_STALE_WATCH');
+    const current = grants.get(machine);
+    const next = { machine, session, binding, label: profile.label,
+      realtime: realtime ?? current?.realtime ?? false, transport: current?.transport || 'polling',
+      transportCode: current?.transportCode || null, automation: automation ?? current?.automation ?? false, grantId: current?.grantId || randomUUID() };
+    if (current && next.automation !== current.automation) next.grantId = randomUUID();
+    if (next.realtime && !current?.realtime && [...grants.values()].filter(g => g.realtime).length >= 16)
+      throw new MachineError('MACHINE_OUTPUT_LIMIT');
+    if (current?.realtime && !next.realtime) {
+      bridges.stop(machine); watch.streaming(machine, false);
+      next.transport = 'polling'; next.transportCode = null;
+    }
+    watch.set({ ...next, enabled: true, foreground: visiblePanels.size > 0 });
+    revisions.set(machine, randomUUID());
+    grants.set(machine, next);
+    if (next.realtime && !current?.realtime) watch.hint(machine);
+    return watchStatus(machine);
+  } finally {
+    if (pendingGrants.get(machine) === pending) pendingGrants.delete(machine);
+  }
+}
+async function remoteChanges(params) {
+  if (!grants.size || !recent.length) return { changes: [] };
+  await remote.machines(); // local CLI only: revoked/rebound grants cease to disclose records
+  const at = Date.now();
+  recent = recent.filter(row => at - row.at < CHANGE_TTL && grants.has(row.machine));
+  let selected = recent;
+  if (params.receipt !== undefined) selected = selected.filter(row => row.receipt === params.receipt);
+  return {
+    automation: params.receipt !== undefined && selected.some(row => {
+      const grant = grants.get(row.machine);
+      return grant?.automation === true && grant.grantId === row.grantId;
+    }),
+    changes: selected.map(({ receipt, grantId, ...change }) => change)
+  };
+}
+
+// Full manual snapshots are retained only while their request is in flight.
+const viewRequests = new Map();
+async function panelSnapshot(params) {
+  await remote.boundProfile(params);
+  const { machine, binding } = params;
+  const grant = grants.get(machine);
+  if (params.watchedOnly === true && (!grant || grant.binding !== binding)) throw new MachineError('MACHINE_NOT_FOUND');
+  if (!grant) {
+    const snapshot = await remote.snapshot(params, { bound: true });
+    return { ...snapshot, capturedAt: Date.now(), version: ++snapshotVersion };
+  }
+  const codes = { auth_required: 'MACHINE_AUTH_REQUIRED', host_key: 'MACHINE_HOST_KEY',
+    incompatible: 'MACHINE_INCOMPATIBLE', offline: 'MACHINE_OFFLINE', timeout: 'MACHINE_TIMEOUT',
+    invalid: 'MACHINE_INVALID_RESPONSE', disabled: 'MACHINE_NOT_FOUND' };
+  if (params.watchedOnly === true && ['auth_required','host_key','incompatible'].includes(watch.status(machine).state)) {
+    throw new MachineError(codes[watch.status(machine).state]);
+  }
+  if (params.watchedOnly !== true && grant.realtime && grant.transportCode) {
+    // An individual retry permits a fresh capability check. Global refresh and
+    // background hint callbacks never reset authentication/host-key stops.
+    bridges.stop(machine); grant.transport = 'polling'; grant.transportCode = null;
+    watch.streaming(machine, false);
+  }
+  const active = viewRequests.get(machine);
+  if (active?.grant === grant) return active.promise;
+  const view = { grant };
+  viewRequests.set(machine, view);
+  view.promise = watch.refresh(machine).then(status => {
+    if (grants.get(machine) !== grant || status.binding !== binding) throw new MachineError('MACHINE_NOT_FOUND');
+    if (!view.snapshot || status.state !== 'online') throw new MachineError(codes[status.state] || 'MACHINE_CLI_FAILED');
+    return view.snapshot;
+  }).finally(() => { if (viewRequests.get(machine) === view) viewRequests.delete(machine); });
+  return view.promise;
+}
+async function panelRead(params) {
+  const { machine, session, binding, pane_id, terminal_id } = params;
+  if (typeof pane_id !== 'string' || !pane_id || typeof terminal_id !== 'string' || !terminal_id) {
+    throw new MachineError('MACHINE_TARGET_INVALID');
+  }
+  const identity = { machine, session, binding };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 95000);
+  const options = { bound: true, signal: ctrl.signal };
+  async function stillSame(fresh) {
+    const result = await remote.snapshot(identity, { ...options, fresh });
+    if (!result.snapshot.panes.some(p => p.pane_id === pane_id && p.terminal_id === terminal_id)) {
+      throw new MachineError('MACHINE_TARGET_INVALID');
+    }
+  }
+  try {
+    await stillSame(false);
+    const result = await remote.read({ ...identity, pane_id, lines: params.lines, source: 'visible' }, options);
+    await stillSame(true);
+    return { ...result, terminal_id };
+  } catch (e) {
+    if (ctrl.signal.aborted) throw new MachineError('MACHINE_TIMEOUT');
+    throw e;
+  } finally { clearTimeout(timer); }
+}
+
+const remoteReads = new Map([
+  ['herdr/remote-snapshot', remote.snapshot],
+  ['herdr/remote-read', remote.read],
+  ['herdr/watch-set', setWatch],
+  ['herdr/watch-snapshot', panelSnapshot],
+  ['herdr/watch-cache', cachedSnapshot],
+  ['herdr/watch-read', panelRead]
+]);
+
 const handlers = {
+  'herdr/machines': () => remote.machines(),
+  'herdr/watch-profiles': profiles,
+  'herdr/watch-presence': presence,
+  'herdr/watch-stop-all': stopAllWatches,
+  'herdr/remote-changes': () => remoteChanges({}),
+  'herdr/watch-wake': async params => {
+    if (!Array.isArray(params.receipts) || params.receipts.length > 128) return { authorized: false };
+    await remoteChanges({}); // purge expired/revoked
+    return { authorized: recent.some(row => {
+      const grant = grants.get(row.machine);
+      return grant?.automation === true && row.grantId === grant.grantId && params.receipts.includes(row.receipt);
+    }) };
+  },
+  'herdr/watch-receipt': params => typeof params.receipt === 'string' ? remoteChanges(params) : { changes: [] },
+
   async ping() {
     return callOnce('ping', {}, 10000);
   },
@@ -1440,7 +1803,8 @@ function enqueueTmuxSend(dest, serverPid, task, allowHeld, writeDeadline) {
   return run;
 }
 
-readline.createInterface({ input: process.stdin }).on('line', async function (line) {
+const input = readline.createInterface({ input: process.stdin });
+input.on('line', async function (line) {
   let request;
   try {
     request = JSON.parse(line);
@@ -1448,20 +1812,49 @@ readline.createInterface({ input: process.stdin }).on('line', async function (li
     fail(null, -32700, 'Parse error');
     return;
   }
-  const handler = handlers[request.method];
+  const params = request.params || {};
+  const remoteRead = remoteReads.get(request.method);
+  // A selector must never reach the generic socket RPC, local write queues or tmux.
+  const foreignIdentity = obj => obj && (obj.machineId !== undefined || obj.binding !== undefined || obj.sessionId !== undefined);
+  if ((!remoteRead && foreignIdentity(params)) || foreignIdentity(params.params)
+      || (!remoteRead && params.machine !== undefined && params.machine !== 'local')
+      || (params.params?.machine !== undefined && params.params.machine !== 'local')) {
+    fail(request.id, -32602, 'MACHINE_NOT_SUPPORTED');
+    return;
+  }
+  const handler = remoteRead || (Object.hasOwn(handlers, request.method) && handlers[request.method]);
   if (!handler) {
     fail(request.id, -32601, 'Method not found: ' + request.method);
     return;
   }
   try {
-    const result = await handler(request.params || {});
+    const result = await handler(params);
     reply({ jsonrpc: '2.0', id: request.id, result: result });
   } catch (error) {
+    if (remoteRead || ['herdr/machines', 'herdr/watch-profiles', 'herdr/remote-changes', 'herdr/watch-receipt'].includes(request.method)) {
+      fail(request.id, -32000, error instanceof MachineError ? error.code : 'MACHINE_CLI_FAILED');
+      return;
+    }
     fail(request.id, -32000, error && error.message ? error.message : String(error));
   }
 });
 
+function stopRemote() {
+  clearTimeout(presenceTimer);
+  visiblePanels.clear(); revisions.clear();
+  clearTimeout(expiryTimer);
+  clearTimeout(cacheTimer);
+  panelCache.clear();
+  void bridges.close();
+  watch.close();
+  viewRequests.clear();
+  remote.close();
+  grants.clear(); pendingGrants.clear(); recent = [];
+}
+input.on('close', stopRemote);
+for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, () => { stopRemote(); process.exit(0); });
 process.on('exit', function () {
+  stopRemote();
   if (subscription.socket) {
     try { subscription.socket.destroy(); } catch (error) { void error; }
   }

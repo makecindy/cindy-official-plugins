@@ -477,3 +477,28 @@ textarea:focus-visible {
     transition: none !important;
   }
 }
+
+
+/* Remote groups reuse workspace chips but never the local terminal composer. */
+[hidden] { display: none !important; }
+.machine { min-width: 0; border-top: 1px solid var(--pc-line); }
+.machine-heading {
+  display: flex; align-items: baseline; gap: 6px; width: 100%; min-width: 0;
+  padding: 8px 2px; background: transparent; border: 0; color: var(--pc-text);
+  font: inherit; font-weight: 600; text-align: start; cursor: pointer;
+}
+.machine-heading::before { content: '▸'; color: var(--pc-muted); }
+.machine-heading[aria-expanded="true"]::before { content: '▾'; }
+.machine-title { min-width: 0; overflow-wrap: anywhere; }
+.machine-status { flex: none; margin-inline-start: auto; color: var(--pc-muted); font-size: 11px; font-weight: 400; }
+.machine-content { min-width: 0; padding: 0 2px 10px 10px; }
+.machine-meta, .machine-note, .machine-diag { color: var(--pc-muted); font-size: 11px; overflow-wrap: anywhere; }
+.machine-meta, .machine-note { margin: 3px 0 6px; }
+.machine-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.machine-action { color: var(--pc-text); background: var(--pc-sunken); border: 1px solid var(--pc-line);
+  border-radius: 6px; padding: 2px 7px; font: inherit; font-size: 12px; cursor: pointer; }
+.machine-switch { color: var(--pc-muted); font-size: 12px; display: inline-flex; align-items: center; gap: 3px; }
+.machine-switch input { accent-color: var(--pc-accent); }
+.machine-diag { margin: 6px 0 0; }
+.machine-diag summary { cursor: pointer; }
+#remote-detail { margin: 0 0 10px; }
