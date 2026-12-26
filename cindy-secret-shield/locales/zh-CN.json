@@ -7,15 +7,15 @@
   },
   "tools": {
     "run_with_secrets": {
-      "description": "在当前任务的本地工作目录中执行 shell 命令：执行前在本地将命令及环境变量中的密盾占位符（如 {{PASSWORD_...}}、{{API_KEY_...}}）还原为真值，返回前自动重新脱敏 stdout/stderr。仅限本地工作目录；远端工作区与只读状态受限。",
+      "description": "在当前任务的本地工作目录中执行 shell 命令：执行前在本地将通过 env 传入的密盾占位符（如 {{PASSWORD_...}}、{{API_KEY_...}}）还原为真值，返回前自动重新脱敏 stdout/stderr。为防止命令注入，禁止把占位符直接拼接在 command 源码中，请在命令里用双引号引用 env 环境变量。仅限本地可写工作目录。",
       "parameters": {
         "/properties/command": {
           "title": "命令",
-          "description": "要在本地执行的 shell 命令，直接原样传入密盾占位符（例如 curl -u user:{{PASSWORD_a1b2c3d4}} https://example.com）。"
+          "description": "要在本地执行的 shell 命令。请勿在此直接内联占位符；将占位符放进 env 并用双引号引用变量（例如 curl -u \"user:$SECRET_PW\" https://example.com）。"
         },
         "/properties/env": {
           "title": "环境变量",
-          "description": "可选的附加环境变量键值对，值中的占位符会在启动子进程前于本地还原。"
+          "description": "附加环境变量键值对，值中的密盾占位符会在启动子进程前于本地还原为真值。"
         },
         "/properties/cwd": {
           "title": "工作子目录",

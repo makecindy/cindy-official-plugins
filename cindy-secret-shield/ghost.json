@@ -5,8 +5,8 @@
   "name": "Secret Shield",
   "author": "Jiao77",
   "icon": "assets/icon.png",
-  "version": "1.0.3",
-  "releaseNotes": "Added custom plugin icon, Japanese and Korean locales, and author metadata.",
+  "version": "1.0.4",
+  "releaseNotes": "Security hardening: require secret placeholders in run_with_secrets to pass via env only (blocking shell injection), reject dangling/target symlinks with lstat + O_NOFOLLOW in write_with_secrets, run two-pass request redaction so repeated unlabeled secrets never leak, remove the 64 KiB large-text bypass, and kill full process trees on command timeout.",
   "entry": "main.js",
   "launch": "on-demand",
   "description": "Masks passwords, API keys, and tokens with placeholders before requests reach AI vendors, and restores them locally during tool execution.",
@@ -33,19 +33,19 @@
     {
       "name": "run_with_secrets",
       "exposure": "startup",
-      "description": "Run a local shell command in the current task's local working directory after restoring Secret Shield placeholders (such as {{PASSWORD_...}} or {{API_KEY_...}}) in the command and optional env values, then re-mask any secrets found in stdout/stderr before returning. Requires a local working directory; refuses remote or read-only workspaces.",
+      "description": "Run a local shell command in the current task's local working directory after restoring Secret Shield placeholders (such as {{PASSWORD_...}} or {{API_KEY_...}}) passed via the env object, then re-mask any secrets found in stdout/stderr before returning. Placeholders are disallowed directly inside command source to prevent shell injection; reference env vars with double quotes instead. Requires a local working directory; refuses remote or read-only workspaces.",
       "parameters": {
         "type": "object",
         "properties": {
           "command": {
             "type": "string",
             "title": "Command",
-            "description": "Shell command to execute locally. Pass Secret Shield placeholders verbatim (for example curl -u user:{{PASSWORD_a1b2c3d4}} https://example.com)."
+            "description": "Shell command to execute locally. Do not inline placeholders here; pass placeholders in env and reference them with double quotes (for example curl -u \"user:$SECRET_PW\" https://example.com)."
           },
           "env": {
             "type": "object",
             "title": "Environment variables",
-            "description": "Optional key-value map of extra environment variables; placeholders inside values are restored locally before starting the process.",
+            "description": "Key-value map of extra environment variables; Secret Shield placeholders inside values are restored locally before starting the process.",
             "additionalProperties": {
               "type": "string"
             }

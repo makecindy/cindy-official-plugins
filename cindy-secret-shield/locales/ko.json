@@ -7,15 +7,15 @@
   },
   "tools": {
     "run_with_secrets": {
-      "description": "명령어와 선택적 환경 변수에 포함된 Secret Shield 플레이스홀더({{PASSWORD_...}}, {{API_KEY_...}} 등)를 로컬에서 실제 값으로 복원한 뒤 현재 로컬 작업 디렉터리에서 셸 명령을 실행하고, 반환 전에 stdout/stderr의 민감 값을 다시 마스킹합니다. 로컬 작업 디렉터리가 필요하며 원격 또는 읽기 전용 워크스페이스에서는 거부됩니다.",
+      "description": "env 객체를 통해 전달된 Secret Shield 플레이스홀더({{PASSWORD_...}}, {{API_KEY_...}} 등)를 로컬에서 실제 값으로 복원한 뒤 현재 로컬 작업 디렉터리에서 셸 명령을 실행하고, 반환 전에 stdout/stderr의 민감 값을 다시 마스킹합니다. 셸 인젝션 방지를 위해 command 문자열에 플레이스홀더를 직접 삽입할 수 없습니다. 로컬 쓰기 가능 작업 디렉터리가 필요합니다.",
       "parameters": {
         "/properties/command": {
           "title": "명령어",
-          "description": "로컬에서 실행할 셸 명령어. Secret Shield 플레이스홀더를 그대로 전달하세요(예: curl -u user:{{PASSWORD_a1b2c3d4}} https://example.com)."
+          "description": "로컬에서 실행할 셸 명령어. 플레이스홀더를 직접 넣지 말고 env로 전달한 뒤 큰따옴표 환경 변수로 참조하세요(예: curl -u \"user:$SECRET_PW\" https://example.com)."
         },
         "/properties/env": {
           "title": "환경 변수",
-          "description": "추가 환경 변수 키-값 맵(선택). 프로세스 시작 전에 값 안의 플레이스홀더를 로컬에서 복원합니다."
+          "description": "추가 환경 변수 키-값 맵. 프로세스 시작 전에 값 안의 Secret Shield 플레이스홀더를 로컬에서 복원합니다."
         },
         "/properties/cwd": {
           "title": "작업 하위 디렉터리",

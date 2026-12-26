@@ -625,10 +625,6 @@
       var str = String(text);
       if (!str || str.length < 4) return { text: str, hits: [] };
       if (RETAINED_TOKEN_RE.test(str)) return { text: str, hits: [] };
-      // Skip giant opaque base64 blobs (>64KB without whitespace)
-      if (str.length > 65536 && !/\s/.test(str.slice(0, 256))) {
-        return { text: str, hits: [] };
-      }
 
       var dryRun = Boolean(options && options.dryRun);
       var existingPlaceholders = findExistingPlaceholderRanges(str);
@@ -801,6 +797,9 @@
         if (value.type === 'base64' && typeof value.data === 'string') {
           return { value: value, hits: [], changed: false };
         }
+        if (value.inlineData && typeof value.inlineData === 'object' && typeof value.inlineData.data === 'string' && typeof value.inlineData.mimeType === 'string') {
+          return { value: value, hits: [], changed: false };
+        }
         var keys = Object.keys(value);
         var objHits = [];
         var objChanged = false;
@@ -949,14 +948,45 @@
       return entries;
     }
 
+    function maskTextTwoPass(text, options) {
+      var before = rawToEntry.size;
+      var first = maskText(text, options);
+      if ((options && options.dryRun) || rawToEntry.size === before) {
+        return first;
+      }
+      // Second pass catches earlier or later unlabeled occurrences of newly discovered secrets
+      var second = maskText(first.text, options);
+      if (second.hits.length === 0) return first;
+      return {
+        text: second.text,
+        hits: first.hits.concat(second.hits)
+      };
+    }
+
+    function maskStructuredValueTwoPass(value, options) {
+      var before = rawToEntry.size;
+      var first = maskStructuredValue(value, options, null);
+      if ((options && options.dryRun) || rawToEntry.size === before) {
+        return first;
+      }
+      // Second pass catches earlier or later unlabeled occurrences across the entire request
+      var second = maskStructuredValue(first.value, options, null);
+      if (!second.changed) return first;
+      return {
+        value: second.value,
+        hits: first.hits.concat(second.hits),
+        changed: true
+      };
+    }
+
     return {
       getConfig: function () { return JSON.parse(JSON.stringify(config)); },
       updateConfig: updateConfig,
       registerSecret: registerSecret,
       removePlaceholder: removePlaceholder,
       clearVault: clearVault,
-      maskText: maskText,
-      maskStructuredValue: maskStructuredValue,
+      maskText: maskTextTwoPass,
+      maskStructuredValue: maskStructuredValueTwoPass,
       unmaskText: unmaskText,
       unmaskStructuredValue: unmaskStructuredValue,
       findPlaceholdersInValue: findPlaceholdersInValue,

@@ -49,6 +49,46 @@ test('masks passwords, API keys, JWTs, URL passwords, and auth headers determini
   assert.equal(vault.unmaskText(res1.text).text, raw);
 });
 
+test('two-pass masking catches earlier and later unlabeled occurrences in the same request', () => {
+  const vault = Redactor.createVault({ salt: 'fixed-test-salt-1234', secrets: true });
+  const req = {
+    model: 'demo-model',
+    messages: [
+      { role: 'user', content: 'Earlier bare mention: ExampleSecret7788' },
+      { role: 'user', content: 'password=ExampleSecret7788 and Repeat ExampleSecret7788' }
+    ]
+  };
+  const masked = vault.maskStructuredValue(req);
+  assert.equal(masked.changed, true);
+  const serialized = JSON.stringify(masked.value);
+  assert.ok(!serialized.includes('ExampleSecret7788'), 'No plaintext copy may remain anywhere in request');
+  const matches = serialized.match(/\{\{PASSWORD_[a-z0-9]{8}\}\}/g) || [];
+  assert.equal(matches.length, 3);
+  assert.equal(new Set(matches).size, 1);
+});
+
+test('large (>64 KiB) space-free minified JSON is still masked while media base64 fields are skipped', () => {
+  const vault = Redactor.createVault({ salt: 'fixed-test-salt-1234', secrets: true });
+  const filler = 'x'.repeat(70000);
+  const bigJson = `{"blob":"${filler}","password":"MinifiedSecret#9988"}`;
+  const res = vault.maskText(bigJson);
+  assert.ok(!res.text.includes('MinifiedSecret#9988'));
+  assert.match(res.text, /\{\{PASSWORD_[a-z0-9]{8}\}\}/);
+
+  const mediaReq = {
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'password=NotTouchedMediaBase64' } },
+          { inlineData: { mimeType: 'image/png', data: 'password=NotTouchedInlineData' } }
+        ]
+      }
+    ]
+  };
+  assert.equal(vault.maskStructuredValue(mediaReq).changed, false);
+});
+
 test('preserves template placeholders, retained tokens, thinking signatures, and base64 images', () => {
   const vault = Redactor.createVault({ salt: 'fixed-test-salt-1234', secrets: true });
   const req = {
@@ -57,8 +97,7 @@ test('preserves template placeholders, retained tokens, thinking signatures, and
       {
         role: 'user',
         content: [
-          { type: 'text', text: 'password=${DB_PASS} api_key=<your_key> AUTH_TOKEN=<Bearer后的token值>\\n token=true retained=__cindy_retained__:0123456789abcdef' },
-          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'password=should_not_touch_base64_blob' } }
+          { type: 'text', text: 'password=${DB_PASS} api_key=<your_key> AUTH_TOKEN=<Bearer后的token值>\\n token=true retained=__cindy_retained__:0123456789abcdef' }
         ]
       },
       {
@@ -93,6 +132,98 @@ test('supports custom rules, allowlist, and optional PII masking', () => {
   assert.ok(!res.text.includes('alice@corp.example.test'));
   assert.ok(!res.text.includes('13800138000'));
   assert.equal(vault.unmaskText(res.text).text, text);
+});
+
+test('blocks inline placeholders in shell command, passes metacharacter passwords safely via env, rejects dangling symlinks, and cleans up timed-out process trees', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-shield-sec-'));
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-shield-outside-'));
+  try {
+    const sent = [];
+    const mockCindy = {
+      send: async (m) => { sent.push(m); },
+      node: {
+        request: async (req) => {
+          if (req.method === 'shield/run') return { ok: true, result: await Worker.handleRun(req.params) };
+          if (req.method === 'shield/write') return { ok: true, result: Worker.handleWrite(req.params) };
+          return { ok: false, message: 'unknown method' };
+        }
+      }
+    };
+    const brain = Main.createBrain(mockCindy, null, null);
+    await brain.loadConfig(false);
+
+    // Password containing shell metacharacters
+    const trickySecret = 'Pw;echo_INJECTED&$(uname)';
+    const entry = brain.vault.registerSecret(trickySecret, 'PASSWORD', 'manual');
+    const ph = entry.placeholder;
+
+    // 1. Direct placeholder in command string must be rejected
+    await brain.handleHostMessage({
+      type: 'tool-call',
+      callId: 'call-inline-reject',
+      tool: 'run_with_secrets',
+      args: {
+        command: `echo ${ph}`,
+        session_context: { session_id: 's1', workdir: tmpDir, workdir_is_local: true, workdir_is_read_only: false }
+      }
+    });
+    const inlineRes = sent.pop();
+    assert.equal(inlineRes.ok, false);
+    assert.equal(inlineRes.errorCode, 'INVALID_ARGS');
+
+    // 2. Passing metacharacter password via env must execute safely as pure data
+    await brain.handleHostMessage({
+      type: 'tool-call',
+      callId: 'call-env-safe',
+      tool: 'run_with_secrets',
+      args: {
+        command: 'printf "LEN=%s VAL=%s\\n" "${#SECRET_PW}" "$SECRET_PW"',
+        env: { SECRET_PW: ph },
+        session_context: { session_id: 's1', workdir: tmpDir, workdir_is_local: true, workdir_is_read_only: false }
+      }
+    });
+    const envRes = sent.pop();
+    assert.equal(envRes.ok, true);
+    assert.equal(envRes.result.exitCode, 0);
+    assert.ok(envRes.result.stdout.includes(`LEN=${trickySecret.length}`));
+    assert.ok(!envRes.result.stdout.includes('echo_INJECTED'));
+    assert.ok(envRes.result.stdout.includes(ph));
+    assert.equal(envRes.result.outputSecretsMasked, 1);
+
+    // 3. Dangling symlink pointing outside workdir must be rejected without creating external file
+    const outsideTarget = path.join(outsideDir, 'escaped.env');
+    const danglingLink = path.join(tmpDir, 'dangling.env');
+    fs.symlinkSync(outsideTarget, danglingLink);
+    await brain.handleHostMessage({
+      type: 'tool-call',
+      callId: 'call-dangling',
+      tool: 'write_with_secrets',
+      args: {
+        path: 'dangling.env',
+        mode: 'write',
+        content: `SECRET=${ph}\n`,
+        session_context: { session_id: 's1', workdir: tmpDir, workdir_is_local: true, workdir_is_read_only: false }
+      }
+    });
+    const danglingRes = sent.pop();
+    assert.equal(danglingRes.ok, false);
+    assert.equal(fs.existsSync(outsideTarget), false, 'Outside file must never be created via dangling symlink');
+
+    // 4. Timeout terminates child process tree and resolves promptly
+    const startedAt = Date.now();
+    const timed = await Worker.handleRun({
+      workdir: tmpDir,
+      command: 'sleep 30 & wait',
+      timeoutMs: 1000,
+      pairs: []
+    });
+    const elapsed = Date.now() - startedAt;
+    assert.equal(timed.timedOut, true);
+    assert.ok(elapsed < 6000, `Timed-out command took too long to settle: ${elapsed}ms`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
 });
 
 test('end-to-end will-model-request -> run_with_secrets -> write_with_secrets -> did-tool-result', async () => {

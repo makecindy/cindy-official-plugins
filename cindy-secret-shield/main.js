@@ -626,10 +626,6 @@
       var str = String(text);
       if (!str || str.length < 4) return { text: str, hits: [] };
       if (RETAINED_TOKEN_RE.test(str)) return { text: str, hits: [] };
-      // Skip giant opaque base64 blobs (>64KB without whitespace)
-      if (str.length > 65536 && !/\s/.test(str.slice(0, 256))) {
-        return { text: str, hits: [] };
-      }
 
       var dryRun = Boolean(options && options.dryRun);
       var existingPlaceholders = findExistingPlaceholderRanges(str);
@@ -802,6 +798,9 @@
         if (value.type === 'base64' && typeof value.data === 'string') {
           return { value: value, hits: [], changed: false };
         }
+        if (value.inlineData && typeof value.inlineData === 'object' && typeof value.inlineData.data === 'string' && typeof value.inlineData.mimeType === 'string') {
+          return { value: value, hits: [], changed: false };
+        }
         var keys = Object.keys(value);
         var objHits = [];
         var objChanged = false;
@@ -950,14 +949,45 @@
       return entries;
     }
 
+    function maskTextTwoPass(text, options) {
+      var before = rawToEntry.size;
+      var first = maskText(text, options);
+      if ((options && options.dryRun) || rawToEntry.size === before) {
+        return first;
+      }
+      // Second pass catches earlier or later unlabeled occurrences of newly discovered secrets
+      var second = maskText(first.text, options);
+      if (second.hits.length === 0) return first;
+      return {
+        text: second.text,
+        hits: first.hits.concat(second.hits)
+      };
+    }
+
+    function maskStructuredValueTwoPass(value, options) {
+      var before = rawToEntry.size;
+      var first = maskStructuredValue(value, options, null);
+      if ((options && options.dryRun) || rawToEntry.size === before) {
+        return first;
+      }
+      // Second pass catches earlier or later unlabeled occurrences across the entire request
+      var second = maskStructuredValue(first.value, options, null);
+      if (!second.changed) return first;
+      return {
+        value: second.value,
+        hits: first.hits.concat(second.hits),
+        changed: true
+      };
+    }
+
     return {
       getConfig: function () { return JSON.parse(JSON.stringify(config)); },
       updateConfig: updateConfig,
       registerSecret: registerSecret,
       removePlaceholder: removePlaceholder,
       clearVault: clearVault,
-      maskText: maskText,
-      maskStructuredValue: maskStructuredValue,
+      maskText: maskTextTwoPass,
+      maskStructuredValue: maskStructuredValueTwoPass,
       unmaskText: unmaskText,
       unmaskStructuredValue: unmaskStructuredValue,
       findPlaceholdersInValue: findPlaceholdersInValue,
@@ -1111,7 +1141,7 @@
     var HINT_MARKER = '[Secret Shield]';
     var PLACEHOLDER_HINT =
       '\n\n[Secret Shield] Strings matching {{KIND_xxxxxxxx}} (such as {{PASSWORD_...}}, {{API_KEY_...}}, {{TOKEN_...}}, {{SECRET_...}}, {{CUSTOM_...}}) are local placeholders for sensitive credentials kept on the user\'s machine. ' +
-      'Never guess, modify, or ask the user to repeat the plaintext. Whenever you need to run a shell command or write/edit a file using these credentials, you MUST call Secret Shield\'s run_with_secrets or write_with_secrets tool with the exact placeholder(s) (do not pass placeholders to a plain terminal/file tool, which cannot restore them). Secret Shield restores the real value locally and re-masks the output.';
+      'Never guess, modify, or ask the user to repeat the plaintext. Whenever you need to run a shell command or write/edit a file using these credentials, you MUST call Secret Shield\'s run_with_secrets or write_with_secrets tool (do not pass placeholders to a plain terminal/file tool, which cannot restore them). For run_with_secrets, pass placeholders ONLY inside the "env" object (e.g. env: { "SECRET_PW": "{{PASSWORD_...}}" }) and reference them with double quotes in command (e.g. "$SECRET_PW")—never inline placeholders directly into the command string. Secret Shield restores the real value locally and re-masks the output.';
 
     function appendPlaceholderGuidance(req) {
       if (!req || typeof req !== 'object') return req;
@@ -1387,8 +1417,22 @@
         }
         var timeoutMs = Math.min(120000, Math.max(1000, Number(args.timeout_ms) || 30000));
         var envObj = args.env && typeof args.env === 'object' && !Array.isArray(args.env) ? args.env : undefined;
-        var usedPlaceholders = vault.findPlaceholdersInValue({ command: command, env: envObj });
-        // Pass only placeholders used in this call (least privilege) plus all known pairs for output re-masking
+        // Reject placeholders embedded directly in shell command source to prevent shell injection
+        var cmdPlaceholders = vault.findPlaceholdersInValue(command);
+        if (cmdPlaceholders.length > 0 || Redactor.PLACEHOLDER_RE.test(command)) {
+          Redactor.PLACEHOLDER_RE.lastIndex = 0;
+          await runtimeCindy.send({
+            type: 'tool-result',
+            callId: msg.callId,
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            message: 'Do not embed Secret Shield placeholders directly in command source (risk of shell injection). Pass placeholders via the "env" object (e.g. env: { "SECRET_PW": "{{PASSWORD_...}}" }) and reference them safely with double quotes in command (e.g. "$SECRET_PW").'
+          });
+          return;
+        }
+        Redactor.PLACEHOLDER_RE.lastIndex = 0;
+        var usedPlaceholders = vault.findPlaceholdersInValue(envObj);
+        // Pass only placeholders used in env for this call (least privilege)
         var allPairs = vault.exportKnownPairsForWorker(null);
         var usedPairs = vault.exportKnownPairsForWorker(usedPlaceholders);
 
@@ -1424,7 +1468,7 @@
         var maskedStderr = vault.maskText(rawRes.stderr || '', { dryRun: false });
         if (usedPlaceholders.length > 0) {
           // Track restore hits in main vault
-          vault.unmaskStructuredValue({ command: command, env: envObj }, true);
+          vault.unmaskStructuredValue(envObj, true);
           stats.toolCallsRestored++;
         }
         var workerMaskHits = Number(rawRes.workerOutputMasked) || 0;

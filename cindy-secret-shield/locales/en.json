@@ -7,15 +7,15 @@
   },
   "tools": {
     "run_with_secrets": {
-      "description": "Run a local shell command in the current task's local working directory after restoring Secret Shield placeholders (such as {{PASSWORD_...}} or {{API_KEY_...}}) in the command and optional env values, then re-mask any secrets found in stdout/stderr before returning. Requires a local working directory; refuses remote workspaces and respects read-only workspace checks when write_allowed is false.",
+      "description": "Run a local shell command in the current task's local working directory after restoring Secret Shield placeholders (such as {{PASSWORD_...}} or {{API_KEY_...}}) passed via the env object, then re-mask any secrets found in stdout/stderr before returning. Placeholders are disallowed directly inside command source to prevent shell injection; reference env vars with double quotes instead. Requires a local working directory; refuses remote or read-only workspaces.",
       "parameters": {
         "/properties/command": {
           "title": "Command",
-          "description": "Shell command to execute locally. Pass Secret Shield placeholders verbatim (for example curl -u user:{{PASSWORD_a1b2c3d4}} https://example.com)."
+          "description": "Shell command to execute locally. Do not inline placeholders here; pass placeholders in env and reference them with double quotes (for example curl -u \"user:$SECRET_PW\" https://example.com)."
         },
         "/properties/env": {
           "title": "Environment variables",
-          "description": "Optional key-value map of extra environment variables; placeholders inside values are restored locally before starting the process."
+          "description": "Key-value map of extra environment variables; Secret Shield placeholders inside values are restored locally before starting the process."
         },
         "/properties/cwd": {
           "title": "Working directory",

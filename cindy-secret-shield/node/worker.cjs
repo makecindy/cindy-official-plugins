@@ -7,6 +7,7 @@ const readline = require('node:readline');
 
 const MAX_OUTPUT_BYTES = 256 * 1024;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
+const PLACEHOLDER_SCAN_RE = /\{\{[A-Z][A-Z0-9_]{0,23}_[a-z0-9]{8}\}\}/;
 
 function reply(message) {
   process.stdout.write(JSON.stringify(message) + '\n');
@@ -49,6 +50,11 @@ function maskWithPairs(text, pairs) {
   return { text: out, count };
 }
 
+function isInsideRoot(realRoot, candidatePath) {
+  const rel = path.relative(realRoot, candidatePath);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 function resolveInsideWorkdir(workdir, relativePath, allowRoot) {
   if (typeof workdir !== 'string' || !workdir.trim()) {
     throw new Error('Missing local working directory.');
@@ -63,23 +69,78 @@ function resolveInsideWorkdir(workdir, relativePath, allowRoot) {
     throw new Error('Path must be relative to the local working directory, not an absolute path.');
   }
   const candidate = path.resolve(realRoot, rawTarget);
-  const rel = path.relative(realRoot, candidate);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+  if (!isInsideRoot(realRoot, candidate)) {
     throw new Error('Target path escapes the local working directory.');
   }
-  // Check existing ancestor realpath to prevent symlink escape
-  let cursor = candidate;
-  while (!fs.existsSync(cursor)) {
-    const parent = path.dirname(cursor);
-    if (parent === cursor) break;
-    cursor = parent;
+
+  // Walk every path segment with lstat so dangling symlinks cannot slip past existsSync.
+  const relFromRoot = path.relative(realRoot, candidate);
+  const segments = relFromRoot ? relFromRoot.split(path.sep) : [];
+  let current = realRoot;
+  for (let i = 0; i < segments.length; i++) {
+    const next = path.join(current, segments[i]);
+    let st;
+    try {
+      st = fs.lstatSync(next);
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        // Remaining segments do not exist yet; current is already verified inside realRoot.
+        return path.join(current, ...segments.slice(i));
+      }
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      const isFinalSegment = i === segments.length - 1;
+      if (isFinalSegment && !allowRoot) {
+        throw new Error('Refusing to write through a symbolic link.');
+      }
+      let resolvedLink;
+      try {
+        resolvedLink = fs.realpathSync(next);
+      } catch (err) {
+        // Dangling symlink (or unresolvable symlink target)
+        throw new Error('Target path traverses a dangling or unresolvable symbolic link.');
+      }
+      if (!isInsideRoot(realRoot, resolvedLink)) {
+        throw new Error('Target path resolves through a symbolic link outside the local working directory.');
+      }
+      current = resolvedLink;
+    } else {
+      current = next;
+    }
   }
-  const realAncestor = fs.realpathSync(cursor);
-  const ancestorRel = path.relative(realRoot, realAncestor);
-  if (ancestorRel.startsWith('..') || path.isAbsolute(ancestorRel)) {
-    throw new Error('Target path resolves through a symlink outside the local working directory.');
+  return current;
+}
+
+function killProcessTree(child) {
+  if (!child || !child.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' });
+    } catch {}
+    return;
   }
-  return candidate;
+  // Negative PID targets the entire detached process group (shell + all children).
+  try {
+    process.kill(-child.pid, 'SIGTERM');
+  } catch {
+    try { child.kill('SIGTERM'); } catch {}
+  }
+}
+
+function forceKillProcessTree(child) {
+  if (!child || !child.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' });
+    } catch {}
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    try { child.kill('SIGKILL'); } catch {}
+  }
 }
 
 function handleRun(params) {
@@ -88,6 +149,19 @@ function handleRun(params) {
     const commandRaw = typeof params?.command === 'string' ? params.command : '';
     if (!commandRaw.trim()) {
       reject(new Error('command must be a non-empty string.'));
+      return;
+    }
+
+    // Security: never interpolate raw secret values directly into shell source code,
+    // because passwords containing spaces, quotes, &, ;, or $() would become shell syntax.
+    const pairs = Array.isArray(params?.pairs) ? params.pairs : [];
+    const hasPlaceholderInCmd = PLACEHOLDER_SCAN_RE.test(commandRaw) ||
+      pairs.some((p) => p && typeof p.placeholder === 'string' && p.placeholder && commandRaw.indexOf(p.placeholder) !== -1);
+    if (hasPlaceholderInCmd) {
+      reject(new Error(
+        'Do not place Secret Shield placeholders directly inside command source (risk of shell syntax injection). ' +
+        'Pass placeholders via the "env" object (e.g. env: { "SECRET_PW": "{{PASSWORD_...}}" }) and reference them safely with double quotes in command (e.g. "$SECRET_PW").'
+      ));
       return;
     }
 
@@ -103,10 +177,7 @@ function handleRun(params) {
       return;
     }
 
-    const pairs = Array.isArray(params?.pairs) ? params.pairs : [];
-    const restoredCmd = restoreWithPairs(commandRaw, pairs);
-    const restoredSet = new Set(restoredCmd.restored);
-
+    const restoredSet = new Set();
     const extraEnv = {};
     if (params?.env && typeof params.env === 'object' && !Array.isArray(params.env)) {
       for (const [k, v] of Object.entries(params.env)) {
@@ -125,13 +196,14 @@ function handleRun(params) {
       ? (process.env.ComSpec || 'cmd.exe')
       : (process.env.SHELL && fs.existsSync(process.env.SHELL) ? process.env.SHELL : '/bin/sh');
     const shellArgs = process.platform === 'win32'
-      ? ['/d', '/s', '/c', restoredCmd.text]
-      : ['-c', restoredCmd.text];
+      ? ['/d', '/s', '/c', commandRaw]
+      : ['-c', commandRaw];
 
     const child = spawn(shell, shellArgs, {
       cwd: execCwd,
       env: { ...process.env, ...extraEnv },
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32'
     });
 
     const stdoutChunks = [];
@@ -141,13 +213,47 @@ function handleRun(params) {
     let stdoutTruncated = false;
     let stderrTruncated = false;
     let timedOut = false;
+    let settled = false;
+    let forceKillTimer = null;
+    let settleFallbackTimer = null;
+
+    function finish(code, signal) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (forceKillTimer) clearTimeout(forceKillTimer);
+      if (settleFallbackTimer) clearTimeout(settleFallbackTimer);
+      const rawStdout = Buffer.concat(stdoutChunks).toString('utf8');
+      const rawStderr = Buffer.concat(stderrChunks).toString('utf8');
+      const maskedOut = maskWithPairs(rawStdout, pairs);
+      const maskedErr = maskWithPairs(rawStderr, pairs);
+      resolve({
+        exitCode: typeof code === 'number' ? code : -1,
+        signal: signal || null,
+        timedOut,
+        stdout: maskedOut.text,
+        stderr: maskedErr.text,
+        stdoutTruncated,
+        stderrTruncated,
+        restoredPlaceholders: Array.from(restoredSet),
+        workerOutputMasked: maskedOut.count + maskedErr.count
+      });
+    }
 
     const timer = setTimeout(() => {
       timedOut = true;
-      try { child.kill('SIGTERM'); } catch {}
-      setTimeout(() => {
-        try { child.kill('SIGKILL'); } catch {}
-      }, 2000).unref();
+      killProcessTree(child);
+      forceKillTimer = setTimeout(() => {
+        forceKillProcessTree(child);
+        try { child.stdout.destroy(); } catch {}
+        try { child.stderr.destroy(); } catch {}
+      }, 500);
+      forceKillTimer.unref?.();
+      // Bounded cleanup fallback in case a lingering descendant held stdio open
+      settleFallbackTimer = setTimeout(() => {
+        finish(-1, 'SIGKILL');
+      }, 1500);
+      settleFallbackTimer.unref?.();
     }, timeoutMs);
 
     child.stdout.on('data', (chunk) => {
@@ -173,29 +279,33 @@ function handleRun(params) {
     });
 
     child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      if (forceKillTimer) clearTimeout(forceKillTimer);
+      if (settleFallbackTimer) clearTimeout(settleFallbackTimer);
       reject(new Error(`Failed to launch command: ${err.message}`));
     });
 
     child.on('close', (code, signal) => {
-      clearTimeout(timer);
-      const rawStdout = Buffer.concat(stdoutChunks).toString('utf8');
-      const rawStderr = Buffer.concat(stderrChunks).toString('utf8');
-      const maskedOut = maskWithPairs(rawStdout, pairs);
-      const maskedErr = maskWithPairs(rawStderr, pairs);
-      resolve({
-        exitCode: typeof code === 'number' ? code : -1,
-        signal: signal || null,
-        timedOut,
-        stdout: maskedOut.text,
-        stderr: maskedErr.text,
-        stdoutTruncated,
-        stderrTruncated,
-        restoredPlaceholders: Array.from(restoredSet),
-        workerOutputMasked: maskedOut.count + maskedErr.count
-      });
+      finish(code, signal);
     });
   });
+}
+
+function writeFileNoFollow(target, content) {
+  const noFollowFlag = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | noFollowFlag;
+  const fd = fs.openSync(target, flags, 0o600);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error('Target is not a regular file.');
+    }
+    fs.writeFileSync(fd, content, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function handleWrite(params) {
@@ -220,7 +330,7 @@ function handleWrite(params) {
       throw new Error('File content exceeds 4 MiB limit.');
     }
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, res.text, 'utf8');
+    writeFileNoFollow(target, res.text);
     return {
       path: relPath,
       mode: 'write',
@@ -236,10 +346,15 @@ function handleWrite(params) {
   if (typeof params?.newText !== 'string') {
     throw new Error('new_text must be a string when mode is "replace".');
   }
-  if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+  let stat;
+  try {
+    stat = fs.lstatSync(target);
+  } catch {
     throw new Error(`Target file does not exist: ${relPath}`);
   }
-  const stat = fs.statSync(target);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`Target must be an existing regular file: ${relPath}`);
+  }
   if (stat.size > MAX_FILE_BYTES) {
     throw new Error('Target file exceeds 4 MiB limit.');
   }
@@ -261,7 +376,7 @@ function handleWrite(params) {
     ? parts.join(newRestored.text)
     : current.replace(oldRestored.text, () => newRestored.text);
   const bytes = Buffer.byteLength(next, 'utf8');
-  fs.writeFileSync(target, next, 'utf8');
+  writeFileNoFollow(target, next);
   return {
     path: relPath,
     mode: 'replace',

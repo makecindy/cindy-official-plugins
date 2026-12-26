@@ -7,15 +7,15 @@
   },
   "tools": {
     "run_with_secrets": {
-      "description": "コマンドや任意の環境変数に含まれる Secret Shield のプレースホルダー（{{PASSWORD_...}}、{{API_KEY_...}} など）をローカルで元の値に復元したうえで、現在のローカル作業ディレクトリ内でシェルコマンドを実行し、返却前に stdout/stderr の機密値を再マスクします。ローカル作業ディレクトリが必須で、リモートや読み取り専用ワークスペースでは拒否されます。",
+      "description": "env オブジェクト経由で渡された Secret Shield のプレースホルダー（{{PASSWORD_...}}、{{API_KEY_...}} など）をローカルで元の値に復元したうえで、現在のローカル作業ディレクトリ内でシェルコマンドを実行し、返却前に stdout/stderr の機密値を再マスクします。シェルインジェクション防止のため command 文字列への直接埋め込みは禁止です。ローカルの書き込み可能な作業ディレクトリが必須です。",
       "parameters": {
         "/properties/command": {
           "title": "コマンド",
-          "description": "ローカルで実行するシェルコマンド。Secret Shield のプレースホルダーをそのまま渡してください（例: curl -u user:{{PASSWORD_a1b2c3d4}} https://example.com）。"
+          "description": "ローカルで実行するシェルコマンド。プレースホルダーを直接埋め込まず、env に渡してダブルクォート付き環境変数で参照してください（例: curl -u \"user:$SECRET_PW\" https://example.com）。"
         },
         "/properties/env": {
           "title": "環境変数",
-          "description": "追加の環境変数マップ（任意）。プロセス起動前に値の中のプレースホルダーをローカルで復元します。"
+          "description": "追加の環境変数マップ。プロセス起動前に値の中の Secret Shield プレースホルダーをローカルで復元します。"
         },
         "/properties/cwd": {
           "title": "作業サブディレクトリ",
