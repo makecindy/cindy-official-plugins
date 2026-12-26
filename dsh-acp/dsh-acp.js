@@ -351,7 +351,7 @@ if (hostRouteState.active && isRemote) {
     );
   } else {
     exitAfterStderr(
-      '[dsh-acp] DeepSeek Harness (dsh) was not found on this computer. Install it with "npm i -g @deepseek-ai/dsh" (requires Node.js 24.9 or later), then start the task again.',
+      '[dsh-acp] DeepSeek Harness (dsh) was not found on this computer. Install it with "npm i -g @deepseek-ai/dsh" (requires Node.js ^24.22.3 or >=26.13.1), then start the task again.',
       NOT_FOUND_EXIT_CODE,
     );
   }

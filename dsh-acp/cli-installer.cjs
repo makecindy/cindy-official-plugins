@@ -22,6 +22,16 @@ async function installed() {
   return { present: !!check.path, runnable: check.available, version: check.version };
 }
 
+/** Upstream dsh engines: ^24.22.3 || >=26.13.1. */
+function supportsDshNode(version) {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(version || '').trim());
+  if (!match) return false;
+  const [major, minor, patch] = match.slice(1).map(Number);
+  if (major === 24) return minor > 22 || (minor === 22 && patch >= 3);
+  if (major === 26) return minor > 13 || (minor === 13 && patch >= 1);
+  return major > 26;
+}
+
 async function npmRuntime() {
   const systemNode = win && process.env.ProgramFiles ? path.join(process.env.ProgramFiles, 'nodejs') : null;
   const dirs = [...candidateDirs(), systemNode].filter(Boolean);
@@ -36,8 +46,7 @@ async function npmRuntime() {
         if (!(await fs.stat(npm)).isFile()) continue;
         const result = await run(node, ['--version'], { timeout: 3000 });
         const version = result.stdout.trim().replace(/^v/, '');
-        const [major, minor] = version.split('.').map(Number);
-        if (major > 24 || (major === 24 && minor >= 9)) return { node, npm, version };
+        if (supportsDshNode(version)) return { node, npm, version };
       } catch { /* Try the next installed Node.js. */ }
     }
   }
@@ -91,4 +100,6 @@ async function install(release, current, report) {
   }
 }
 
-module.exports = createMaintenance({ latest, installed, install, plan });
+const maintenance = createMaintenance({ latest, installed, install, plan });
+module.exports = maintenance;
+module.exports.supportsDshNode = supportsDshNode;
