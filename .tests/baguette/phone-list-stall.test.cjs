@@ -7,7 +7,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),vm=require('node:vm');
-const {createRequire}=require('node:module');
+const {createRequire}=require('node:module'),{EventEmitter}=require('node:events');
 const node=path.resolve('cindy-simulator/node');
 const sim='00000000-0000-4000-8000-0000000000AA',phone='00000000-0000-4000-8000-000000000001',other='00000000-0000-4000-8000-0000000000FF';
 const session='task-1';
@@ -39,13 +39,14 @@ function virtualClock(){
     globals:{Date:VirtualDate,setTimeout:(fn,ms)=>add(fn,ms),clearTimeout:clear,setInterval:(fn,ms)=>add(fn,ms,ms),clearInterval:clear}};
 }
 // `list()`: what devicectl does this time, {ms, rows}. Infinity never answers and is killed at its limit.
-function setup(t,{list,simMs=100,simulators=[sim],openViewer=null}){
+// `simMs` and `android` may be functions: what simctl and the Android list do this time.
+function setup(t,{list,simMs=100,simulators=[sim],openViewer=null,android=()=>({ms:0,rows:[]})}){
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'phone-list-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
   const clock=virtualClock(),{setTimeout:later}=clock.globals,launches=[],modules=new Map();
   const execFile=(file,args,opts,done)=>{
     const tool=args[0]==='devicectl'?'devicectl':args[0]==='simctl'?'simctl':path.basename(file);launches.push(tool);
     const finish=(error,out='')=>done(error,out,'');
-    const {ms,rows=[row()],error}=tool==='devicectl'?list():{ms:tool==='simctl'?simMs:100};
+    const {ms,rows=[row()],error}=tool==='devicectl'?list():{ms:tool!=='simctl'?100:typeof simMs==='function'?simMs():simMs};
     if(ms>opts.timeout)later(()=>finish(Error('killed')),opts.timeout);
     else if(error)later(()=>finish(Error('devicectl failed')),ms);
     else later(()=>{
@@ -58,13 +59,17 @@ function setup(t,{list,simMs=100,simulators=[sim],openViewer=null}){
     'node:child_process':{execFile,spawn(){throw Error('not used');}},
     'node:os':{...os,homedir:()=>home},
     'node:fs/promises':clock.counted(fs.promises),
-    [path.join(node,'viewer.cjs')]:{viewing:()=>false,stopViewer:async()=>({}),openViewer:async()=>({url:`http://simulator.test/#x`})},
+    'node:readline':{createInterface:()=>lines},
+    [path.join(node,'viewer.cjs')]:{viewing:()=>false,reapOrphans(){},configureLive(){},configureControls(){},hasSession:()=>false,forgetSession(){},recycleIfBloated:async()=>{},stopViewer:async()=>({}),openViewer:async()=>({url:`http://simulator.test/#x`})},
     [path.join(node,'physical/viewer.cjs')]:{createViewer:({devices})=>({configure(){},viewing:()=>false,close:async()=>{},open:async udid=>{await devices.target({udid});return {url:`http://phone.test/#${udid}`};}})},
     [path.join(node,'memory-mode.cjs')]:{createMemoryModes:()=>({verify:async()=>({mode:'saving'})})},
-    [path.join(node,'android/index.cjs')]:{createAndroid:()=>({owns:async()=>false,viewer:{close:async()=>{}},dispatch:async()=>({devices:[]})})},
+    [path.join(node,'android/index.cjs')]:{createAndroid:()=>({owns:async()=>false,configure(){},installing:()=>false,pending:()=>null,runningFor:()=>null,viewer:{close:async()=>{},viewing:()=>false,wanted:()=>false},
+      dispatch:async()=>{const {ms,rows}=android();if(ms)await new Promise(done=>later(done,ms));return {devices:rows};}})},
     [path.join(node,'agent.cjs')]:{createAgent:()=>({describe:async d=>({udid:d.udid,elements:[]}),screenshot:async d=>({udid:d.udid}),tap:async d=>({udid:d.udid,execution:'executed'})})},
   };
-  const given={...clock.globals,process:{platform:'darwin',arch:'arm64',env:{}}};
+  const lines=new EventEmitter(),waiting=new Map();let asked=0;
+  const given={...clock.globals,process:{platform:'darwin',arch:'arm64',env:{},on(){},exit(){},stderr:{write(){}},
+    stdout:{write(text){const {id,result}=JSON.parse(text);waiting.get(id)?.(result);waiting.delete(id);}}}};
   // Same realm as the test; only the clock, the platform and the fakes above differ.
   function load(file){
     if(modules.has(file))return modules.get(file).exports;
@@ -78,7 +83,7 @@ function setup(t,{list,simMs=100,simulators=[sim],openViewer=null}){
     vm.compileFunction(fs.readFileSync(file,'utf8'),['module','exports','require','__dirname','__filename',...Object.keys(given)],{filename:file})(module,module.exports,find,path.dirname(file),file,...Object.values(given));
     return module.exports;
   }
-  const {dispatch,DEVICE_SET}=load(path.join(node,'core.cjs'));
+  const {dispatch,DEVICE_SET,startWorker}=load(path.join(node,'core.cjs'));
   for(const udid of simulators){fs.mkdirSync(path.join(DEVICE_SET,udid),{recursive:true});fs.writeFileSync(path.join(DEVICE_SET,udid,'device.plist'),'');}
   const {createTaskBindings}=load(path.join(node,'tasks.cjs')),bindings=path.join(home,'bindings.json');
   const runtime=load(path.join(node,'runtime.cjs')).createRuntime({dispatch,settingsFile:path.join(home,'settings.json'),tasks:createTaskBindings(bindings),existingViewerUrl:()=>openViewer,phoneViewerOpen:()=>!!openViewer});
@@ -89,6 +94,15 @@ function setup(t,{list,simMs=100,simulators=[sim],openViewer=null}){
     during:(first,ms,second)=>clock.settle(Promise.all([runtime.request(...first),new Promise(r=>later(r,ms)).then(()=>runtime.request(...second))])),
     timed:async(method,params)=>{const from=clock.now();const result=await request(method,params);return {result,ms:clock.now()-from};},
     saved:()=>JSON.parse(fs.readFileSync(bindings,'utf8')).bindings[session]?.udid,
+    // The real worker, asked line by line as Cindy does. Cindy stops waiting for a screen list after 5 s.
+    startWorker,
+    screens:async()=>{
+      const from=clock.now(),id=++asked;
+      const answer=new Promise(done=>{waiting.set(id,done);lines.emit('line',JSON.stringify({jsonrpc:'2.0',id,method:'liveScreen.list',params:{_locale:'en'}}));});
+      const result=await clock.settle(Promise.race([answer,new Promise(done=>later(()=>done(null),5000))]));
+      return {ms:clock.now()-from,states:result&&result.screens.map(screen=>[screen.id,screen.state])};
+    },
+    simReads:()=>launches.filter(l=>l==='simctl').length,
     phoneReads:()=>launches.filter(l=>l==='devicectl').length};
 }
 const never=()=>({ms:Infinity}),after=ms=>()=>({ms});
@@ -238,4 +252,48 @@ test('an older read that ends late does not replace a newer one',async t=>{
   gates[1]();assert.equal((await fresh)[0].tunnel,'connected');gates[0]();assert.equal((await old)[0].tunnel,'unavailable');
   const {devices:shown,error}=await devices.inventory({});
   assert.equal(shown[0].tunnel,'connected');assert.equal(shown[0].stale,true);assert.match(error.message,/devicectl failed/);
+});
+
+// The phone's list of live screens (liveScreen.list), through the real worker.
+const droid='00000000-0000-4000-8000-0000000000BB';
+const droidRow={udid:droid,name:'Android Phone',state:'Booted',platform:'android',runtime:'android:android-36:google_apis:arm64-v8a',deviceType:'android:phone'};
+test('listing live screens neither reads nor waits for the phones',async t=>{
+  for(const simulators of [[sim],[]]){
+    const s=setup(t,{list:never,simulators});s.startWorker();
+    const {states,ms}=await s.screens();
+    t.diagnostic(`stalled phone list, ${simulators.length} simulator(s): ${ms} virtual ms`);
+    assert.deepEqual(states,simulators.map(id=>[id,'running']));assert.equal(ms,200);assert.equal(s.phoneReads(),0);
+  }
+});
+test('live screens stay listed while simctl is slower than the caller waits, from one read at a time',async t=>{
+  let simMs=100;const s=setup(t,{list:after(100),simMs:()=>simMs});s.startWorker();
+  await s.screens();await s.wait(15000);
+  simMs=8000;const reads=s.simReads(),took=[];
+  for(let i=0;i<3;i++){const {states,ms}=await s.screens();took.push(ms);assert.deepEqual(states,[[sim,'running']],`list ${i+1} took ${ms} ms`);}
+  t.diagnostic(`simctl taking 8 s: ${took} virtual ms`);
+  assert.ok(took.every(ms=>ms<=3000));assert.ok(s.simReads()-reads<=2,'lists share the read that is under way');
+});
+test('a first read that outlasts its caller is kept for the next list',async t=>{
+  const s=setup(t,{list:after(100),simMs:8000});s.startWorker();
+  assert.equal((await s.screens()).states,null,'nothing is known yet, and that is not reported as no screens');
+  await s.wait(30000);
+  const {states,ms}=await s.screens();
+  assert.deepEqual(states,[[sim,'running']]);assert.ok(ms<=3000);
+});
+test('a platform that could not be read keeps its screens; one that was read is up to date',async t=>{
+  let simMs=100,rows=[droidRow];const s=setup(t,{list:after(100),simMs:()=>simMs,android:()=>({ms:0,rows})});s.startWorker();
+  assert.deepEqual((await s.screens()).states,[[sim,'running'],[droid,'running']]);
+  simMs=Infinity;rows=[{...droidRow,state:'Shutdown'}];
+  await s.screens();await s.wait(30000);
+  assert.deepEqual((await s.screens()).states,[[sim,'running'],[droid,'off']]);
+});
+test('a platform that was never read is waited for, not shown as having no screens',async t=>{
+  let simMs=Infinity;const s=setup(t,{list:after(100),simMs:()=>simMs});s.startWorker();
+  await s.screens();await s.wait(30000);simMs=4000;
+  assert.deepEqual((await s.screens()).states,[[sim,'running']]);
+});
+test('a slow Android list does not hold up the screens already known',async t=>{
+  let ms=0;const s=setup(t,{list:after(100),android:()=>({ms,rows:[droidRow]})});s.startWorker();
+  await s.screens();ms=6000;
+  const slow=await s.screens();assert.deepEqual(slow.states,[[sim,'running'],[droid,'running']]);assert.ok(slow.ms<=3000);
 });

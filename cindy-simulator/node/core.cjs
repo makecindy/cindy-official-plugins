@@ -63,9 +63,9 @@ function run(file,args,{timeout=30000,mutation=false,input,env,trimOutput=true,e
   });
 }
 async function sim(args, options) { return run('/usr/bin/xcrun',['simctl','--set',DEVICE_SET,...args],options); }
-async function listDevices(deadline) {
+async function listDevices(deadline,limit=5000) {
   await fs.mkdir(DEVICE_SET,{recursive:true,mode:0o700});
-  const data=await sim(['list','devices','--json'],commandBudget(5000,deadline));
+  const data=await sim(['list','devices','--json'],commandBudget(limit,deadline));
   return Object.entries(JSON.parse(data.stdout).devices).flatMap(([runtime,devices])=>devices.map(d=>({name:d.name,udid:d.udid,state:d.state,isAvailable:d.isAvailable,runtime,deviceType:d.deviceTypeIdentifier})));
 }
 async function target(p, booted=true) {
@@ -229,7 +229,8 @@ async function dispatch(method,p={},deadline=Date.now()+110000) {
       runtimes:[...(apple?.runtimes||[]).map(r=>({...r,platform:'ios'})),...(other?.runtimes||[])],deviceTypes:[...(apple?.deviceTypes||[]).map(d=>({...d,platform:'ios'})),...(other?.deviceTypes||[])],note:'Choose an installed runtime and model from this catalog. Android setup is available in the plugin; iOS runtimes are installed through Xcode.'};
   }
   if(method==='devices'){
-    const results=await Promise.allSettled([appleHost?appleDispatch('devices',p,deadline):Promise.resolve({devices:[]}),android().dispatch('devices',p),physical().dispatch('devices',{...p,_wait:PHONE_WAIT_MS})]);
+    // `_phones:false`: for a caller that only uses simulators; the phone list is then not read at all.
+    const results=await Promise.allSettled([appleHost?appleDispatch('devices',p,deadline):Promise.resolve({devices:[]}),android().dispatch('devices',p),p._phones===false?{devices:[]}:physical().dispatch('devices',{...p,_wait:PHONE_WAIT_MS})]);
     // Simulators do not wait for a slow phone list. The full wait is only for a caller whose device
     // is not here yet (`_need`: an earlier read will do; `_confirm`: this read must have it), or
     // when there is nothing at all to show, not even a phone from an earlier read.
@@ -305,7 +306,7 @@ async function appleDispatch(method,p={},deadline=Date.now()+110000) {
   }
   if(method==='close_viewer') {await trackpadImpl?.stop();await spatialImpl?.stop();return {...await stopViewer(),execution:'executed',note:'Viewer server stopped; simulator and App remain running.'};}
   if(method==='devices') {
-    let devices=await listDevices(deadline);
+    let devices=await listDevices(deadline,p._listMs);
     if(p.includeMemoryModes) {
       const memory=require('./memory-mode.cjs').createMemoryModes({run:runCommand,sim:simCommand,Failure});
       devices=await Promise.all(devices.map(async device=>{
@@ -622,7 +623,7 @@ function startWorker() {
   const tasks=require('./tasks.cjs').createTaskBindings(path.join(ROOT,'task-bindings.json'));
   let runtime;
   // Cindy's phone view of a device (not an Agent tool; see live-screen.cjs).
-  const live=require('./live-screen.cjs').createLiveScreen({devices:async()=>(await dispatch('devices')).devices,tasks,controls:()=>runtime,
+  const live=require('./live-screen.cjs').createLiveScreen({devices:options=>dispatch('devices',{...options,_phones:false}),tasks,controls:()=>runtime,
     appleBase:()=>require('./viewer.cjs').nativeBase(BINARY,DEVICE_SET,children,clipboardAction),android,appleHost});
   require('./viewer.cjs').configureLive(()=>live.viewing()?1:0);
   // Devices on the account's other computers, shown here (remote/viewer.cjs).
@@ -637,7 +638,7 @@ function startWorker() {
   const inUse=async()=>{
     if(require('./viewer.cjs').viewing()||android().viewer.viewing()||physical().viewer.viewing()||live.viewing())return true;
     if(appsImpl?.installing()||android().installing())return true;
-    const running=(await dispatch('devices')).devices.filter(d=>d.kind!=='physical'&&d.state!=='Shutdown').map(d=>d.udid);
+    const running=(await dispatch('devices',{_phones:false})).devices.filter(d=>d.state!=='Shutdown').map(d=>d.udid);
     return process.platform==='win32'?false:(await require('./activity.cjs').externalUse(running)).length>0;
   };
   runtime=require('./runtime.cjs').createRuntime({dispatch,settingsFile:path.join(ROOT,'runtime-settings.json'),
@@ -690,7 +691,7 @@ function startWorker() {
         else if(request.method==='remote_chrome_chunk')result=remoteChrome.chunk(p.key,p.index);
         else{
           // Only a simulator of this computer; phones attached to it keep their artwork here.
-          const device=(await dispatch('devices')).devices.find(d=>d.udid===p.udid&&d.kind!=='physical');
+          const device=(await dispatch('devices',{_phones:false})).devices.find(d=>d.udid===p.udid);
           result=device?.deviceType?await remoteChrome.meta(device.deviceType,{width:p.width,height:p.height,rotation:p.rotation}):{none:true};
         }
         reply({jsonrpc:'2.0',id:request.id,result:{ok:true,...result}});
