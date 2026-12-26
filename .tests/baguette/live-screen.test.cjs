@@ -38,7 +38,7 @@ class FakeSocket{
   // Baguette: an avcC on connect, then answers the orientation probe.
   answer(orientation,litPanel){if(this.pending.length)this.reply(orientation,litPanel);}
 }
-function fixture(t,{enabled=true,orientation='portrait',panel,size='1178x2556',devices=list(),tasks=null,request=null}={}){
+function fixture(t,{enabled=true,orientation='portrait',panel,size='1178x2556',devices=list(),errors=()=>undefined,tasks=null,request=null}={}){
   const calls=[],touches=[],sendTouch=[];let on=enabled,clock=Date.now();// Moves only through advance().
   const busy={times:0};
   const state={enabled:()=>on,set:v=>{on=v;}};
@@ -51,7 +51,7 @@ function fixture(t,{enabled=true,orientation='portrait',panel,size='1178x2556',d
   const agent={press:async(d,p)=>{calls.push(['android.press',p.button]);return {execution:'executed'};},typeText:async(d,p)=>{calls.push(['android.type',p]);return {execution:'executed'};},release:async()=>{calls.push(['android.release']);}};
   const model={width:1080,height:2400};
   let sink=null,control=null,streamed=null;
-  const live=L.createLiveScreen({devices:async()=>devices,tasks,controls:()=>runtime,appleBase:async()=>'http://127.0.0.1:9',appleHost:true,now:()=>clock,
+  const live=L.createLiveScreen({devices:async()=>({devices:errors()?[]:devices,platformErrors:errors()}),tasks,controls:()=>runtime,appleBase:async()=>'http://127.0.0.1:9',appleHost:true,now:()=>clock,
     android:()=>({devices:{target:async()=>({udid:DROID,model,endpoint:{port:1}})},agent}),
     serve:({sink:s,control:c,res,signal})=>{sink=s;control=c;s.begin('application/x-cindy-android-avcc');return new Promise(resolve=>{streamed=resolve;signal.addEventListener('abort',resolve,{once:true});});},
     rpc:async(endpoint,method,body)=>{sendTouch.push(body.touches);return {};},
@@ -566,7 +566,7 @@ test('a new touch after a failed contact starts a new gesture',async t=>{
 });
 
 test('Apple devices are unsupported where Baguette cannot run',async t=>{
-  const live=L.createLiveScreen({devices:async()=>list(),controls:()=>({assertEnabled:async()=>{},touch(){}}),appleHost:false,WebSocket:FakeSocket});t.after(()=>live.stop());
+  const live=L.createLiveScreen({devices:async()=>({devices:list()}),controls:()=>({assertEnabled:async()=>{},touch(){}}),appleHost:false,WebSocket:FakeSocket});t.after(()=>live.stop());
   await code(live.request('liveScreen.open',{id:PHONE}),'UNSUPPORTED');
 });
 
@@ -665,4 +665,17 @@ test('a slow reader drops deltas, then resumes from a keyframe requested once th
   assert.equal(keyframes(),before+1,'an oversized frame asks for a new keyframe at once');
   ws.binary(envelope(3,[6]));ws.binary(envelope(2,[7]));
   await until(()=>types.length===count+1);assert.equal(types.at(-1),2);
+});
+
+test('devices that could not be read are unknown, not gone: an open screen stays and opening says why it failed',async t=>{
+  let errors;const f=fixture(t,{errors:()=>errors});
+  const opened=await f.live.request('liveScreen.open',{id:PHONE}),stream=await fetchStream(opened.url);t.after(()=>stream.close());
+  await until(()=>f.live.viewing());
+  errors=[{platform:'ios',code:'COMMAND_FAILED',message:'simctl timed out'}];
+  f.advance(5000);f.live.sweep();await new Promise(r=>setTimeout(r,20));
+  assert.equal(f.live.viewing(),true);
+  await code(f.live.request('liveScreen.open',{id:PAD}),'COMMAND_FAILED');
+  // Another platform's error says nothing about this device.
+  errors=[{platform:'android',code:'FAILED',message:'adb'}];
+  f.advance(5000);f.live.sweep();await until(()=>!f.live.viewing());
 });
