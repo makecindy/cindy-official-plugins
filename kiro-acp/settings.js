@@ -95,6 +95,12 @@
       cliManualUpdate: function (url, cmd) { return 'In-place update is not supported for this installation. Update manually from ' + url + ' or run: ' + cmd; },
       cliError: function (detail) { return detail ? 'CLI update failed: ' + detail : 'CLI update failed.'; },
       cliLogLabel: 'CLI update log',
+      languageLabel: 'Language',
+      languageAuto: 'Auto',
+      languageZhCN: '中文',
+      languageEn: 'EN',
+      languageJa: '日本語',
+      languageKo: '한국어',
       foot: 'Kiro Harness uses your local kiro-cli login session. No credentials are stored in this plugin.',
     },
     'zh-CN': {
@@ -180,6 +186,12 @@
       cliManualUpdate: function (url, cmd) { return '当前安装方式不支持原地升级，请从 ' + url + ' 手动更新，或运行：' + cmd; },
       cliError: function (detail) { return detail ? 'CLI 更新失败：' + detail : 'CLI 更新失败。'; },
       cliLogLabel: 'CLI 更新日志',
+      languageLabel: '语言',
+      languageAuto: '自动',
+      languageZhCN: '中文',
+      languageEn: 'EN',
+      languageJa: '日本語',
+      languageKo: '한국어',
       foot: 'Kiro Harness 直接使用本机 `kiro-cli login` 登录会话，插件本身不保存任何凭证。',
     },
     ja: {
@@ -265,6 +277,12 @@
       cliManualUpdate: function (url, cmd) { return 'このインストールではインプレース更新を利用できません。' + url + ' から手動で更新するか、次を実行してください：' + cmd; },
       cliError: function (detail) { return detail ? 'CLI の更新に失敗しました：' + detail : 'CLI の更新に失敗しました。'; },
       cliLogLabel: 'CLI 更新ログ',
+      languageLabel: '言語',
+      languageAuto: '自動',
+      languageZhCN: '中文',
+      languageEn: 'EN',
+      languageJa: '日本語',
+      languageKo: '한국어',
       foot: 'Kiro Harness はローカルの `kiro-cli login` セッションを使用します。このプラグインには認証情報を保存しません。',
     },
     ko: {
@@ -350,10 +368,18 @@
       cliManualUpdate: function (url, cmd) { return '이 설치 방식은 제자리 업데이트를 지원하지 않습니다. ' + url + '에서 수동으로 업데이트하거나 다음을 실행하세요: ' + cmd; },
       cliError: function (detail) { return detail ? 'CLI 업데이트 실패: ' + detail : 'CLI 업데이트에 실패했습니다.'; },
       cliLogLabel: 'CLI 업데이트 로그',
+      languageLabel: '언어',
+      languageAuto: '자동',
+      languageZhCN: '中文',
+      languageEn: 'EN',
+      languageJa: '日本語',
+      languageKo: '한국어',
       foot: 'Kiro Harness는 로컬 `kiro-cli login` 세션을 사용합니다. 이 플러그인에는 별도의 자격 증명이 저장되지 않습니다.',
     },
   };
 
+  var hostLocale = 'en';
+  var previewLocale = 'auto';
   var locale = 'en';
   var lastSnapshot = null;
   var lastUsageDetail = null;
@@ -377,6 +403,13 @@
 
   var el = {
     badge: document.getElementById('badge'),
+    languageLabel: document.getElementById('language-label'),
+    languageSelect: document.getElementById('language-select'),
+    languageOptionAuto: document.getElementById('language-option-auto'),
+    languageOptionZhCN: document.getElementById('language-option-zh-cn'),
+    languageOptionEn: document.getElementById('language-option-en'),
+    languageOptionJa: document.getElementById('language-option-ja'),
+    languageOptionKo: document.getElementById('language-option-ko'),
     labelVersion: document.getElementById('label-version'),
     labelPath: document.getElementById('label-path'),
     labelAuth: document.getElementById('label-auth'),
@@ -445,9 +478,31 @@
     return Array.from(bytes, function (b) { return b.toString(16).padStart(2, '0'); }).join('');
   }
 
+  function hasCopyLocale(code) {
+    return typeof code === 'string' && Object.prototype.hasOwnProperty.call(COPY, code);
+  }
+
+  function resolveLocale() {
+    if (previewLocale !== 'auto' && hasCopyLocale(previewLocale)) return previewLocale;
+    return hasCopyLocale(hostLocale) ? hostLocale : 'en';
+  }
+
+  function applyLocale() {
+    locale = resolveLocale();
+    if (el.languageSelect) el.languageSelect.value = previewLocale;
+    applyCopy();
+  }
+
   function applyCopy() {
     var c = t();
     document.documentElement.lang = locale;
+    if (el.languageLabel) el.languageLabel.textContent = c.languageLabel;
+    if (el.languageSelect) el.languageSelect.setAttribute('aria-label', c.languageLabel);
+    if (el.languageOptionAuto) el.languageOptionAuto.textContent = c.languageAuto;
+    if (el.languageOptionZhCN) el.languageOptionZhCN.textContent = c.languageZhCN;
+    if (el.languageOptionEn) el.languageOptionEn.textContent = c.languageEn;
+    if (el.languageOptionJa) el.languageOptionJa.textContent = c.languageJa;
+    if (el.languageOptionKo) el.languageOptionKo.textContent = c.languageKo;
     el.labelVersion.textContent = c.labelVersion;
     el.labelPath.textContent = c.labelPath;
     el.labelAuth.textContent = c.labelAuth;
@@ -1154,11 +1209,10 @@
       .then(function () { return cindy.request({ kind: 'app-context' }); })
       .then(function (response) {
         var next = response && response.ok && response.context && (response.context.uiLocale || response.context.locale);
-        if (next && Object.prototype.hasOwnProperty.call(COPY, next)) locale = next;
-        else locale = 'en';
-        applyCopy();
+        hostLocale = hasCopyLocale(next) ? next : 'en';
+        applyLocale();
       })
-      .catch(function () { applyCopy(); });
+      .catch(function () { applyLocale(); });
   }
 
   function probeOpenSettings() {
@@ -1315,6 +1369,13 @@
     };
   }
 
+  if (el.languageSelect) {
+    el.languageSelect.addEventListener('change', function () {
+      var next = el.languageSelect.value;
+      previewLocale = (next === 'auto' || hasCopyLocale(next)) ? next : 'auto';
+      applyLocale();
+    });
+  }
   el.recheck.addEventListener('click', function () {
     autoUsageRequested = false;
     runDetect(true);
