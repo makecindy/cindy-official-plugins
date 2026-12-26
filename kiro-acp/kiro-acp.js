@@ -653,13 +653,7 @@ function run(kiroPath, account) {
     return result;
   }
 
-  async function handleClientLine(line) {
-    if (!line || !line.trim()) return;
-    let msg;
-    try { msg = JSON.parse(line); } catch {
-      try { child.stdin.write(line + '\n'); } catch { /* ignore */ }
-      return;
-    }
+  async function handleClientMessage(msg) {
     let registered = false;
     let pendingRequestId = null;
     let sessionKey;
@@ -699,23 +693,53 @@ function run(kiroPath, account) {
     }
   }
 
-  const cancelBypass = (line) => {
-    if (!line || !line.includes('"session/cancel"')) return false;
-    try {
-      const quick = JSON.parse(line);
-      if (quick && quick.method === 'session/cancel') {
-        dispatchClientMessage(quick);
-        return true;
-      }
-    } catch {
-      // Fall through to the ordered handler.
+  async function handleClientLine(line) {
+    if (!line || !line.trim()) return;
+    let msg;
+    try { msg = JSON.parse(line); } catch {
+      try { child.stdin.write(line + '\n'); } catch { /* ignore */ }
+      return;
     }
-    return false;
-  };
+    await handleClientMessage(msg);
+  }
+
+  // Cancellations may skip slow MCP discovery ahead of them, but must never
+  // overtake an earlier queued prompt of the same session.
+  const queuedPromptCounts = new Map();
+  const sessionIdOf = (msg) => (
+    msg && msg.params && typeof msg.params.sessionId === 'string'
+      ? msg.params.sessionId.trim()
+      : ''
+  );
   let stdinChain = Promise.resolve();
   function enqueueClientLine(line) {
     if (!line) return;
-    if (cancelBypass(line)) return;
+    let parsed = null;
+    if (line.includes('"session/cancel"') || line.includes('"session/prompt"')) {
+      try { parsed = JSON.parse(line); } catch { parsed = null; }
+    }
+    if (parsed && parsed.method === 'session/cancel') {
+      const sid = sessionIdOf(parsed);
+      if (!sid || !(queuedPromptCounts.get(sid) > 0)) {
+        dispatchClientMessage(parsed);
+        return;
+      }
+    }
+    if (parsed && parsed.method === 'session/prompt') {
+      const sid = sessionIdOf(parsed);
+      if (sid) {
+        queuedPromptCounts.set(sid, (queuedPromptCounts.get(sid) || 0) + 1);
+        const task = stdinChain.then(() => handleClientMessage(parsed)).catch(() => {
+          log('client input handling failed');
+        });
+        stdinChain = task.finally(() => {
+          const remaining = (queuedPromptCounts.get(sid) || 1) - 1;
+          if (remaining > 0) queuedPromptCounts.set(sid, remaining);
+          else queuedPromptCounts.delete(sid);
+        });
+        return;
+      }
+    }
     stdinChain = stdinChain.then(() => handleClientLine(line)).catch(() => {
       log('client input handling failed');
     });

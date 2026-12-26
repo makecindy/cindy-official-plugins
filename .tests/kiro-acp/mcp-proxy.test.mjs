@@ -661,6 +661,7 @@ function makeRemoteMockKiro(dir) {
         return;
       }
       if (req.method === 'session/prompt') {
+        record({ event: 'session/prompt', at: Date.now(), sessionId: req.params.sessionId });
         send({
           jsonrpc: '2.0',
           method: 'session/update',
@@ -994,6 +995,212 @@ test('KIRO_ACP_MCP_ALIAS=0 keeps remote workspace MCP servers direct', async (t)
   assert.deepEqual(sessionEntry.mcpServers, servers);
   assert.equal(alpha.counts.initialize, 0);
   assert.equal(beta.counts.initialize, 0);
+  relay.stdin.end();
+  await new Promise((resolve) => relay.once('close', resolve));
+});
+
+test('successful load/resume responses without sessionId keep the requested session routes', async (t) => {
+  const first = await startMockMcpServer(['dup']);
+  const second = await startMockMcpServer(['dup']);
+  const proxy = createMcpProxy();
+  t.after(async () => {
+    await proxy.close();
+    await Promise.all([first.close(), second.close()]);
+  });
+  await proxy.start();
+  const registered = await proxy.register(
+    [
+      { type: 'http', name: 'cindy_a', url: first.url, headers: [] },
+      { type: 'http', name: 'cindy_b', url: second.url, headers: [] },
+    ],
+    { warmup: true, sessionKey: 'sess-load', pendingRequestId: 41 },
+  );
+  assert.equal(proxy.bindPendingResponse(41, {
+    jsonrpc: '2.0', id: 41, result: { configOptions: [] },
+  }), true, 'load/resume success without sessionId binds to the requested session');
+  const list = await postMcp(registered[0].url, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+  assert.equal(list.status, 200);
+  assert.deepEqual(list.body.result.tools.map((tool) => tool.name), ['a__dup']);
+  assert.equal(proxy.releaseSession('sess-load'), 2);
+
+  const again = await proxy.register(
+    [
+      { type: 'http', name: 'cindy_a', url: first.url, headers: [] },
+      { type: 'http', name: 'cindy_b', url: second.url, headers: [] },
+    ],
+    { warmup: true, sessionKey: 'sess-retry', pendingRequestId: 42 },
+  );
+  assert.equal(proxy.bindPendingResponse(42, {
+    jsonrpc: '2.0', id: 42, error: { code: -32000, message: 'failed' },
+  }), false, 'error responses still release routes');
+  const afterError = await fetch(again[0].url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+  });
+  assert.equal(afterError.status, 404);
+});
+
+test('failed tools/list during warmup is not cached as an empty tool catalog', async (t) => {
+  const flaky = await startMockMcpServer(['dup', 'flaky_only'], { toolsListFailures: 1 });
+  const peer = await startMockMcpServer(['dup', 'peer_only']);
+  const proxy = createMcpProxy();
+  t.after(async () => {
+    await proxy.close();
+    await Promise.all([flaky.close(), peer.close()]);
+  });
+  await proxy.start();
+  const registered = await proxy.register(
+    [
+      { type: 'http', name: 'cindy_flaky', url: flaky.url, headers: [] },
+      { type: 'http', name: 'cindy_peer', url: peer.url, headers: [] },
+    ],
+    { warmup: true, pendingRequestId: 51 },
+  );
+  assert.equal(flaky.counts.list, 1, 'discovery attempted tools/list');
+  const list = await postMcp(registered[0].url, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+  assert.equal(list.status, 200);
+  assert.deepEqual(
+    list.body.result.tools.map((tool) => tool.name).sort(),
+    ['flaky__dup', 'flaky_only'].sort(),
+    'Kiro must see the recovered catalog, not a cached empty list',
+  );
+  assert.equal(flaky.counts.list, 2, 'failed discovery does not answer tools/list from cache');
+});
+
+test('aliases stay unique against real tool names, other aliases, and the 64-char limit', async (t) => {
+  const longName = `very_long_tool_${'x'.repeat(70)}`;
+  const x = await startMockMcpServer(['dup', 'x__dup', longName]);
+  const y = await startMockMcpServer(['dup', longName]);
+  const proxy = createMcpProxy();
+  t.after(async () => {
+    await proxy.close();
+    await Promise.all([x.close(), y.close()]);
+  });
+  await proxy.start();
+  const registered = await proxy.register([
+    { type: 'http', name: 'cindy_x', url: x.url, headers: [] },
+    { type: 'http', name: 'cindy_y', url: y.url, headers: [] },
+  ]);
+  const listX = await postMcp(registered[0].url, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+  const listY = await postMcp(registered[1].url, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+  const namesX = listX.body.result.tools.map((tool) => tool.name);
+  const namesY = listY.body.result.tools.map((tool) => tool.name);
+  const all = [...namesX, ...namesY];
+  assert.equal(new Set(all).size, all.length, 'all exposed names must be unique');
+  assert.ok(all.every((name) => name.length <= 64), 'alias names stay within 64 chars');
+  assert.ok(namesX.includes('x__dup'), 'a real x__dup tool keeps its own name');
+  const dupAliasX = namesX.find((name) => name !== 'x__dup' && name.startsWith('x__dup'));
+  assert.ok(dupAliasX && dupAliasX !== 'x__dup', 'colliding dup gets a distinct alias');
+  const longAliasX = namesX.find((name) => name.length === 64 && name.startsWith('x__'));
+  assert.ok(longAliasX);
+
+  await postMcp(registered[0].url, {
+    jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'x__dup', arguments: {} },
+  });
+  await postMcp(registered[0].url, {
+    jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: dupAliasX, arguments: {} },
+  });
+  await postMcp(registered[0].url, {
+    jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: longAliasX, arguments: {} },
+  });
+  await postMcp(registered[1].url, {
+    jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'y__dup', arguments: {} },
+  });
+  assert.deepEqual(x.calls, ['x__dup', 'dup', longName]);
+  assert.deepEqual(y.calls, ['dup']);
+});
+
+test('releasing a session during request body read prevents forwarding tools/call', async (t) => {
+  const first = await startMockMcpServer(['dup']);
+  const second = await startMockMcpServer(['dup']);
+  const proxy = createMcpProxy();
+  t.after(async () => {
+    await proxy.close();
+    await Promise.all([first.close(), second.close()]);
+  });
+  await proxy.start();
+  const registered = await proxy.register(
+    [
+      { type: 'http', name: 'cindy_a', url: first.url, headers: [] },
+      { type: 'http', name: 'cindy_b', url: second.url, headers: [] },
+    ],
+    { warmup: true, sessionKey: 'sess-body' },
+  );
+  const url = registered[0].url;
+  const payload = JSON.stringify({
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'a__dup', arguments: {} },
+  });
+  const status = await new Promise((resolve, reject) => {
+    const req = http.request(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(payload),
+      },
+    }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    const half = Math.floor(payload.length / 2);
+    req.write(payload.slice(0, half));
+    setTimeout(() => {
+      try { proxy.releaseSession('sess-body'); } catch (error) { reject(error); return; }
+      req.end(payload.slice(half));
+    }, 30);
+  });
+  assert.equal(status, 404);
+  assert.equal(first.counts.call, 0);
+  assert.equal(second.counts.call, 0);
+});
+
+test('legacy type sse servers stay direct', async (t) => {
+  const proxy = createMcpProxy();
+  t.after(() => proxy.close());
+  await proxy.start();
+  const servers = [{ name: 'legacy', type: 'sse', url: 'http://127.0.0.1:9/sse', headers: [] }];
+  const registered = await proxy.register(servers, { warmup: true, sessionKey: 'sess-sse' });
+  assert.equal(registered, servers);
+  assert.equal(registered[0], servers[0]);
+});
+
+test('session/cancel does not overtake an earlier prompt in the same stdin chunk', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-proxy-cancel-order-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { binDir, home } = makeRemoteMockKiro(dir);
+  const recordPath = path.join(dir, 'record.jsonl');
+  const relay = spawnRelay(['--cindy-remote-workspace'], {
+    HOME: home,
+    PATH: `${binDir}:/usr/bin:/bin`,
+    MOCK_RECORD: recordPath,
+  });
+  t.after(() => {
+    try { relay.kill('SIGKILL'); } catch { /* already gone */ }
+  });
+  const client = startLineClient(relay);
+  client.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } });
+  await client.waitFor((msg) => msg.id === 1 && msg.result);
+  const prompt = {
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'session/prompt',
+    params: { sessionId: 'sess-order', prompt: [{ type: 'text', text: 'hi' }] },
+  };
+  const cancel = {
+    jsonrpc: '2.0',
+    method: 'session/cancel',
+    params: { sessionId: 'sess-order' },
+  };
+  relay.stdin.write(`${JSON.stringify(prompt)}\n${JSON.stringify(cancel)}\n`);
+  await client.waitFor((msg) => msg.id === 2 && msg.result);
+  assert.ok(await waitForCondition(
+    () => readRecord(recordPath).some((entry) => entry.event === 'session/cancel'),
+  ));
+  const events = readRecord(recordPath)
+    .filter((entry) => entry.event === 'session/prompt' || entry.event === 'session/cancel')
+    .map((entry) => entry.event);
+  assert.deepEqual(events, ['session/prompt', 'session/cancel']);
   relay.stdin.end();
   await new Promise((resolve) => relay.once('close', resolve));
 });
