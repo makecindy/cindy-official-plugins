@@ -1,7 +1,7 @@
 {
   "name": "Cloudflare DNS",
-  "description": "Read Cloudflare zones and DNS records. Preview and confirm single A, AAAA and CNAME changes.",
-  "whenToUse": "Read Cloudflare zones and DNS records. Preview and confirm single A, AAAA and CNAME changes.",
+  "description": "Read Cloudflare zones and DNS records, and apply single A, AAAA and CNAME changes with pre-write verification.",
+  "whenToUse": "Read Cloudflare zones and DNS records, and apply single A, AAAA and CNAME changes with pre-write verification.",
   "tools": {
     "list_zones": {
       "description": "List zones"

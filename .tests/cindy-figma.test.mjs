@@ -413,23 +413,28 @@ test('figma_list_files and figma_get_comments parse URLs and group comment threa
   assert.equal(commentsRes.result.threads[0].node_id, '1:2');
 });
 
-test('figma_post_comment and figma_delete_comment enforce confirmation and tri-state outcomes', async () => {
-  // 1) Declined confirmation -> NOT_EXECUTED, zero fetch calls
-  const rtDecline = createFigmaRuntime({
-    confirmResult: { ok: true, confirmed: false },
-    respond: async () => { throw new Error('must not call Figma API when declined'); },
-  });
-  const declined = await rtDecline.call('figma_post_comment', {
-    file: 'FileKey12345',
-    message: 'Looks good!',
-  }, 'call-post-decline');
-  assert.equal(declined.ok, false);
-  assert.equal(declined.errorCode, 'NOT_EXECUTED');
-  assert.equal(rtDecline.fetchCalls.length, 0);
+test('figma_post_comment and figma_delete_comment use unified host approval and preserve tri-state outcomes', async () => {
+  const manifest = JSON.parse(readFileSync(new URL('../cindy-figma/ghost.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.confirm, undefined);
+  const approvals = new Map(manifest.tools.map((tool) => [tool.name, tool.approval]));
+  assert.equal(approvals.get('figma_post_comment'), 'each-call');
+  assert.equal(approvals.get('figma_delete_comment'), 'each-call');
+  assert.equal(approvals.get('figma_get_comments'), 'auto');
 
-  // 2) Confirmed + 200 -> executed
+  // 1) Invalid input -> NOT_EXECUTED, zero fetch calls
+  const rtInvalid = createFigmaRuntime({
+    respond: async () => { throw new Error('must not call Figma API on invalid input'); },
+  });
+  const invalid = await rtInvalid.call('figma_post_comment', {
+    file: 'FileKey12345',
+    message: '   ',
+  }, 'call-post-invalid');
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.errorCode, 'NOT_EXECUTED');
+  assert.equal(rtInvalid.fetchCalls.length, 0);
+
+  // 2) Direct POST + 200 -> executed without plugin-side confirm dialog
   const rtPostOk = createFigmaRuntime({
-    confirmResult: { ok: true, confirmed: true },
     respond: async (req) => {
       assert.equal(req.method, 'POST');
       const body = JSON.parse(req.body);
@@ -444,11 +449,10 @@ test('figma_post_comment and figma_delete_comment enforce confirmation and tri-s
   }, 'call-post-ok', 'mob-1');
   assert.equal(posted.ok, true);
   assert.equal(posted.result.execution_state, 'executed');
-  assert.equal(rtPostOk.confirmCalls[0].mobilePageId, 'mob-1');
+  assert.equal(rtPostOk.confirmCalls.length, 0);
 
-  // 3) Confirmed + 502 / transport error -> UNKNOWN (must warn against blind retry)
+  // 3) Transport error -> UNKNOWN (must warn against blind retry)
   const rtUnknown = createFigmaRuntime({
-    confirmResult: { ok: true, confirmed: true },
     respond: async () => ({ ok: false, message: 'request timed out' }),
   });
   const unknown = await rtUnknown.call('figma_delete_comment', {
@@ -457,7 +461,7 @@ test('figma_post_comment and figma_delete_comment enforce confirmation and tri-s
   }, 'call-del-unknown');
   assert.equal(unknown.ok, false);
   assert.equal(unknown.errorCode, 'UNKNOWN');
-  assert.equal(rtUnknown.confirmCalls[0].danger, true);
+  assert.equal(rtUnknown.confirmCalls.length, 0);
   assert.match(unknown.message, /do not blindly retry/i);
   assert.match(unknown.message, /figma_get_comments/);
 });
@@ -1017,26 +1021,33 @@ test('saved outlines escape layer content, fold hidden children and keep each no
   assert.doesNotMatch(tree, /<frame id="injected"|Hidden/);
 });
 
-test('node comment filters preserve replies and link pinning never bypasses confirmation', async () => {
+test('node comment filters preserve replies and link pinning validates node-id without plugin confirm', async () => {
+  let postedBody = null;
   const rt = createFigmaRuntime({
-    confirmResult: { ok: true, confirmed: false },
-    respond: () => jsonReply({ comments: [
-      { id: 'old', created_at: '2026-01-01', client_meta: { node_id: '1:2' } },
-      { id: 'new', created_at: '2026-04-01', client_meta: { node_id: '1:2' } },
-      { id: 'reply', parent_id: 'new' },
-      { id: 'other', created_at: '2026-05-01', client_meta: { node_id: '2:2' } },
-    ] }),
+    respond: (req) => {
+      if (req.method === 'POST') {
+        postedBody = JSON.parse(req.body);
+        return jsonReply({ id: 'posted-1', message: postedBody.message });
+      }
+      return jsonReply({ comments: [
+        { id: 'old', created_at: '2026-01-01', client_meta: { node_id: '1:2' } },
+        { id: 'new', created_at: '2026-04-01', client_meta: { node_id: '1:2' } },
+        { id: 'reply', parent_id: 'new' },
+        { id: 'other', created_at: '2026-05-01', client_meta: { node_id: '2:2' } },
+      ] });
+    },
   });
   const file = 'https://www.figma.com/design/DesignKey123?node-id=1-2';
   const r = await rt.call('figma_get_comments', { file, node_id: '1-2', limit: 1 });
   assert.equal(r.result.matching_threads, 2);
   assert.equal(r.result.threads[0].id, 'new');
   assert.equal(r.result.threads[0].replies[0].id, 'reply');
-  const cancelled = await rt.call('figma_post_comment', { file, message: 'Example', pin_to_link_node: true });
-  assert.equal(cancelled.errorCode, 'NOT_EXECUTED');
-  assert.match(rt.confirmCalls[0].body, /Node: 1:2/);
+  const posted = await rt.call('figma_post_comment', { file, message: 'Example', pin_to_link_node: true });
+  assert.equal(posted.ok, true);
+  assert.equal(postedBody.client_meta.node_id, '1:2');
+  assert.equal(rt.confirmCalls.length, 0);
   const invalid = await rt.call('figma_post_comment', { file: exampleKey, message: 'Example', pin_to_link_node: true });
   assert.equal(invalid.errorCode, 'NOT_EXECUTED');
-  assert.equal(rt.confirmCalls.length, 1);
-  assert.equal(rt.fetchCalls.length, 1);
+  assert.equal(rt.confirmCalls.length, 0);
+  assert.equal(rt.fetchCalls.length, 2);
 });

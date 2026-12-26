@@ -1,6 +1,6 @@
 {
   "name": "Figma",
-  "description": "Figma ファイルの検索、デザインの確認、ノードの完全な JSON や画像の保存、公開コンポーネントの参照、コメントの確認ができます。コメントの変更前には毎回確認します。",
+  "description": "Figma ファイルを検索し、デザインの確認、ノード JSON・画像アセットの一括保存、公開コンポーネントの特定、コメントの閲覧・管理ができます。",
   "whenToUse": "Figma、FigJam、Slides のファイル検索、レイヤーやレイアウトの確認、ノード JSON と PNG/JPG/SVG/PDF の書き出し、画像の塗りの取得、コンポーネントのキーから参照元を特定、スタイル・変数・履歴・開発リンクの確認、コメントの読み書きに使います。",
   "network": {
     "secrets": {
@@ -39,10 +39,10 @@
       "description": "返信を含む Figma コメントをスレッド単位で読み取ります。ノード ID、解決状態、最新の件数を指定できます。"
     },
     "figma_post_comment": {
-      "description": "Cindy の確認ダイアログ後に Figma ファイルへコメントまたは返信を投稿します。結果不明時は figma_get_comments で状態を確認してください。"
+      "description": "Figma ファイルにコメントまたは返信を投稿します。結果が不確定な場合は、再試行前に figma_get_comments で確認してください。"
     },
     "figma_delete_comment": {
-      "description": "Cindy の確認ダイアログ後に Figma のコメントを完全削除します。結果不明時は figma_get_comments で状態を確認してください。"
+      "description": "Figma ファイルのコメントを完全に削除します。結果が不確定な場合は、再試行前に figma_get_comments で確認してください。"
     },
     "find_files": {
       "description": "チーム ID または URL を指定し、api.figma.com でサブフォルダーも含めてファイル名とフォルダー名を検索します。確認済みのアカウントごとに名前とフォルダー ID をローカルに最長24時間キャッシュします。結果を返す前にアクセス権を再確認します。out_file で作業フォルダーに JSON を保存できます。"
