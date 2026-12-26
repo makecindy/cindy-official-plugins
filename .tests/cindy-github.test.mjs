@@ -5373,7 +5373,7 @@ test('a bound card whose Stop fails transiently on read keeps Stop retryable and
       assert.equal(rows.get('sch-1').targetSessionId, 'other-session', scenario);
       card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
       assert.equal(card.scheduleErrorSource, 'verify', scenario);
-      assert.match(card.scheduleError, /无法确认 PR 卡片所属任务/, scenario);
+      assert.match(card.scheduleError, /sch-1）属于别的任务/, scenario);
       assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/, scenario);
       await rt.click(opened.callId, 'pr:stop');
       assert.equal(calls.includes('schedule_pause'), false, scenario);
@@ -5714,6 +5714,7 @@ test('legacy persisted errors recover after upgrade and locale switch while expl
     const opened = await zh.tool({ repo: 'octo/repo', pr: 42, published: true });
     const key = `pr-cards/${opened.callId}.json`;
     const legacy = JSON.parse(zh.files.get(key));
+    legacy.scheduleError = fill(zhCopy.prScheduleFailed, { detail: zhCopy.prOwnershipUnknown });
     delete legacy.scheduleErrorSource;
     zh.files.set(key, JSON.stringify(legacy));
 
@@ -5743,7 +5744,7 @@ test('a card blocked by another task recovers after a transient schedule_list er
     let card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
     assert.equal(card.followedEver, false);
     assert.equal(card.scheduleErrorSource, 'verify');
-    assert.match(card.scheduleError, /无法确认 PR 卡片所属任务/);
+    assert.match(card.scheduleError, /foreign）属于别的任务/);
 
     // Subsequent ordinary refresh hits a transient schedule_list failure, replacing scheduleError with a read error.
     fault.failList = true;
@@ -8520,8 +8521,108 @@ test('start adopts a same-session paused schedule and fails closed when a foreig
     const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true, session_context: { session_id: 's-orig' } });
     assert.equal(opened.reply.result.disposition, undefined, label);
     assert.equal(opened.reply.result.follow_state, 'failed', label);
-    assert.match(opened.reply.result.note, /无法确认 PR 卡片所属任务/, label);
+    assert.match(opened.reply.result.note, /属于别的任务/, label);
     assert.equal(calls.includes('schedule_create'), false, label);
+  }
+});
+
+const oneShotCheck = (id, session, status) => ({
+  id, name: 'CI check', prompt: 'Check CI on ' + PR42 + ' once.', targetSessionId: session, recurring: false, status,
+});
+
+test('a one-shot automation that mentions the PR never counts as its follow-up', async () => {
+  // Publishing starts following although a temporary check for the same PR is still listed.
+  for (const [session, status] of [['s1', 'expired'], ['s1', 'active'], ['s-other', 'expired'], ['s-other', 'active']]) {
+    const label = `${session} ${status}`;
+    const { hostApi, calls, rows } = followScheduler();
+    const check = oneShotCheck('ci-check', session, status);
+    rows.set(check.id, check);
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(opened.reply.result.follow_state, 'active', label);
+    const card = savedCard(rt, opened.callId);
+    assert.equal(card.scheduleId, 'sch-1', label);
+    assert.equal(card.scheduleError, null, label);
+    assert.equal(calls.filter((c) => c === 'schedule_create').length, 1, label);
+    assert.deepEqual(rows.get('ci-check'), check, label);
+  }
+
+  // This task's real follow-up is adopted instead of being reported as ambiguous.
+  {
+    const { hostApi, calls, rows } = followScheduler();
+    rows.set('ci-check', oneShotCheck('ci-check', 's1', 'expired'));
+    rows.set('mine', taskSchedule('mine', 's1'));
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: false } } });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    await rt.click(opened.callId, 'pr:follow');
+    assert.equal(savedCard(rt, opened.callId).scheduleId, 'mine');
+    assert.equal(calls.includes('schedule_create'), false);
+  }
+
+  // A failed creation reports its own cause, not an ownership problem.
+  {
+    const { hostApi, rows } = followScheduler({ reject: true });
+    rows.set('ci-check', oneShotCheck('ci-check', 's1', 'expired'));
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(opened.reply.result.follow_state, 'failed');
+    assert.equal(savedCard(rt, opened.callId).scheduleErrorSource, 'create');
+    assert.match(opened.reply.result.note, /scheduler unavailable/);
+  }
+});
+
+test('a card already blocked by a one-shot automation recovers on refresh and can be followed again', async () => {
+  for (const claim of [false, true]) {
+    const { hostApi, rows } = followScheduler();
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: false } } });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    rows.set('ci-check', oneShotCheck('ci-check', 's1', 'expired'));
+    const stuck = savedCard(rt, opened.callId);
+    stuck.scheduleError = stuck.note = fill(zhCopy.prScheduleFailed, { detail: zhCopy.prOwnershipUnknown });
+    stuck.scheduleErrorSource = 'verify';
+    stuck.managedFollow = true;
+    rt.files.set(`pr-cards/${opened.callId}.json`, JSON.stringify(stuck));
+
+    const refreshed = await rt.tool({ card_id: opened.callId, ...(claim ? { claim_follow: true } : {}) });
+    assert.equal(savedCard(rt, opened.callId).scheduleError, null);
+    assert.equal(refreshed.reply.result.note, undefined);
+    if (claim) {
+      assert.equal(refreshed.reply.result.follow_claimed, true);
+    } else {
+      await rt.click(opened.callId, 'pr:follow');
+      assert.equal(savedCard(rt, opened.callId).following, true);
+    }
+  }
+});
+
+test('follow errors tell unreadable card records apart from an automation owned by another task', async () => {
+  // A recurring automation of another task still blocks, and the message names it.
+  {
+    const { hostApi, calls, rows } = followScheduler();
+    rows.set('patrol', { id: 'patrol', prompt: 'Watch ' + PR42, targetSessionId: 's-other', recurring: true, status: 'active' });
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(opened.reply.result.follow_state, 'failed');
+    assert.equal(calls.includes('schedule_create'), false);
+    assert.equal(savedCard(rt, opened.callId).scheduleError,
+      fill(zhCopy.prScheduleFailed, { detail: fill(zhCopy.prFollowOtherTask, { id: 'patrol' }) }));
+  }
+  // Card records that cannot be read say so; nothing is started.
+  {
+    const { hostApi, calls } = followScheduler();
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } }, failReads: (path) => path === 'pr-cards/broken.json' });
+    rt.files.set('pr-cards/broken.json', '{}');
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(opened.reply.ok, false);
+    assert.ok(JSON.stringify(opened.reply).includes(zhCopy.prCardRecordsUnreadable));
+    assert.equal(calls.includes('schedule_create'), false);
+  }
+  // Saved errors are cut at 160 characters: the advice must survive a full automation ID in every language.
+  const messages = createRuntime().context.MESSAGES;
+  for (const locale of ['zh-CN', 'en', 'ja', 'ko']) {
+    const text = fill(messages[locale].prFollowOtherTask, { id: '0'.repeat(36) });
+    assert.ok(text.length <= 160, `${locale}: ${text.length}`);
+    assert.ok(messages[locale].prCardRecordsUnreadable, locale);
   }
 });
 
@@ -14779,7 +14880,7 @@ test('PR wake rule distinguishes a custom hook from a different owning task', as
   row.targetSessionId = 'other-task';
   const foreign = await rt.tool({ card_id: id });
   assert.equal(foreign.reply.result.follow_state, 'unverified');
-  assert.match(rt.lastCard(id).html, /var\(--error-fg,#d93025\)[^>]*>[^<]*无法确认 PR 卡片所属任务/);
+  assert.match(rt.lastCard(id).html, /var\(--error-fg,#d93025\)[^>]*>[^<]*sch-1）属于别的任务/);
   assert.doesNotMatch(rt.lastCard(id).html, /使用自定义检查/);
 });
 
