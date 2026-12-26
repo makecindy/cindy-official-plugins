@@ -1204,3 +1204,31 @@ test('session/cancel does not overtake an earlier prompt in the same stdin chunk
   relay.stdin.end();
   await new Promise((resolve) => relay.once('close', resolve));
 });
+
+test('aliases avoid real tool names of servers left direct when warmup is disabled', async (t) => {
+  const a = await startMockMcpServer(['dup']);
+  const b = await startMockMcpServer(['dup']);
+  const direct = await startMockMcpServer(['a__dup']);
+  const proxy = createMcpProxy();
+  t.after(async () => {
+    await proxy.close();
+    await Promise.all([a.close(), b.close(), direct.close()]);
+  });
+  await proxy.start();
+  const directEntry = { type: 'http', name: 'cindy_direct', url: direct.url, headers: [] };
+  const registered = await proxy.register([
+    { type: 'http', name: 'cindy_a', url: a.url, headers: [] },
+    { type: 'http', name: 'cindy_b', url: b.url, headers: [] },
+    directEntry,
+  ]);
+  assert.equal(registered[2], directEntry, 'non-colliding server stays direct without warmup');
+  const listA = await postMcp(registered[0].url, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+  const namesA = listA.body.result.tools.map((tool) => tool.name);
+  assert.equal(namesA.length, 1);
+  assert.notEqual(namesA[0], 'a__dup', 'alias must not take the direct server tool name');
+  assert.ok(namesA[0].length <= 64);
+  await postMcp(registered[0].url, {
+    jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: namesA[0], arguments: {} },
+  });
+  assert.deepEqual(a.calls, ['dup']);
+});

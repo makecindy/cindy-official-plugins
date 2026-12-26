@@ -213,6 +213,7 @@ function createMcpProxy(options = {}) {
   const pendingDeletes = new Set();
   const discoveryControllers = new Set();
   const builtinTools = new Set(KIRO_BUILTIN_TOOLS);
+  const discoveredToolNames = new Set();
   let server = null;
   let pendingServer = null;
   let starting = null;
@@ -430,6 +431,7 @@ function createMcpProxy(options = {}) {
 
   function collectReservedNames() {
     const reserved = new Set(builtinTools);
+    for (const name of discoveredToolNames) reserved.add(name);
     for (const route of routes.values()) {
       for (const name of route.realNames) reserved.add(name);
       for (const alias of route.aliases.keys()) reserved.add(alias);
@@ -928,6 +930,9 @@ function createMcpProxy(options = {}) {
       }
     });
     const known = new Set(counts.keys());
+    // Names from servers left direct (for example when warmup is disabled and
+    // there is no collision) must still be reserved against generated aliases.
+    for (const name of known) discoveredToolNames.add(name);
     const usedPrefixes = new Set(Array.from(routes.values(), (route) => route.prefix));
     const ownedTokens = new Set();
     const summary = [];
