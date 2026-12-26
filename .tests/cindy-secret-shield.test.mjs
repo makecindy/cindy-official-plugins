@@ -93,6 +93,41 @@ test('masks prefixed PWD/PASS/SECRET config keys without quadratic backtracking 
   assert.equal(vault.unmaskText(res.text).text, envText);
 });
 
+test('masks long (>256 char) quoted session tokens and passwords in full without bypassing will-model-request', async () => {
+  const longAwsSessionToken = 'IQoJb3JpZ2luX2VjE' + 'A'.repeat(399); // 416 chars
+  const longQuotedPassword = 'Passphrase-' + 'x'.repeat(240); // 251 chars
+  const vault = Redactor.createVault({ salt: 'fixed-test-salt-1234', secrets: true });
+  const text = `AWS_SESSION_TOKEN="${longAwsSessionToken}"\nDB_PASSWORD="${longQuotedPassword}"`;
+  const res = vault.maskText(text);
+  assert.ok(!res.text.includes(longAwsSessionToken), '416-char AWS_SESSION_TOKEN must be masked');
+  assert.ok(!res.text.includes(longQuotedPassword), '251-char quoted password must be masked');
+  assert.match(res.text, /^AWS_SESSION_TOKEN="\{\{SECRET_[a-z0-9]{8}\}\}"\nDB_PASSWORD="\{\{PASSWORD_[a-z0-9]{8}\}\}"$/);
+  assert.equal(vault.unmaskText(res.text).text, text);
+
+  // Also verify via createBrain + handleHostMessage will-model-request with a fresh vault
+  const sent = [];
+  const brain = Main.createBrain({ send: async (m) => { sent.push(m); } }, null, null);
+  await brain.loadConfig(false);
+  await brain.handleHostMessage({
+    type: 'event',
+    name: 'will-model-request',
+    hookId: 'req-long-token',
+    data: {
+      sessionId: 'sess-long',
+      phase: 'payload',
+      request: {
+        model: 'demo-model',
+        messages: [{ role: 'user', content: `export AWS_SESSION_TOKEN="${longAwsSessionToken}"` }]
+      }
+    }
+  });
+  const hookRes = sent.pop();
+  assert.equal(hookRes.action, 'transform');
+  const outMsg = hookRes.request.messages[0].content;
+  assert.ok(!outMsg.includes(longAwsSessionToken));
+  assert.match(outMsg, /export AWS_SESSION_TOKEN="\{\{SECRET_[a-z0-9]{8}\}\}"/);
+});
+
 test('two-pass masking catches earlier and later unlabeled occurrences in the same request', () => {
   const vault = Redactor.createVault({ salt: 'fixed-test-salt-1234', secrets: true });
   const req = {

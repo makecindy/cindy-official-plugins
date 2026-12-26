@@ -320,7 +320,7 @@
         kind: 'PASSWORD',
         priority: 88,
         markers: ['://'],
-        re: /\b[A-Za-z][A-Za-z0-9+.-]{0,15}:\/\/[^\s:@/?#"'<>]{1,128}:([^\s/?#"'<>]{3,128})@/g,
+        re: /\b[A-Za-z][A-Za-z0-9+.-]{0,15}:\/\/[^\s:@/?#"'<>]{1,128}:([^\s/?#"'<>]{3,})@/g,
         group: 1,
         validate: function (v) { return !isVariableLike(v); }
       },
@@ -345,13 +345,13 @@
         group: 1,
         validate: function (v) { return v.indexOf('=') !== -1 && !isVariableLike(v); }
       },
-      // 5. Key=Value / Key: Value passwords & secrets (English, quoted values may contain spaces)
+      // 5. Key=Value / Key: Value passwords & secrets (English, quoted values may contain spaces and arbitrary length)
       {
         id: 'kv-password-en',
         category: 'secrets',
         kind: 'PASSWORD',
         priority: 80,
-        re: /(?:password|passwd|passphrase|(?<![A-Za-z0-9])pwd|[_.-]pass|(?:db|sql|mysql|pg|redis|mongo|ftp|ssh|smtp|root|admin|user|login)(?:pass|pwd))["'`]?(?:[ \t]*(?:[:=]|is\b)[ \t]*(?:"([^"\r\n]{4,128})"|'([^'\r\n]{4,128})'|`([^`\r\n]{4,128})`|([^\s"'`]{4,128}))|[ \t]+(?:"([^"\r\n]{4,128})"|'([^'\r\n]{4,128})'|`([^`\r\n]{4,128})`))|(?<![A-Za-z0-9])pass["'`]?[ \t]*[:=][ \t]*(?:"([^"\r\n]{4,128})"|'([^'\r\n]{4,128})'|`([^`\r\n]{4,128})`|([^\s"'`]{4,128}))/gi,
+        re: /(?:password|passwd|passphrase|(?<![A-Za-z0-9])pwd|[_.-]pass|(?:db|sql|mysql|pg|redis|mongo|ftp|ssh|smtp|root|admin|user|login)(?:pass|pwd))["'`]?(?:[ \t]*(?:[:=]|is\b)[ \t]*(?:"([^"\r\n]{4,})"|'([^'\r\n]{4,})'|`([^`\r\n]{4,})`|([^\s"'`]{4,}))|[ \t]+(?:"([^"\r\n]{4,})"|'([^'\r\n]{4,})'|`([^`\r\n]{4,})`))|(?<![A-Za-z0-9])pass["'`]?[ \t]*[:=][ \t]*(?:"([^"\r\n]{4,})"|'([^'\r\n]{4,})'|`([^`\r\n]{4,})`|([^\s"'`]{4,}))/gi,
         group: -1,
         clean: cleanCapturedSecret,
         validate: function (v) { return !isVariableLike(v); }
@@ -361,7 +361,7 @@
         category: 'secrets',
         kind: 'SECRET',
         priority: 78,
-        re: /(?:api_?key|access_?key|secret_?key|private_?key|app_?key|master_?key|signing_?key|encryption_?key|auth_?token|access_?token|refresh_?token|bearer_?token|session_?token|api_?token|bot_?token|oauth_?token|secret)["'`]?[ \t]*[:=][ \t]*(?:"([^"\r\n]{8,256})"|'([^'\r\n]{8,256})'|`([^`\r\n]{8,256})`|([^\s"'`]{8,256}))/gi,
+        re: /(?:api_?key|access_?key|secret_?key|private_?key|app_?key|master_?key|signing_?key|encryption_?key|auth_?token|access_?token|refresh_?token|bearer_?token|session_?token|api_?token|bot_?token|oauth_?token|secret)["'`]?[ \t]*[:=][ \t]*(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|`([^`\r\n]{8,})`|([^\s"'`]{8,}))/gi,
         group: -1,
         clean: cleanCapturedSecret,
         validate: function (v) { return !isVariableLike(v); }
@@ -372,7 +372,7 @@
         category: 'secrets',
         kind: 'PASSWORD',
         priority: 82,
-        re: /(?:登录|开机|数据库|管理员|账号|邮箱|服务器|SSH|WiFi|Wi-Fi|连接|我的|本地)?(?:密码|口令)(?:\s*(?:是|为|[:：=])\s*["'`“「]?([^\s"'`”」《》【】（）(),，。；;！!？?]{4,128})["'`”」]?|\s*["'`“「]([^"'`”」\r\n]{4,128})["'`”」])/gi,
+        re: /(?:登录|开机|数据库|管理员|账号|邮箱|服务器|SSH|WiFi|Wi-Fi|连接|我的|本地)?(?:密码|口令)(?:\s*(?:是|为|[:：=])\s*["'`“「]?([^\s"'`”」《》【】（）(),，。；;！!？?]{4,})["'`”」]?|\s*["'`“「]([^"'`”」\r\n]{4,})["'`”」])/gi,
         group: -1,
         clean: cleanCapturedSecret,
         validate: function (v) { return !isVariableLike(v); }
@@ -382,7 +382,7 @@
         category: 'secrets',
         kind: 'SECRET',
         priority: 79,
-        re: /(?:API|应用|访问|接口|服务|我的)?(?:密钥|秘钥|授权码|令牌|凭证)(?:\s*(?:是|为|[:：=])\s*["'`“「]?([^\s"'`”」《》【】（）(),，。；;！!？?]{6,256})["'`”」]?|\s*["'`“「]([^"'`”」\r\n]{6,256})["'`”」])/gi,
+        re: /(?:API|应用|访问|接口|服务|我的)?(?:密钥|秘钥|授权码|令牌|凭证)(?:\s*(?:是|为|[:：=])\s*["'`“「]?([^\s"'`”」《》【】（）(),，。；;！!？?]{6,})["'`”」]?|\s*["'`“「]([^"'`”」\r\n]{6,})["'`”」])/gi,
         group: -1,
         clean: cleanCapturedSecret,
         validate: function (v) { return !isVariableLike(v); }
