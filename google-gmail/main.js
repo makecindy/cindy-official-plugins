@@ -1242,6 +1242,16 @@ function classifyDraftCardFailure(readBack, error) {
         return;
       }
       args = Object.assign({}, args, { account: selected.accountId });
+      if (args.cindy_handoff_files !== undefined) {
+        if (!Array.isArray(args.cindy_handoff_files) || args.cindy_handoff_files.length > 4) {
+          throw new Error('Invalid file grant; use top-level ghost_call attachments.');
+        }
+        if (!args.cindy_handoff_files.length) delete args.cindy_handoff_files;
+        else if (!['draft', 'update_draft', 'reply', 'reply_all', 'forward'].includes(args.action)
+          || args.clear_attachments || context.workdir_is_read_only !== false) {
+          throw new Error('File grants require a writable draft action without clear_attachments.');
+        }
+      }
       var cardResult = await mailToolDraft(args, message.callId, beginOperation);
       if (cardResult) {
         if (cardResult.ok && cardResult.data && cardResult.data.draftCard === false && !cardResult.data.draftCardReason) {
