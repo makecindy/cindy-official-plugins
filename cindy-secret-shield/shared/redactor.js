@@ -244,6 +244,7 @@
         category: 'secrets',
         kind: 'PRIVATE_KEY',
         priority: 100,
+        markers: ['PRIVATE KEY'],
         re: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]+?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/g
       },
       // 2. Well-known API Keys & Tokens
@@ -252,6 +253,7 @@
         category: 'secrets',
         kind: 'API_KEY',
         priority: 95,
+        markers: ['sk-'],
         re: /\b(sk-(?:ant-|proj-|or-|svcacct-|admin-)?[A-Za-z0-9_-]{20,})\b/g,
         group: 1,
         validate: notASlug
@@ -261,6 +263,7 @@
         category: 'secrets',
         kind: 'API_KEY',
         priority: 95,
+        markers: ['gh', 'github_pat_', 'glpat-'],
         re: /\b(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{20,})\b/g,
         group: 1
       },
@@ -269,6 +272,7 @@
         category: 'secrets',
         kind: 'API_KEY',
         priority: 95,
+        markers: ['AIza'],
         re: /\b(AIza[0-9A-Za-z_-]{35})\b/g,
         group: 1
       },
@@ -277,6 +281,7 @@
         category: 'secrets',
         kind: 'TOKEN',
         priority: 95,
+        markers: ['ya29.'],
         re: /\b(ya29\.[A-Za-z0-9_.-]{19,}[A-Za-z0-9_-])\b/g,
         group: 1
       },
@@ -285,6 +290,7 @@
         category: 'secrets',
         kind: 'API_KEY',
         priority: 95,
+        markers: ['AKIA', 'ASIA'],
         re: /\b((?:AKIA|ASIA)[0-9A-Z]{16})\b/g,
         group: 1
       },
@@ -293,6 +299,7 @@
         category: 'secrets',
         kind: 'API_KEY',
         priority: 95,
+        markers: ['xox', '_live_', 'hf_', 'gsk_', 'xai-', 'npm_', 'pypi-', 'dop_v1_', 'SG.', 'cf', 'ark-', 'mgs_'],
         re: /\b(xox[abposr]-[0-9A-Za-z-]{10,}|(?:sk|rk)_live_[0-9A-Za-z]{20,}|hf_[A-Za-z0-9]{30,}|gsk_[A-Za-z0-9]{40,}|xai-[A-Za-z0-9]{40,}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50,}|dop_v1_[a-f0-9]{64}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|cf(?:ut|at|k|oat)_[A-Za-z0-9_-]{40,}|ark-[A-Za-z0-9][A-Za-z0-9_-]{15,}|mgs_[a-z2-7]{12}_[A-Za-z0-9_-]{20,})\b/g,
         group: 1
       },
@@ -301,6 +308,7 @@
         category: 'secrets',
         kind: 'TOKEN',
         priority: 90,
+        markers: ['eyJ'],
         re: /\b(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/g,
         group: 1
       },
@@ -310,7 +318,8 @@
         category: 'secrets',
         kind: 'PASSWORD',
         priority: 88,
-        re: /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s:@/?#"'<>]+:([^\s/?#"'<>]{3,})@/g,
+        markers: ['://'],
+        re: /\b[A-Za-z][A-Za-z0-9+.-]{0,15}:\/\/[^\s:@/?#"'<>]{1,128}:([^\s/?#"'<>]{3,128})@/g,
         group: 1,
         validate: function (v) { return !isVariableLike(v); }
       },
@@ -320,6 +329,7 @@
         category: 'secrets',
         kind: 'SECRET',
         priority: 85,
+        markers: [':'],
         re: /(?:authorization|proxy-authorization|x-api-key|x-auth-token|x-access-token)["']?[ \t]*:[ \t]*(?:(?:Bearer|Basic|Token|ApiKey)[ \t]+)?["']?([A-Za-z0-9._~+/=-]{8,})["']?/gi,
         group: 1,
         validate: function (v) { return !isVariableLike(v); }
@@ -329,17 +339,18 @@
         category: 'secrets',
         kind: 'SECRET',
         priority: 84,
+        markers: [':'],
         re: /(?:^|[\s"'])cookie["']?[ \t]*:[ \t]*["']?([^\r\n"'\\]{10,})["']?/gim,
         group: 1,
         validate: function (v) { return v.indexOf('=') !== -1 && !isVariableLike(v); }
       },
-      // 5. Key=Value / Key: Value passwords & secrets (English)
+      // 5. Key=Value / Key: Value passwords & secrets (English, bounded quantifiers to stay O(N))
       {
         id: 'kv-password-en',
         category: 'secrets',
         kind: 'PASSWORD',
         priority: 80,
-        re: /(?:^|[^A-Za-z0-9_-])["'`]?[A-Za-z0-9_.-]*(?:password|passwd|passphrase|db_pass|db_pwd|mysql_pwd|redis_pass|login_pass|user_pass|smtp_pass|root_pass|admin_pass|pwd)["'`]?(?:[ \t]*(?:[:=]|is\b)[ \t]*["'`]?([^\s"'`]{4,128})["'`]?|[ \t]+["'`]([^"'`\r\n]{4,128})["'`])/gi,
+        re: /(?:password|passwd|passphrase|db_pass|db_pwd|mysql_pwd|redis_pass|login_pass|user_pass|smtp_pass|root_pass|admin_pass|\bpwd)["'`]?(?:[ \t]*(?:[:=]|is\b)[ \t]*["'`]?([^\s"'`]{4,128})["'`]?|[ \t]+["'`]([^"'`\r\n]{4,128})["'`])/gi,
         group: -1,
         clean: cleanCapturedSecret,
         validate: function (v) { return !isVariableLike(v); }
@@ -349,7 +360,7 @@
         category: 'secrets',
         kind: 'SECRET',
         priority: 78,
-        re: /(?:^|[^A-Za-z0-9_-])["'`]?[A-Za-z0-9_.-]*(?:api_?key|access_?key|secret_?key|client_?secret|private_?key|auth_?token|access_?token|refresh_?token|bearer_?token|session_?token|signing_?secret|app_?secret|webhook_?secret|secret)["'`]?[ \t]*[:=][ \t]*["'`]?([^\s"'`]{8,256})["'`]?/gi,
+        re: /(?:api_?key|access_?key|secret_?key|client_?secret|private_?key|auth_?token|access_?token|refresh_?token|bearer_?token|session_?token|signing_?secret|app_?secret|webhook_?secret|\bsecret)["'`]?[ \t]*[:=][ \t]*["'`]?([^\s"'`]{8,256})["'`]?/gi,
         group: 1,
         clean: cleanCapturedSecret,
         validate: function (v) { return !isVariableLike(v); }
@@ -660,6 +671,16 @@
       var rules = getActiveRules();
       for (var ri = 0; ri < rules.length; ri++) {
         var rule = rules[ri];
+        if (rule.markers && rule.markers.length > 0) {
+          var hasMarker = false;
+          for (var mi = 0; mi < rule.markers.length; mi++) {
+            if (str.indexOf(rule.markers[mi]) !== -1) {
+              hasMarker = true;
+              break;
+            }
+          }
+          if (!hasMarker) continue;
+        }
         rule.re.lastIndex = 0;
         var match;
         var guard = 0;

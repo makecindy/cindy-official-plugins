@@ -67,13 +67,16 @@ test('two-pass masking catches earlier and later unlabeled occurrences in the sa
   assert.equal(new Set(matches).size, 1);
 });
 
-test('large (>64 KiB) space-free minified JSON is still masked while media base64 fields are skipped', () => {
+test('large (>64 KiB) space-free minified JSON is still masked quickly while media base64 fields are skipped', () => {
   const vault = Redactor.createVault({ salt: 'fixed-test-salt-1234', secrets: true });
   const filler = 'x'.repeat(70000);
   const bigJson = `{"blob":"${filler}","password":"MinifiedSecret#9988"}`;
+  const startedAt = Date.now();
   const res = vault.maskText(bigJson);
+  const elapsed = Date.now() - startedAt;
   assert.ok(!res.text.includes('MinifiedSecret#9988'));
   assert.match(res.text, /\{\{PASSWORD_[a-z0-9]{8}\}\}/);
+  assert.ok(elapsed < 250, `Expected linear-time masking on 70 KiB string, took ${elapsed}ms`);
 
   const mediaReq = {
     messages: [
