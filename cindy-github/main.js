@@ -278,6 +278,8 @@ var MESSAGES = {
     prMergeUnknown: '无法确认上次合并结果，请核对状态。不会自动重试。',
     prMergeRecheck: '核对状态',
     prMarkingReady: '正在转为正式 PR',
+    prCheckPermission: '请在 GitHub 插件中允许自动化运行前检查，再开启跟进。',
+    prCheckAccess: '无法通过 GitHub 插件读取此 PR。请检查账号授权、仓库访问权限和网络后重试。',
     prScheduleFailed: '未能确认后台跟进状态（{detail}）',
     prLegacyHookRepair: '旧版前置检查未自动修改。请在自动化设置中改用新版启动器，保留原超时。',
     prFollowNeedsRepair: '跟进待修复',
@@ -293,8 +295,8 @@ var MESSAGES = {
     prWakeRule_final: "合并、关闭或被 @",
     prWakeRule_custom: "自定义",
     prWakeRuleFailed: "规则脚本未能完成检查，请在自动化设置中核对脚本。",
-    prWakeRuleSelf: "当前 gh 登录账号就是 PR 作者，不能选择「作者回复或被 @」。",
-    prWakeRuleIdentity: "无法核实本机 gh 登录账号和 PR 作者，请完成登录后重试。",
+    prWakeRuleSelf: "GitHub 登录账号就是 PR 作者，不能选择「作者回复或被 @」。",
+    prWakeRuleIdentity: "无法核实 GitHub 登录账号和 PR 作者，请完成登录后重试。",
     prWakeRuleManual: "这条跟进不是卡片创建的，或已在自动化中编辑。请到自动化设置中修改规则。",
     prScheduleHookUnknown: '无法确认这条调度仍使用插件生成的前置检查，请在自动化设置中查看或停止它。',
     prReadyFailed: '没能转为正式 PR：{detail}',
@@ -636,6 +638,8 @@ var MESSAGES = {
     prMergeUnknown: 'Could not confirm the merge result. Check the status. No automatic retry.',
     prMergeRecheck: 'Check status',
     prMarkingReady: 'Marking ready for review',
+    prCheckPermission: 'Allow automation pre-run checks for the GitHub plugin before following.',
+    prCheckAccess: 'Could not read this PR through the GitHub plugin. Check account access, repository permissions and connectivity.',
     prScheduleFailed: 'Could not verify background follow-up ({detail})',
     prLegacyHookRepair: 'The old pre-run hook was left unchanged. Switch to the new launcher in Automation settings, keeping the timeout.',
     prFollowNeedsRepair: 'Follow-up needs repair',
@@ -651,8 +655,8 @@ var MESSAGES = {
     prWakeRule_final: "Merge, close or @mentions",
     prWakeRule_custom: "Custom",
     prWakeRuleFailed: "The rule script could not complete the check. Review it in Automation settings.",
-    prWakeRuleSelf: "The local gh account is the PR author and cannot use the author-replies rule.",
-    prWakeRuleIdentity: "Could not verify the local gh account and PR author. Sign in and try again.",
+    prWakeRuleSelf: "The GitHub account is the PR author and cannot use the author-replies rule.",
+    prWakeRuleIdentity: "Could not verify the GitHub account and PR author. Sign in and try again.",
     prWakeRuleManual: "This follow-up was not created by the card or was edited in Automation. Change its rule in Automation settings.",
     prScheduleHookUnknown: 'Cannot confirm this schedule still uses the plugin-generated pre-run hook. View or stop it in Automation settings.',
     prReadyFailed: 'Could not mark it ready for review: {detail}',
@@ -994,6 +998,8 @@ var MESSAGES = {
     prMergeUnknown: 'マージ結果を確認できません。状態を確認してください。自動再試行は行いません。',
     prMergeRecheck: '状態を確認',
     prMarkingReady: '正式な PR に切り替えています',
+    prCheckPermission: 'GitHub プラグインの自動化実行前チェックを許可してください。',
+    prCheckAccess: 'GitHub プラグインから PR を取得できません。認証、リポジトリ権限、接続を確認してください。',
     prScheduleFailed: 'バックグラウンドフォローを確認できませんでした（{detail}）',
     prLegacyHookRepair: '旧版の事前チェックは変更していません。自動化設定でタイムアウトを維持したまま新しいランチャーに切り替えてください。',
     prFollowNeedsRepair: 'フォローの修復が必要',
@@ -1009,8 +1015,8 @@ var MESSAGES = {
     prWakeRule_final: "マージ・終了または @メンション",
     prWakeRule_custom: "カスタム",
     prWakeRuleFailed: "ルールスクリプトで確認できませんでした。自動化設定を確認してください。",
-    prWakeRuleSelf: "ローカルの gh アカウントは PR 作成者本人なので、このルールは使えません。",
-    prWakeRuleIdentity: "ローカルの gh アカウントと PR 作成者を確認できません。ログインして再試行してください。",
+    prWakeRuleSelf: "GitHub アカウントは PR 作成者本人なので、このルールは使えません。",
+    prWakeRuleIdentity: "GitHub アカウントと PR 作成者を確認できません。ログインして再試行してください。",
     prWakeRuleManual: "カードが作成したフォローではないか、自動化で編集されています。ルールは自動化設定で変更してください。",
     prScheduleHookUnknown: 'このスケジュールがプラグインの事前チェックを使っているか確認できません。自動化設定で確認または停止してください。',
     prReadyFailed: '正式な PR にできませんでした：{detail}',
@@ -1352,6 +1358,8 @@ var MESSAGES = {
     prMergeUnknown: '병합 결과를 확인할 수 없습니다. 상태를 확인하세요. 자동으로 재시도하지 않습니다.',
     prMergeRecheck: '상태 확인',
     prMarkingReady: '정식 PR로 전환 중',
+    prCheckPermission: 'GitHub 플러그인의 자동화 실행 전 검사를 허용하세요.',
+    prCheckAccess: 'GitHub 플러그인에서 PR을 읽지 못했습니다. 인증, 저장소 권한 및 네트워크를 확인하세요.',
     prScheduleFailed: '백그라운드 팔로우를 확인하지 못했습니다 ({detail})',
     prLegacyHookRepair: '이전 사전 실행 검사는 변경하지 않았습니다. 자동화 설정에서 제한 시간을 유지한 채 새 실행기로 변경하세요.',
     prFollowNeedsRepair: '팔로우 복구 필요',
@@ -1367,8 +1375,8 @@ var MESSAGES = {
     prWakeRule_final: "병합·닫힘 또는 @멘션",
     prWakeRule_custom: "사용자 지정",
     prWakeRuleFailed: "규칙 스크립트가 확인을 완료하지 못했습니다. 자동화 설정에서 확인하세요.",
-    prWakeRuleSelf: "로컬 gh 계정이 PR 작성자이므로 작성자 답글 규칙을 사용할 수 없습니다.",
-    prWakeRuleIdentity: "로컬 gh 계정과 PR 작성자를 확인할 수 없습니다. 로그인 후 다시 시도하세요.",
+    prWakeRuleSelf: "GitHub 계정이 PR 작성자이므로 작성자 답글 규칙을 사용할 수 없습니다.",
+    prWakeRuleIdentity: "GitHub 계정과 PR 작성자를 확인할 수 없습니다. 로그인 후 다시 시도하세요.",
     prWakeRuleManual: "카드가 만든 팔로우가 아니거나 자동화에서 편집되었습니다. 자동화 설정에서 규칙을 바꾸세요.",
     prScheduleHookUnknown: '이 자동화가 플러그인이 생성한 사전 실행 검사를 사용 중인지 확인할 수 없습니다. 자동화 설정에서 확인하거나 중지하세요.',
     prReadyFailed: '정식 PR로 전환하지 못했습니다: {detail}',
@@ -7826,7 +7834,47 @@ async function cardFollowSkillEnv() {
   // Double quoting is portable for these paths. Reject shell interpolation and
   // Windows command expansion even in host-generated directory names.
   if (typeof dir !== 'string' || /["$`%!\r\n]/.test(dir)) throw new Error('PR Skill unavailable');
-  return { dir: dir, platform: platform };
+  return { dir: dir, platform: platform, pluginId: raw && raw.pluginId };
+}
+
+async function checkFollowAccess(card, env, run) {
+  if (!env.pluginId) {
+    var legacy = await cindy.node.request({ method: 'prRuleViewer', timeoutMs: 12000,
+      params: { repo: card.repo, number: card.pr.number } }).catch(function () { return null; });
+    if (!legacy || !legacy.ok || !legacy.result || !legacy.result.login) throw new Error(t('prCheckAccess'));
+    return;
+  }
+  if (!run) {
+    var points = await cindy.request({ kind: 'control-points' }).catch(function () { return null; });
+    if (!points || !Array.isArray(points.points) || !points.points.some(function (point) {
+      return point.id === 'will-schedule-run' && point.active === true;
+    })) throw new Error(t('prCheckPermission'));
+  }
+  var result = await cindy.node.request({
+    method: 'readFollowSnapshot', timeoutMs: 25000,
+    params: { repo: card.repo.toLowerCase(), number: card.pr.number,
+      ...(run && { scheduleId: run.scheduleId, runId: run.runId }) },
+  }).catch(function () { return null; });
+  if (!result?.ok || !(result.result?.login || (run && result.result?.gatePending))) throw new Error(t('prCheckAccess'));
+  return { pluginId: env.pluginId, onFailure: 'block' };
+}
+
+async function checkScheduledPr(msg) {
+  var action = 'allow';
+  try {
+    var run = msg.data;
+    var row = await prSchedule('schedule_get', { id: run.scheduleId });
+    if (!row || row.id !== run.scheduleId) throw new Error('schedule_get');
+    var target = row.prTrigger && /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/i.exec(row.prTrigger.url);
+    if (target && row.preRunHook && row.preRunPlugin && isFollowScheduleForUrl(row, row.prTrigger.url.toLowerCase())) {
+      var env = await cardFollowSkillEnv();
+      var card = { repo: target[1], pr: { number: Number(target[2]) } };
+      if (!run.runId || !env.pluginId || !exactFollowHook(row, card, env)?.plugin) throw new Error('invalid schedule');
+      await checkFollowAccess(card, env, run);
+    }
+  } catch (_) { action = 'block'; }
+  await cindy.send({ type: 'event-verdict', hookId: msg.hookId, action: action,
+    ...(action === 'block' && { reason: t('prCheckAccess') }) });
 }
 
 var PR_FOLLOW_RULES = ['default', 'author_replies', 'final', 'custom'];
@@ -7841,8 +7889,9 @@ function prRuleReplacementSafe(hook, card) {
 
 async function validatePrAuthorRule(card) {
   if (!card.pr || !card.pr.author || !hasCardScheduler()) throw new Error(t('prWakeRuleIdentity'));
-  var result = await cindy.node.request({ method: 'prRuleViewer' }).catch(function () { return null; });
-  var viewer = result && result.ok && result.result && result.result.login;
+  var env = await cardFollowSkillEnv();
+  var result = env.pluginId ? null : await cindy.node.request({ method: 'prRuleViewer' }).catch(function () { return null; });
+  var viewer = env.pluginId ? await fetchViewerLogin() : result && result.ok && result.result && result.result.login;
   if (!viewer) throw new Error(t('prWakeRuleIdentity'));
   if (String(viewer).toLowerCase() === String(card.pr.author).toLowerCase()) throw new Error(t('prWakeRuleSelf'));
 }
@@ -7874,6 +7923,8 @@ function posixSingleQuoted(filePath) {
 function exactFollowHook(row, card, skillEnv) {
   var url = followUrl(card);
   var command = row && row.preRunHook && row.preRunHook.command;
+  var plugin = !!(row && row.preRunPlugin && skillEnv && skillEnv.pluginId &&
+    row.preRunPlugin.pluginId === skillEnv.pluginId && row.preRunPlugin.onFailure === 'block');
   var match = typeof command === 'string' && /^(.*) (https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)(?: --rule (default|author_replies|final|custom)(?: --rule-file (.+))?)?$/.exec(command);
   var dir = typeof skillEnv === 'string' ? skillEnv : skillEnv && skillEnv.dir;
   var platform = skillEnv && typeof skillEnv === 'object' && typeof skillEnv.platform === 'string' ? skillEnv.platform : null;
@@ -7890,11 +7941,11 @@ function exactFollowHook(row, card, skillEnv) {
     return false;
   }
   var legacy = matchesQuoted('pr-heartbeat-gate.mjs', '');
-  if (legacy ? Boolean(match[3]) : !matchesQuoted('pr-node.cjs', ' pr-heartbeat-gate.mjs')) return null;
+  if (legacy ? plugin || Boolean(match[3]) : !matchesQuoted('pr-node.cjs', ' pr-heartbeat-gate.mjs')) return null;
   if (match[4] && (match[3] !== 'custom' || !isQuotedRuleFile(match[4], isWin32))) return null;
   // The public scheduler API has no caller-supplied compare-and-update guard:
   // report a replacement for the old command, never write it automatically.
-  return { rule: match[3] || 'default', explicit: Boolean(match[3]), ruleFile: Boolean(match[4]),
+  return { plugin: plugin, rule: match[3] || 'default', explicit: Boolean(match[3]), ruleFile: Boolean(match[4]),
     repair: legacy ? { schedule_id: row.id, command: cardFollowCommand(dir, url) } : null };
 }
 
@@ -8227,7 +8278,7 @@ function isCardCreatedSchedule(row, card, skillEnv, expectedConfig) {
     !row.persistentSession &&
     !row.workingDir &&
     !row.agentDeviceId &&
-    !row.preRunPlugin &&
+    (!row.preRunPlugin || hook.plugin) &&
     !row.webhookTrigger &&
     !row.expireAt &&
     (row.jobType === undefined || row.jobType === 'prompt') &&
@@ -8381,7 +8432,7 @@ async function resolveCardDedicatedTarget(card) {
   }
 }
 
-function buildCardScheduleInput(card, dir, model, dedicated, dedicatedTarget) {
+function buildCardScheduleInput(card, dir, model, dedicated, dedicatedTarget, plugin) {
   var url = followUrl(card);
   var input = {
     name: 'PR #' + card.pr.number,
@@ -8393,6 +8444,7 @@ function buildCardScheduleInput(card, dir, model, dedicated, dedicatedTarget) {
     recurring: true, cronExpr: '*/5 * * * *', intervalMs: 300000,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     prTrigger: { url: url, change: 'any' }, silentWhenIdle: true, notify: { desktop: true, feishu: false },
+    ...(plugin && { preRunPlugin: plugin }),
     preRunHook: { command: cardFollowCommand(dir, url, card.followRule), timeoutMs: 180000 },
   };
   if (dedicated) {
@@ -8500,13 +8552,15 @@ async function createCardSchedule(card, settings, options) {
   var dedicated = Boolean(options && options.dedicated);
   var createCallId = options && options.createCallId;
   await ensureLocale();
-  var dir = (await cardFollowSkillEnv()).dir;
+  var env = await cardFollowSkillEnv();
+  var dir = env.dir;
+  var plugin = await checkFollowAccess(card, env);
   var model = prSettingsForAgent(effectivePrSettings(card, settings), true).follow_model;
   var dedicatedTarget = dedicated ? await resolveCardDedicatedTarget(card) : null;
   var effectiveModel = model;
   var effectiveTarget = dedicatedTarget;
   var usedTaskModelFallback = false;
-  var input = buildCardScheduleInput(card, dir, effectiveModel, dedicated, effectiveTarget);
+  var input = buildCardScheduleInput(card, dir, effectiveModel, dedicated, effectiveTarget, plugin);
   var defaults = scheduleConfigSnapshot(input);
   try {
     var created = await sendPrScheduleCreate(card, input, createCallId);
@@ -8520,7 +8574,7 @@ async function createCardSchedule(card, settings, options) {
       // fall back to the concrete 6-field model route that accompanied it.
       effectiveModel = Object.assign({}, effectiveModel);
       delete effectiveModel.model_group;
-      var withoutGroupInput = buildCardScheduleInput(card, dir, effectiveModel, dedicated, effectiveTarget);
+      var withoutGroupInput = buildCardScheduleInput(card, dir, effectiveModel, dedicated, effectiveTarget, plugin);
       var withoutGroupDefaults = scheduleConfigSnapshot(withoutGroupInput);
       try {
         return {
@@ -8539,7 +8593,7 @@ async function createCardSchedule(card, settings, options) {
       // a bound schedule without model override fields, using the task's current model.
       effectiveModel = null;
       usedTaskModelFallback = true;
-      var fallbackInput = buildCardScheduleInput(card, dir, null, dedicated, effectiveTarget);
+      var fallbackInput = buildCardScheduleInput(card, dir, null, dedicated, effectiveTarget, plugin);
       var fallbackDefaults = scheduleConfigSnapshot(fallbackInput);
       try {
         return { created: await sendPrScheduleCreate(card, fallbackInput, createCallId), defaults: fallbackDefaults, usedTaskModelFallback: true };
@@ -8551,7 +8605,7 @@ async function createCardSchedule(card, settings, options) {
       var existingBeforeBaseRefFallback = await schedulesForPr(card);
       if (existingBeforeBaseRefFallback.length > 0) throw retryErr;
       effectiveTarget = { workingDir: effectiveTarget.workingDir };
-      var withoutBaseRefInput = buildCardScheduleInput(card, dir, effectiveModel, dedicated, effectiveTarget);
+      var withoutBaseRefInput = buildCardScheduleInput(card, dir, effectiveModel, dedicated, effectiveTarget, plugin);
       var withoutBaseRefDefaults = scheduleConfigSnapshot(withoutBaseRefInput);
       try {
         return {
@@ -8567,7 +8621,7 @@ async function createCardSchedule(card, settings, options) {
       var existingBeforeWorkingDirFallback = await schedulesForPr(card);
       if (existingBeforeWorkingDirFallback.length > 0) throw retryErr;
       effectiveTarget = null;
-      var withoutWorkingDirInput = buildCardScheduleInput(card, dir, effectiveModel, dedicated, null);
+      var withoutWorkingDirInput = buildCardScheduleInput(card, dir, effectiveModel, dedicated, null, plugin);
       var withoutWorkingDirDefaults = scheduleConfigSnapshot(withoutWorkingDirInput);
       try {
         return {
@@ -8927,6 +8981,7 @@ async function syncCardSchedule(card, settings, mode, options) {
         throw new Error('schedule_get');
       }
       var hook = exactFollowHook(saved, card, env);
+      if (createdId === saved.id && env.pluginId && !hook?.plugin) throw new Error(t('prCheckPermission'));
       if (!hook) {
         card.pending = card.scheduleAction = null;
         if (isCustomPrHook(saved, card)) {
@@ -8999,6 +9054,14 @@ async function syncCardSchedule(card, settings, mode, options) {
         }
         var finalSchedule = ownedToResume;
         if (ownedToResume.status === 'paused') {
+          var plugin = await checkFollowAccess(card, resumeEnv);
+          if (plugin && !resumeHook.plugin) {
+            if (!isCardCreatedSchedule(ownedToResume, card, resumeEnv, card.scheduleDefaults)) throw new Error(t('prWakeRuleManual'));
+            await prSchedule('schedule_update', { id: ownedToResume.id, preRunPlugin: plugin });
+            var updated = await prSchedule('schedule_get', { id: ownedToResume.id });
+            if (!updated || updated.status !== 'paused' || updated.id !== ownedToResume.id ||
+                !isCardCreatedSchedule(updated, card, resumeEnv, card.scheduleDefaults) || !updated.preRunPlugin) throw new Error(t('prOwnershipUnknown'));
+          }
           resumeSent = true;
           errorSource = 'read';
           await prSchedule('schedule_resume', { id: ownedToResume.id });
@@ -10547,11 +10610,16 @@ async function prCardTool(args, callId, fromLegacyStop) {
     try {
       var setupEnv = await cardFollowSkillEnv();
       var setupUrl = followUrl(card);
+      var setupPlugin = await checkFollowAccess(card, setupEnv);
       result.follow_schedule_setup = {
+        ...(setupPlugin && { preRunPlugin: setupPlugin }),
         preRunHook: { command: cardFollowCommand(setupEnv.dir, setupUrl, card.followRule), timeoutMs: 180000 },
         prTrigger: { url: setupUrl, change: 'any' },
       };
-    } catch (_) {} // The bundled workflow still describes how to locate the launcher.
+    } catch (err) {
+      result.follow_state = 'failed';
+      result.next = String(err.message || err).slice(0, 160);
+    }
   } else if (confirmHandoff && card.scheduleError) {
     result.next = card.scheduleError;
   } else if (!result.follow_state && prClaimWaiting(card)) {
@@ -14773,6 +14841,7 @@ async function prGateFinishTool(args) {
 /* ── 派单 ──────────────────────────────────────────────────────────── */
 
 cindy.onHostMessage(async function (msg) {
+  if (msg && msg.type === 'event' && msg.name === 'will-schedule-run') return checkScheduledPr(msg);
   if (msg && msg.type === 'host-context-changed') {
     hostLocale = normalizeLocale(msg.context && msg.context.locale);
     return;

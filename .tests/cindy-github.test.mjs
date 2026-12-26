@@ -14787,7 +14787,7 @@ test('PR wake rule refuses author-only when local gh is the PR author, and does 
   const me = followScheduler({ viewer: 'PR-AUTHOR' });
   const rt = createPrRuntime({ github: prGraphql(), hostApi: me.hostApi });
   const denied = await rt.tool({ repo: 'octo/repo', pr: 42, follow_rule: 'author_replies' });
-  assert.match(denied.reply.message, /gh 登录账号就是 PR 作者/);
+  assert.match(denied.reply.message, /GitHub 登录账号就是 PR 作者/);
   const shown = await rt.tool({ repo: 'octo/repo', pr: 42, follow_rule: 'final' });
   assert.equal(shown.reply.result.follow_rule, 'final');
   assert.equal(me.rows.size, 0);
@@ -16303,4 +16303,157 @@ test('dedicated follow-up resolves aggregate subrepo workingDir, linked worktree
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+});
+test('plugin PR check validates access before creation and reads only the bound PR on each fire', async () => {
+  for (const mode of ['ok', 'denied', 'permission']) {
+    const { hostApi, rows, createAttempts } = followScheduler({ platform: 'darwin' });
+    const read = [];
+    const pluginId = '_root__cindy-github';
+    const request = hostApi.node.request;
+    hostApi.node.request = async message => {
+      if (message.method === 'readFollowSnapshot') {
+        read.push(message.params);
+        return { ok: mode === 'ok' && message.params.runId !== 'expired', result: { login: 'reviewer' } };
+      }
+      const result = await request(message);
+      if (message.method === 'followSkillDir') result.result.pluginId = pluginId;
+      return result;
+    };
+    const runtime = createPrRuntime({ hostApi, github: prGraphql(), kv: { prCard: { autoFollow: true } },
+      requestContext: async () => ({ ok: true, context: { locale: 'en' }, points: [{ id: 'will-schedule-run', active: mode !== 'permission' }] }) });
+    const { reply } = await runtime.tool({ repo: 'octo/repo', pr: 42, published: true });
+    if (mode !== 'ok') {
+      assert.equal(createAttempts.length, 0);
+      assert.equal(reply.result.follow_state, 'failed');
+      assert.equal(read.length, mode === 'permission' ? 0 : 1);
+      continue;
+    }
+    assert.equal(reply.result.follow_state, 'active');
+    assert.equal(read.length, 1);
+    const [row] = rows.values();
+    assert.deepEqual(JSON.parse(JSON.stringify(row.preRunPlugin)), { pluginId, onFailure: 'block' });
+    for (const runId of ['first', 'expired']) {
+      await runtime.context.checkScheduledPr({ data: { scheduleId: row.id, runId }, hookId: runId });
+      assert.equal(runtime.sent.at(-1).action, runId === 'first' ? 'allow' : 'block');
+      assert.equal(read.at(-1).repo, 'octo/repo');
+      assert.equal(read.at(-1).number, 42);
+      assert.equal(read.at(-1).runId, runId);
+    }
+    await runtime.click(reply.result.card_id, 'pr:pause');
+    assert.equal(row.status, 'paused');
+    await runtime.click(reply.result.card_id, 'pr:resume');
+    assert.equal(row.status, 'active');
+    assert.equal(read.length, 4);
+    await runtime.click(reply.result.card_id, 'pr:pause');
+    delete row.preRunPlugin;
+    await runtime.click(reply.result.card_id, 'pr:resume');
+    assert.equal(rows.get(row.id).preRunPlugin.pluginId, pluginId);
+    assert.equal(rows.get(row.id).status, 'active');
+    assert.equal(createAttempts.length, 1);
+  }
+});
+
+test('plugin PR snapshot crosses the scheduler boundary once without a gh executable or token', async t => {
+  const { readFollowSnapshot } = (await import('../cindy-github/node/pr-read.cjs')).default;
+  const dir = mkdtempSync(join(tmpdir(), 'follow-plugin-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const url = 'https://github.com/octo/repo/pull/42';
+  const target = { repo: 'octo/repo', number: 42, scheduleId: 'scheduled', runId: 'first' };
+  const read = async req => {
+    assert.equal(req.headers.Authorization, undefined);
+    assert.ok(req.url.startsWith('https://api.github.com/'));
+    let value;
+    if (req.method === 'POST') {
+      assert.equal(req.url, 'https://api.github.com/graphql');
+      assert.match(JSON.parse(req.body).query, /^\s*query/);
+      value = { data: { viewer: { login: 'reviewer' }, repository: { pullRequest: {
+        state: 'OPEN', mergeStateStatus: 'CLEAN', baseRefName: 'main', headRefOid: 'abc',
+        baseRef: { branchProtectionRule: null }, reviewThreads: { nodes: [] },
+        commits: { nodes: [{ commit: { oid: 'abc', statusCheckRollup: null } }] },
+      } } } };
+    } else if (req.url.endsWith('/pulls/42')) {
+      value = { state: 'open', html_url: url, head: { sha: 'abc' }, mergeable: true };
+    } else {
+      assert.match(req.url, /rules\/branches\/main/);
+      value = [];
+    }
+    return { ok: true, status: 200, body: JSON.stringify(value) };
+  };
+  assert.deepEqual(await readFollowSnapshot(target, dir, read), { login: 'reviewer' });
+  const { consumeSnapshot } = await import('../cindy-github/skills/pr/scripts/lib/plugin-snapshot.mjs');
+  assert.equal(consumeSnapshot(dir, target.repo, 43, target), null);
+  assert.equal(consumeSnapshot(dir, target.repo, 42, { ...target, runId: 'wrong' }), null);
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL('../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs', import.meta.url)), url], {
+    env: { PATH: '', HOME: dir, CINDY_PR_STATE_DIR: dir }, encoding: 'utf8',
+    input: JSON.stringify({ event: 'schedule-pre-run', ...target }), timeout: 10000,
+  });
+  assert.ok([0, 2].includes(run.status), run.stderr + run.stdout);
+  assert.doesNotMatch(run.stdout + run.stderr, /snapshot-failed|binary not found/);
+  assert.match(run.stdout, /CINDY_PRECHECK_OK/);
+  assert.equal(consumeSnapshot(dir, target.repo, 42, target), null);
+  await assert.rejects(readFollowSnapshot({ repo: target.repo, number: 42 }, dir, async () => ({ ok: true, status: 401 })));
+});
+
+test('legacy follow checks the exact PR as the CLI viewer before scheduling', async () => {
+  const target = { repo: 'octo/repo', number: 42 };
+  for (const answer of [null, 'https://github.com/octo/repo/pull/43', 'https://github.com/Octo/Repo/pull/42']) {
+    const result = await followWorker.prRuleViewer(target, async (bin, args) => {
+      assert.equal(bin, 'gh');
+      if (args[3] === 'user') return { stdout: 'reviewer' };
+      assert.equal(args[3], 'repos/octo/repo/pulls/42');
+      if (!answer) throw new Error('404');
+      return { stdout: answer };
+    });
+    assert.equal(result.login, answer?.endsWith('/42') ? 'reviewer' : null);
+  }
+  const { hostApi, createAttempts } = followScheduler({ platform: 'darwin' });
+  const request = hostApi.node.request;
+  let checked;
+  hostApi.node.request = async msg => {
+    if (msg.method !== 'prRuleViewer') return request(msg);
+    checked = msg.params;
+    return { ok: true, result: { login: null } };
+  };
+  const runtime = createPrRuntime({ hostApi, github: prGraphql(), kv: { prCard: { autoFollow: true } } });
+  await runtime.tool({ repo: target.repo, pr: target.number, published: true });
+  assert.deepEqual({ ...checked }, target);
+  assert.equal(createAttempts.length, 0);
+});
+
+test('scheduled plugin failures use gate retry counters, deduplication and shared REST limits', async t => {
+  const { readFollowSnapshot } = (await import('../cindy-github/node/pr-read.cjs')).default;
+  const { stateFilePath, readSharedRateLimit } = await import('../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'follow-backoff-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = 'octo/repo';
+  let requests = 0;
+  async function fire(number, status) {
+    const target = { repo, number, scheduleId: 'scheduled', runId: 'run-' + number + '-' + requests };
+    assert.deepEqual(await readFollowSnapshot(target, dir, async () => {
+      requests++;
+      if (!status) throw new Error('private transport detail');
+      return { status, headers: { 'retry-after': '600' } };
+    }), { gatePending: true });
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL('../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs', import.meta.url)),
+      'https://github.com/' + repo + '/pull/' + number], {
+      env: { PATH: '', HOME: dir, CINDY_PR_STATE_DIR: dir }, encoding: 'utf8',
+      input: JSON.stringify({ event: 'schedule-pre-run', ...target }), timeout: 10000,
+    });
+    const raw = readFileSync(stateFilePath(dir, repo, number), 'utf8');
+    assert.doesNotMatch(raw + run.stderr, /private transport detail|binary not found/);
+    return JSON.parse(raw);
+  }
+  for (let count = 1; count <= 3; count++) assert.equal((await fire(42)).consecutiveSnapshotFailures, count);
+  const waiting = await fire(42);
+  assert.equal(requests, 3);
+  assert.equal(waiting.lastDecisionReason, 'snapshot-failure-backoff');
+  assert.ok(waiting.snapshotFailureBackoffUntil > Date.now());
+  assert.equal(Object.keys(waiting.snapshotFailureReports).length, 1);
+  writeFileSync(stateFilePath(dir, repo, 42), JSON.stringify({ ...waiting, snapshotFailureBackoffUntil: 1 }));
+  assert.equal((await fire(42)).lastDecision, 'skip');
+  assert.equal(requests, 4);
+  await fire(43, 429);
+  assert.ok(readSharedRateLimit(dir, Date.now(), 'rest')?.until > Date.now());
+  assert.equal((await fire(44)).lastDecisionReason, 'snapshot-failure-backoff');
+  assert.equal(requests, 5);
 });
