@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/settings.css">
+</head>
+<body>
+  <div class="ss-settings">
+    <section class="ss-card">
+      <div class="ss-row ss-row-between">
+        <div>
+          <div class="ss-title" data-i18n="enableTitle">Enable Secret Shield</div>
+          <div class="ss-desc" data-i18n="enableDesc">Mask secrets before model requests leave your machine and restore placeholders locally during tool calls.</div>
+        </div>
+        <label class="ss-switch">
+          <input id="opt-enabled" type="checkbox">
+          <span class="ss-slider"></span>
+        </label>
+      </div>
+      <div class="ss-hint-bar" data-i18n="taskMenuHint">Active automatically on local tasks once enabled. Plaintext secrets stay in memory only and are never saved here.</div>
+    </section>
+
+    <section class="ss-card">
+      <div class="ss-section-title" data-i18n="builtinTitle">Built-in Detectors</div>
+
+      <div class="ss-row ss-row-between ss-item">
+        <div>
+          <div class="ss-label" data-i18n="secretsLabel">Passwords, API keys &amp; tokens</div>
+          <div class="ss-desc" data-i18n="secretsDesc">Private keys, vendor API keys, JWTs, URL passwords, Authorization/Cookie headers, and English/Chinese password assignments.</div>
+        </div>
+        <label class="ss-switch">
+          <input id="opt-secrets" type="checkbox">
+          <span class="ss-slider"></span>
+        </label>
+      </div>
+
+      <div class="ss-row ss-row-between ss-item">
+        <div>
+          <div class="ss-label" data-i18n="personalLabel">Personal information (PII)</div>
+          <div class="ss-desc" data-i18n="personalDesc">Optional masking for email addresses, phone numbers, ID cards, and Luhn-verified bank cards.</div>
+        </div>
+        <label class="ss-switch">
+          <input id="opt-personal" type="checkbox">
+          <span class="ss-slider"></span>
+        </label>
+      </div>
+
+      <div id="personal-kinds" class="ss-subgrid">
+        <label class="ss-chip"><input id="kind-EMAIL" type="checkbox"> <span data-i18n="kindEmail">Email</span></label>
+        <label class="ss-chip"><input id="kind-PHONE" type="checkbox"> <span data-i18n="kindPhone">Phone</span></label>
+        <label class="ss-chip"><input id="kind-ID_CARD" type="checkbox"> <span data-i18n="kindIdCard">ID Card</span></label>
+        <label class="ss-chip"><input id="kind-BANK_CARD" type="checkbox"> <span data-i18n="kindBankCard">Bank Card</span></label>
+      </div>
+    </section>
+
+    <section class="ss-card">
+      <div class="ss-section-title" data-i18n="customRulesTitle">Custom Pattern Rules</div>
+      <div class="ss-desc" data-i18n="customRulesDesc">Define token prefixes or regular expressions (use capturing group 1 to mask only the value). Never store real passwords here.</div>
+
+      <div id="rules-list" class="ss-rules-list"></div>
+
+      <div class="ss-rule-form">
+        <input id="rule-kind" class="ss-input ss-input-sm" type="text" maxlength="24" placeholder="KIND (e.g. CORP_KEY)">
+        <select id="rule-mode" class="ss-select ss-input-sm">
+          <option value="prefix" data-i18n="modePrefix">Prefix</option>
+          <option value="regex" data-i18n="modeRegex">Regex</option>
+        </select>
+        <input id="rule-pattern" class="ss-input ss-input-grow" type="text" maxlength="300" placeholder="corp_sk_ or token=([A-Za-z0-9]{12,})">
+        <button id="btn-add-rule" class="ss-btn" type="button" data-i18n="addRule">Add</button>
+      </div>
+      <div id="rule-error" class="ss-error" hidden></div>
+    </section>
+
+    <section class="ss-card">
+      <div class="ss-section-title" data-i18n="allowlistTitle">Allowlist (Ignore False Positives)</div>
+      <div class="ss-desc" data-i18n="allowlistDesc">One exact non-sensitive value per line (case-insensitive) that should never be masked.</div>
+      <textarea id="opt-allowlist" class="ss-textarea" rows="3" placeholder="sk-test-example-public"></textarea>
+    </section>
+
+    <div class="ss-footer">
+      <span id="save-status" class="ss-status"></span>
+      <button id="btn-save" class="ss-btn ss-btn-primary" type="button" data-i18n="saveBtn">Save settings</button>
+    </div>
+  </div>
+  <script src="/shared/redactor.js"></script>
+  <script src="/settings.js"></script>
+</body>
+</html>

@@ -1,0 +1,63 @@
+{
+  "name": "Secret Shield",
+  "description": "AI 공급업체로 요청이 전송되기 전에 비밀번호·API 키·토큰을 플레이스홀더로 자동 치환하고, 로컬 도구 실행 시 실제 값으로 복원합니다.",
+  "whenToUse": "마스킹된 플레이스홀더({{SECRET_...}}, {{PASSWORD_...}} 등)로 로컬 명령을 실행하거나 파일을 작성할 때, 또는 현재 마스킹 상태를 확인할 때",
+  "panel": {
+    "title": "Secret Shield"
+  },
+  "tools": {
+    "run_with_secrets": {
+      "description": "명령어와 선택적 환경 변수에 포함된 Secret Shield 플레이스홀더({{PASSWORD_...}}, {{API_KEY_...}} 등)를 로컬에서 실제 값으로 복원한 뒤 현재 로컬 작업 디렉터리에서 셸 명령을 실행하고, 반환 전에 stdout/stderr의 민감 값을 다시 마스킹합니다. 로컬 작업 디렉터리가 필요하며 원격 또는 읽기 전용 워크스페이스에서는 거부됩니다.",
+      "parameters": {
+        "/properties/command": {
+          "title": "명령어",
+          "description": "로컬에서 실행할 셸 명령어. Secret Shield 플레이스홀더를 그대로 전달하세요(예: curl -u user:{{PASSWORD_a1b2c3d4}} https://example.com)."
+        },
+        "/properties/env": {
+          "title": "환경 변수",
+          "description": "추가 환경 변수 키-값 맵(선택). 프로세스 시작 전에 값 안의 플레이스홀더를 로컬에서 복원합니다."
+        },
+        "/properties/cwd": {
+          "title": "작업 하위 디렉터리",
+          "description": "현재 로컬 작업 디렉터리 내부의 상대 하위 경로(선택). 생략하면 작업 루트 디렉터리를 사용합니다."
+        },
+        "/properties/timeout_ms": {
+          "title": "제한 시간(ms)",
+          "description": "명령 실행 제한 시간(1000~120000밀리초, 기본값 30000)."
+        }
+      }
+    },
+    "write_with_secrets": {
+      "description": "Secret Shield 플레이스홀더({{PASSWORD_...}}, {{API_KEY_...}} 등)를 로컬에서 실제 값으로 복원한 뒤 현재 로컬 작업 디렉터리 내 파일에 쓰거나 치환합니다. 디스크의 대상 파일을 수정·덮어쓰며 원격 또는 읽기 전용 워크스페이스에서는 거부됩니다.",
+      "parameters": {
+        "/properties/path": {
+          "title": "파일 경로",
+          "description": "현재 로컬 작업 디렉터리 내부의 상대 경로(예: .env 또는 config/local.json)."
+        },
+        "/properties/mode": {
+          "title": "쓰기 모드",
+          "description": "write는 파일 전체를 새로 쓰거나 덮어쓰고, replace는 old_text를 new_text로 치환합니다."
+        },
+        "/properties/content": {
+          "title": "파일 내용",
+          "description": "mode가 write일 때의 전체 파일 내용. 쓰기 전에 플레이스홀더를 로컬에서 복원합니다."
+        },
+        "/properties/old_text": {
+          "title": "치환 대상 텍스트",
+          "description": "mode가 replace일 때 일치시킬 기존 문자열. 매칭 전에 플레이스홀더를 복원합니다."
+        },
+        "/properties/new_text": {
+          "title": "치환 후 텍스트",
+          "description": "mode가 replace일 때 교체할 문자열. 쓰기 전에 플레이스홀더를 복원합니다."
+        },
+        "/properties/replace_all": {
+          "title": "모두 치환",
+          "description": "mode가 replace일 때 true로 설정하면 단일 일치를 요구하지 않고 모든 일치를 치환합니다."
+        }
+      }
+    },
+    "secret_shield_status": {
+      "description": "Secret Shield의 활성 규칙과 메모리에 추적 중인 플레이스홀더 요약을 읽기 전용으로 조회합니다(플레이스홀더 이름·유형·길이만 반환하며 평문 비밀값은 절대 반환하지 않습니다)."
+    }
+  }
+}

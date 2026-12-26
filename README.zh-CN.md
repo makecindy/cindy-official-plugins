@@ -77,6 +77,7 @@
 | <img src="./model-probe/assets/icon.jpg" width="22" alt=""> | 模型测活 | [`model-probe`](./model-probe) | 从底部状态栏打开「测试连接」，可单测或确认后批量测试。每次通过独立隐藏任务发送一条短消息，可能消耗额度。自选安装。 |
 | <img src="./amap/assets/icon.png" width="22" alt=""> | 高德地图 | [`amap`](./amap) | 查询国内地点和周边、并行对比出行路线、多人公平选址、查实时与预报天气。自选安装，需自备高德 Web 服务密钥。 |
 | <img src="./harken-studio/assets/icon.png" width="22" alt=""> | Harken Studio | [`harken-studio`](./harken-studio) | Harken Studio 官方插件，支持在 Windows x64 的 Cindy 中通过对话与右侧工作台协同制作音频工程；自选安装。 |
+| <img src="./cindy-secret-shield/assets/icon.png" width="22" alt=""> | 密盾脱敏 | [`cindy-secret-shield`](./cindy-secret-shield) | 在请求发往 AI 厂商前自动将密码、API Key 与令牌替换为仅存内存的确定性占位符，并在本地工具执行时还原真值；自选安装 |
 
 GitHub 的[可选 CI 恢复](docs/github-ci-retry.zh-CN.md)默认关闭，可在贡献者无权重跑
 Actions 时，为已确认的临时故障提供有限恢复途径。

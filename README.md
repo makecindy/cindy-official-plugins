@@ -84,6 +84,7 @@ permission gate.
 | <img src="./model-probe/assets/icon.jpg" width="22" alt=""> | Model Probe | [`model-probe`](./model-probe) | Test models individually or in a confirmed batch from the bottom status bar. Each check sends a short message in an isolated hidden task and may use quota. Opt-in. |
 | <img src="./amap/assets/icon.png" width="22" alt=""> | Amap | [`amap`](./amap) | Search places and nearby POIs in China, compare multi-mode routes, pick fair meetup venues, and check live/forecast weather. Opt-in; requires an Amap Web Service key. |
 | <img src="./harken-studio/assets/icon.png" width="22" alt=""> | Harken Studio | [`harken-studio`](./harken-studio) | Official Harken Studio plugin for working on audio projects through chat and the right-hand workbench in Cindy on Windows x64; opt-in |
+| <img src="./cindy-secret-shield/assets/icon.png" width="22" alt=""> | Secret Shield | [`cindy-secret-shield`](./cindy-secret-shield) | Masks passwords, API keys, and tokens with deterministic in-memory placeholders before model requests leave your machine, and restores them locally during tool execution; opt-in |
 
 GitHub's default-off [optional CI recovery](docs/github-ci-retry.md) can recover
 confirmed transient failures when a contributor cannot rerun Actions.

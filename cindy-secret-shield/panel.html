@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/panel.css">
+</head>
+<body>
+  <div class="ss-panel">
+    <section class="ss-stats-grid">
+      <div class="ss-stat">
+        <div class="ss-stat-val" id="stat-vault">0</div>
+        <div class="ss-stat-lbl" data-i18n="statVault">In-Memory Secrets</div>
+      </div>
+      <div class="ss-stat">
+        <div class="ss-stat-val" id="stat-masked">0</div>
+        <div class="ss-stat-lbl" data-i18n="statMasked">Values Masked</div>
+      </div>
+      <div class="ss-stat">
+        <div class="ss-stat-val" id="stat-restored">0</div>
+        <div class="ss-stat-lbl" data-i18n="statRestored">Tool Restores</div>
+      </div>
+    </section>
+
+    <div id="status-banner" class="ss-banner" hidden></div>
+
+    <section class="ss-card">
+      <div class="ss-card-head">
+        <div>
+          <div class="ss-section-title" data-i18n="vaultTitle">In-Memory Secret Vault</div>
+          <div class="ss-desc" data-i18n="vaultDesc">Add unstructured passwords or tokens for this session. Kept in memory only—never written to disk.</div>
+        </div>
+      </div>
+
+      <div class="ss-vault-form">
+        <select id="vault-kind" class="ss-select">
+          <option value="PASSWORD">PASSWORD</option>
+          <option value="API_KEY">API_KEY</option>
+          <option value="TOKEN">TOKEN</option>
+          <option value="SECRET">SECRET</option>
+          <option value="CUSTOM">CUSTOM</option>
+        </select>
+        <input id="vault-value" class="ss-input ss-grow" type="password" autocomplete="off" spellcheck="false" data-i18n-placeholder="vaultPlaceholder" placeholder="Enter sensitive value...">
+        <button id="btn-toggle-vis" class="ss-btn ss-btn-sm" type="button" data-i18n="show">Show</button>
+        <button id="btn-vault-add" class="ss-btn ss-btn-primary ss-btn-sm" type="button" data-i18n="add">Add</button>
+      </div>
+
+      <div id="vault-feedback" class="ss-feedback" hidden></div>
+
+      <div class="ss-toolbar">
+        <span class="ss-desc" id="vault-count-label"></span>
+        <div class="ss-actions">
+          <button id="btn-clear-auto" class="ss-btn ss-btn-xs" type="button" data-i18n="clearAuto">Clear auto</button>
+          <button id="btn-clear-all" class="ss-btn ss-btn-xs ss-btn-danger" type="button" data-i18n="clearAll">Clear all</button>
+        </div>
+      </div>
+
+      <div id="vault-list" class="ss-list"></div>
+    </section>
+
+    <section class="ss-card">
+      <div class="ss-card-head">
+        <div class="ss-section-title" data-i18n="tryTitle">Redaction Playground</div>
+        <button id="btn-try-sample" class="ss-btn ss-btn-xs" type="button" data-i18n="loadSample">Sample</button>
+      </div>
+      <textarea id="try-input" class="ss-textarea" rows="3" data-i18n-placeholder="tryPlaceholder" placeholder="Paste sample text (e.g. password: MySecret!99) to preview what AI vendors see..."></textarea>
+      <div class="ss-row-end">
+        <button id="btn-try-run" class="ss-btn ss-btn-primary ss-btn-sm" type="button" data-i18n="tryRun">Preview Masking</button>
+      </div>
+      <div id="try-result" class="ss-try-result" hidden>
+        <div class="ss-sub-label" data-i18n="tryVendorLabel">Sent to AI vendor:</div>
+        <pre id="try-output" class="ss-pre"></pre>
+        <div id="try-hits" class="ss-desc"></div>
+      </div>
+    </section>
+
+    <section class="ss-card">
+      <div class="ss-card-head">
+        <div class="ss-section-title" data-i18n="logTitle">Recent Activity</div>
+        <button id="btn-clear-logs" class="ss-btn ss-btn-xs" type="button" data-i18n="clearLogs">Clear</button>
+      </div>
+      <div id="log-list" class="ss-list"></div>
+    </section>
+  </div>
+  <script src="/shared/redactor.js"></script>
+  <script src="/panel.js"></script>
+</body>
+</html>

@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 3,
+  "minCindyVersion": "0.1.206",
+  "id": "cindy-secret-shield",
+  "name": "Secret Shield",
+  "author": "Jiao77",
+  "icon": "assets/icon.png",
+  "version": "1.0.3",
+  "releaseNotes": "Added custom plugin icon, Japanese and Korean locales, and author metadata.",
+  "entry": "main.js",
+  "launch": "on-demand",
+  "description": "Masks passwords, API keys, and tokens with placeholders before requests reach AI vendors, and restores them locally during tool execution.",
+  "whenToUse": "When a task needs to run a local command or write a file using redacted secret placeholders such as {{SECRET_...}} or {{PASSWORD_...}}, or inspect active redaction placeholders.",
+  "readme": {
+    "en": "intro/en.md",
+    "zh-CN": "intro/zh-CN.md"
+  },
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "sessionContext": true,
+  "subscribe": {
+    "hooks": [
+      "will-model-request",
+      "did-tool-result"
+    ],
+    "defaultOn": true
+  },
+  "tools": [
+    {
+      "name": "run_with_secrets",
+      "exposure": "startup",
+      "description": "Run a local shell command in the current task's local working directory after restoring Secret Shield placeholders (such as {{PASSWORD_...}} or {{API_KEY_...}}) in the command and optional env values, then re-mask any secrets found in stdout/stderr before returning. Requires a local working directory; refuses remote or read-only workspaces.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string",
+            "title": "Command",
+            "description": "Shell command to execute locally. Pass Secret Shield placeholders verbatim (for example curl -u user:{{PASSWORD_a1b2c3d4}} https://example.com)."
+          },
+          "env": {
+            "type": "object",
+            "title": "Environment variables",
+            "description": "Optional key-value map of extra environment variables; placeholders inside values are restored locally before starting the process.",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "cwd": {
+            "type": "string",
+            "title": "Working directory",
+            "description": "Optional relative subdirectory inside the current local working directory. Defaults to the task's working directory."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "title": "Timeout (ms)",
+            "description": "Optional command timeout in milliseconds (1000 to 120000, default 30000).",
+            "minimum": 1000,
+            "maximum": 120000
+          }
+        },
+        "required": [
+          "command"
+        ]
+      }
+    },
+    {
+      "name": "write_with_secrets",
+      "exposure": "startup",
+      "description": "Write or replace text in a file inside the current task's local working directory after restoring Secret Shield placeholders (such as {{PASSWORD_...}} or {{API_KEY_...}}) locally. Modifies or overwrites the target file on disk; refused on remote or read-only workspaces.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "File path",
+            "description": "Relative path inside the current local working directory (for example .env or config/local.json)."
+          },
+          "mode": {
+            "type": "string",
+            "title": "Write mode",
+            "enum": [
+              "write",
+              "replace"
+            ],
+            "description": "Use write to create or overwrite the entire file with content, or replace to substitute old_text with new_text."
+          },
+          "content": {
+            "type": "string",
+            "title": "File content",
+            "description": "Full file content when mode is write. Secret Shield placeholders are restored locally before writing."
+          },
+          "old_text": {
+            "type": "string",
+            "title": "Text to replace",
+            "description": "Exact existing snippet to match when mode is replace. Placeholders are restored before matching."
+          },
+          "new_text": {
+            "type": "string",
+            "title": "Replacement text",
+            "description": "Replacement snippet when mode is replace. Placeholders are restored before writing."
+          },
+          "replace_all": {
+            "type": "boolean",
+            "title": "Replace all occurrences",
+            "description": "When mode is replace, set true to replace every match instead of requiring a unique match."
+          }
+        },
+        "required": [
+          "path",
+          "mode"
+        ]
+      }
+    },
+    {
+      "name": "secret_shield_status",
+      "description": "Read-only summary of Secret Shield's active rules and currently tracked placeholders in memory (placeholder names, kinds, and lengths only; never returns plaintext secrets).",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ],
+  "node": {
+    "entry": "node/worker.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 300
+  },
+  "settingsHtml": "settings.html",
+  "panel": {
+    "title": "Secret Shield",
+    "html": "panel.html",
+    "position": "right"
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "name": "Secret Shield",
+  "description": "AIベンダーへの送信前にパスワード・APIキー・トークンをプレースホルダーへ自動置換し、ローカルツール実行時に元の値へ復元します。",
+  "whenToUse": "マスク済みプレースホルダー（{{SECRET_...}}、{{PASSWORD_...}} など）を使ってローカルコマンドを実行・ファイル書き込みするとき、または現在のマスク状態を確認するとき",
+  "panel": {
+    "title": "Secret Shield"
+  },
+  "tools": {
+    "run_with_secrets": {
+      "description": "コマンドや任意の環境変数に含まれる Secret Shield のプレースホルダー（{{PASSWORD_...}}、{{API_KEY_...}} など）をローカルで元の値に復元したうえで、現在のローカル作業ディレクトリ内でシェルコマンドを実行し、返却前に stdout/stderr の機密値を再マスクします。ローカル作業ディレクトリが必須で、リモートや読み取り専用ワークスペースでは拒否されます。",
+      "parameters": {
+        "/properties/command": {
+          "title": "コマンド",
+          "description": "ローカルで実行するシェルコマンド。Secret Shield のプレースホルダーをそのまま渡してください（例: curl -u user:{{PASSWORD_a1b2c3d4}} https://example.com）。"
+        },
+        "/properties/env": {
+          "title": "環境変数",
+          "description": "追加の環境変数マップ（任意）。プロセス起動前に値の中のプレースホルダーをローカルで復元します。"
+        },
+        "/properties/cwd": {
+          "title": "作業サブディレクトリ",
+          "description": "現在のローカル作業ディレクトリ内の相対サブディレクトリ（任意）。省略時はタスクの作業ディレクトリを使用します。"
+        },
+        "/properties/timeout_ms": {
+          "title": "タイムアウト（ミリ秒）",
+          "description": "コマンドのタイムアウト時間（1000〜120000ミリ秒、既定 30000）。"
+        }
+      }
+    },
+    "write_with_secrets": {
+      "description": "Secret Shield のプレースホルダー（{{PASSWORD_...}}、{{API_KEY_...}} など）をローカルで元の値に復元し、現在のローカル作業ディレクトリ内のファイルを書き込みまたは置換します。ディスク上の対象ファイルを変更・上書きするため、リモートまたは読み取り専用ワークスペースでは拒否されます。",
+      "parameters": {
+        "/properties/path": {
+          "title": "ファイルパス",
+          "description": "現在のローカル作業ディレクトリ内の相対パス（例: .env や config/local.json）。"
+        },
+        "/properties/mode": {
+          "title": "書き込みモード",
+          "description": "write はファイル全体を新規作成・上書きし、replace は old_text を new_text に置換します。"
+        },
+        "/properties/content": {
+          "title": "ファイル内容",
+          "description": "mode が write のときのファイル全文。書き込み前にプレースホルダーをローカルで復元します。"
+        },
+        "/properties/old_text": {
+          "title": "置換対象テキスト",
+          "description": "mode が replace のときに一致させる既存の文字列。照合前にプレースホルダーを復元します。"
+        },
+        "/properties/new_text": {
+          "title": "置換後テキスト",
+          "description": "mode が replace のときの新しい文字列。書き込み前にプレースホルダーを復元します。"
+        },
+        "/properties/replace_all": {
+          "title": "すべて置換",
+          "description": "mode が replace のときに true を指定すると、一意一致を要求せず全件を置換します。"
+        }
+      }
+    },
+    "secret_shield_status": {
+      "description": "Secret Shield の有効なルールとメモリ内で追跡中のプレースホルダー概要を読み取り専用で取得します（プレースホルダー名・種別・文字数のみを返し、平文の機密値は一切返しません）。"
+    }
+  }
+}
