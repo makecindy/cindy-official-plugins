@@ -6,6 +6,7 @@ node_modules/
 
 # Agent / tooling scratch directories
 .cindy-worktrees/
+.worktree-keep
 .build/
 
 # Credentials — never commit these. If you already did, see SECURITY.md:
