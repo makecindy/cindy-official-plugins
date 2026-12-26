@@ -21,6 +21,7 @@ import './cindy-github-pr/pacing.test.mjs';
 import './cindy-github-pr/trace.test.mjs';
 import './cindy-github-pr/snapshot.test.mjs';
 import './cindy-github-pr/auto-merge.test.mjs';
+import './cindy-github-pr/contribution-brief.test.mjs';
 
 const githubSource = readFileSync(
   new URL('../cindy-github/main.js', import.meta.url),
@@ -541,7 +542,7 @@ test('runtime, catalog and settings tables have identical keys and placeholders 
   // the stable operation and category names and must cover exactly the same set.
   const opNames = Object.keys(runtime.OPS).sort();
   const catNames = Object.keys(runtime.CATEGORIES).sort();
-  assert.equal(opNames.length, 117);
+  assert.equal(opNames.length, 118);
   assert.equal(catNames.length, 15);
   for (const locale of ['en', 'ja', 'ko']) {
     assert.deepEqual(Object.keys(runtime.OP_DESC[locale]).sort(), opNames, `OP_DESC ${locale}`);
@@ -697,7 +698,7 @@ test('English catalog covers every category and operation without Chinese', asyn
     assert.doesNotMatch(text, hanRe, category);
     assert.doesNotMatch(text, /\{\{/, category);
   }
-  assert.equal(total, 117);
+  assert.equal(total, 118);
 });
 
 for (const locale of ['ja', 'ko']) {

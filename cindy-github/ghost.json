@@ -4,9 +4,9 @@
   "id": "cindy-github",
   "name": "GitHub",
   "description": "在 Cindy 中管理 GitHub 仓库、Issues、PR 和 Actions。提交 PR 时显示交互卡片，帮你发出 PR，并自动跟进 CI 和评审直到合并。默认使用本机 GitHub 登录，支持 github.com。",
-  "whenToUse": "用于 github.com 仓库和链接，可查看或管理 Issue、PR、评审、分支、提交、文件、Actions 和 Release。提交或跟进 PR 用 PR 卡；发版、发布、部署这类 GitHub Actions 运行用 Actions 进度卡查看或开启状态通知。GitLab 项目用 GitLab。",
+  "whenToUse": "用于 github.com 仓库和链接，可查看或管理 Issue、PR、评审、分支、提交、文件、Actions 和 Release。跨仓贡献简报用 search 下的 get_contribution_brief，只读且不跟进。提交或跟进 PR 用 PR 卡；发版、发布、部署这类 GitHub Actions 运行用 Actions 进度卡查看或开启状态通知。GitLab 项目用 GitLab。",
   "version": "1.7.4",
-  "releaseNotes": "PR 和 Actions 自动跟进会告诉新版 Cindy 哪些待办已保存、下轮仍可重试，帮助减少短暂网络超时造成的提醒。",
+  "releaseNotes": "可以按需汇总你在指定仓库提交的 PR 和 Issue，查看变化、待办和等待中的事项。由他人代发的条目会单独列出。",
   "locales": {
     "en": "locales/en.json",
     "zh-CN": "locales/zh-CN.json",
@@ -33,7 +33,7 @@
       {
         "dir": "skills/pr",
         "name": "pr",
-        "description": "Carry a GitHub pull request from start to merge in any Git repository - start the work on a fresh branch, open the PR only when the user asks for it, fix failing checks, merge conflicts and review feedback, follow it in the background, and clean up after merge. Use when the user invokes /pr or gives a PR link, starts a feature or fix that will become a pull request, or asks to open, fix or follow a PR."
+        "description": "Use for /pr, PR links, features or fixes headed for review, and read-only cross-repo contribution briefs. For PR work, start a fresh branch, open a PR only on request, address checks, conflicts and reviews, follow in the background and clean up after merge."
       }
     ]
   },
@@ -64,7 +64,7 @@
     {
       "name": "list_tools",
       "approval": "auto",
-      "description": "列出本插件可用的 GitHub 操作(共 117 个,覆盖 issues / pulls / repo / commits / actions / releases / search / users / orgs / events / notifications / gists / git_data / reactions / meta)。不传 category 返回类目概览(类目名+数量+说明);传 category 返回该类目下所有操作的名称、说明与参数。",
+      "description": "列出本插件可用的 GitHub 操作(共 118 个,覆盖 issues / pulls / repo / commits / actions / releases / search / users / orgs / events / notifications / gists / git_data / reactions / meta)。不传 category 返回类目概览(类目名+数量+说明);传 category 返回该类目下所有操作的名称、说明与参数。",
       "parameters": {
         "type": "object",
         "properties": {
