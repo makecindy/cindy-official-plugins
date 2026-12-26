@@ -49,6 +49,23 @@ test('masks passwords, API keys, JWTs, URL passwords, and auth headers determini
   assert.equal(vault.unmaskText(res1.text).text, raw);
 });
 
+test('masks JSON-quoted Authorization headers and multi-word quoted passphrases completely', () => {
+  const vault = Redactor.createVault({ salt: 'fixed-test-salt-1234', secrets: true });
+  const jsonAuth = '{"Authorization":"Bearer bearer_token_value_12345"}';
+  const authRes = vault.maskText(jsonAuth);
+  assert.ok(!authRes.text.includes('bearer_token_value_12345'));
+  assert.match(authRes.text, /^\{"Authorization":"Bearer \{\{SECRET_[a-z0-9]{8}\}\}"\}$/);
+  assert.equal(vault.unmaskText(authRes.text).text, jsonAuth);
+
+  const phrase = 'password="correct horse battery staple"';
+  const phraseRes = vault.maskText(phrase);
+  assert.ok(!phraseRes.text.includes('correct'));
+  assert.ok(!phraseRes.text.includes('horse'));
+  assert.ok(!phraseRes.text.includes('staple'));
+  assert.match(phraseRes.text, /^password="\{\{PASSWORD_[a-z0-9]{8}\}\}"$/);
+  assert.equal(vault.unmaskText(phraseRes.text).text, phrase);
+});
+
 test('two-pass masking catches earlier and later unlabeled occurrences in the same request', () => {
   const vault = Redactor.createVault({ salt: 'fixed-test-salt-1234', secrets: true });
   const req = {
