@@ -235,6 +235,69 @@ test('settings language preview covers all four COPY dictionaries and falls back
   assert.equal(fallback.elements['cli-title'].textContent, 'CLI updates');
 });
 
+test('settings language preview preserves an unsaved custom path draft', async () => {
+  const ui = await loadSettings({ hostLocale: 'zh-CN' });
+  const el = ui.elements;
+  ui.channel.deliver({
+    type: 'snapshot-updated',
+    snapshot: {
+      ok: true,
+      result: { installed: true, available: false, source: 'chosen', path: '/opt/old/kiro-cli' },
+      engineMode: 'auto',
+    },
+  });
+  assert.equal(el['path-input'].value, '/opt/old/kiro-cli');
+
+  el['path-input'].value = '/opt/draft/kiro-cli';
+  ui.selectLanguage('en');
+  assert.equal(el['path-title'].textContent, 'Kiro CLI location');
+  assert.equal(el['path-input'].value, '/opt/draft/kiro-cli');
+
+  ui.selectLanguage('auto');
+  ui.setHostLocale('ja');
+  ui.hostListeners[0]({ type: 'host-context-changed' });
+  await tick(10);
+  assert.equal(el['path-title'].textContent, 'Kiro CLI の場所');
+  assert.equal(el['path-input'].value, '/opt/draft/kiro-cli');
+});
+
+test('settings language preview re-renders operation feedback in the new language', async () => {
+  const ui = await loadSettings({ hostLocale: 'zh-CN' });
+  const el = ui.elements;
+
+  el['path-input'].value = '/missing/kiro-cli';
+  el['path-form'].trigger('submit');
+  await tick(5);
+  const pathRequest = ui.posted.filter((message) => message.type === 'path-request').at(-1);
+  assert.ok(pathRequest);
+  ui.channel.deliver({ type: 'path-ack', reqId: pathRequest.reqId });
+  ui.channel.deliver({
+    type: 'path-result',
+    reqId: pathRequest.reqId,
+    result: { ok: false, error: 'not-found', detail: '/missing/kiro-cli' },
+  });
+  await tick(5);
+  assert.equal(el['path-feedback'].textContent, '该路径下未找到文件。 (/missing/kiro-cli)');
+  ui.selectLanguage('en');
+  assert.equal(el['path-feedback'].textContent, 'No file was found at that path. (/missing/kiro-cli)');
+
+  el['engine-select'].value = 'v3';
+  el['engine-select'].trigger('change');
+  await tick(5);
+  const engineRequest = ui.posted.filter((message) => message.type === 'engine-mode-request').at(-1);
+  assert.ok(engineRequest);
+  ui.channel.deliver({ type: 'engine-mode-ack', reqId: engineRequest.reqId });
+  ui.channel.deliver({
+    type: 'engine-mode-result',
+    reqId: engineRequest.reqId,
+    result: { ok: true, mode: 'v3' },
+  });
+  await tick(5);
+  assert.equal(el['engine-feedback'].textContent, 'Saved. New tasks will use this mode.');
+  ui.selectLanguage('ja');
+  assert.equal(el['engine-feedback'].textContent, '保存しました。新しいタスクはこのモードを使用します。');
+});
+
 test('settings language preview is memory-only and never reads browser or system language', () => {
   assert.doesNotMatch(settingsHtml, /<script(?![^>]*\bsrc=)[^>]*>/i);
   assert.doesNotMatch(settingsHtml, /\son[a-z]+\s*=/i);
