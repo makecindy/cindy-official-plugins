@@ -66,6 +66,33 @@ test('masks JSON-quoted Authorization headers and multi-word quoted passphrases 
   assert.equal(vault.unmaskText(phraseRes.text).text, phrase);
 });
 
+test('masks prefixed PWD/PASS/SECRET config keys without quadratic backtracking or false positives', () => {
+  const vault = Redactor.createVault({ salt: 'fixed-test-salt-1234', secrets: true });
+  const envText = [
+    'SQL_PWD=ProdValue7788',
+    'REDIS_PWD="MyRedisPass99"',
+    'SQL_PASS=SqlPass7788',
+    'JWT_SECRET="ConfigCredential778899"',
+    'AUTH_SECRET=AuthCred889900',
+    'jwtSecret: "JwtCamelSecret8899"',
+    'bypass=12345678',
+    'pass "hello world"',
+    'JWT_SECRET_NAME="public_label_only"'
+  ].join('\n');
+
+  const res = vault.maskText(envText);
+  assert.ok(!res.text.includes('ProdValue7788'));
+  assert.ok(!res.text.includes('MyRedisPass99'));
+  assert.ok(!res.text.includes('SqlPass7788'));
+  assert.ok(!res.text.includes('ConfigCredential778899'));
+  assert.ok(!res.text.includes('AuthCred889900'));
+  assert.ok(!res.text.includes('JwtCamelSecret8899'));
+  assert.ok(res.text.includes('bypass=12345678'), 'bypass= should not be treated as pass=');
+  assert.ok(res.text.includes('pass "hello world"'), 'prose pass "..." should not be masked');
+  assert.ok(res.text.includes('JWT_SECRET_NAME="public_label_only"'), 'non-secret *_SECRET_NAME should not be masked');
+  assert.equal(vault.unmaskText(res.text).text, envText);
+});
+
 test('two-pass masking catches earlier and later unlabeled occurrences in the same request', () => {
   const vault = Redactor.createVault({ salt: 'fixed-test-salt-1234', secrets: true });
   const req = {

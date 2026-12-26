@@ -351,7 +351,7 @@
         category: 'secrets',
         kind: 'PASSWORD',
         priority: 80,
-        re: /(?:password|passwd|passphrase|db_pass|db_pwd|mysql_pwd|redis_pass|login_pass|user_pass|smtp_pass|root_pass|admin_pass|\bpwd)["'`]?(?:[ \t]*(?:[:=]|is\b)[ \t]*(?:"([^"\r\n]{4,128})"|'([^'\r\n]{4,128})'|`([^`\r\n]{4,128})`|([^\s"'`]{4,128}))|[ \t]+(?:"([^"\r\n]{4,128})"|'([^'\r\n]{4,128})'|`([^`\r\n]{4,128})`))/gi,
+        re: /(?:password|passwd|passphrase|(?<![A-Za-z0-9])pwd|[_.-]pass|(?:db|sql|mysql|pg|redis|mongo|ftp|ssh|smtp|root|admin|user|login)(?:pass|pwd))["'`]?(?:[ \t]*(?:[:=]|is\b)[ \t]*(?:"([^"\r\n]{4,128})"|'([^'\r\n]{4,128})'|`([^`\r\n]{4,128})`|([^\s"'`]{4,128}))|[ \t]+(?:"([^"\r\n]{4,128})"|'([^'\r\n]{4,128})'|`([^`\r\n]{4,128})`))|(?<![A-Za-z0-9])pass["'`]?[ \t]*[:=][ \t]*(?:"([^"\r\n]{4,128})"|'([^'\r\n]{4,128})'|`([^`\r\n]{4,128})`|([^\s"'`]{4,128}))/gi,
         group: -1,
         clean: cleanCapturedSecret,
         validate: function (v) { return !isVariableLike(v); }
@@ -361,7 +361,7 @@
         category: 'secrets',
         kind: 'SECRET',
         priority: 78,
-        re: /(?:api_?key|access_?key|secret_?key|client_?secret|private_?key|auth_?token|access_?token|refresh_?token|bearer_?token|session_?token|signing_?secret|app_?secret|webhook_?secret|\bsecret)["'`]?[ \t]*[:=][ \t]*(?:"([^"\r\n]{8,256})"|'([^'\r\n]{8,256})'|`([^`\r\n]{8,256})`|([^\s"'`]{8,256}))/gi,
+        re: /(?:api_?key|access_?key|secret_?key|private_?key|app_?key|master_?key|signing_?key|encryption_?key|auth_?token|access_?token|refresh_?token|bearer_?token|session_?token|api_?token|bot_?token|oauth_?token|secret)["'`]?[ \t]*[:=][ \t]*(?:"([^"\r\n]{8,256})"|'([^'\r\n]{8,256})'|`([^`\r\n]{8,256})`|([^\s"'`]{8,256}))/gi,
         group: -1,
         clean: cleanCapturedSecret,
         validate: function (v) { return !isVariableLike(v); }
