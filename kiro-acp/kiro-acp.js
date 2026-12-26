@@ -28,6 +28,7 @@ const {
   writeModelCatalogCache,
 } = require('./resolve-kiro.js');
 const { GUEST_AGENT_NAME, REMOTE_AGENT_NAME, createBridgeState, escapeRuleExpansion } = require('./bridge.js');
+const { createMcpProxy } = require('./mcp-proxy.js');
 const {
   ACCOUNT_DIR_EXIT_CODE,
   accountDirProblem,
@@ -437,9 +438,40 @@ function run(kiroPath, account) {
   let stdinBuf = '';
   let stdoutBuf = '';
 
+  const isProxiedRemoteWorkspace = isRemoteWorkspace && !isGuestWorkspace && !isHostToolsOnly;
+  const mcpProxy = isProxiedRemoteWorkspace && process.env.KIRO_ACP_MCP_ALIAS !== '0'
+    ? createMcpProxy({
+      log: (line) => {
+        try { process.stderr.write(`${line}\n`); } catch { /* ignore */ }
+      },
+    })
+    : null;
+
+  function restoreAliasTitleFields(outgoing) {
+    if (!mcpProxy || !outgoing || typeof outgoing !== 'object') return outgoing;
+    const fixTitle = (obj) => {
+      if (!obj || typeof obj !== 'object' || typeof obj.title !== 'string') return obj;
+      const restored = mcpProxy.restoreTitle(obj.title);
+      return restored !== obj.title ? { ...obj, title: restored } : obj;
+    };
+    if (outgoing.method === 'session/update' && outgoing.params && outgoing.params.update) {
+      const nextUpdate = fixTitle(outgoing.params.update);
+      if (nextUpdate !== outgoing.params.update) {
+        return { ...outgoing, params: { ...outgoing.params, update: nextUpdate } };
+      }
+    }
+    if (outgoing.method === 'session/request_permission' && outgoing.params && outgoing.params.toolCall) {
+      const nextToolCall = fixTitle(outgoing.params.toolCall);
+      if (nextToolCall !== outgoing.params.toolCall) {
+        return { ...outgoing, params: { ...outgoing.params, toolCall: nextToolCall } };
+      }
+    }
+    return outgoing;
+  }
+
   function writeToCindy(outgoing) {
     try {
-      process.stdout.write(JSON.stringify(outgoing) + '\n');
+      process.stdout.write(JSON.stringify(restoreAliasTitleFields(outgoing)) + '\n');
     } catch {
       stop('SIGTERM');
     }
@@ -482,14 +514,22 @@ function run(kiroPath, account) {
     finished = true;
     stopSilenceWatch();
     clearTimeout(forceTimer);
-    if (remoteSandbox) remoteSandbox.cleanup();
-    const done = () => process.exit(code);
-    if (process.stdout.writableLength > 0) {
-      process.stdout.once('drain', done);
-      setTimeout(done, FLUSH_TIMEOUT_MS).unref();
-    } else {
-      done();
-    }
+    const proxyClose = mcpProxy ? mcpProxy.close() : Promise.resolve();
+    let exited = false;
+    const done = () => {
+      if (exited) return;
+      exited = true;
+      if (remoteSandbox) remoteSandbox.cleanup();
+      process.exit(code);
+    };
+    Promise.resolve(proxyClose).catch(() => {}).then(() => {
+      if (process.stdout.writableLength > 0) {
+        process.stdout.once('drain', done);
+        setTimeout(done, FLUSH_TIMEOUT_MS).unref();
+      } else {
+        done();
+      }
+    });
   };
 
   const terminate = () => {
@@ -510,6 +550,7 @@ function run(kiroPath, account) {
     stopCode = typeof explicitCode === 'number'
       ? explicitCode
       : 128 + (os.constants.signals[signal] || os.constants.signals.SIGTERM);
+    if (mcpProxy) mcpProxy.close().catch(() => {});
     terminate();
     setTimeout(() => finish(stopCode), SIGNAL_GRACE_MS + 300).unref();
   };
@@ -529,6 +570,9 @@ function run(kiroPath, account) {
         ...(isHostToolsOnly ? { bindStorageDirectory: remoteSandbox.bindStorageDirectory } : {}),
       }
       : null,
+    restoreTitle: mcpProxy ? (title) => mcpProxy.restoreTitle(title) : null,
+    onBuiltinToolsDiscovered: mcpProxy ? (names) => mcpProxy.updateBuiltinTools(names) : null,
+    onSessionClose: mcpProxy ? (sessionId) => mcpProxy.releaseSession(sessionId) : null,
     onAuthRequired: () => {
       // Guest sessions never read or mutate persistent host/account usage caches.
       if (!isGuestWorkspace) {
@@ -578,6 +622,9 @@ function run(kiroPath, account) {
       process.stdout.write(line + '\n');
       return;
     }
+    if (mcpProxy && msg && msg.id !== undefined && msg.id !== null && (msg.result || msg.error)) {
+      mcpProxy.bindPendingResponse(msg.id, msg);
+    }
     const { toClient, toAgent } = bridge.handleAgentMessage(msg);
     for (const out of toClient) {
       writeToCindy(out);
@@ -587,13 +634,9 @@ function run(kiroPath, account) {
     }
   }
 
-  function handleClientLine(line) {
-    let msg;
-    try { msg = JSON.parse(line); } catch {
-      try { child.stdin.write(line + '\n'); } catch { /* ignore */ }
-      return;
-    }
-    const { forward, respond, toAgent } = bridge.handleClientMessage(msg);
+  function dispatchClientMessage(msg) {
+    const result = bridge.handleClientMessage(msg);
+    const { forward, respond, toAgent } = result;
     if (respond) {
       for (const out of respond) {
         writeToCindy(out);
@@ -607,6 +650,99 @@ function run(kiroPath, account) {
         writeToAgent(req);
       }
     }
+    return result;
+  }
+
+  async function handleClientMessage(msg) {
+    let registered = false;
+    let pendingRequestId = null;
+    let sessionKey;
+    if (
+      mcpProxy && msg && typeof msg === 'object'
+      && (msg.method === 'session/new' || msg.method === 'session/load' || msg.method === 'session/resume')
+      && msg.params && typeof msg.params === 'object'
+      && Array.isArray(msg.params.mcpServers)
+      && msg.params.mcpServers.length > 0
+    ) {
+      const hasId = msg.id !== undefined && msg.id !== null;
+      if (hasId) pendingRequestId = msg.id;
+      if (msg.method !== 'session/new' && typeof msg.params.sessionId === 'string' && msg.params.sessionId.trim()) {
+        sessionKey = msg.params.sessionId.trim();
+      }
+      if (pendingRequestId !== null || sessionKey) {
+        const originalServers = msg.params.mcpServers;
+        try {
+          const rewritten = await mcpProxy.register(originalServers, {
+            warmup: true,
+            ...(sessionKey ? { sessionKey } : {}),
+            ...(pendingRequestId !== null ? { pendingRequestId } : {}),
+          });
+          if (rewritten !== originalServers && Array.isArray(rewritten)) {
+            msg = { ...msg, params: { ...msg.params, mcpServers: rewritten } };
+            registered = true;
+          }
+        } catch {
+          log('mcp relay unavailable; keeping direct MCP servers');
+        }
+      }
+    }
+    const result = dispatchClientMessage(msg);
+    if (registered && (!result || !result.forward)) {
+      if (pendingRequestId !== null) mcpProxy.releasePending(pendingRequestId);
+      else if (sessionKey) mcpProxy.releaseSession(sessionKey);
+    }
+  }
+
+  async function handleClientLine(line) {
+    if (!line || !line.trim()) return;
+    let msg;
+    try { msg = JSON.parse(line); } catch {
+      try { child.stdin.write(line + '\n'); } catch { /* ignore */ }
+      return;
+    }
+    await handleClientMessage(msg);
+  }
+
+  // Cancellations may skip slow MCP discovery ahead of them, but must never
+  // overtake an earlier queued prompt of the same session.
+  const queuedPromptCounts = new Map();
+  const sessionIdOf = (msg) => (
+    msg && msg.params && typeof msg.params.sessionId === 'string'
+      ? msg.params.sessionId.trim()
+      : ''
+  );
+  let stdinChain = Promise.resolve();
+  function enqueueClientLine(line) {
+    if (!line) return;
+    let parsed = null;
+    if (line.includes('"session/cancel"') || line.includes('"session/prompt"')) {
+      try { parsed = JSON.parse(line); } catch { parsed = null; }
+    }
+    if (parsed && parsed.method === 'session/cancel') {
+      const sid = sessionIdOf(parsed);
+      if (!sid || !(queuedPromptCounts.get(sid) > 0)) {
+        dispatchClientMessage(parsed);
+        return;
+      }
+    }
+    if (parsed && parsed.method === 'session/prompt') {
+      const sid = sessionIdOf(parsed);
+      if (sid) {
+        queuedPromptCounts.set(sid, (queuedPromptCounts.get(sid) || 0) + 1);
+        const task = stdinChain.then(() => handleClientMessage(parsed)).catch(() => {
+          log('client input handling failed');
+        });
+        stdinChain = task.finally(() => {
+          const remaining = (queuedPromptCounts.get(sid) || 1) - 1;
+          if (remaining > 0) queuedPromptCounts.set(sid, remaining);
+          else queuedPromptCounts.delete(sid);
+        });
+        return;
+      }
+    }
+    stdinChain = stdinChain.then(() => handleClientLine(line)).catch(() => {
+      log('client input handling failed');
+    });
   }
 
   child.on('error', (error) => {
@@ -627,6 +763,7 @@ function run(kiroPath, account) {
   child.on('exit', (code, signal) => {
     childExited = true;
     stopSilenceWatch();
+    if (mcpProxy) mcpProxy.close().catch(() => {});
     log(`kiro-cli exited (code=${code === null ? 'null' : code}, signal=${signal || 'none'})`);
     const status = stopCode !== null ? stopCode : exitCodeFor(code, signal);
     const finalizeExit = () => {
@@ -652,7 +789,7 @@ function run(kiroPath, account) {
     while ((index = stdinBuf.indexOf('\n')) !== -1) {
       const line = stdinBuf.slice(0, index).replace(/\r$/, '');
       stdinBuf = stdinBuf.slice(index + 1);
-      if (line) handleClientLine(line);
+      if (line) enqueueClientLine(line);
     }
   });
   child.stdin.on('error', () => {
@@ -677,14 +814,17 @@ function run(kiroPath, account) {
 
   process.stdin.on('end', () => {
     if (stdinBuf) {
-      handleClientLine(stdinBuf.replace(/\r$/, ''));
+      const lastLine = stdinBuf.replace(/\r$/, '');
       stdinBuf = '';
+      if (lastLine) enqueueClientLine(lastLine);
     }
-    child.stdin.end();
     log('stdin ended');
-    if (childExited || forceTimer) return;
-    forceTimer = setTimeout(terminate, STDIN_END_GRACE_MS);
-    forceTimer.unref();
+    stdinChain.finally(() => {
+      try { child.stdin.end(); } catch { /* ignore */ }
+      if (childExited || forceTimer) return;
+      forceTimer = setTimeout(terminate, STDIN_END_GRACE_MS);
+      forceTimer.unref();
+    });
   });
 
   process.stdout.on('error', () => {
@@ -709,6 +849,7 @@ function run(kiroPath, account) {
   });
 
   process.on('exit', () => {
+    if (mcpProxy) mcpProxy.close().catch(() => {});
     if (!childExited) killTree(child, 'SIGKILL');
     if (remoteSandbox) remoteSandbox.cleanup();
   });

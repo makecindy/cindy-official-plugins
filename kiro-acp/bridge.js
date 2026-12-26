@@ -840,11 +840,14 @@ function unwrapRemoteRawInput(rawInput) {
   return rawInput;
 }
 
-function restoreRemoteToolFields(toolObj) {
+function restoreRemoteToolFields(toolObj, restoreAliasTitle) {
   if (!toolObj || typeof toolObj !== 'object') return toolObj;
-  const title = typeof toolObj.title === 'string' ? toolObj.title : '';
+  const rawTitle = typeof toolObj.title === 'string' ? toolObj.title : '';
+  const title = typeof restoreAliasTitle === 'function' ? restoreAliasTitle(rawTitle) : rawTitle;
   const match = title.match(/^@cindy_exec\/(.+)$/);
-  if (!match) return toolObj;
+  if (!match) {
+    return title !== rawTitle ? { ...toolObj, title } : toolObj;
+  }
   const restoredTitle = match[1];
   const next = { ...toolObj, title: restoredTitle };
   if ((!next.kind || next.kind === 'other') && REMOTE_TOOL_KIND_MAP[restoredTitle]) {
@@ -1716,6 +1719,9 @@ function createBridgeState(emitCallback, options = {}) {
   const sendAgentCallback = typeof options.sendToAgent === 'function' ? options.sendToAgent : null;
   const logStderr = typeof options.logStderr === 'function' ? options.logStderr : null;
   const proxyEnv = options.proxyEnv && typeof options.proxyEnv === 'object' ? options.proxyEnv : process.env;
+  const restoreAliasTitle = typeof options.restoreTitle === 'function' ? options.restoreTitle : null;
+  const onSessionClose = typeof options.onSessionClose === 'function' ? options.onSessionClose : null;
+  const onBuiltinToolsDiscovered = typeof options.onBuiltinToolsDiscovered === 'function' ? options.onBuiltinToolsDiscovered : null;
   const onAuthRequired = typeof options.onAuthRequired === 'function' ? options.onAuthRequired : null;
   const fallbackModels = Array.isArray(options.fallbackModels) ? options.fallbackModels : null;
   const defaultModelId = typeof options.defaultModelId === 'string' && options.defaultModelId.trim()
@@ -1927,6 +1933,9 @@ function createBridgeState(emitCallback, options = {}) {
     sessions.delete(sessionId);
     seenPlanDigests.delete(sessionId);
     earlyConfigOptions.delete(sessionId);
+    if (onSessionClose) {
+      try { onSessionClose(sessionId); } catch { /* ignore */ }
+    }
     return settled;
   }
 
@@ -1998,7 +2007,16 @@ function createBridgeState(emitCallback, options = {}) {
       }
       return [msg];
     }
-    if (msg.method === '_kiro.dev/commands/available' && msg.params && Array.isArray(msg.params.commands)) {
+    if (msg.method === '_kiro.dev/commands/available' && msg.params) {
+      if (onBuiltinToolsDiscovered && Array.isArray(msg.params.tools)) {
+        const builtinNames = msg.params.tools
+          .filter((tool) => tool && (tool.source === 'built-in' || tool.source === 'builtin') && typeof tool.name === 'string')
+          .map((tool) => tool.name);
+        if (builtinNames.length > 0) {
+          try { onBuiltinToolsDiscovered(builtinNames); } catch { /* ignore */ }
+        }
+      }
+      if (!Array.isArray(msg.params.commands)) return [msg];
       const sid = asNonEmptyString(msg.params.sessionId);
       const hasCompact = msg.params.commands.some((cmd) => {
         const name = asNonEmptyString(cmd && cmd.name);
@@ -2027,16 +2045,26 @@ function createBridgeState(emitCallback, options = {}) {
       }
       return [msg];
     }
-    if (remoteWorkspace && msg.method === '_kiro/tools/didChange' && msg.params) {
-      const sid = asNonEmptyString(msg.params.sessionId);
-      const st = sid ? sessions.get(sid) : null;
-      if (st && st.remoteLocked && Array.isArray(msg.params.tags)) {
-        const builtinTag = msg.params.tags.find((t) => t && t.source === 'builtin');
-        if (builtinTag) {
-          const reason = `[kiro-acp] ${workspaceLabel} workspace violation: built-in tool tag "${builtinTag.tag}" remained enabled after isolation.`;
-          if (logStderr) logStderr(reason);
-          if (onRemoteViolation) onRemoteViolation(reason);
-          return [];
+    if (msg.method === '_kiro/tools/didChange' && msg.params) {
+      if (onBuiltinToolsDiscovered && Array.isArray(msg.params.tools)) {
+        const builtinNames = msg.params.tools
+          .filter((tool) => tool && (tool.source === 'built-in' || tool.source === 'builtin') && typeof tool.name === 'string')
+          .map((tool) => tool.name);
+        if (builtinNames.length > 0) {
+          try { onBuiltinToolsDiscovered(builtinNames); } catch { /* ignore */ }
+        }
+      }
+      if (remoteWorkspace) {
+        const sid = asNonEmptyString(msg.params.sessionId);
+        const st = sid ? sessions.get(sid) : null;
+        if (st && st.remoteLocked && Array.isArray(msg.params.tags)) {
+          const builtinTag = msg.params.tags.find((t) => t && t.source === 'builtin');
+          if (builtinTag) {
+            const reason = `[kiro-acp] ${workspaceLabel} workspace violation: built-in tool tag "${builtinTag.tag}" remained enabled after isolation.`;
+            if (logStderr) logStderr(reason);
+            if (onRemoteViolation) onRemoteViolation(reason);
+            return [];
+          }
         }
       }
       return [msg];
@@ -2085,7 +2113,7 @@ function createBridgeState(emitCallback, options = {}) {
       if (remoteWorkspace) {
         const restored = hostToolsOnly
           ? formatHostToolsOnlyToolCall(permissionToolCall, allowedRemoteMcpServers, hostToolsToolCalls, { allowKnownFallback: true })
-          : restoreRemoteToolFields(toolCall);
+          : restoreRemoteToolFields(toolCall, restoreAliasTitle);
         if (restored !== toolCall) {
           return [{
             ...msg,
@@ -2276,7 +2304,7 @@ function createBridgeState(emitCallback, options = {}) {
             if (onRemoteViolation) onRemoteViolation(reason);
             return [];
           }
-          const restored = restoreRemoteToolFields(update);
+          const restored = restoreRemoteToolFields(update, restoreAliasTitle);
           if (restored !== update) {
             return [{
               ...msg,
