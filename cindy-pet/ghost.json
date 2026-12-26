@@ -3,13 +3,13 @@
   "id": "cindy-pet",
   "name": "Cindy Pet",
   "icon": "assets/icon.png",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "minCindyVersion": "0.1.184",
   "description": "Customize and name a cat in the plugin details, then show it beside supported chat composers.",
   "entry": "main.js",
   "settingsHtml": "settings.html",
   "whenToUse": "Use when a user wants to customize the chat cat or name it.",
-  "releaseNotes": "小猫变成 3D 了：会转头看你的鼠标，打盹、被拎起来和落地时，身体和尾巴也会跟着动。\n装扮页换成 3D 展示，可以左右拖动转着看，也可以把猫拎起来。\n白色和浅色的奶牛猫现在能看清花纹了。\n名字、装扮和小猫待的位置都会保留。如果电脑关掉了硬件加速，聊天里不会显示小猫，名字和装扮仍然可以改。",
+  "releaseNotes": "瞥一眼小猫就知道任务怎么样了：干活时竖起尾巴，等你确认时低头拍拍下面的卡片，出错时趴低垂耳陪着你，做完了按花的时间点个头或庆祝。\n出错或还在等你确认时，不会再误当成完成来庆祝。庆祝有八种样子，每次随机。\n打字停下来想的时候，它会趴低陪你一起想。按住它会翻身露肚皮，快速点三下尾巴它会追着转圈。\n早上第一次见面会伸个懒腰，深夜困得更快。侧面的身形、耳朵和表情也更自然了。\n名字、装扮和小猫待的位置都会保留。",
   "mcpApps": {
     "ui": {
       "resources": [
@@ -104,7 +104,7 @@
   "tools": [
     {
       "name": "pet_profile",
-      "description": "Read or save this instance’s cat appearance, name, and perch position for the pet and wardrobe pages.",
+      "description": "Read or save this instance’s cat appearance, name, perch position, and the date of its last morning stretch for the pet and wardrobe pages.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -112,7 +112,8 @@
             "enum": [
               "get",
               "update",
-              "land"
+              "land",
+              "morning"
             ]
           },
           "ratio": {
