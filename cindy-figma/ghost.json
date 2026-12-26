@@ -3,17 +3,16 @@
   "minCindyVersion": "0.1.92",
   "id": "cindy-figma",
   "name": "Figma",
-  "description": "Find Figma files, inspect designs, save complete node JSON and image assets, locate published components, and review comments. Cindy confirms each comment change.",
+  "description": "Find Figma files, inspect designs, save complete node JSON and image assets, locate published components, and review or manage comments.",
   "whenToUse": "Figma designs, FigJam and Slides: find files by name, inspect layouts, export raw node JSON, render PNG/JPG/SVG/PDF, download image fills by reference, locate library keys, check styles, variables, versions and Dev Mode links, or read and manage comments.",
-  "version": "1.1.0",
-  "releaseNotes": "The setup guide now separates the two permissions for verifying an account and reading designs from optional scopes for search, comments and libraries.",
+  "version": "1.1.1",
+  "releaseNotes": "Delegate comment write authorization to Cindy unified tool approval (approval: each-call) instead of an in-plugin confirmation dialog.",
   "author": "Cindy",
   "icon": "assets/icon.png",
   "entry": "main.js",
   "launch": "on-demand",
   "command": "cindy-figma",
   "settingsHtml": "settings.html",
-  "confirm": true,
   "readme": {
     "en": "README.md",
     "zh-CN": "README.zh-CN.md"
@@ -71,7 +70,8 @@
         "type": "object",
         "properties": {},
         "additionalProperties": false
-      }
+      },
+      "approval": "auto"
     },
     {
       "name": "figma_get_file",
@@ -110,7 +110,8 @@
           "file"
         ],
         "additionalProperties": false
-      }
+      },
+      "approval": "auto"
     },
     {
       "name": "figma_get_nodes",
@@ -175,7 +176,8 @@
           "file"
         ],
         "additionalProperties": false
-      }
+      },
+      "approval": "auto"
     },
     {
       "name": "figma_render_images",
@@ -260,7 +262,8 @@
           "file"
         ],
         "additionalProperties": false
-      }
+      },
+      "approval": "auto"
     },
     {
       "name": "figma_get_design_system",
@@ -307,7 +310,8 @@
           }
         },
         "additionalProperties": false
-      }
+      },
+      "approval": "auto"
     },
     {
       "name": "figma_get_versions",
@@ -334,7 +338,8 @@
           "file"
         ],
         "additionalProperties": false
-      }
+      },
+      "approval": "auto"
     },
     {
       "name": "figma_get_dev_resources",
@@ -359,7 +364,8 @@
           "file"
         ],
         "additionalProperties": false
-      }
+      },
+      "approval": "auto"
     },
     {
       "name": "figma_list_files",
@@ -381,7 +387,8 @@
           }
         },
         "additionalProperties": false
-      }
+      },
+      "approval": "auto"
     },
     {
       "name": "figma_get_comments",
@@ -416,11 +423,12 @@
           "file"
         ],
         "additionalProperties": false
-      }
+      },
+      "approval": "auto"
     },
     {
       "name": "figma_post_comment",
-      "description": "Post a new comment or reply on a Figma file. Always asks the user to confirm in Cindy before sending. On an ambiguous transport or 5xx error, fails with errorCode='UNKNOWN' — verify with figma_get_comments before retrying.",
+      "description": "Post a new comment or reply on a Figma file. On an ambiguous failure, verify with figma_get_comments before retrying.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -471,11 +479,12 @@
           "message"
         ],
         "additionalProperties": false
-      }
+      },
+      "approval": "each-call"
     },
     {
       "name": "figma_delete_comment",
-      "description": "Permanently delete a comment from a Figma file. Always shows a destructive confirmation dialog in Cindy before sending. On an ambiguous error, fails with errorCode='UNKNOWN' — verify with figma_get_comments before retrying.",
+      "description": "Permanently delete a comment from a Figma file. On an ambiguous failure, verify with figma_get_comments before retrying.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -493,7 +502,8 @@
           "comment_id"
         ],
         "additionalProperties": false
-      }
+      },
+      "approval": "each-call"
     },
     {
       "name": "find_files",
@@ -523,7 +533,8 @@
           "team"
         ],
         "additionalProperties": false
-      }
+      },
+      "approval": "auto"
     },
     {
       "name": "export_nodes_json",
@@ -562,7 +573,8 @@
           }
         },
         "additionalProperties": false
-      }
+      },
+      "approval": "auto"
     },
     {
       "name": "render_nodes",
@@ -611,7 +623,8 @@
           }
         },
         "additionalProperties": false
-      }
+      },
+      "approval": "auto"
     },
     {
       "name": "download_image_fills",
@@ -641,7 +654,8 @@
           "image_refs"
         ],
         "additionalProperties": false
-      }
+      },
+      "approval": "auto"
     },
     {
       "name": "lookup_library_components",
@@ -669,7 +683,8 @@
           }
         },
         "additionalProperties": false
-      }
+      },
+      "approval": "auto"
     }
   ]
 }

@@ -1,6 +1,6 @@
 {
   "name": "Figma",
-  "description": "Figma 파일 검색, 디자인 확인, 전체 노드 JSON 및 이미지 저장, 게시된 컴포넌트의 원본 찾기, 댓글 확인을 지원합니다. 댓글을 변경할 때마다 먼저 확인합니다.",
+  "description": "Figma 파일을 검색하고, 디자인을 확인하며, 노드 JSON과 이미지 에셋을 저장하고, 게시된 컴포넌트를 찾거나 댓글을 조회·관리합니다.",
   "whenToUse": "Figma 디자인, FigJam, Slides에서 파일 이름 검색, 레이어 및 레이아웃 확인, 노드 JSON과 PNG/JPG/SVG/PDF 내보내기, 이미지 원본 다운로드, 키로 컴포넌트 출처 찾기, 스타일·변수·버전·개발 링크 조회, 댓글 읽기와 쓰기에 사용합니다.",
   "network": {
     "secrets": {
@@ -39,10 +39,10 @@
       "description": "답글을 포함한 Figma 댓글 스레드를 읽습니다. 노드 ID와 해결 여부로 필터링하거나 최신 스레드 수를 제한할 수 있습니다."
     },
     "figma_post_comment": {
-      "description": "Cindy 확인 대화상자 승인 후 Figma 파일에 댓글 또는 답글을 작성합니다. 결과가 불확실할 때는 figma_get_comments로 먼저 확인하세요."
+      "description": "Figma 파일에 댓글 또는 답글을 작성합니다. 결과가 불확실할 때는 figma_get_comments로 먼저 확인하세요."
     },
     "figma_delete_comment": {
-      "description": "Cindy 삭제 확인 대화상자 승인 후 Figma 댓글을 영구 삭제합니다. 결과가 불확실할 때는 figma_get_comments로 먼저 확인하세요."
+      "description": "Figma 댓글을 영구 삭제합니다. 결과가 불확실할 때는 figma_get_comments로 먼저 확인하세요."
     },
     "find_files": {
       "description": "팀 ID 또는 URL을 지정해 api.figma.com에서 하위 폴더까지 파일명과 폴더명을 검색합니다. 확인된 계정별로 이름과 폴더 ID를 로컬에 최대 24시간 저장합니다. 결과를 반환하기 전에 접근 권한을 다시 확인합니다. out_file로 작업 폴더에 JSON을 저장할 수 있습니다."

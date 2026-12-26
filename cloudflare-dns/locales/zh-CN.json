@@ -1,7 +1,7 @@
 {
   "name": "Cloudflare DNS",
-  "description": "查询 Cloudflare 区域和 DNS 记录，预览并确认单条 A、AAAA 或 CNAME 记录的变更。",
-  "whenToUse": "查询 Cloudflare 区域和 DNS 记录，预览并确认单条 A、AAAA 或 CNAME 记录的变更。",
+  "description": "查询 Cloudflare 区域和 DNS 记录，执行单条 A、AAAA 或 CNAME 记录的变更并回读校验。",
+  "whenToUse": "查询 Cloudflare 区域和 DNS 记录，执行单条 A、AAAA 或 CNAME 记录的变更并回读校验。",
   "tools": {
     "list_zones": {
       "description": "列出区域"

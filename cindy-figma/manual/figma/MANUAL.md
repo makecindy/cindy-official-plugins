@@ -64,7 +64,7 @@ For a first connection, use **Figma Settings → Security → Personal access to
 
 - Use `node_id` to filter `figma_get_comments` by the thread's anchor. Set `limit` to keep the newest matching threads with their replies.
 - To pin a new comment to the node in the supplied link, use `pin_to_link_node: true`. For a reply, pass only the parent `comment_id` and the message with the file instead.
-- `figma_post_comment` and `figma_delete_comment` always trigger a Cindy confirmation dialog before contacting Figma.
+- `figma_post_comment` and `figma_delete_comment` declare `approval: "each-call"` so Cindy's unified authorization layer governs execution without an extra plugin-level dialog.
 - Respect user cancellation — do not immediately re-prompt if the user declines.
 - On failure, inspect `errorCode` (and on success, `result.execution_state`):
   - `errorCode: "NOT_EXECUTED"`: request was rejected before or by Figma (validation error, user declined, HTTP 4xx). Safe to fix inputs and retry.
