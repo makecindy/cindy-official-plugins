@@ -898,8 +898,11 @@ async function startStudioServer(key) {
       try {
         if (!op) { json(200, { ok: true, ...studioLook(key) }); return; }
         if (op === '/apply' || op === '/discard') {
-          const r = decideCover(key, op.slice(1), { confirm: url.searchParams.get('draft') });
-          if (r.ok) sse('look', {});
+          const { cardId, ...r } = decideCover(key, op.slice(1), { confirm: url.searchParams.get('draft') });
+          if (r.ok) {
+            sse('look', {});
+            if (cardId) reply({ jsonrpc: '2.0', method: 'look/decided', params: { cardId, action: op.slice(1), applied: r.applied } });
+          }
           json(r.ok ? 200 : 409, r);
           return;
         }
@@ -1204,8 +1207,19 @@ function decideCover(key, action, { confirm, legacyDraft, sessionId }) {
   if (confirm !== draft.id && !matches(legacyDraft)) return { ok: false, error: 'draft_changed' };
   const look = action === 'apply' ? cover.applyDraft(key) : cover.discardDraft(key);
   // 对话确认后原地更新同一任务的草稿卡，重启后也能找到。
-  const cardId = sessionId && Object.entries(readPluginState().cards || {}).find(([, st]) =>
-    st.kind === 'cover' && st.sessionId === sessionId && st.data?.gameDir === key && matches(st.data.draft))?.[0];
+  const cards = readPluginState().cards || {};
+  const cardId = Object.keys(cards).find(id => {
+    const st = cards[id];
+    return st.kind === 'cover' && (!sessionId || st.sessionId === sessionId) && st.data?.gameDir === key && matches(st.data.draft);
+  });
+  // Studio 决定可能发生在插件界面休眠时，先保存结果，供原会话恢复。
+  if (cardId && !sessionId) {
+    const st = cards[cardId];
+    st.done = action === 'apply' ? 'applied' : 'discarded';
+    st.data = { ...st.data, draft: null, applied: look.applied };
+    st.refreshCover = true;
+    writePluginState({ cards });
+  }
   return { ok: true, ...look, ...(cardId ? { cardId } : {}) };
 }
 
@@ -1220,10 +1234,17 @@ async function handleCover(params) {
     look = await (action === 'set' ? cover.setCover : cover.makeDraft)(key, image, { loadBrowser: () => require(VENDOR_PLAYWRIGHT) });
   }
   else if (action === 'apply' || action === 'discard') {
+    if (params.coverChoice && params.coverChoice !== coverVersion(key, cover.storeLook(key))) return { ok: false, error: 'cover_changed' };
     look = decideCover(key, action, params);
     if (!look.ok) return look;
+    if (params.coverChoice) look.coverChoice = coverVersion(key, look);
   }
   else throw new Error(`unknown cover action: ${action}`);
+  if (action === 'draft' && params.sessionId) {
+    look.expiredCards = Object.entries(readPluginState().cards || {}).filter(([, st]) =>
+      st.kind === 'cover' && st.sessionId === params.sessionId && st.data?.gameDir === key &&
+      st.data.draft && st.data.draft.id !== look.draft.id).map(([id]) => id);
+  }
   const srv = studios.get(key);
   if (srv && action !== 'status') srv.sse('look', {});
   return { ok: true, action, gameDir: key, ...look, studioUrl: srv ? `${srv.shellOrigin}/_studio/?game=${encodeURIComponent(srv.gameKey)}&tab=look` : null };
@@ -1547,10 +1568,25 @@ async function runProjectCli(args, options, budgetMs = options.timeoutMs, minimu
   });
 }
 
+function coverVersion(key, look) {
+  const hash = crypto.createHash('sha256').update(JSON.stringify([look.coverPath, look.cover, look.draft?.id]));
+  if (look.cover && look.cover.bytes <= look.limits.bytes) hash.update(fs.readFileSync(cover.coverFile(key, 'cover')));
+  return hash.digest('hex').slice(0, 24);
+}
+
 async function handlePublish(params) {
   if (params.public !== true) return { ok: false, error: 'public_required', execution: 'not_executed' };
   const gameDir = resolveGameDir(params.workdir, params.dir);
   const key = fs.realpathSync(gameDir);
+  const look = cover.storeLook(key);
+  if (look.draft || params.coverChoice) {
+    const version = coverVersion(key, look);
+    if (params.coverChoice !== version) {
+      if (!look.draft) return { ok: false, error: 'cover_changed', execution: 'not_executed', message: '封面有变，请检查后重新发起发布。' };
+      return { ok: false, error: 'cover_choice_required', execution: 'not_executed', gameDir: key,
+        version, draft: look.draft, current: look.cover ? look.coverPath : null };
+    }
+  }
   const waitSec = params.waitSeconds == null ? null : Math.min(180, Math.max(0, Number(params.waitSeconds)));
   const { readProject } = await loadPlayHost();
   if ((readProject(key)?.wishId || params.wishReply != null || params.wishChoice) && !wishes.capabilities(await wishHelp()).publish) {
@@ -1990,6 +2026,13 @@ rl.on('line', async line => {
     else {
       reply({ jsonrpc: '2.0', id: req.id, error: { code: -32601, message: `Unknown method: ${req.method}` } });
       return;
+    }
+    if (p.sessionId && ['preview/start', 'game/cover', 'game/publish'].includes(req.method)) {
+      const updates = Object.entries(readPluginState().cards || {})
+        .filter(([, st]) => st.kind === 'cover' && st.sessionId === p.sessionId && st.refreshCover)
+        .map(([id, st]) => ({ id, action: st.done === 'applied' ? 'apply' : 'discard', applied: st.data.applied }));
+      if (updates.length) result.coverUpdates = updates;
+      else delete result.coverUpdates;
     }
     reply({ jsonrpc: '2.0', id: req.id, result });
   } catch (err) {

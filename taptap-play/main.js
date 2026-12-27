@@ -812,6 +812,7 @@ function renderCoverCard(data, note = '', done = '') {
 }
 
 function coverDecisionError(error) {
+  if (error === 'cover_changed') return L('封面有变，请检查后重新发起发布。', 'The cover changed. Check it and start again.');
   return error === 'no_draft'
     ? L('当前没有待确认的封面草稿。', 'There is no pending cover draft.')
     : L('草稿已更换，未执行操作。请核对新草稿，不能沿用上次的确认。', 'The draft changed. No action taken. Check the new draft before deciding again.');
@@ -823,7 +824,9 @@ async function finishCoverCard(id, result, sourceCallId) {
   if (st.done && !result.ok) return sendCard(id, renderCoverCard(st.data, '', st.done));
   st.done = result.ok ? (result.action === 'apply' ? 'applied' : 'discarded') : 'expired';
   st.data = { ...st.data, ...result, draft: null };
-  if (sourceCallId) cardState.set(id, st);
+  // Studio 通知可能已超过宿主允许的更新窗口，下次同任务工具调用时再刷新。
+  st.refreshCover = !sourceCallId && result.ok;
+  cardState.set(id, st);
   await sendCard(id, renderCoverCard(st.data, result.ok ? '' : coverDecisionError(result.error), st.done),
     { state: 'done', ...(sourceCallId ? { sourceCallId } : {}) });
 }
@@ -1488,7 +1491,18 @@ async function nodeCall(method, params, callId, timeoutMs = 45000) {
   } catch (err) {
     if (!check) throw err;
   }
-  if (resp?.ok && (!check || resp.result != null)) return resp.result;
+  if (resp?.ok && (!check || resp.result != null)) {
+    if (params.sessionId && ['preview/start', 'game/cover', 'game/publish'].includes(method) && Array.isArray(resp.result?.coverUpdates)) {
+      const { coverUpdates, ...result } = resp.result;
+      if (callId) {
+        for (const { id, action, applied } of coverUpdates) {
+          await finishCoverCard(id, { ok: true, action, applied }, callId);
+        }
+      }
+      return result;
+    }
+    return resp.result;
+  }
   if (!check) throw new Error(resp?.message || `Node RPC ${method} failed`);
   if (['INVALID_REQUEST', 'PROCESS_START_FAILED', 'RATE_LIMITED'].includes(resp?.errorCode)) {
     return { ok: false, error: resp.errorCode, execution: 'not_executed', message: resp.message };
@@ -1525,7 +1539,7 @@ async function handleToolCall(msg) {
   const { callId, tool } = msg;
   const rawArgs = msg.args && typeof msg.args === 'object' ? msg.args : {};
   const { workdir, sessionId, readOnly } = readSessionContext(rawArgs);
-  const { session_context: _sc, wishChoice: _cardOnly, interact: _cardLogin, creatorApproval: _cardTerms, ...args } = rawArgs;
+  const { session_context: _sc, wishChoice: _cardOnly, coverChoice: _coverOnly, interact: _cardLogin, creatorApproval: _cardTerms, ...args } = rawArgs;
   if (readOnly && tool === 'manage_game' && ['wishes_link', 'wishes_comment'].includes(args.action)) {
     return replyResult(callId, false, { error: 'workdir_read_only', execution: 'not_executed' },
       W('只读任务不能发起公开操作。', 'Read-only sessions cannot request a public action.', '読み取り専用のため公開操作はできません。', '읽기 전용 세션에서는 공개 작업을 요청할 수 없어요.'));
@@ -1629,7 +1643,7 @@ async function handleToolCall(msg) {
       if (decision && (typeof args.confirm !== 'string' || !args.confirm.trim())) {
         return replyResult(callId, false, { error: 'confirmation_required' }, L('作者明确选定草稿后，confirm 填这份草稿的 draft.id，可用 status 查看。', 'After the author decides, pass that draft.id from draft or status as confirm.'));
       }
-      const params = { workdir, dir: args.dir, action, ...(decision ? { confirm: args.confirm, sessionId } : { image: args.image }) };
+      const params = { workdir, dir: args.dir, action, sessionId, ...(decision ? { confirm: args.confirm } : { image: args.image }) };
       const hash = (action === 'draft' || action === 'set') && Array.isArray(args.attachments) ? args.attachments.find((h) => typeof h === 'string' && h) : null;
       if (hash) {
         const media = await readOwnMedia(hash);
@@ -1643,7 +1657,7 @@ async function handleToolCall(msg) {
         params.imageName = hash.slice(0, 12);
         delete params.image;
       }
-      const { cardId, ...r } = await nodeCall('game/cover', params, callId, 90000);
+      const { cardId, expiredCards = [], ...r } = await nodeCall('game/cover', params, callId, 90000);
       if (r.gameDir && sessionId) lookSessions.set(r.gameDir, sessionId);
       if (decision) {
         if (!r.ok) return replyResult(callId, false, r, coverDecisionError(r.error));
@@ -1652,6 +1666,7 @@ async function handleToolCall(msg) {
       }
       if (action === 'set') return replyResult(callId, r.ok, r);
       if (action === 'draft' && r.draft) {
+        for (const id of expiredCards) await finishCoverCard(id, { ok: false, error: 'draft_changed' }, callId);
         cardState.set(callId, { kind: 'cover', data: r, workdir, sessionId, args });
         await sendCard(callId, renderCoverCard(r));
       }
@@ -1694,7 +1709,12 @@ async function handleToolCall(msg) {
     }
 
     if (tool === 'publish_game') {
-      const r = await nodeCall('game/publish', { ...args, workdir }, callId, 330000);
+      const r = await nodeCall('game/publish', { ...args, workdir, sessionId }, callId, 330000);
+      if (r.error === 'cover_choice_required') {
+        await showCoverChoice(callId, r, { workdir, args, sessionId });
+        return replyResult(callId, true, { ok: false, pending: 'cover_choice', execution: 'not_executed' },
+          L('等待作者选择封面，尚未发布。', 'Waiting for the author to choose a cover. Nothing published.'));
+      }
       if (r.error === 'wish_cli_unsupported') return replyResult(callId, false, r, wishOutcome(r));
       if (r.error === 'wish_confirmation_required') {
         await showWishChoice(callId, r, { workdir, args, sessionId });
@@ -1963,6 +1983,26 @@ async function showWishChoice(callId, r, base) {
   }));
 }
 
+async function showCoverChoice(callId, r, base) {
+  cardState.set(callId, { ...base, kind: 'publish-cover', data: r });
+  const current = r.current || L('未设置', 'None');
+  await sendCard(callId, card({
+    fullText: true, title: L('选择本次发布的封面', 'Choose the release cover'),
+    status: 'waiting', statusLabel: L('尚未发布', 'Not published'),
+    meta: base.args.submitForReview ? L('公开社区版并送审', 'Publish and submit for review') : L('公开社区版', 'Publish to the community'),
+    callout: [
+      L(`当前封面：${current}`, `Current cover: ${current}`),
+      L(`未采用草稿：${r.draft.source || 'cover-draft.webp'}。采用会替换本地封面。`, `Pending draft: ${r.draft.source || 'cover-draft.webp'}. Applying replaces the local cover.`),
+    ],
+    actions: [
+      btn('cover_cancel', L('取消', 'Cancel')),
+      btn('cover_preview', L('查看对比', 'Compare in Studio'), { needsFiles: true }),
+      r.current && btn('cover_keep:' + r.version, L('用当前封面发布', 'Publish current')),
+      btn('cover_use:' + r.version, L('采用草稿并发布', 'Apply and publish')),
+    ],
+  }));
+}
+
 // 授权或协议卡上点了「继续」：接着发布，卡片换成对应的下一步（协议 / 发布结果）
 async function continuePublish(callId, st, sessionId, doneNote, creatorApproval) {
   let r = await nodeCall('game/publish', { ...st.args, workdir: st.workdir, dir: cardGameDir(st), wishChoice: st.wishChoice, creatorApproval }, undefined, 330000);
@@ -1972,6 +2012,7 @@ async function continuePublish(callId, st, sessionId, doneNote, creatorApproval)
     st.wishChoice = undefined;
     r = await nodeCall('game/publish', { ...st.args, workdir: st.workdir, dir: cardGameDir(st) }, undefined, 330000);
   }
+  if (r.error === 'cover_choice_required') return showCoverChoice(callId, r, st);
   if (r.error === 'wish_confirmation_required') return showWishChoice(callId, r, st);
   if (r.error === 'token_scope_required' && st.wishChoice && !st.wishChoice.skip && !st.requestedInteract && r.required?.includes('comments:write')) {
     const auth = await nodeCall('game/manage', { workdir: st.workdir, server: st.args.server, action: 'login', interact: true }, undefined, 25000);
@@ -2162,7 +2203,10 @@ async function handleCardAction(msg) {
         '元の会話で最新の規約カードをご利用ください。', '원래 대화에서 최신 약관 카드를 사용하세요.'));
     }
   }
-  if (mobilePageId && ['open_mocksdk', 'open_studio'].includes(actionId)) {
+  if (st.kind === 'publish-cover' && st.sessionId && sessionId !== st.sessionId) {
+    return ack('rejected', L('请在原会话中确认。', 'Confirm in the original session.'));
+  }
+  if (mobilePageId && ['open_mocksdk', 'open_studio', 'cover_preview'].includes(actionId)) {
     await ack('rejected', L('这个要在运行游戏的电脑上看。', 'Open this on the computer that runs the game.'));
     return;
   }
@@ -2194,6 +2238,39 @@ async function handleCardAction(msg) {
       cardState.set(callId, st);
       await continuePublish(callId, st, sessionId, '');
       return;
+    }
+    if (st.kind === 'publish-cover') {
+      if (actionId === 'cover_preview') {
+        const preview = await nodeCall('preview/start', { workdir: st.workdir, dir: cardGameDir(st), sessionId, requireGame: true }, undefined, 20000);
+        const url = new URL(preview.studioUrl);
+        url.searchParams.set('tab', 'look');
+        return await openSidebar(url.href, sessionId);
+      }
+      const use = actionId === 'cover_use:' + st.data.version;
+      const keep = st.data.current && actionId === 'cover_keep:' + st.data.version;
+      if (!use && !keep && actionId !== 'cover_cancel') return;
+      st.kind = 'publishing';
+      cardState.set(callId, st);
+      const stop = note => {
+        cardState.delete(callId);
+        return sendCard(callId, card({ title: L('没有发布', 'Not published'), status: 'cancelled', note }), { state: 'done' });
+      };
+      if (actionId === 'cover_cancel') return stop(L('封面未更改。', 'Cover unchanged.'));
+      let coverChoice = st.data.version;
+      if (use) {
+        let result;
+        try {
+          result = await nodeCall('game/cover', { workdir: st.workdir, dir: cardGameDir(st),
+            action: 'apply', sessionId, coverChoice, confirm: st.data.draft.id }, undefined, 30000);
+        } catch {
+          return stop(L('请核对本地封面后再发布。', 'Check the local cover before publishing again.'));
+        }
+        if (!result.ok) return stop(coverDecisionError(result.error));
+        coverChoice = result.coverChoice;
+        if (result.cardId) await finishCoverCard(result.cardId, result);
+      }
+      st.args = { ...st.args, coverChoice };
+      return await continuePublish(callId, st, sessionId, '');
     }
     if (st.kind === 'cover') {
       if (st.done) return sendCard(callId, renderCoverCard(st.data, '', st.done));
@@ -2528,6 +2605,11 @@ cindy.onHostMessage(async function (msg) {
       const message = L((phase === 'done' ? '已完成' : '正在检查') + name, (phase === 'done' ? 'Checked ' : 'Checking ') + size);
       await cindy.send({ type: 'tool-progress', callId, progress: completed, total, message });
     }
+    return;
+  }
+  if (msg.type === 'event' && msg.name === 'node-notification' && msg.method === 'look/decided') {
+    const { cardId, action, applied } = msg.params;
+    await finishCoverCard(cardId, { ok: true, action, applied });
     return;
   }
   if (msg.type === 'event' && msg.name === 'node-notification' && msg.method === 'look/ask') {

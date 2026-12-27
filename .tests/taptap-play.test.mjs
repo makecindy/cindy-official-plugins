@@ -1093,6 +1093,11 @@ test('Studio 仅监听回环，手机试玩和两种工作台预览可用', asyn
       assert.equal(await tab.locator('#phoneModal').isVisible(), false);
       await tab.goto(preview.studioUrl + '&tab=look', { waitUntil: 'domcontentloaded' });
       assert.match(await tab.locator('#lkAskBtn').innerText(), /Generate and set cover|让 AI 生成并设置封面/);
+      await tab.locator('#lkDraftNotice').waitFor({ state: 'visible' });
+      await tab.locator('[data-which="cover"]').click();
+      assert.equal(await tab.locator('#lkDraftNotice').isVisible(), false);
+      assert.equal(await tab.locator('#lkApplyBtn').isVisible(), false);
+      await tab.locator('[data-which="draft"]').click();
       const applied = tab.waitForResponse(r => new URL(r.url()).pathname === '/_studio/api/look/apply');
       await tab.locator('#lkApplyBtn').click();
       assert.equal((await applied).status(), 200);
@@ -1241,6 +1246,98 @@ const strictHostRequest = async req => {
   if (req && typeof req === 'object' && req.kind === 'app-context') return { ok: true, context: { locale: 'zh-CN' } };
   throw new Error('[INVALID_PARAMS] 未知的宿主请求类型');
 };
+
+test('替换草稿、Studio 决定和发布选择绑定同一份封面', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-cover-publish-'));
+  const game = path.join(tmp, 'game');
+  const log = path.join(tmp, 'calls');
+  const stub = path.join(tmp, 'stub.mjs');
+  fs.writeFileSync(stub, `import fs from 'node:fs';
+    fs.appendFileSync(${JSON.stringify(log)}, process.argv.includes('--submit-review') ? 'R' : 'P');
+    console.log(JSON.stringify({ok:false,error:'local_stop'}));`);
+  const worker = startWorker(tmp, stub);
+  const messages = [];
+  let dispatch;
+  const cindy = {
+    request: strictHostRequest,
+    send: async msg => { messages.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => ({ ok: true, result: await worker.request(method, params) }) },
+  };
+  const sc = localSessionContext({ workdir: tmp });
+  const call = (callId, tool, args) => dispatch({ type: 'tool-call', tool, callId, args: { session_context: sc, dir: 'game', ...args } });
+  const click = (callId, actionId) => dispatch({ type: 'event', name: 'card-action', callId, actionId, sessionId: sc.session_id });
+  const html = id => messages.findLast(m => m.type === 'card-update' && m.callId === id).html;
+  const choice = (id, op) => html(id).match(new RegExp('cover_' + op + ':[a-f0-9]+'))[0];
+  const cover = path.join(game, 'cover.webp');
+  // 600×800 纯色 WebP，可直接走插件的无损草稿路径。
+  const [red, green, blue] = ['AChA/wvQ', 'AOh/AQrQ', 'AChAAfrf'].map(part =>
+    Buffer.from('UklGRhoAAABXRUJQVlA4TA4AAAAvV8LH' + part + '/wIAAA==', 'base64'));
+  const draft = id => call(id, 'set_cover', { action: 'draft', image: id + '.webp' });
+  try {
+    fs.mkdirSync(game);
+    fs.writeFileSync(path.join(game, 'game.json'), '{"cover":"cover.webp","title":"Test"}');
+    fs.writeFileSync(path.join(game, 'index.html'), '<p>Test</p>');
+    fs.writeFileSync(cover, red);
+    fs.writeFileSync(path.join(game, 'B.webp'), green);
+    fs.writeFileSync(path.join(game, 'C.webp'), blue);
+    vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy });
+    await draft('B');
+    await call('old', 'publish_game', { public: true });
+    const old = choice('old', 'use');
+    await draft('C');
+    assert.doesNotMatch(html('B'), /apply_cover/);
+    assert.match(html('C'), /apply_cover/);
+    await click('B', 'apply_cover');
+    await click('old', old);
+    assert.deepEqual(fs.readFileSync(cover), red);
+    await call('changed', 'publish_game', { public: true });
+    const stale = choice('changed', 'use');
+    fs.writeFileSync(cover, green);
+    await click('changed', stale);
+    assert.deepEqual(fs.readFileSync(cover), green);
+    assert.match(html('changed'), /封面有变/);
+    fs.writeFileSync(cover, red);
+    await call('cancel', 'publish_game', { public: true });
+    await click('cancel', 'cover_cancel');
+    assert.equal(fs.existsSync(log), false);
+    const pending = await worker.request('game/publish', { workdir: game, public: true });
+    await call('keep', 'publish_game', { public: true, coverChoice: pending.version });
+    assert.match(html('keep'), /cover\.webp/);
+    assert.equal(fs.existsSync(log), false);
+    await click('keep', choice('keep', 'keep'));
+    assert.deepEqual(fs.readFileSync(cover), red);
+    assert.equal(fs.readFileSync(log, 'utf8'), 'P');
+    const preview = await worker.request('preview/start', { workdir: game });
+    const page = await (await fetch(preview.studioUrl)).text();
+    const headers = { 'X-TapTap-Studio': page.match(/const STUDIO_TOKEN = "([a-f0-9]+)"/)[1] };
+    const url = new URL(preview.studioUrl).origin + '/_studio/api/look';
+    const look = await (await fetch(url, { headers })).json();
+    assert.equal((await fetch(url + '/discard?draft=' + look.draft.id, { method: 'POST', headers })).status, 200);
+    const event = worker.messages.find(m => m.method === 'look/decided');
+    await dispatch({ type: 'event', name: 'node-notification', method: event.method, params: event.params });
+    assert.match(html('C'), /没用草稿/);
+    vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy });
+    await call('refresh', 'set_cover', { action: 'status' });
+    assert.equal(messages.findLast(m => m.type === 'card-update' && m.callId === 'C').sourceCallId, 'refresh');
+    assert.deepEqual(fs.readFileSync(cover), red);
+    await call('new', 'set_cover', { action: 'draft', image: 'C.webp' });
+    await call('review', 'publish_game', { public: true, submitForReview: true });
+    assert.match(html('review'), /送审/);
+    assert.equal(fs.readFileSync(log, 'utf8'), 'P');
+    const use = choice('review', 'use');
+    await click('review', use);
+    await click('review', use);
+    assert.deepEqual(fs.readFileSync(cover), blue);
+    assert.match(html('new'), /已换封面/);
+    assert.equal(fs.readFileSync(log, 'utf8'), 'PR');
+    await call('plain', 'publish_game', { public: true });
+    assert.equal(fs.readFileSync(log, 'utf8'), 'PRP');
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
 
 test('封面可在对话或卡片上采用、丢弃，旧确认不能处理替换后的草稿', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-cover-choice-'));
