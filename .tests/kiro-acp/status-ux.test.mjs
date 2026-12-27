@@ -210,7 +210,9 @@ test('main.js keeps account pool available when default login is signed out, wit
   const published = driver.publishes.at(-1).harnesses[0];
   assert.equal(published.available, true);
   assert.equal(published.reason, undefined);
-  assert.deepEqual(published.accounts.methods.map((m) => m.id), ['kiro-cli']);
+  assert.deepEqual(published.accounts.methods.map((m) => m.id), ['kiro-google', 'kiro-github']);
+  assert.deepEqual(published.accounts.methods.map((m) => m.kind), ['browser', 'browser']);
+  assert.deepEqual(published.accounts.methods.map((m) => m.label), ['Google sign-in', 'GitHub sign-in']);
   assert.equal(published.models, undefined);
 });
 

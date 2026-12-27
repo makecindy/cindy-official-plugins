@@ -10,6 +10,7 @@
  *   usageDetail(params)      -> { ok, cached?, usage, detail, error?, message?, stale? }
  *   accountStatus(params)    -> { state, identity?, plan?, fingerprint? } | null
  *   accountLogin(params)     -> { ok: true } | { ok: false, error, message? }
+ *     methodId is `kiro-google`, `kiro-github`, or the legacy `kiro-cli` alias.
  *     Sends `progress` { stage: 'waiting-for-browser' } notifications every 10 s while waiting.
  *   accountLoginCancel(params) -> { ok: true }
  *   setKiroPath({ path })    -> { ok: true, path, version? } | { ok: false, error, path?, detail? }
@@ -61,7 +62,11 @@ const {
 const { createCliMaintenance } = require('./cli-maintenance.js');
 
 const HARNESS_ID = 'kiro';
-const ACCOUNT_LOGIN_METHOD = 'kiro-cli';
+const ACCOUNT_LOGIN_METHODS = Object.freeze({
+  'kiro-cli': Object.freeze({ args: Object.freeze(['login']), provider: null, genericFailure: false }),
+  'kiro-google': Object.freeze({ args: Object.freeze(['login', '--social', 'google']), provider: 'google', genericFailure: true }),
+  'kiro-github': Object.freeze({ args: Object.freeze(['login', '--social', 'github']), provider: 'github', genericFailure: true }),
+});
 const ACCOUNT_LOGIN_TIMEOUT_MS = 5 * 60_000;
 const ACCOUNT_LOGIN_CANCEL_GRACE_MS = 2_000;
 const DEFAULT_LOGIN_PROGRESS_INTERVAL_MS = 10_000;
@@ -116,6 +121,18 @@ function targetAccountOf(params) {
     env: buildAccountEnv(accountDir, process.env),
     cacheRoot: cindyStoreDirOf(accountDir),
   };
+}
+
+function loginMethodOf(methodId) {
+  if (typeof methodId !== 'string' || !Object.prototype.hasOwnProperty.call(ACCOUNT_LOGIN_METHODS, methodId)) {
+    return null;
+  }
+  return ACCOUNT_LOGIN_METHODS[methodId];
+}
+
+function accountLoginTimeoutMs() {
+  const raw = Number.parseInt(process.env.KIRO_ACP_LOGIN_TIMEOUT_MS || '', 10);
+  return Number.isFinite(raw) && raw >= 50 ? raw : ACCOUNT_LOGIN_TIMEOUT_MS;
 }
 
 function loginProgressIntervalMs() {
@@ -367,7 +384,22 @@ async function fetchUsageInternal({ force = false, accountDir } = {}) {
 
 function cleanLoginMessage(value) {
   if (typeof value !== 'string') return '';
-  return value.trim().slice(0, MAX_LOGIN_MESSAGE);
+  let text = value
+    // eslint-disable-next-line no-control-regex
+    .replace(/(?:\u001b\][^\u0007]*(?:\u0007|\u001b\\)|\u001b\[[0-9;?]*[ -/]*[@-~])/g, ' ')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return '';
+  text = text
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, '[link]')
+    .replace(/\b[A-Z0-9]{3,8}(?:-[A-Z0-9]{3,8}){1,3}\b/g, '[code]')
+    .replace(/\b(code|token|secret|password|passcode|api[_-]?key|verification[_-]?code|access[_-]?token|refresh[_-]?token|authorization)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text.slice(0, MAX_LOGIN_MESSAGE);
 }
 
 function sanitizedProxyUrl(raw) {
@@ -561,7 +593,8 @@ const handlers = {
   },
   async accountLogin(params) {
     if (!params || params.harnessId !== HARNESS_ID) return { ok: false, error: 'unsupported' };
-    if (params.methodId !== ACCOUNT_LOGIN_METHOD) return { ok: false, error: 'unsupported' };
+    const method = loginMethodOf(params.methodId);
+    if (!method) return { ok: false, error: 'unsupported' };
     if (params.secret !== undefined) return { ok: false, error: 'invalid-secret' };
     if (activeLogin) return { ok: false, error: 'busy' };
 
@@ -600,7 +633,14 @@ const handlers = {
           }
           catalogs.observe(modelsScope, choice.path, existing, true);
           observeUsageScope(key, choice.path, existing);
-          return { ok: true };
+          if (!method.provider || existing.provider === method.provider) return { ok: true };
+          return {
+            ok: false,
+            error: 'failed',
+            message: existing.provider
+              ? 'This Kiro account is already signed in with a different method. Sign out in kiro-cli before switching.'
+              : 'This Kiro account is already signed in. Sign out in kiro-cli before switching sign-in methods.',
+          };
         }
       }
 
@@ -619,13 +659,19 @@ const handlers = {
 
       let child;
       try {
-        child = spawnKiro(choice.path, ['login'], {
+        child = spawnKiro(choice.path, [...method.args], {
           stdio: ['ignore', 'pipe', 'pipe'],
           env,
           cwd: accountDir || os.tmpdir(),
         });
       } catch (error) {
-        return { ok: false, error: 'failed', message: cleanLoginMessage(error && error.message) || 'Could not start kiro-cli login.' };
+        return {
+          ok: false,
+          error: 'failed',
+          message: method.genericFailure
+            ? 'Could not start kiro-cli sign-in.'
+            : cleanLoginMessage(error && error.message) || 'Could not start kiro-cli login.',
+        };
       }
       loginState.child = child;
       trackChild(child);
@@ -648,11 +694,15 @@ const handlers = {
           loginState.timedOut = true;
           clearLoginProgress(loginState);
           stopLoginChild(child);
-        }, ACCOUNT_LOGIN_TIMEOUT_MS);
+        }, accountLoginTimeoutMs());
         if (typeof timer.unref === 'function') timer.unref();
-        child.stderr.on('data', (chunk) => {
-          if (stderrBuf.length < 4096) stderrBuf += String(chunk);
-        });
+        if (method.genericFailure) {
+          child.stderr.resume();
+        } else {
+          child.stderr.on('data', (chunk) => {
+            if (stderrBuf.length < 4096) stderrBuf += String(chunk);
+          });
+        }
         child.stdout.resume();
         child.on('error', (error) => done({ code: null, stderr: error && error.message ? error.message : String(error) }));
         child.on('close', (code) => done({ code, stderr: stderrBuf }));
@@ -661,6 +711,13 @@ const handlers = {
       if (loginState.cancelled) return { ok: false, error: 'cancelled' };
       if (loginState.timedOut) return { ok: false, error: 'timeout', message: 'Sign-in timed out.' };
       if (exit.code !== 0) {
+        if (method.genericFailure) {
+          return {
+            ok: false,
+            error: 'failed',
+            message: 'Sign-in did not complete. Check that a desktop browser is available and that kiro-cli supports this sign-in method.',
+          };
+        }
         const message = cleanLoginMessage(exit.stderr);
         return { ok: false, error: 'failed', ...(message ? { message } : {}) };
       }

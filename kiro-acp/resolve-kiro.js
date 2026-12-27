@@ -477,6 +477,16 @@ function tryParseWhoamiJson(stdout) {
   }
 }
 
+function socialProviderFromWhoami(parsed) {
+  for (const value of [parsed.provider, parsed.accountType]) {
+    if (typeof value !== 'string') continue;
+    const key = value.toLowerCase().replace(/[^a-z]/g, '');
+    if (key === 'google' || key === 'socialgoogle') return 'google';
+    if (key === 'github' || key === 'socialgithub') return 'github';
+  }
+  return undefined;
+}
+
 /**
  * Parses `kiro-cli whoami` output (JSON or plain text) into safe display metadata.
  * Never returns raw credential values.
@@ -506,7 +516,13 @@ function parseWhoamiOutput(stdout, stderr, exitCode) {
       120,
     );
     if (exitCode === 0) {
-      return { state: 'signed-in', method: 'cli', ...(identity ? { identity } : {}) };
+      const provider = socialProviderFromWhoami(parsed);
+      return {
+        state: 'signed-in',
+        method: 'cli',
+        ...(identity ? { identity } : {}),
+        ...(provider ? { provider } : {}),
+      };
     }
     if (!identity) return { state: 'signed-out' };
   }

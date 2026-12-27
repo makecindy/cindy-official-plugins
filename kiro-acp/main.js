@@ -52,13 +52,26 @@
   var PATH_ERRORS = ['invalid-path', 'not-found', 'not-kiro', 'not-executable', 'not-runnable', 'store-failed'];
   var ENGINE_MODES = ['auto', 'v3', 'v2'];
 
-  var ACCOUNT_METHOD_ID = 'kiro-cli';
-  var ACCOUNT_METHOD_LABELS = {
-    'zh-CN': 'Kiro CLI 登录',
-    en: 'Kiro CLI sign-in',
-    ja: 'Kiro CLI サインイン',
-    ko: 'Kiro CLI 로그인',
-  };
+  var ACCOUNT_METHODS = [
+    {
+      id: 'kiro-google',
+      labels: {
+        'zh-CN': 'Google 登录',
+        en: 'Google sign-in',
+        ja: 'Google サインイン',
+        ko: 'Google 로그인',
+      },
+    },
+    {
+      id: 'kiro-github',
+      labels: {
+        'zh-CN': 'GitHub 登录',
+        en: 'GitHub sign-in',
+        ja: 'GitHub サインイン',
+        ko: 'GitHub 로그인',
+      },
+    },
+  ];
   var SIGN_IN_MESSAGES = {
     'zh-CN': 'kiro-cli 尚未登录。请先在终端运行 `kiro-cli login`（或 `kiro-cli login --use-device-flow`）完成登录后重新检测。',
     en: 'kiro-cli is not signed in. Run `kiro-cli login` (or `kiro-cli login --use-device-flow`) in a terminal, then check again.',
@@ -307,11 +320,13 @@
       entry.remoteWorkspace = true;
       entry.hostToolsOnly = true;
       entry.accounts = {
-        methods: [{
-          id: ACCOUNT_METHOD_ID,
-          label: ACCOUNT_METHOD_LABELS[locale] || ACCOUNT_METHOD_LABELS.en,
-          kind: 'browser',
-        }],
+        methods: ACCOUNT_METHODS.map(function (method) {
+          return {
+            id: method.id,
+            label: method.labels[locale] || method.labels.en,
+            kind: 'browser',
+          };
+        }),
       };
     }
     if (result.available === true && models && models.length) entry.models = models;
@@ -918,7 +933,7 @@
     if (channel) channel.postMessage({ type: 'locale-changed' });
     if (next === locale) return;
     locale = next;
-    if (lastResult && !lastResult.available) {
+    if (lastResult) {
       publish(lastResult).then(function (published) { lastPublish = published; });
     }
   });
