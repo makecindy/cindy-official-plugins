@@ -796,7 +796,7 @@ async function fetchJSON(base,path,session,body,timeout = 5000,version = wireVer
   try { return await withDeadline((async () => {
     const boot = await bootId();
     const response = await fetch(base+path,{method:body === undefined ? 'GET' : 'POST',
-      headers:{...(boot ? {'X-My-Browser-Boot':boot} : {}),'X-My-Browser-Extension':chrome.runtime.id,'X-My-Browser-Origin':chrome.runtime.getURL('').replace(/\/$/,''),'X-My-Browser-Client':clientId,'X-My-Browser-Family':family,'X-My-Browser-Version':version,'X-My-Browser-Installed-Version':VERSION,...(auth.publicKey ? {'X-My-Browser-Key':auth.publicKey} : {}),...(auth.learningChallenge ? {'X-My-Browser-Learning-Challenge':auth.learningChallenge} : {}),...(auth.proof ? {'X-My-Browser-Proof':auth.proof} : {}),...(session ? {'X-My-Browser-Session':session} : {}),...(body === undefined ? {} : {'Content-Type':'application/json'})},
+      headers:{...(boot ? {'X-My-Browser-Boot':boot} : {}),'X-My-Browser-Extension':chrome.runtime.id,'X-My-Browser-Origin':chrome.runtime.getURL('').replace(/\/$/,''),'X-My-Browser-Client':clientId,'X-My-Browser-Family':family,'X-My-Browser-Version':version,'X-My-Browser-Installed-Version':VERSION,...(path==='/health'?{'X-My-Browser-Change-Wait':'1'}:{}),...(auth.publicKey ? {'X-My-Browser-Key':auth.publicKey} : {}),...(auth.learningChallenge ? {'X-My-Browser-Learning-Challenge':auth.learningChallenge} : {}),...(auth.proof ? {'X-My-Browser-Proof':auth.proof} : {}),...(session ? {'X-My-Browser-Session':session} : {}),...(body === undefined ? {} : {'Content-Type':'application/json'})},
       ...(body === undefined ? {} : {body:JSON.stringify(body)}),signal:controller.signal}).catch(()=>{throw Error('BRIDGE_REQUEST_FAILED');});
     const data = await response.json().catch(()=>{throw Error('BRIDGE_REQUEST_FAILED');});
     if (!response.ok) throw new Error(data.error || 'BRIDGE_REQUEST_FAILED');
@@ -970,6 +970,31 @@ async function pageOperation(job) {
   if (typeof expectedUrl !== 'string' || location.href !== expectedUrl) return fail('PAGE_CHANGED','The page navigated. Read it again before acting.');
   const a = job.payload;
   const action = job.action;
+  if (action === 'extract' && a.changeOnlyMs !== undefined) {
+    // One observation of one existing, authorized top document. The only
+    // information returned is whether its selected subtree changed.
+    const nodes = document.querySelectorAll(a.from);
+    if (window !== window.top || nodes.length !== 1) return fail('PAGE_CHANGED','Expected exactly one region.');
+    const region = nodes[0];
+    return new Promise(resolve => {
+      let finished = false;
+      const done = change => {
+        if (finished) return;
+        finished = true;
+        observer.disconnect();
+        clearTimeout(timer);
+        window.removeEventListener('pagehide',leave);
+        if (!change || location.href !== expectedUrl || !region.isConnected || document.querySelector(a.from) !== region)
+          resolve(fail('PAGE_CHANGED','The observed page changed.'));
+        else resolve({ok:true,url:expectedUrl,change,execution:'executed'});
+      };
+      const leave = () => done(null);
+      const observer = new MutationObserver(() => done('changed'));
+      const timer = setTimeout(() => done('idle'),a.changeOnlyMs);
+      window.addEventListener('pagehide',leave,{once:true});
+      observer.observe(region,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','data-message-id']});
+    });
+  }
   const TITLE_MAX = 300, LINK_URL_HARD_MAX = 8192, PAGE_LINKS_BUDGET = 200000;
   const visible = el => {
     const style = getComputedStyle(el); const r = el.getBoundingClientRect();
@@ -1795,7 +1820,11 @@ async function handle(job,policy,target) {
       tab = await ensureTab(job.payload.url,policy,job.action,() => { navigating = true; });
     }
     const actual = await chrome.tabs.get(tab.id);
-    if (!['close','screenshot','pdf'].includes(job.action)) markAgentTab(actual.id,undefined,jobTaskId);
+    const observing = job.action === 'extract' && job.payload.changeOnlyMs !== undefined;
+    if (observing && (actual.id !== job.payload.tabId || actual.url !== job.payload.url ||
+        actual.discarded || actual.status !== 'complete' || actual.windowId !== await agentWindow()))
+      return fail('PAGE_CHANGED','The requested background document is no longer available.');
+    if (!observing && !['close','screenshot','pdf'].includes(job.action)) markAgentTab(actual.id,undefined,jobTaskId);
     // Tab-level actions need no page script: answer them before injecting anything.
     const direct = await tabAction(job,actual,target);
     if (direct) return direct;
@@ -1831,6 +1860,15 @@ async function handle(job,policy,target) {
     const inFrame = done => frame && done?.url ? {...done,url:actual.url,frameUrl:frame.url} : done;
     if (job.action === 'upload' && job.payload.op) return inFrame(await chunkedUpload(tab.id,frame?.documentId || documentId,job.payload,() => fetchJSON(target.base,'/authorize',target.session,{id:job.id,url:(frame && !frame.url.startsWith('about:') ? frame.url : actual.url).slice(0,PAGE_URL_MAX),dispatch:true})));
     const raw = inFrame(await runPageOperation(job,tab.id,frame?.documentId || documentId,frame?.url || actual.url,actual.url,target));
+    if (observing) {
+      const current = await getTab(actual.id);
+      if (!current || current.windowId !== actual.windowId || current.url !== actual.url ||
+          current.windowId !== await agentWindow() || await network.document(actual.id,PAGE_ACCESS) !== documentId)
+        return fail('PAGE_CHANGED','The observed page changed.');
+      if (!raw?.ok || (raw.change !== 'changed' && raw.change !== 'idle'))
+        return fail('PAGE_CHANGED','Observation ended without a result.');
+      return {ok:true,url:actual.url,change:raw.change,execution:'executed'};
+    }
     const result = sanitizeResult(raw);
     if (!result) return fail('NO_PAGE_RESULT','Chrome returned no result. Check the page before repeating an interaction.',failureState());
     if (result.url && !P.check(policy,job.action,result.url).ok) return fail('REDIRECT_BLOCKED','The page moved to a blocked site. No content is returned; verify the action manually.',failureState());
@@ -2026,6 +2064,22 @@ function cleanupInBackground() {
   // polling, and must not cause parallel close operations on the same tab.
   if (!cleanupPending) cleanupPending = cleanup().catch(() => {}).finally(() => { cleanupPending = null; });
 }
+// Only a bounded, read-only change wait may leave the serial action queue.
+// Keep its original bridge and exact job id. Never retry a failed delivery.
+const pendingChangeWaits = new Set();
+async function dispatchChangeWait(job,policy,target) {
+  const id = job.payload.tabId;
+  const deliver = result => fetchJSON(target.base,'/result',target.session,{id:job.id,result});
+  if (pendingChangeWaits.size >= 8 || pendingChangeWaits.has(id))
+    return deliver(fail('OBSERVER_BUSY','A change wait is already in progress.'));
+  pendingChangeWaits.add(id);
+  try {
+    let result;
+    try { result = await withDeadline(handle(job,policy,target),22000,Error('CHANGE_TIMEOUT')); }
+    catch { result = fail('EXTENSION_TIMEOUT','Change wait expired.'); }
+    await deliver(result);
+  } finally { pendingChangeWaits.delete(id); }
+}
 async function chain() {
   if (running) return;
   running = true;
@@ -2062,6 +2116,10 @@ async function chain() {
         // A failed/expired ack means DO NOT execute. Only use the exact bridge session that issued the job.
         const ack = await fetchJSON(target.base,'/ack',target.session,{id:job.id});
         if (!ack.ok) continue;
+        if (job.action === 'extract' && job.payload?.changeOnlyMs !== undefined) {
+          void dispatchChangeWait(job,P.normalizePolicy(ack.policy),target).catch(() => {});
+          continue;
+        }
         let result;
         const deadline = job.action === 'wait' ? Math.min(Number(job.payload?.timeMs) || 0,120000)+Math.min(Number(job.payload?.timeoutMs) || 30000,120000)+10000 : job.action === 'cdp' ? 45000 : 40000;
         try { result = await withDeadline(handle(job,P.normalizePolicy(ack.policy),target),deadline,Object.assign(Error('JOB_DEADLINE'),{deadline:true})); }

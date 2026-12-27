@@ -121,6 +121,10 @@
     if (action === 'type' && typeof payload.text !== 'string') throw new Error('Typing requires text (an empty string clears the field).');
     if (action === 'press' && !payload.key) throw new Error('Provide the key to press.');
     if (action === 'select' && (!Array.isArray(payload.values) || payload.values.length > 100 || payload.values.some(v => typeof v !== 'string' || v.length > 2000))) throw new Error('Provide an array of option values.');
+    if (payload.changeOnlyMs !== undefined && (action !== 'extract' || !Number.isInteger(payload.changeOnlyMs) ||
+        payload.changeOnlyMs < 500 || payload.changeOnlyMs > 15000 || !Number.isInteger(payload.tabId) ||
+        payload.multiple !== true || typeof payload.from !== 'string' || !/^[.#][A-Za-z_][\w-]{0,95}$/.test(payload.from)))
+      throw new Error('Invalid page change wait.');
     if (action === 'extract') {
       if (!payload.fields || typeof payload.fields !== 'object' || Array.isArray(payload.fields) || !Object.keys(payload.fields).length || Object.keys(payload.fields).length > 30) throw new Error('Extract requires 1–30 fields.');
       if (Object.keys(payload.fields).some(k => !k || k.length > 32 || /[\x00-\x1f]/.test(k))) throw new Error('Field names must contain 1–32 printable characters.');
