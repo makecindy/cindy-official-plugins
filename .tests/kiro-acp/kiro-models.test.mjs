@@ -256,7 +256,7 @@ test('listModels combines a real-shaped CLI catalog with ACP models with and wit
     }
   `);
   const result = await kiroModels.listModels({}, {
-    kiroPath, cwd: dir, env: { ...process.env, HOME: dir }, catalogOnly: true, probeTimeoutMs: 5000,
+    kiroPath, cwd: dir, env: { ...process.env, HOME: dir }, probeTimeoutMs: 5000,
   });
   assert.deepEqual(result.models.map(m => [m.id, m.description]), [
     ['auto', '1M ctx'], ['claude-test', '0.5x credits · Balanced'],

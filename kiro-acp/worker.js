@@ -5,7 +5,7 @@
  *
  * Methods:
  *   detect({ locale? })      -> { available, installed, path?, version?, source, auth?, engineMode, reason?, message?, messages?, detail? }
- *   listModels({ sessionId? }) -> { supported: true, models, modes?, defaultMode?, sessionId? } | { supported: false, reason }
+ *   listModels({ sessionId?, accountDir?, catalogOnly? }) -> { supported: true, models, modes?, defaultMode?, sessionId? } | { supported: false, reason }
  *   usage(params, request)   -> { updatedAt, windows } | null
  *   usageDetail(params)      -> { ok, cached?, usage, detail, error?, message?, stale? }
  *   accountStatus(params)    -> { state, identity?, plan?, fingerprint? } | null
@@ -44,7 +44,8 @@ const {
   writeEngineMode,
   writeUsageCache,
 } = require('./resolve-kiro.js');
-const { listModels, verifyExistingSession } = require('./kiro-models.js');
+const { createModelQueries } = require('./model-queries.js');
+const { verifyExistingSession } = require('./kiro-models.js');
 const {
   accountDirProblem,
   buildAccountEnv,
@@ -79,7 +80,7 @@ try {
 }
 
 const activeChildren = new Set();
-let inflightModels = null;
+const catalogs = createModelQueries(trackChild, fingerprintFromAuth);
 const usageStates = new Map();
 let activeLogin = null;
 
@@ -93,6 +94,7 @@ function usageStateFor(key) {
 }
 
 function resetAllUsageScopes() {
+  catalogs.reset();
   for (const [key, state] of usageStates) {
     state.probeGeneration += 1;
     observeUsageScope(key, null, null);
@@ -104,6 +106,7 @@ function targetAccountOf(params) {
     return { key: 'default', accountDir: null, env: process.env, cacheRoot: undefined };
   }
   if (typeof params.accountDir !== 'string' || accountDirProblem(params.accountDir)) {
+    if (params.accountDir !== 'default') catalogs.invalidate(params.accountDir);
     return null;
   }
   const accountDir = params.accountDir;
@@ -258,23 +261,27 @@ async function fetchUsageInternal({ force = false, accountDir } = {}) {
     return usageUnavailable('invalid-account-dir');
   }
   const { key, env, cacheRoot } = target;
+  const modelsScope = catalogs.begin(key);
   const state = usageStateFor(key);
   const cacheOpts = cacheRoot ? { cacheRoot } : undefined;
   const authOpts = { authTimeoutMs: USAGE_AUTH_TIMEOUT_MS, env, onSpawn: trackChild };
 
   if (target.accountDir && !hasVerifiedIsolatedSignIn(target.accountDir)) {
+    catalogs.observe(modelsScope, null, null);
     observeUsageScope(key, null, null);
     return usageUnavailable('not-signed-in');
   }
 
   const choice = resolveKiroLaunchChoice({ onSpawn: trackChild });
   if (!choice.path) {
+    catalogs.observe(modelsScope, null, null);
     observeUsageScope(key, null, null);
     return usageUnavailable(choice.source === 'chosen' ? 'chosen-unavailable' : 'not-installed');
   }
 
   const auth = await probeAuthStatus(choice.path, authOpts);
   if (resolveKiroLaunchChoice().path !== choice.path) return usageUnavailable('account-changed');
+  catalogs.observe(modelsScope, choice.path, auth);
   const current = observeUsageScope(key, choice.path, auth);
   if (!auth || auth.state !== 'signed-in') {
     return usageUnavailable(auth && auth.state === 'signed-out' ? 'not-signed-in' : 'auth-unverified');
@@ -317,6 +324,7 @@ async function fetchUsageInternal({ force = false, accountDir } = {}) {
     if (state.usageGeneration !== current.generation || resolveKiroLaunchChoice().path !== choice.path) {
       return usageUnavailable('account-changed');
     }
+    catalogs.observe(modelsScope, choice.path, confirmedAuth);
     const confirmed = observeUsageScope(key, choice.path, confirmedAuth);
     if (confirmed.scope !== current.scope || !confirmedAuth || confirmedAuth.state !== 'signed-in') {
       return usageUnavailable('account-changed');
@@ -457,20 +465,18 @@ async function handleDiagnostics(params) {
 const handlers = {
   async detect(params) {
     const locale = params && typeof params.locale === 'string' ? params.locale : undefined;
+    const scope = catalogs.begin('default');
     const skipAuth = Boolean(params?.skipAuth);
     const status = await detectKiro({
       locale, onSpawn: trackChild, getGeneration: defaultGeneration,
       force: Boolean(params?.force), skipAuth,
     });
     if (!skipAuth) observeUsageScope('default', status.available ? status.path : null, status.auth);
-    return { ...status, engineMode: readEngineMode() };
+    const observed = skipAuth ? null : catalogs.observe(scope, status.path, status.auth, false, status.version);
+    return { ...status, ...catalogs.binding(observed), engineMode: readEngineMode() };
   },
   async listModels(params) {
-    if (inflightModels) return inflightModels;
-    const sessionId = params && typeof params.sessionId === 'string' ? params.sessionId : undefined;
-    inflightModels = listModels({ sessionId }, { onSpawn: trackChild })
-      .finally(() => { inflightModels = null; });
-    return inflightModels;
+    return catalogs.query(params || {});
   },
   async usage(params, request) {
     const force = Boolean(
@@ -500,13 +506,16 @@ const handlers = {
     const target = targetAccountOf(params);
     if (!target) return null;
     const { key, accountDir, env, cacheRoot } = target;
+    const modelsScope = catalogs.begin(key);
     if (accountDir && (isIsolationUnverified(accountDir) || !hasVerifiedIsolatedSignIn(accountDir))) {
+      catalogs.observe(modelsScope, null, null);
       observeUsageScope(key, null, null);
       return { state: 'signed-out' };
     }
 
     const choice = resolveKiroLaunchChoice({ onSpawn: trackChild });
     if (!choice.path) {
+      catalogs.observe(modelsScope, null, null);
       observeUsageScope(key, null, null);
       return null;
     }
@@ -517,6 +526,7 @@ const handlers = {
     if (!state.statusProbes.has(probeKey)) {
       const pending = probeAuthStatus(choice.path, { env, onSpawn: trackChild }).then(auth => {
         if (generation !== state.probeGeneration || resolveKiroLaunchChoice().path !== choice.path) return null;
+        catalogs.observe(modelsScope, choice.path, auth, true);
         observeUsageScope(key, auth.state === 'signed-in' ? choice.path : null, auth);
         return auth;
       }).finally(() => state.statusProbes.delete(probeKey));
@@ -565,6 +575,8 @@ const handlers = {
     const loginState = { key, child: null, probeChild: null, progressTimer: null, cancelled: false, timedOut: false };
     activeLogin = loginState;
     usageStateFor(key).probeGeneration += 1;
+    const modelsScope = catalogs.begin(key, true);
+    modelsScope.login = true;
     observeUsageScope(key, null, null);
 
     try {
@@ -586,6 +598,7 @@ const handlers = {
           if (!verified || (accountDir && !hasVerifiedIsolatedSignIn(accountDir))) {
             return { ok: false, error: 'failed', message: 'Could not verify the existing Kiro session.' };
           }
+          catalogs.observe(modelsScope, choice.path, existing, true);
           observeUsageScope(key, choice.path, existing);
           return { ok: true };
         }
@@ -676,9 +689,11 @@ const handlers = {
       if (accountDir) {
         clearIsolationUnverified(accountDir);
       }
+      catalogs.observe(modelsScope, choice.path, auth, true);
       observeUsageScope(key, choice.path, auth);
       return { ok: true };
     } finally {
+      modelsScope.login = false;
       clearLoginProgress(loginState);
       if (activeLogin === loginState) activeLogin = null;
     }

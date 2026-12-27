@@ -213,30 +213,59 @@
     return out;
   }
 
+  var modelOwner = null;
+  var modelEpoch = null;
+  var pathGeneration = 0;
+  var savedCatalog = null;
+  var writes = {};
   var stateLoaded = fetch('/kv')
     .then(function (response) { return response.ok ? response.json() : null; })
-    .then(function (saved) {
-      if (!saved || typeof saved !== 'object') return;
-      if (Array.isArray(saved.models)) models = sanitizeModels(saved.models);
-      if (Array.isArray(saved.modes)) modes = sanitizeModes(saved.modes);
-      if (modes && modes.indexOf(saved.defaultMode) !== -1) defaultMode = saved.defaultMode;
-      if (typeof saved.modelSessionId === 'string') modelSessionId = saved.modelSessionId.slice(0, 128);
-      if (typeof saved.modelsListedAt === 'number') modelsListedAt = saved.modelsListedAt;
-    })
+    .then(function (saved) { savedCatalog = saved; })
     .catch(function () { /* start without cached list */ });
+
+  function bindModels(raw) {
+    var auth = lastResult.auth;
+    var owner = lastResult.available && auth && auth.state === 'signed-in' && auth.identity && raw.modelOwner || null;
+    var epoch = owner && raw.modelEpoch || null;
+    if (modelOwner !== owner || modelEpoch !== epoch || !epoch) {
+      if (modelEpoch || !epoch || (savedCatalog && savedCatalog.modelOwner !== owner)) forgetModels();
+      modelOwner = owner;
+      modelEpoch = epoch;
+    }
+    var saved = savedCatalog;
+    savedCatalog = null;
+    if (!epoch || !saved || saved.modelOwner !== owner) return;
+    models = sanitizeModels(saved.models);
+    modes = sanitizeModes(saved.modes);
+    if (modes.indexOf(saved.defaultMode) !== -1) defaultMode = saved.defaultMode;
+    if (typeof saved.modelsListedAt === 'number') modelsListedAt = saved.modelsListedAt;
+  }
+
+  // A PUT already sent cannot be recalled. Queue its replacement behind it.
+  function put(url, body) {
+    var generation = modelsGeneration;
+    var request = (writes[url] || Promise.resolve()).then(function () {
+      if (generation !== modelsGeneration) return { ok: false };
+      return fetch(url, { method: 'PUT', body: JSON.stringify(body) });
+    });
+    writes[url] = request.catch(function () { /* allow the next write */ });
+    return request;
+  }
 
   function saveState() {
     var state = {
+      modelOwner: modelOwner,
       models: models || [],
       modes: modes || [],
       modelsListedAt: modelsListedAt,
     };
     if (defaultMode) state.defaultMode = defaultMode;
-    if (modelSessionId) state.modelSessionId = modelSessionId;
-    return fetch('/kv', { method: 'PUT', body: JSON.stringify(state) }).catch(function () { /* best effort */ });
+    return put('/kv', state).catch(function () { /* best effort */ });
   }
 
   function forgetModels() {
+    modelOwner = null;
+    modelEpoch = null;
     modelsGeneration += 1;
     models = null;
     modes = null;
@@ -294,10 +323,7 @@
   }
 
   function publish(result) {
-    return fetch('/harnesses', {
-      method: 'PUT',
-      body: JSON.stringify({ harnesses: [harnessEntry(result)] }),
-    }).then(function (response) {
+    return put('/harnesses', { harnesses: [harnessEntry(result)] }).then(function (response) {
       if (response.ok) return { status: 'published' };
       if (response.status === 404 || response.status === 405 || response.status === 501) {
         return { status: 'unsupported', httpStatus: response.status };
@@ -366,8 +392,9 @@
   function scheduleModelsRetry() {
     if (modelsRetried) return;
     modelsRetried = true;
+    var generation = modelsGeneration;
     setTimeout(function () {
-      if (modelsState === 'failed' && lastResult && lastResult.available) {
+      if (generation === modelsGeneration && modelsState === 'failed' && lastResult && lastResult.available) {
         refreshModels(true);
       }
     }, MODELS_RETRY_MS);
@@ -384,7 +411,7 @@
   }
 
   function refreshModels(force) {
-    if (!lastResult || !lastResult.available) return Promise.resolve();
+    if (!lastResult || !lastResult.available || !modelEpoch) return Promise.resolve();
     if (modelsInflight) return modelsInflight;
     if (!force && models && models.length > 0 && Date.now() - modelsListedAt < MODELS_MIN_INTERVAL_MS) {
       if (modelsState !== 'ready') setModelsState('ready');
@@ -394,9 +421,10 @@
     setModelsState('probing');
     modelsInflight = Promise.resolve()
       .then(function () {
+        if (generation !== modelsGeneration) return;
         return cindy.node.request({
           method: 'listModels',
-          params: modelSessionId ? { sessionId: modelSessionId } : {},
+          params: { sessionId: modelSessionId || undefined, modelEpoch: modelEpoch },
           timeoutMs: MODELS_TIMEOUT_MS,
         });
       })
@@ -409,6 +437,7 @@
         }
         var res = response.result;
         if (res.supported === false && res.reason === 'not-signed-in') {
+          forgetModels();
           forgetUsage();
           setModelsState('not-signed-in');
           if (lastResult && lastResult.installed) {
@@ -419,12 +448,20 @@
               message: SIGN_IN_MESSAGES[locale] || SIGN_IN_MESSAGES.en,
               messages: SIGN_IN_MESSAGES,
             });
+            var signedOutGeneration = modelsGeneration;
             return publish(lastResult).then(function (published) {
+              if (signedOutGeneration !== modelsGeneration) return;
               lastPublish = published;
               announceSnapshot();
             });
           }
           return;
+        }
+        if ((res.supported && (res.modelOwner !== modelOwner || res.modelEpoch !== modelEpoch)) ||
+            ['account-changed', 'auth-unverified', 'account-unverified', 'not-installed'].indexOf(res.reason) !== -1) {
+          forgetModels();
+          setModelsState('failed', res.reason || 'account-changed');
+          return publish(lastResult);
         }
         if (res.supported !== true) {
           setModelsState('failed', shortString(res.reason, 60) || 'unsupported');
@@ -434,6 +471,7 @@
         models = sanitizeModels(res.models);
         modes = sanitizeModes(res.modes);
         defaultMode = modes.indexOf(res.defaultMode) !== -1 ? res.defaultMode : null;
+        modelSessionId = null;
         if (typeof res.sessionId === 'string' && res.sessionId) {
           modelSessionId = res.sessionId.slice(0, 128);
         }
@@ -443,6 +481,7 @@
         saveState();
         if (lastResult && lastResult.available) {
           return publish(lastResult).then(function (published) {
+            if (generation !== modelsGeneration) return;
             lastPublish = published;
             announceSnapshot();
           });
@@ -475,6 +514,7 @@
   function detect(options) {
     var forceModels = Boolean(options && options.refreshModels);
     if (inflight) return inflight;
+    var requestedPath = pathGeneration;
     inflight = stateLoaded
       .then(function () {
         return cindy.node.request({ method: 'detect', params: { locale: locale }, timeoutMs: DETECT_TIMEOUT_MS });
@@ -483,21 +523,21 @@
         return { ok: false, message: String((error && error.message) || error) };
       })
       .then(function (response) {
+        if (requestedPath !== pathGeneration) return snapshot();
         lastCheckedAt = Date.now();
         if (!response || response.ok !== true || !response.result || typeof response.result !== 'object') {
           lastError = shortString(response && (response.message || response.errorCode), 300) || 'detect failed';
-          return snapshot();
+          savedCatalog = null;
+          forgetModels();
+          return lastResult ? publish(lastResult).then(snapshot) : snapshot();
         }
         lastError = null;
         var previousPath = lastResult && lastResult.path;
-        var previousVersion = lastResult && lastResult.version;
         var previous = lastResult;
         lastResult = sanitizeResult(response.result);
         engineMode = lastResult.engineMode;
         if (usageScopeChanged(previous, lastResult)) forgetUsage();
-        if (lastResult.path !== previousPath || lastResult.version !== previousVersion) {
-          if (previousPath || previousVersion) forgetModels();
-        }
+        bindModels(response.result);
         if ((previousPath && lastResult.path !== previousPath)
           || (lastCliState.cliPath && lastResult.path !== lastCliState.cliPath)) {
           resetCliStateForPathChange();
@@ -506,8 +546,13 @@
         if (!lastResult.available) {
           modelsState = lastResult.reason === 'not-signed-in' ? 'not-signed-in' : 'idle';
           modelsError = null;
+        } else if (!modelEpoch) {
+          modelsState = 'failed';
+          modelsError = 'auth-unverified';
         }
+        var generation = modelsGeneration;
         return publish(lastResult).then(function (published) {
+          if (generation !== modelsGeneration) return snapshot();
           lastPublish = published;
           if (lastResult.available) {
             refreshModels(forceModels);
@@ -770,6 +815,7 @@
         var targetPath = data.op === 'set' && typeof data.path === 'string' ? data.path.slice(0, 1024) : undefined;
         runPathRequest(data.op, targetPath).then(function (result) {
           if (result && result.ok) {
+            pathGeneration += 1;
             forgetModels();
             forgetUsage();
             resetCliStateForPathChange();

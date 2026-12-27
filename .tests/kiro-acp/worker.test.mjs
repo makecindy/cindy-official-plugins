@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import vm from 'node:vm';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
 const workerPath = path.resolve(import.meta.dirname, '..', '..', 'kiro-acp', 'worker.js');
 
-function startWorker(env) {
+function startWorker(env, timeoutMs = 10_000) {
   const child = spawn(process.execPath, [workerPath], {
     env: { ...process.env, ...env },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -32,7 +33,7 @@ function startWorker(env) {
     }
   });
   const call = (id, method, params) => new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`worker timed out on ${method}`)), 10_000);
+    const timer = setTimeout(() => reject(new Error(`worker timed out on ${method}`)), timeoutMs);
     pending.set(id, (msg) => {
       clearTimeout(timer);
       resolve(msg);
@@ -357,6 +358,260 @@ test('worker never reuses quota for an unidentified login or a failed usage comm
 test('worker allows slow kiro-cli /usage probes to finish', () => {
   const workerSource = fs.readFileSync(workerPath, 'utf8');
   assert.match(workerSource, /USAGE_PROBE_TIMEOUT_MS = 45_000/);
+});
+
+function catalogFixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-'));
+  const dir = label => path.join(root, label);
+  const file = (label, name) => path.join(dir(label), name);
+  const put = (label, name, value) => fs.writeFileSync(file(label, name), value);
+  for (const label of ['A', 'B', 'D']) {
+    fs.mkdirSync(dir(label));
+    put(label, 'identity', label);
+  }
+  fs.writeFileSync(dir('kiro-cli'), `#!${process.execPath}
+    const fs = require('node:fs');
+    const home = process.env.HOME;
+    const read = key => fs.existsSync(home+'/'+key) && fs.readFileSync(home+'/'+key, 'utf8');
+    const label = read('identity');
+    const cmd = process.argv[2];
+    const level = read('level');
+    const log = s => fs.appendFileSync(home+'/events', s+'\\n');
+    const send = result => console.log(JSON.stringify(result));
+    log(cmd);
+    const gate = read('hold');
+    if (gate && (gate === cmd || gate === cmd+'-'+read('events').split('\\n').filter(c=>c===cmd).length)) {
+      fs.writeFileSync(home+'/waiting','1');
+      while (read('hold') === gate) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);
+    }
+    if (cmd === '--version') console.log('kiro-cli 3.8.2');
+    if (cmd === 'whoami') send(label === 'out' ? {loggedIn:false} : {user:label});
+    if (cmd === 'chat') {
+      if (read('replace')) send({models:[{model_id:'new'}]});
+      else if (read('broken')) console.log('invalid');
+      else send({models:[{model_id:'same',context_window_tokens:label==='A'?100000:200000},{model_id:label}]});
+    }
+    if (cmd === 'acp') {
+      if (read('fail')) process.exit(1);
+      require('node:readline').createInterface({input:process.stdin}).on('line', line=>{
+        const {id,method,params}=JSON.parse(line);
+        log(method);
+        const effort = level || (label==='A'?'low':'high');
+        const result = method==='initialize' ? {protocolVersion:1,agentCapabilities:{sessionCapabilities:{resume:{}}}} :
+          {sessionId:'session-'+label,configOptions:[
+            {id:'model',category:'model',type:'select',currentValue:'same',options:[{value:'same',name:'Same'},{value:label,name:label}]},
+            {id:'mode',category:'mode',type:'select',currentValue:'default',options:[{value:'default'},{value:'plan'}]},
+            {id:'thought_level',category:'thought_level',type:'select',currentValue:effort,options:[{value:effort,name:effort}]}
+          ]};
+        send({jsonrpc:'2.0',id,result});
+      });
+    }
+  `, {mode:0o755});
+  const worker = startWorker({HOME:dir('D'),PATH:root+':/usr/bin:/bin'}, 16000);
+  let id = 0;
+  const call = async (method, params) => (await worker.call(++id,method,params)).result;
+  const list = (label, params) => call('listModels',{accountDir:label && dir(label),...params});
+  const status = label => call('accountStatus',{accountDir:dir(label)});
+  const count = (label, event) => fs.existsSync(file(label,'events'))
+    ? fs.readFileSync(file(label,'events'),'utf8').split('\n').filter(line=>line===event).length : 0;
+  t.after(async () => {
+    await worker.close();
+    fs.rmSync(root,{recursive:true,force:true});
+  });
+  return {dir,file,put,call,list,status,count};
+}
+
+test('catalog isolation shares only equivalent probes', async t => {
+  const {list,status,count} = catalogFixture(t);
+  await Promise.all(['A','B'].map(status));
+  const [a,copy,b,d] = await Promise.all([list('A'),list('A'),list('B'),list()]);
+  assert.deepEqual(a,copy);
+  assert.deepEqual([a,b,d].map(r=>r.models[1].id),['A','B','D']);
+  for (const label of ['A','B','D']) assert.deepEqual(['chat','acp'].map(e=>count(label,e)),[1,1]);
+  assert.deepEqual([a,b].map(r=>r.models[0].defaultEffort),['low','high']);
+  assert.deepEqual(['A','B','D'].map(label=>count(label,'whoami')),[4,3,2]);
+  assert.deepEqual([a,b].map(r=>r.models[0].description),['100K ctx','200K ctx']);
+});
+
+async function until(predicate) {
+  const deadline = Date.now()+5000;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('fixture condition timed out');
+    await new Promise(resolve => setTimeout(resolve,10));
+  }
+}
+
+test('catalogOnly retains only verified metadata, never spawns ACP or writes the task cache', async t => {
+  const {dir,list,status,count,put} = catalogFixture(t);
+  const cache = path.join(dir('A'),'cindy-kiro','model-catalog.json');
+  fs.mkdirSync(path.dirname(cache));
+  fs.writeFileSync(cache,'{}');
+  await status('A');
+  const catalog = () => list('A',{catalogOnly:true});
+  const cold = await catalog();
+  assert.equal(count('A','acp'),0);
+  assert.equal(cold.models[0].efforts,undefined);
+  assert.equal(cold.modes,undefined);
+  const [full] = await Promise.all([list('A'),catalog()]);
+  assert.equal(count('A','chat'),3);
+  assert.equal(count('A','acp'),1);
+  const hot = await catalog();
+  assert.deepEqual(hot.models[0].efforts,['low']);
+  assert.equal(hot.models[0].defaultEffort,'low');
+  assert.deepEqual(hot.modes,['default','plan']);
+  assert.equal(hot.defaultMode,'default');
+  assert.equal(hot.sessionId,undefined);
+  put('A','replace','1');
+  assert.deepEqual((await catalog()).models.map(m=>[m.id,m.efforts]),[['new',undefined]]);
+  put('A','replace','');
+  put('A','broken','1');
+  assert.equal((await catalog()).reason,'catalog-failed');
+  put('A','broken','');
+  assert.equal((await catalog()).supported,true);
+  assert.equal(count('A','acp'),1);
+  assert.equal(fs.readFileSync(cache,'utf8'),'{}');
+  assert.equal(fs.existsSync(path.join(dir('D'),'.local/share/cindy-kiro/model-catalog.json')),false);
+  await Promise.all(['s1','s2'].map(sessionId=>list('A',{sessionId})));
+  assert.equal(count('A','acp'),3);
+  assert.equal(count('A','session/resume'),0);
+  await list('A',{sessionId:full.sessionId});
+  assert.equal(count('A','session/resume'),1);
+  put('A','fail','1');
+  assert.equal((await list('A')).reason,'probe-failed');
+  put('A','fail','');
+  assert.equal((await list('A')).supported,true);
+});
+
+test('catalog rejects unbound, invalid, redirected and replaced stores without fallback', async t => {
+  const {list,dir,status,count,put,file} = catalogFixture(t);
+  for (const accountDir of [null,'',false,1,'relative',dir('missing'),dir('D')]) {
+    assert.equal((await list('A',{accountDir})).reason,'invalid-account-dir');
+  }
+  assert.equal((await list('A')).reason,'account-unverified');
+  fs.mkdirSync(dir('empty'));
+  await status('empty');
+  assert.equal((await list('empty')).reason,'account-unverified');
+  await status('A');
+  fs.symlinkSync(dir('B'),file('A','cindy-kiro'),'dir');
+  assert.equal((await list('A')).reason,'invalid-account-dir');
+  await status('B');
+  fs.renameSync(dir('B'),dir('previous'));
+  fs.mkdirSync(dir('B'));
+  put('B','identity','B');
+  assert.equal((await list('B')).reason,'account-unverified');
+  await status('B');
+  put('B','cindy-isolation-unverified','1');
+  assert.equal((await list('B')).reason,'account-unverified');
+  for (const label of ['A','B','D']) assert.equal(count(label,'chat')+count(label,'acp'),0);
+  put('D','identity','');
+  assert.equal((await list()).reason,'auth-unverified');
+  put('D','identity','out');
+  assert.equal((await list()).reason,'not-signed-in');
+});
+
+for (const gate of ['whoami-2','chat','acp','whoami-3']) {
+  test('catalog rejects stale '+gate+' after an observed round trip', async t => {
+    const {list,status,put,file,call,dir} = catalogFixture(t);
+    await status('A');
+    put('A','hold',gate);
+    const old = list('A');
+    await until(()=>fs.existsSync(file('A','waiting')));
+    if (gate==='chat') {
+      const other = dir('other');
+      fs.mkdirSync(other);
+      const binary = path.join(other,'kiro-cli');
+      fs.copyFileSync(dir('kiro-cli'),binary);
+      assert.equal((await call('setKiroPath',{path:binary})).ok,true);
+      assert.equal((await call('clearKiroPath',{})).ok,true);
+      await status('A');
+    } else {
+      put('A','identity',gate==='acp'?'out':'B');
+      await status('A');
+      put('A','identity','A');
+      await status('A');
+    }
+    put('A','hold','');
+    assert.deepEqual(await old,{supported:false,reason:'account-changed'});
+    const fresh = await list('A',{catalogOnly:true});
+    assert.equal(fresh.supported,true);
+    assert.equal(fresh.models[0].efforts,undefined);
+  });
+}
+
+test('resident main publishes only the current default catalog through the real worker', async t => {
+  const {call,put} = catalogFixture(t);
+  const writes = [];
+  let refresh;
+  vm.runInNewContext(fs.readFileSync(path.join(path.dirname(workerPath),'main.js'),'utf8'), {
+    setTimeout, clearTimeout, console,
+    fetch: async (url,options) => {
+      if (options?.method==='PUT') writes.push([url,JSON.parse(options.body)]);
+      return {ok:Boolean(options),status:200};
+    },
+    cindy:{
+      request:async()=>({ok:true,context:{locale:'en'}}),
+      onHostMessage:fn=>{refresh=fn;},
+      node:{request:async ({method,params})=>({ok:true,result:await call(method,params)})},
+    },
+  });
+  const published = () => writes.filter(([url])=>url==='/harnesses').map(([,body])=>body.harnesses[0]);
+  await until(()=>published().at(-1)?.models?.[1]?.id==='D');
+  put('D','identity','E');
+  refresh({type:'harnesses-refresh-requested'});
+  await until(()=>published().at(-1)?.models?.[1]?.id==='E');
+  assert.deepEqual(published().map(entry=>entry.models?.[1]?.id),[undefined,'D',undefined,'E']);
+  assert.equal(writes.filter(([url])=>url==='/kv').at(-1)[1].models[1].id,'E');
+  assert.equal(JSON.stringify(published()).includes('modelOwner'),false);
+});
+
+test('catalog login cancellation invalidates an outstanding probe', async t => {
+  const {status,list,put,file,call,dir,count} = catalogFixture(t);
+  await status('A');
+  put('A','hold','acp');
+  const old = list('A');
+  await until(()=>fs.existsSync(file('A','waiting')));
+  const params = {accountDir:dir('A'),harnessId:'kiro',methodId:'kiro-cli'};
+  const login = call('accountLogin',params);
+  await until(()=>count('A','acp')===2);
+  await call('accountLoginCancel',params);
+  assert.equal((await login).error,'cancelled');
+  put('A','hold','');
+  assert.equal((await old).reason,'account-changed');
+  assert.equal((await list('A')).reason,'account-unverified');
+});
+
+test('catalog whoami timeout is not a logout and does not launch model commands', async t => {
+  const {status,list,put,count} = catalogFixture(t);
+  await status('A');
+  put('A','hold','whoami');
+  assert.deepEqual(await list('A'),{supported:false,reason:'auth-unverified'});
+  assert.equal(count('A','chat')+count('A','acp'),0);
+});
+
+test('late session results cannot replace newer verified efforts for a returned ID', async t => {
+  const {list,status,put,file} = catalogFixture(t);
+  await status('A');
+  put('A','hold','acp-1');
+  const old = list('A',{sessionId:'first'});
+  await until(()=>fs.existsSync(file('A','waiting')));
+  put('A','level','high');
+  const latest = await list('A',{sessionId:'second'});
+  put('A','hold','');
+  assert.equal((await old).models[0].defaultEffort,'low');
+  assert.equal(latest.models[0].defaultEffort,'high');
+  const catalog = await list('A',{catalogOnly:true,sessionId:latest.sessionId});
+  assert.equal(catalog.models[0].defaultEffort,'high');
+});
+
+test('an account observation through a parent alias retires the old binding', async t => {
+  const {list,status,dir,call} = catalogFixture(t);
+  await status('A');
+  fs.symlinkSync(path.dirname(dir('A')),dir('alias'),'dir');
+  const accountDir = path.join(dir('alias'),'A');
+  assert.equal((await list('A',{accountDir})).reason,'account-unverified');
+  await call('accountStatus',{accountDir});
+  assert.equal((await list('A')).reason,'account-unverified');
+  assert.equal((await list('A',{accountDir,catalogOnly:true})).supported,true);
 });
 
 test('worker discards delayed detect results after account and path switches', async t => {

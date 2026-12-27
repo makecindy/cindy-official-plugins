@@ -28,19 +28,23 @@ function tick(ms = 0) {
 }
 
 /** Loads main.js in a vm with stubbed host APIs and returns a driver. */
-async function loadMain({ detect, listModels, usageDetail, diagnostics, setEngineMode, kv } = {}) {
+async function loadMain({ timer = setTimeout, delayPut, detect, listModels, usageDetail, diagnostics, setEngineMode, kv } = {}) {
   const { FakeChannel, instances } = makeChannelClass();
   const publishes = [];
   const fetchCalls = [];
   const nodeRequests = [];
   const sandbox = {
     console,
-    setTimeout,
+    setTimeout: timer,
     clearTimeout,
     setInterval,
     clearInterval,
     fetch: (url, options) => {
       fetchCalls.push({ url, options });
+      if (delayPut && options?.method === 'PUT') {
+        const delay = delayPut(url, JSON.parse(options.body));
+        if (delay) return delay;
+      }
       if (url === '/kv') {
         return Promise.resolve({ ok: Boolean(kv), status: kv ? 200 : 404, json: () => Promise.resolve(kv || null) });
       }
@@ -56,7 +60,7 @@ async function loadMain({ detect, listModels, usageDetail, diagnostics, setEngin
         request: (request) => {
           nodeRequests.push(request);
           if (request.method === 'detect') return Promise.resolve({ ok: true, result: typeof detect === 'function' ? detect() : detect });
-          if (request.method === 'listModels') return listModels;
+          if (request.method === 'listModels') return typeof listModels === 'function' ? listModels(request) : listModels;
           if (request.method === 'usageDetail' && usageDetail) return usageDetail();
           if (request.method === 'diagnostics' && diagnostics) return diagnostics();
           if (request.method === 'setEngineMode' && setEngineMode) return setEngineMode(request.params && request.params.mode, request);
@@ -123,6 +127,7 @@ async function loadMain({ detect, listModels, usageDetail, diagnostics, setEngin
 }
 
 const AVAILABLE = {
+  modelOwner: 'owner', modelEpoch: 'epoch',
   available: true,
   installed: true,
   source: 'auto',
@@ -144,7 +149,7 @@ test('main.js reports model probing, then ready, so the settings page can explai
   resolveModels({
     ok: true,
     result: {
-      supported: true,
+      supported: true, modelOwner: 'owner', modelEpoch: 'epoch',
       models: [
         { id: 'kimi-k3', name: 'kimi-k3', efforts: ['low', 'high', 'max'], defaultEffort: 'max' },
         { id: 'deepseek-3.2', name: 'deepseek-3.2' },
@@ -182,7 +187,7 @@ test('main.js turns a model probe failure into a recoverable failed state', asyn
   // A forced re-check recovers once the probe answers again.
   const recovered = await loadMain({
     detect: AVAILABLE,
-    listModels: Promise.resolve({ ok: true, result: { supported: true, models: [{ id: 'glm-5', name: 'glm-5' }] } }),
+    listModels: Promise.resolve({ ok: true, result: { supported: true, modelOwner: 'owner', modelEpoch: 'epoch', models: [{ id: 'glm-5', name: 'glm-5' }] } }),
   });
   await recovered.detectRequest('req-ok', true);
   await tick(20);
@@ -213,7 +218,7 @@ test('main.js keeps cached models across a restart instead of showing an empty p
   const driver = await loadMain({
     detect: AVAILABLE,
     listModels: new Promise(() => {}),
-    kv: { models: [{ id: 'kimi-k3', name: 'kimi-k3', efforts: ['low', 'high', 'max'] }], modelsListedAt: Date.now() },
+    kv: { modelOwner: 'owner', models: [{ id: 'kimi-k3', name: 'kimi-k3', efforts: ['low', 'high', 'max'] }], modelsListedAt: Date.now() },
   });
   const snapshot = await driver.detectRequest('req-cache', false);
   assert.equal(snapshot.modelsCount, 1);
@@ -226,7 +231,7 @@ test('main.js clears quota and ignores an older account response after detection
   let nextUsage = Promise.resolve({ ok: true, result: { ok: true, detail: { plan: 'KIRO PRO' } } });
   const driver = await loadMain({
     detect: () => account,
-    listModels: Promise.resolve({ ok: true, result: { supported: true, models: [] } }),
+    listModels: Promise.resolve({ ok: true, result: { supported: true, modelOwner: 'owner', modelEpoch: 'epoch', models: [] } }),
     usageDetail: () => nextUsage,
   });
   const first = await driver.usageRequest('usage-a');
@@ -564,7 +569,7 @@ test('main.js runs sanitized diagnostics through the worker and returns the repo
   };
   const driver = await loadMain({
     detect: AVAILABLE,
-    listModels: Promise.resolve({ ok: true, result: { supported: true, models: [] } }),
+    listModels: Promise.resolve({ ok: true, result: { supported: true, modelOwner: 'owner', modelEpoch: 'epoch', models: [] } }),
     diagnostics: () => Promise.resolve({ ok: true, result: report }),
   });
   const response = await driver.diagnosticsRequest('req-diag');
@@ -583,7 +588,7 @@ test('main.js gives slow /usage probes a longer timeout budget', async () => {
   let resolveUsage;
   const driver = await loadMain({
     detect: AVAILABLE,
-    listModels: Promise.resolve({ ok: true, result: { supported: true, models: [] } }),
+    listModels: Promise.resolve({ ok: true, result: { supported: true, modelOwner: 'owner', modelEpoch: 'epoch', models: [] } }),
     usageDetail: () => new Promise((resolve) => { resolveUsage = resolve; }),
   });
   const pending = driver.usageRequest('req-slow-usage');
@@ -645,7 +650,7 @@ test('settings.js shows diagnostic failures without pretending a report exists',
 test('main.js sanitizes the engine mode and persists changes through the worker', async () => {
   const driver = await loadMain({
     detect: { ...AVAILABLE, engineMode: 'v3' },
-    listModels: Promise.resolve({ ok: true, result: { supported: true, models: [] } }),
+    listModels: Promise.resolve({ ok: true, result: { supported: true, modelOwner: 'owner', modelEpoch: 'epoch', models: [] } }),
     setEngineMode: (mode) => Promise.resolve({ ok: true, result: { ok: true, mode } }),
   });
   const initial = await driver.detectRequest('req-engine-init', false);
@@ -670,7 +675,7 @@ test('main.js sanitizes the engine mode and persists changes through the worker'
 test('main.js falls back to auto for invalid engine modes returned by the worker', async () => {
   const driver = await loadMain({
     detect: { ...AVAILABLE, engineMode: 'unsupported' },
-    listModels: Promise.resolve({ ok: true, result: { supported: true, models: [] } }),
+    listModels: Promise.resolve({ ok: true, result: { supported: true, modelOwner: 'owner', modelEpoch: 'epoch', models: [] } }),
   });
   const snapshot = await driver.detectRequest('req-engine-fallback', false);
   assert.equal(snapshot.engineMode, 'auto');
@@ -726,4 +731,84 @@ test('settings.js shows and saves the engine mode for new tasks without affectin
   assert.equal(elements.engineFeedback.hidden, false);
   assert.equal(elements.engineFeedback.attrs['data-tone'], 'error');
   assert.match(elements.engineFeedback.textContent, /Could not save engine mode.*disk full/);
+});
+
+test('main.js rejects legacy KV, a mismatched worker, and late models from a previous epoch', async () => {
+  let account = AVAILABLE;
+  let finish;
+  const old = new Promise(resolve => { finish = resolve; });
+  const next = { ...AVAILABLE, modelEpoch: 'next', modelOwner: 'next-owner' };
+  const driver = await loadMain({
+    detect: () => account,
+    kv: { models: [{ id: 'legacy', name: 'Legacy' }], modelsListedAt: Date.now(), modelSessionId: 'legacy' },
+    listModels: request => {
+      assert.equal(request.params.sessionId, undefined);
+      if (account === AVAILABLE) return old;
+      return Promise.resolve({ ok: true, result: {
+        supported: true, modelEpoch: 'wrong', modelOwner: 'wrong', models: [{ id: 'wrong', name: 'Wrong' }],
+      } });
+    },
+  });
+  account = next;
+  await driver.detectRequest('next', true);
+  finish({ ok: true, result: {
+    supported: true, modelEpoch: 'epoch', modelOwner: 'owner', models: [{ id: 'late', name: 'Late' }],
+  } });
+  await tick(20);
+  assert.equal(driver.nodeRequests.filter(r=>r.method==='listModels').length,2);
+  assert.ok(driver.publishes.every(p=>!p.harnesses[0].models));
+  assert.ok(driver.fetchCalls.filter(c=>c.url==='/kv' && c.options).every(c=>!JSON.parse(c.options.body).models.length));
+});
+
+test('main.js queues replacement writes behind delayed KV and harness PUTs', async () => {
+  let account = AVAILABLE;
+  const releases = [];
+  const writes = [];
+  const driver = await loadMain({
+    detect: () => account,
+    listModels: () => Promise.resolve({ ok: true, result: {
+      supported: true, modelOwner: account.modelOwner, modelEpoch: account.modelEpoch,
+      models: [{ id: account.modelOwner, name: 'Model' }],
+    } }),
+    delayPut(url, body) {
+      const id = (body.harnesses?.[0] || body).models?.[0]?.id;
+      writes.push([url,id]);
+      if (id === 'owner') return new Promise(resolve => releases.push(()=>resolve({ok:true})));
+    },
+  });
+  assert.equal(releases.length,2);
+  account = { ...AVAILABLE, modelEpoch:'next', modelOwner:'other' };
+  const detect = driver.detectRequest('changed',true);
+  await tick(20);
+  assert.equal(writes.length,3);
+  releases.forEach(release=>release());
+  await detect;
+  await tick(20);
+  for (const url of ['/kv','/harnesses']) {
+    assert.deepEqual(writes.filter(w=>w[0]===url).map(w=>w[1]).slice(-3),['owner',undefined,'other']);
+  }
+});
+
+test('a scheduled retry cannot probe another epoch after the next account also fails', async () => {
+  const timers = [];
+  let account = AVAILABLE;
+  const driver = await loadMain({
+    timer(fn,ms) {
+      if (ms === 4000) return timers.push(fn);
+      return setTimeout(fn,ms);
+    },
+    detect: () => account,
+    listModels: Promise.resolve({ok:false}),
+  });
+  account = {...AVAILABLE, modelEpoch:'next', modelOwner:'other'};
+  await driver.detectRequest('after-switch',true);
+  await tick(10);
+  const probes = () => driver.nodeRequests.filter(r=>r.method==='listModels').length;
+  assert.equal(timers.length,2);
+  timers[0]();
+  await tick(10);
+  assert.equal(probes(),2);
+  timers[1]();
+  await tick(10);
+  assert.equal(probes(),3);
 });
