@@ -451,6 +451,11 @@ async function runCli(args, { cwd, server, timeoutMs = 180000, onProgress, creat
 // =========================================================================
 const studios = new Map();
 const studioStarts = new Map();
+// 每个预览占一对端口，最多 40 对，占满后新游戏就打不开。没人看、文件也没改动的预览闲置够久就关掉，再点「试玩」会重新启动。
+const PREVIEW_IDLE_MS = Number(process.env.TAPTAP_PLAY_PREVIEW_IDLE_MS) || 2 * 60 * 60 * 1000;
+setInterval(() => {
+  for (const s of [...studios.values()]) if (s.idleMs() >= PREVIEW_IDLE_MS) s.close();
+}, Math.min(5 * 60 * 1000, PREVIEW_IDLE_MS)).unref();
 const GAME_KEY_RE = /^[a-f0-9]{12}$/;
 const DEV_PLAY_HINT = '点预览卡片上的「试玩」，在手机上私下体验。';
 
@@ -569,7 +574,10 @@ async function listenPair(shellSrv, contentSrv, startPort = 8792) {
 
 async function ensureStudioServer(gameDir) {
   const key = fs.realpathSync(gameDir);
-  if (studios.has(key)) return studios.get(key);
+  if (studios.has(key)) {
+    studios.get(key).touch();
+    return studios.get(key);
+  }
   if (studioStarts.has(key)) return studioStarts.get(key);
   const starting = startStudioServer(key);
   studioStarts.set(key, starting);
@@ -1000,6 +1008,18 @@ async function startStudioServer(key) {
     res.end(req.method === 'HEAD' ? undefined : body);
   });
 
+  // 打开着的工作台一直连着 /_studio/events，所以没传完的响应也算有人在看
+  let openResponses = 0;
+  let lastActive = Date.now();
+  const touch = () => { lastActive = Date.now(); };
+  for (const server of [shellSrv, contentSrv]) {
+    server.on('request', (_req, res) => {
+      openResponses += 1;
+      touch();
+      res.once('close', () => { openResponses -= 1; touch(); });
+    });
+  }
+
   [shellPort, contentPort] = await listenPair(shellSrv, contentSrv, 8792);
 
   let watcher = null;
@@ -1007,6 +1027,7 @@ async function startStudioServer(key) {
   try {
     watcher = fs.watch(key, { recursive: true }, (_ev, file) => {
       if (!file || String(file).startsWith('.')) return;
+      touch();
       clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         for (const c of sseClients) {
@@ -1027,6 +1048,8 @@ async function startStudioServer(key) {
     mobileCoverPath: () => previewCoverPath(readGameMeta().raw),
     mobileBytes,
     sse,
+    touch,
+    idleMs: () => openResponses > 0 ? 0 : Date.now() - lastActive,
     onContentTraffic(fn) {
       trafficListeners.add(fn);
       return () => trafficListeners.delete(fn);
@@ -1136,10 +1159,10 @@ async function handlePreviewStart(params) {
   };
 }
 
-// 绑定过作品的按作品编号认；有一边还没发布过就按标题认（预览里的 gameId 可能只是文件夹名，不能用）
-function samePreviewGame(a, b) {
+// 改版时文件夹和名字都会换，没发布过的认不准是不是同一款。只有两边都绑定了作品、编号又不同，才算两款（预览里的 gameId 可能只是文件夹名，不能用）
+function differentPublishedGames(a, b) {
   const [x, y] = [a, b].map(d => ['.taptap-play.json', '.xd-games.json'].map(f => readJsonSafe(path.join(d.gameDir, f))?.game).find(Boolean));
-  return x && y ? x === y : !!a.title && a.title === b.title;
+  return !!x && !!y && x !== y;
 }
 
 function handlePreviewStop(params) {
@@ -1973,9 +1996,9 @@ rl.on('line', async line => {
           .filter(([, st]) => st.kind === 'preview' && st.sessionId === p.sessionId && st.data?.gameDir);
         result.previewCards = cards.filter(([, st]) => st.data.gameDir === result.gameDir || (req.method === 'preview/stop' && p.all))
           .map(([id]) => id);
-        // 同一款游戏常换文件夹改下一版。旧文件夹的卡留在对话里，任务的快捷入口只指向最新一张。
+        // 任务的快捷入口只指向最新打开的试玩，之前的卡留在对话里。确定是另一款已发布的作品才保留它的入口。
         if (req.method === 'preview/start' && result.gameDir) {
-          result.olderCards = cards.filter(([, st]) => st.data.gameDir !== result.gameDir && !st.data.hasNewer && samePreviewGame(st.data, result))
+          result.olderCards = cards.filter(([, st]) => st.data.gameDir !== result.gameDir && !st.data.hasNewer && !differentPublishedGames(st.data, result))
             .map(([id]) => id);
         }
       }
