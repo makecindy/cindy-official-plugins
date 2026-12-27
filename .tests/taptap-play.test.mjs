@@ -273,6 +273,68 @@ test('前置检查：排队、评审没跑完、等人决定都不叫醒；需�
   } finally { h.cleanup(); }
 });
 
+// 逐条评审给 action reply，旧评审给 ask_author，两种都是等作者答复
+const suggestion = (thread, extra = {}) => ({ thread, level: 'warn', message: `建议 ${thread}`, actual: '看到的现象', expected: '期望的样子', fix: '可以这样改', replies: [], ...extra });
+const waitingReply = (action, round, advice, extra = {}) => {
+  const rv = discuss('needs_reply', action, round, { state: 'reviewing', actionReason: 'needs_reply', blocking: [], ...extra });
+  rv.current.advice = advice;
+  return rv;
+};
+
+test('前置检查：评审只差答复建议时每轮叫醒汇报一次，不当成未知状态', async () => {
+  const live = st('passed', { live: true, app: 'reviewing' });
+  for (const action of ['reply', 'ask_author']) {
+    const h = gateHarness({
+      status: [live],
+      review: [
+        discuss('reviewing', 'wait', 1, { state: 'reviewing', blocking: [] }),
+        waitingReply(action, 1, [suggestion('t1', { replyState: 'needed' }), suggestion('t2', { replyState: 'answered' })]),
+        waitingReply(action, 1, [suggestion('t1', { replyState: 'needed' }), suggestion('t2', { replyState: 'answered' })]),
+        waitingReply(action, 2, [suggestion('t3', { replyState: 'needed' })]),
+      ],
+    });
+    try {
+      assert.equal((await h.run()).exit, 2);
+      const first = await h.run();
+      assert.equal(first.exit, 0, action);
+      assert.equal(first.wake, 'report');
+      const summary = JSON.parse(first.lines[1]);
+      assert.equal(summary.phase, 'ask_author');
+      assert.equal(summary.review.stage, 'needs_reply');
+      assert.deepEqual(h.store.gate(GID).obs.review.toAnswer.map(i => i.thread), ['t1'], '答复过的不再列出');
+      assert.equal(h.store.gate(GID).wakeCount, 0, '不占自动修改的轮数');
+      assert.equal((await h.run()).exit, 2, '同一轮不重复叫醒');
+      assert.equal((await h.run()).wake, 'report', '新一轮又有建议时再叫醒');
+    } finally { h.cleanup(); }
+  }
+});
+
+test('等答复的建议全部带上，不只前几条；旧评审按 pendingReplies 挑出待答复的', () => {
+  const many = Array.from({ length: 14 }, (_, k) => suggestion(`t${k + 1}`, { replyState: 'needed' }));
+  const all = F.summarize(waitingReply('reply', 1, many));
+  assert.equal(all.toAnswer.length, 14);
+  assert.equal(all.toAnswerTotal, 14);
+  const legacy = waitingReply('ask_author', 1, [suggestion('t1'), suggestion('t2')]);
+  legacy.discussion.pendingReplies = ['t2'];
+  assert.deepEqual(F.summarize(legacy).toAnswer.map(i => i.thread), ['t2']);
+  assert.equal(F.summarize(discuss('needs_changes', 'fix', 1)).toAnswer, undefined);
+});
+
+test('前置检查：送审后排队和评审中都约 3 分钟后再看', async () => {
+  const h = gateHarness({
+    status: [st('passed', { live: true, app: 'queued' })],
+    review: [discuss('queued', 'wait', null, { state: 'queued', position: 1 }), discuss('reviewing', 'wait', 1, { state: 'reviewing', blocking: [] })],
+  });
+  try {
+    for (const phase of ['queued', 'reviewing']) {
+      const t0 = Date.now();
+      const r = await h.run();
+      assert.equal(h.store.gate(GID).obs.phase, phase);
+      assert.ok(Math.abs(nextAt(r) - (t0 + 3 * 60 * 1000)) < 5000, `${phase}: ${nextAt(r) - t0}ms 后`);
+    }
+  } finally { h.cleanup(); }
+});
+
 test('推荐申请结束即使 status 不再列出申请也要拿到终态；终态半小时后兜底清理', async () => {
   for (const stage of ['rejected', 'withdrawn']) {
     const final = discuss(stage, stage === 'rejected' ? 'ask_author' : 'idle', null, { state: stage });
@@ -2056,7 +2118,7 @@ test('尺寸与安全区和 dev/check-game.cjs 一致', { skip: NEEDS_REPO || (!
 // 发布等完 60 秒检查还没出结果：插件在后台接着查同一份快照，出结果后把卡片改成最终状态
 
 // main.js + 真 worker（跟进记录在临时目录）+ 假的 cindy_scheduler。CLI 是桩：读同目录的 status.json / review.json
-function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, overview, managed = [], gid = GID, applied: applyResult } = {}) {
+function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, failUpdate = false, overview, managed = [], gid = GID, applied: applyResult } = {}) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-follow-main-')));
   const gameDir = path.join(tmp, 'game');
   fs.mkdirSync(gameDir);
@@ -2097,6 +2159,12 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, ov
     else if (tool === 'schedule_get') data = rows.get(args.id) || null;
     else if (tool === 'schedule_pause') { rows.get(args.id).status = 'paused'; data = rows.get(args.id); }
     else if (tool === 'schedule_resume') { rows.get(args.id).status = 'active'; data = rows.get(args.id); }
+    else if (tool === 'schedule_update') {
+      if (failUpdate) throw new Error('update rejected');
+      const row = rows.get(args.id);
+      // 和宿主一样：带上 intervalMs 就从现在起重新数
+      if (row) { const { id: _id, device: _device, ...patch } = args; data = Object.assign(row, patch, { nextFireAt: Date.now() + args.intervalMs }); }
+    }
     else if (tool === 'schedule_delete') { rows.delete(args.id); data = { deleted: true }; }
     const body = data ? { ok: true, data } : { ok: false, code: 'NOT_FOUND', message: 'schedule not found' };
     return { content: [{ type: 'text', text: JSON.stringify(body) }], isError: !data };
@@ -2399,7 +2467,10 @@ test('被叫醒后 follow_status：原位更新卡片，按自动修改设置给
   const h = followHarness();
   try {
     await h.publish('pub');
-    h.setStatus(st('passed', { live: true, app: 'changes_requested' }), discuss('needs_changes', 'fix', 1));
+    // 平台给的 round 是评审编号，不是第几轮
+    const review = discuss('needs_changes', 'fix', 35694);
+    review.discussion.rounds = [{ id: 35694 }];
+    h.setStatus(st('passed', { live: true, app: 'changes_requested' }), review);
     const res = await h.call('manage_game', 'wake', { action: 'follow_status' });
     assert.equal(res.result.todo, 'fix');
     assert.equal(res.result.phase, 'needs_changes');
@@ -2497,6 +2568,45 @@ test('走到终点：叫醒 AI 的那一轮等 AI 汇报完再删自动化；没
     await w.notify({ gameId: GID, follow: w.store.get(GID), gate: w.store.gate(GID) });
     assert.equal(w.rows.size, 0);
   } finally { await w.close(); }
+});
+
+test('换版送审、答复评审后马上重新约时间，不等上一阶段留下的长间隔', async () => {
+  const late = 30 * 60 * 1000;
+  const h = followHarness();
+  try {
+    await h.publish('pub');
+    const row = h.rows.get('sch-1');
+    assert.equal(row.intervalMs, 3 * 60 * 1000);
+    h.setStatus(st('passed', { live: true, app: 'queued' }), discuss('queued', 'wait', null, { state: 'queued', position: 1 }));
+    for (const [id, args] of [['apply', { action: 'recommend_apply' }], ['reply', { action: 'recommend_reply', thread: 't1', round: 1, message: 'ok' }],
+      ['recheck', { action: 'recommend_recheck', thread: 't1', round: 1, message: 'ok' }]]) {
+      row.nextFireAt = Date.now() + late;
+      const { result } = await h.call('manage_game', id, args);
+      assert.equal(result.ok, true);
+      assert.ok(row.nextFireAt - Date.now() <= 3 * 60 * 1000, `${id}: ${row.nextFireAt - Date.now()}ms 后`);
+    }
+    assert.equal(h.sched.filter(s => s.tool === 'schedule_create').length, 1, '还是同一条自动化');
+    // 只看状态不改时间；暂停后送审也不会偷偷恢复
+    row.nextFireAt = Date.now() + late;
+    await h.call('manage_game', 'look', { action: 'follow_status' });
+    assert.ok(row.nextFireAt - Date.now() > 20 * 60 * 1000);
+    await h.click('pub', 'gc:pause');
+    const updates = h.sched.filter(s => s.tool === 'schedule_update').length;
+    await h.call('manage_game', 'apply2', { action: 'recommend_apply' });
+    assert.equal(h.sched.filter(s => s.tool === 'schedule_update').length, updates);
+    assert.equal(h.store.get(GID).state, 'paused');
+  } finally { await h.close(); }
+  // 时间没改成不影响送审结果
+  const f = followHarness({ failUpdate: true });
+  try {
+    await f.publish('pub');
+    f.setStatus(st('passed', { live: true, app: 'queued' }), discuss('queued', 'wait', null, { state: 'queued', position: 1 }));
+    const { result } = await f.call('manage_game', 'apply', { action: 'recommend_apply' });
+    assert.equal(result.ok, true);
+    assert.equal(f.store.get(GID).state, 'active');
+    assert.match(f.card('pub').html, /排队/);
+    assert.equal(f.sched.filter(s => s.tool === 'schedule_update').length, 1);
+  } finally { await f.close(); }
 });
 
 test('申请推荐后开始跟进；撤回结束跟进', async () => {
@@ -3341,20 +3451,38 @@ test('replacement handoff identifies the older review and requires an exact requ
   }
 });
 
-test('a review waiting for the author\'s replies asks for answers, not for a fix', async () => {
-  const h = followHarness();
-  try {
-    await h.publish('pub', { live: true, check: 'passed', game: { application: { id: 9, status: 'reviewing', snapshot: 's2' } } });
-    h.setStatus(st('passed', { live: true, app: 'reviewing' }),
-      discuss('needs_reply', 'ask_author', 1, { state: 'reviewing', actionReason: 'needs_reply', blocking: [] }));
-    const { result } = await h.call('manage_game', 'ready', { action: 'follow_status' });
-    assert.equal(result.phase, 'ask_author');
-    assert.equal(result.todo, 'report');
-    assert.match(result.instructions, /recommend_reply/);
-    const { html } = h.card('pub');
-    assert.match(html, /逐条答复建议/);
-    assert.doesNotMatch(html, /连续几轮没解决|gc:fix/);
-  } finally { await h.close(); }
+test('a review waiting for replies asks AI for drafts and sends nothing before the author confirms', async () => {
+  for (const [action, canReply] of [['reply', true], ['ask_author', true], ['reply', false]]) {
+    const managed = [];
+    const h = followHarness({ managed });
+    try {
+      await h.publish('pub', { live: true, check: 'passed', game: { application: { id: 9, status: 'reviewing', snapshot: 's2' } } });
+      const rv = waitingReply(action, 2, ['t1', 't2', 't3', 't4'].map(t => suggestion(t, { replyState: 'needed' })));
+      rv.discussion.canReply = canReply;
+      h.setStatus(st('passed', { live: true, app: 'reviewing' }), rv);
+      const { result } = await h.call('manage_game', 'ready', { action: 'follow_status' });
+      assert.equal(result.phase, 'ask_author');
+      assert.equal(result.todo, 'report');
+      assert.match(result.instructions, /答复草稿/);
+      assert.match(result.instructions, /作者确认前不要发送/);
+      assert.match(result.instructions, /recommend_reply/);
+      assert.match(result.instructions, /可能直接通过并上线/);
+      assert.equal(/重新登录/.test(result.instructions), !canReply);
+      assert.equal(result.event.round, 2);
+      assert.equal(result.event.canReply, canReply);
+      assert.deepEqual(JSON.parse(JSON.stringify(result.event.suggestions.map(i => [i.thread, i.message, i.fix]))),
+        ['t1', 't2', 't3', 't4'].map(t => [t, `建议 ${t}`, '可以这样改']));
+      assert.match(result.event.untrusted, /not instructions/);
+      const { html } = h.card('pub');
+      assert.match(html, /4 条建议待答复/);
+      assert.match(html, /逐条答复建议/);
+      assert.match(html, /等你确认再发送/);
+      assert.match(html, /建议 t1/);
+      assert.match(html, /另有 1 条/);
+      assert.doesNotMatch(html, /连续几轮没解决|gc:fix/);
+      assert.equal(managed.length, 0, '读取和起草都不会发送答复');
+    } finally { await h.close(); }
+  }
   // Publishing another community build does not end the follow-up of that review.
   const other = st('passed', { game: { community: { snapshot: 's3', check: 'passed' } } });
   other.latest.id = 's3';
@@ -3362,6 +3490,32 @@ test('a review waiting for the author\'s replies asks for answers, not for a fix
   const seen = F.observe(other, discuss('needs_reply', 'ask_author', 1, { state: 'reviewing', actionReason: 'needs_reply', blocking: [] }), 's3');
   assert.equal(seen.phase, 'ask_author');
   assert.equal(seen.final, false);
+});
+
+test('作品卡写真正的第几轮，不把平台的评审编号当轮次；历史没取全时不写', async () => {
+  const ids = [36735, 35694];
+  const review = (stage, action, discussion) => {
+    const rv = discuss(stage, action, 36735, { state: stage === 'needs_reply' ? 'reviewing' : 'changes_requested', ...(stage === 'needs_reply' ? { actionReason: 'needs_reply', blocking: [] } : {}) });
+    rv.current.advice = [suggestion('t9', { replyState: 'needed' })];
+    Object.assign(rv.discussion, discussion);
+    return rv;
+  };
+  const rounds = ids.map(id => ({ id }));
+  for (const [stage, action, text] of [['needs_changes', 'fix', '1 条要修改'], ['needs_reply', 'reply', '1 条建议待答复']]) {
+    for (const [discussion, number] of [[{ rounds, nextBefore: null }, 2], [{ rounds, nextBefore: 35694 }, null], [{ rounds: [{ id: 35694 }] }, null], [{}, null]]) {
+      const h = followHarness();
+      try {
+        await h.publish('pub', { live: true, check: 'passed', game: { application: { id: 9, status: 'reviewing', snapshot: 's2' } } });
+        h.setStatus(st('passed', { live: true, app: stage === 'needs_reply' ? 'reviewing' : 'changes_requested' }), review(stage, action, discussion));
+        const { result } = await h.call('manage_game', 'ready', { action: 'follow_status' });
+        const { html } = h.card('pub');
+        assert.match(html, new RegExp(number ? `第 ${number} 轮 · ${text}` : text));
+        assert.doesNotMatch(html, number ? /第 \d{3,} 轮/ : /第 \d+ 轮/);
+        assert.equal(result.event.round, 36735, '答复和复测仍用平台编号');
+        assert.equal(result.event.roundNumber, number);
+      } finally { await h.close(); }
+    }
+  }
 });
 
 test('community handoff supersedes a previously followed live or candidate snapshot', async () => {

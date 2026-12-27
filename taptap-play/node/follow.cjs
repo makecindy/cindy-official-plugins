@@ -23,7 +23,7 @@ const HOUR = 60 * MIN;
 // 每个阶段多久再看一次（写进 CINDY_NEXT_CHECK_AT）
 const NEXT = {
   checking: 2 * MIN, manual: 30 * MIN, check_failed: 30 * MIN,
-  queued: 10 * MIN, reviewing: 3 * MIN, needs_changes: 10 * MIN, ask_author: 30 * MIN,
+  queued: 3 * MIN, reviewing: 3 * MIN, needs_changes: 10 * MIN, ask_author: 30 * MIN,
   awaiting_decision: 30 * MIN, review_failed: 30 * MIN, unknown: 10 * MIN, final: 24 * HOUR,
 };
 const ERROR_BACKOFF = [2 * MIN, 5 * MIN, 15 * MIN, 30 * MIN];
@@ -135,8 +135,17 @@ function issueOf(i) {
   }
   if (Number.isInteger(i.line)) out.line = i.line;
   if (Number.isInteger(i.rounds)) out.rounds = i.rounds;
+  if (typeof i.replyState === 'string') out.replyState = i.replyState.slice(0, 20);
   out.replies = Array.isArray(i.replies) ? i.replies.length : 0;
   return out;
+}
+
+// round 是平台的评审编号（如 35694），答复和复测要用它；给人看的「第几轮」从这条申请的历史里数。
+// 历史分页没取全，或找不到这一轮时返回 null，卡片就不写轮次。
+function roundNumber(discussion, round) {
+  const rounds = Array.isArray(discussion?.rounds) ? discussion.rounds : [];
+  if (round == null || discussion?.nextBefore || !rounds.some(r => r?.id === round)) return null;
+  return new Set(rounds.map(r => r?.id).filter(id => Number.isInteger(id) && id <= round)).size;
 }
 
 // recommend status → 卡片和 AI 用得上的部分。旧服务端没有 stage / action 时按 application.status 推
@@ -149,6 +158,10 @@ function summarize(res) {
   const rules = Array.isArray(res.review?.rules) ? res.review.rules : [];
   const blocking = cur ? (cur.blocking || []).map(issueOf) : [];
   const advice = cur ? (cur.advice || []).map(issueOf) : [];
+  // 逐条评审给每条建议标 replyState；旧服务端只列出待答复的 thread
+  const pending = new Set(Array.isArray(res.discussion?.pendingReplies) ? res.discussion.pendingReplies.map(String) : []);
+  const round = cur?.round ?? res.discussion?.round ?? null;
+  const toAnswer = advice.filter(i => i.replyState ? i.replyState === 'needed' : !pending.size || pending.has(i.thread));
   return {
     state,
     stage,
@@ -161,7 +174,8 @@ function summarize(res) {
     reason: app?.reason ?? null,
     pendingVersion: res.pendingVersion || null,
     events: Array.isArray(res.events) ? res.events.length : 0,
-    round: cur?.round ?? res.discussion?.round ?? null,
+    round,
+    roundNumber: roundNumber(res.discussion, round),
     full: !!cur?.full,
     canReply: res.discussion?.canReply === true,
     canRecheck: res.discussion?.canRecheck === true,
@@ -169,6 +183,8 @@ function summarize(res) {
     blockingTotal: blocking.length,
     advice: advice.slice(0, 10),
     adviceTotal: advice.length,
+    // 等答复时每条都要写草稿，不能只带前几条
+    ...(stage === 'needs_reply' ? { toAnswer: toAnswer.slice(0, 30), toAnswerTotal: toAnswer.length } : {}),
     carried: cur ? (cur.carried || []).slice(0, 20).map(c => ({ thread: String(c.thread || ''), state: c.state, message: str(c.message, 300) })) : [],
     shots: cur ? (cur.shots || []).length : 0,
     untrusted: res.untrusted || null,
@@ -255,7 +271,8 @@ function observe(st, rv, released, prevObs) {
   }
   const reviewPhase = (rv, extra) => {
     if (rv.actionReason === 'new_version_checking') return at('checking', extra);
-    if (rv.action === 'ask_author' && rv.stage !== 'rejected') return at('ask_author', extra);
+    // 只差答复建议时，CLI 对逐条评审给 action reply，对旧评审给 ask_author。两种都要叫醒，草稿由作者确认后再发
+    if (rv.stage === 'needs_reply' || (rv.action === 'ask_author' && rv.stage !== 'rejected')) return at('ask_author', extra);
     const s = rv.stage;
     if (s === 'needs_changes') return at(rv.action === 'fix' ? 'needs_changes' : 'ask_author', extra);
     if (['queued', 'reviewing', 'awaiting_decision', 'review_failed', 'approved', 'rejected', 'withdrawn'].includes(s)) return at(s, extra);
