@@ -5,6 +5,7 @@ import './kiro-acp/cli-maintenance-ui.test.mjs';
 import './kiro-acp/guest-workspace.test.mjs';
 import './kiro-acp/host-tools-only.test.mjs';
 import './kiro-acp/kiro-acp.test.mjs';
+import './kiro-acp/login-methods.test.mjs';
 import './kiro-acp/kiro-models.test.mjs';
 import './kiro-acp/manifest-contract.test.mjs';
 import './kiro-acp/resolve-kiro.test.mjs';

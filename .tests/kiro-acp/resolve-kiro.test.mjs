@@ -76,6 +76,14 @@ test('parseWhoamiOutput distinguishes signed-in, signed-out, and unknown', () =>
     { state: 'signed-in', method: 'cli' },
   );
   assert.deepEqual(
+    resolveKiro.parseWhoamiOutput('{"email":"g@example.test","provider":"Google","accountType":"SocialGoogle"}', '', 0),
+    { state: 'signed-in', method: 'cli', identity: 'g@example.test', provider: 'google' },
+  );
+  assert.deepEqual(
+    resolveKiro.parseWhoamiOutput('{"email":"h@example.test","provider":"GitHub","accountType":"SocialGithub"}', '', 0),
+    { state: 'signed-in', method: 'cli', identity: 'h@example.test', provider: 'github' },
+  );
+  assert.deepEqual(
     resolveKiro.parseWhoamiOutput('Logged in with AWS Builder ID', '', 0),
     { state: 'signed-in', method: 'cli' },
   );
