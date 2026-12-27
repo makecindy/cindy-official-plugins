@@ -261,17 +261,41 @@ function isKiroBinaryName(filePath, ctx) {
   return base === 'kiro-cli';
 }
 
+let extraScan;
+let confirmedBinary;
+let pathGeneration = 0;
+
+function binaryStamp(file) {
+  try {
+    const stat = fs.statSync(file);
+    return JSON.stringify([file, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs]);
+  } catch {
+    return null;
+  }
+}
+
+function invalidateDiscovery() {
+  extraScan = undefined;
+  confirmedBinary = undefined;
+  pathGeneration += 1;
+}
+
 function findKiroCandidates(options) {
   const ctx = context(options);
   const names = kiroNames(ctx);
-  const found = [];
-  for (const dir of candidateDirs(options)) {
-    for (const name of names) {
-      const file = ctx.p.join(dir, name);
-      if (isExecutable(file, ctx.win)) found.push(file);
-    }
+  const rawPath = envGet(ctx.env, 'PATH', ctx.win);
+  const primary = uniqueAbsolute(ctx, splitPathList(rawPath, ctx.win));
+  const extra = uniqueAbsolute(ctx, [...primary, ...extraDirs(ctx)]).slice(primary.length);
+  const scan = dirs => dirs.flatMap(dir => names.map(name => ctx.p.join(dir, name)))
+    .filter(file => isExecutable(file, ctx.win));
+  const found = scan(primary);
+  const key = JSON.stringify([ctx.platform, rawPath, names, extra, found.map(binaryStamp)]);
+  const now = Date.now();
+  if (options?.force || extraScan?.key !== key || now >= extraScan.expires ||
+      !extraScan.files.every(({ file, stamp }) => isExecutable(file, ctx.win) && binaryStamp(file) === stamp)) {
+    extraScan = { key, expires: now + 30_000, files: scan(extra).map(file => ({ file, stamp: binaryStamp(file) })) };
   }
-  return found;
+  return found.concat(extraScan.files.map(entry => entry.file));
 }
 
 /**
@@ -423,6 +447,7 @@ async function probeVersion(kiroPath, options) {
   if (!version) {
     return { ok: false, detail: `unexpected --version output: ${(res.stdout || res.stderr).slice(0, 120)}` };
   }
+  if (confirmedBinary?.path === kiroPath && confirmedBinary.version !== version) extraScan = undefined;
   return { ok: true, version };
 }
 
@@ -514,60 +539,77 @@ async function probeAuthStatus(kiroPath, options) {
   return parseWhoamiOutput(res.stdout, res.stderr, res.code);
 }
 
-async function resolveKiroChoice(options) {
-  const ctx = context(options);
+function probeTarget(options) {
   const chosen = readChosenKiro(options);
-  if (chosen) {
-    if (!isExecutable(chosen, ctx.win)) {
-      return {
-        path: null,
-        source: 'chosen',
-        chosen,
-        reason: 'not-runnable',
-        detail: `Chosen executable is missing or not executable: ${chosen}`,
-      };
-    }
-    const probe = await probeVersion(chosen, options);
-    if (probe.ok) {
-      return { path: chosen, source: 'chosen', chosen, version: probe.version };
-    }
-    return {
-      path: null,
-      source: 'chosen',
-      chosen,
-      reason: 'not-runnable',
-      detail: probe.detail,
-    };
-  }
-
-  const candidates = findKiroCandidates(options);
-  if (candidates.length === 0) {
-    return { path: null, source: 'auto', reason: 'not-installed' };
-  }
-
-  let lastDetail;
-  for (const candidate of candidates) {
-    const probe = await probeVersion(candidate, options);
-    if (probe.ok) {
-      return { path: candidate, source: 'auto', version: probe.version };
-    }
-    lastDetail = probe.detail;
-  }
-
-  return {
-    path: null,
-    source: 'auto',
-    failedPath: candidates[0],
-    reason: 'not-runnable',
-    ...(lastDetail ? { detail: lastDetail } : {}),
-  };
+  const candidates = chosen
+    ? (isExecutable(chosen, context(options).win) ? [chosen] : [])
+    : findKiroCandidates(options);
+  return { chosen, candidates, stamps: candidates.map(binaryStamp), generation: pathGeneration };
 }
 
-async function detectKiro(options) {
-  const locale = options && typeof options.locale === 'string' ? options.locale : 'en';
-  const choice = await resolveKiroChoice(options);
+async function resolveKiroChoice(options, target = probeTarget(options), withAuth = false) {
+  const { chosen, candidates, stamps } = target;
+  const source = chosen ? 'chosen' : 'auto';
+  if (!candidates.length) {
+    return chosen
+      ? { path: null, source, chosen, reason: 'not-runnable',
+          detail: `Chosen executable is missing or not executable: ${chosen}` }
+      : { path: null, source, reason: 'not-installed' };
+  }
+
+  let detail;
+  for (const [index, candidate] of candidates.entries()) {
+    const stamp = stamps[index];
+    // Never speculate on a new candidate. Even a known binary must pass --version again.
+    const parallel = withAuth && stamp && confirmedBinary?.stamp === stamp;
+    const auth = parallel && probeAuthStatus(candidate, options);
+    const probe = await probeVersion(candidate, options);
+    if (probe.ok) {
+      const unchanged = stamp && target.generation === pathGeneration && binaryStamp(candidate) === stamp;
+      if (unchanged) confirmedBinary = { path: candidate, stamp, version: probe.version };
+      const choice = { path: candidate, source, ...(chosen ? { chosen } : {}), version: probe.version };
+      if (withAuth && unchanged) choice.auth = await (auth || probeAuthStatus(candidate, options));
+      return choice;
+    }
+    if (parallel) await auth;
+    if (confirmedBinary?.stamp === stamp) confirmedBinary = undefined;
+    detail = probe.detail;
+  }
+  return { path: null, source, ...(chosen ? { chosen } : { failedPath: candidates[0] }),
+    reason: 'not-runnable', ...(detail ? { detail } : {}) };
+}
+
+const detections = new Map();
+
+async function detectKiro(options = {}) {
+  const { locale, skipAuth, force, timeoutMs, authTimeoutMs, cwd, accountKey, getGeneration } = options;
+  const ctx = context(options);
+  const { env, platform } = ctx;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const target = probeTarget(options);
+    const generation = getGeneration?.();
+    const key = JSON.stringify([
+      target, generation, accountKey, platform, homeDir(ctx), envGet(env, 'PATH', ctx.win),
+      env.KIRO_HOME, env.KIRO_DATA_DIR, env.XDG_DATA_HOME, cwd,
+      Boolean(skipAuth), Boolean(force), timeoutMs, authTimeoutMs,
+    ]);
+    let pending = detections.get(key);
+    if (!pending) {
+      pending = resolveKiroChoice(options, target, !skipAuth).finally(() => detections.delete(key));
+      detections.set(key, pending);
+    }
+    const choice = await pending;
+    if (generation === getGeneration?.() &&
+        JSON.stringify(target) === JSON.stringify(probeTarget({ ...options, force: false }))) {
+      return detectionResult(choice, locale);
+    }
+  }
+  throw new Error('Kiro account or executable changed during detection');
+}
+
+function detectionResult(choice, locale) {
   if (choice.path) {
-    const auth = options && options.skipAuth ? { state: 'unknown' } : await probeAuthStatus(choice.path, options);
+    const auth = choice.auth || { state: 'unknown' };
     if (auth.state === 'signed-out') {
       const msgs = MESSAGES['not-signed-in'];
       return {
@@ -949,12 +991,15 @@ async function chooseKiro(input, options) {
   if (!isExecutable(raw, ctx.win)) {
     return { ok: false, error: 'not-executable', path: raw };
   }
+  const stamp = binaryStamp(raw);
   const probe = await probeVersion(raw, options);
   if (!probe.ok) {
     return { ok: false, error: 'not-runnable', path: raw, detail: probe.detail };
   }
   try {
     writeJsonAtomic(chosenKiroFile(options), { path: raw });
+    invalidateDiscovery();
+    if (stamp && stamp === binaryStamp(raw)) confirmedBinary = { path: raw, stamp, version: probe.version };
   } catch (error) {
     return { ok: false, error: 'store-failed', detail: String((error && error.message) || error).slice(0, 300) };
   }
@@ -964,6 +1009,7 @@ async function chooseKiro(input, options) {
 function clearChosenKiro(options) {
   try {
     fs.rmSync(chosenKiroFile(options), { force: true });
+    invalidateDiscovery();
     return { ok: true };
   } catch (error) {
     return { ok: false, error: 'store-failed', detail: String((error && error.message) || error).slice(0, 300) };
@@ -971,6 +1017,7 @@ function clearChosenKiro(options) {
 }
 
 module.exports = {
+  invalidateDiscovery,
   INSTALL_COMMAND,
   LOGIN_COMMAND,
   MESSAGES,
