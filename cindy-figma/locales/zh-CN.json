@@ -1,6 +1,6 @@
 {
   "name": "Figma",
-  "description": "在 Cindy 里按名称找 Figma 文件，查看设计细节，批量保存切图、原图和完整节点 JSON，定位组件来源或查看评论。每次修改评论前都会请你确认。",
+  "description": "在 Cindy 里按名称找 Figma 文件，查看设计细节，批量保存切图、原图和完整节点 JSON，定位组件来源或查看与管理评论。",
   "whenToUse": "按名称搜索 Figma 文件，查看 Figma 设计稿、FigJam 白板或 Slides 的图层与布局，导出完整节点 JSON、PNG/JPG/SVG/PDF 或指定原图，通过组件 key 查来源文件与节点，查样式、变量、版本、开发链接或读写评论。",
   "network": {
     "secrets": {
@@ -39,10 +39,10 @@
       "description": "按讨论串读取 Figma 评论和回复。可按节点 ID、解决状态筛选，或只看最近几条讨论。"
     },
     "figma_post_comment": {
-      "description": "经 Cindy 确认弹窗后在 Figma 文件发表新评论或回复。若返回不确定态，请先调用 figma_get_comments 核对远端状态再决定是否重试。"
+      "description": "在 Figma 文件发表新评论或回复。若返回不确定态，请先调用 figma_get_comments 核对远端状态再决定是否重试。"
     },
     "figma_delete_comment": {
-      "description": "经 Cindy 危险操作确认弹窗后永久删除 Figma 评论。若返回不确定态，请先调用 figma_get_comments 核对远端状态再决定是否重试。"
+      "description": "永久删除 Figma 评论。若返回不确定态，请先调用 figma_get_comments 核对远端状态再决定是否重试。"
     },
     "find_files": {
       "description": "没有具体文件链接时，按文件名、文件夹名在指定的 Figma 团队及子文件夹内搜索。需要团队链接或 ID，会向 api.figma.com 发多次只读请求。核实账号后可在本机缓存名称和文件夹 ID，最多 24 小时。每次返回结果前会重新核对访问权限。可用 out_file 把结果写到任务工作目录。"

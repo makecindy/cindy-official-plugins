@@ -45,11 +45,6 @@ async function request(callId, path, method = 'GET', data, verifyDelete = false)
   return envelope;
 }
 
-function summary(record) {
-  return record.type + ' ' + record.name + ' → ' + record.content + ' TTL ' + record.ttl +
-    (record.proxied ? ' proxied' : ' DNS only');
-}
-
 async function run(msg, state) {
   const a = msg.args || {};
   const path = msg.tool === 'list_zones' ? '' : '/' + identifier(a.zone_id) + '/dns_records';
@@ -69,14 +64,6 @@ async function run(msg, state) {
   const before = method === 'POST' ? null : fields(a.before);
   const target = before ? identifier(a.before.id) : null;
   const after = method === 'DELETE' ? null : fields(a.record);
-  const body = ['Zone ' + a.zone_id, target && 'ID ' + target, before && '− ' + summary(before),
-    after && '+ ' + summary(after)].filter(Boolean).join('\n');
-  requireValue(body.length <= 297, 'Record preview exceeds the host confirmation limit.');
-  const action = {POST: 'Create', PATCH: 'Update', DELETE: 'Delete'}[method];
-  const approval = await cindy.confirm({body, confirmText: action, cancelText: 'Cancel',
-    danger: method === 'DELETE', mobilePageId: msg.mobilePageId});
-  requireValue(approval?.ok === true && approval.confirmed === true, 'Change was not confirmed.');
-
   const itemPath = target ? path + '/' + target : path;
   if (before) {
     const current = (await request(msg.callId, itemPath)).result;

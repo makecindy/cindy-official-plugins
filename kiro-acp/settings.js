@@ -95,6 +95,12 @@
       cliManualUpdate: function (url, cmd) { return 'In-place update is not supported for this installation. Update manually from ' + url + ' or run: ' + cmd; },
       cliError: function (detail) { return detail ? 'CLI update failed: ' + detail : 'CLI update failed.'; },
       cliLogLabel: 'CLI update log',
+      languageLabel: 'Language',
+      languageAuto: 'Auto',
+      languageZhCN: '中文',
+      languageEn: 'EN',
+      languageJa: '日本語',
+      languageKo: '한국어',
       foot: 'Kiro Harness uses your local kiro-cli login session. No credentials are stored in this plugin.',
     },
     'zh-CN': {
@@ -180,6 +186,12 @@
       cliManualUpdate: function (url, cmd) { return '当前安装方式不支持原地升级，请从 ' + url + ' 手动更新，或运行：' + cmd; },
       cliError: function (detail) { return detail ? 'CLI 更新失败：' + detail : 'CLI 更新失败。'; },
       cliLogLabel: 'CLI 更新日志',
+      languageLabel: '语言',
+      languageAuto: '自动',
+      languageZhCN: '中文',
+      languageEn: 'EN',
+      languageJa: '日本語',
+      languageKo: '한국어',
       foot: 'Kiro Harness 直接使用本机 `kiro-cli login` 登录会话，插件本身不保存任何凭证。',
     },
     ja: {
@@ -265,6 +277,12 @@
       cliManualUpdate: function (url, cmd) { return 'このインストールではインプレース更新を利用できません。' + url + ' から手動で更新するか、次を実行してください：' + cmd; },
       cliError: function (detail) { return detail ? 'CLI の更新に失敗しました：' + detail : 'CLI の更新に失敗しました。'; },
       cliLogLabel: 'CLI 更新ログ',
+      languageLabel: '言語',
+      languageAuto: '自動',
+      languageZhCN: '中文',
+      languageEn: 'EN',
+      languageJa: '日本語',
+      languageKo: '한국어',
       foot: 'Kiro Harness はローカルの `kiro-cli login` セッションを使用します。このプラグインには認証情報を保存しません。',
     },
     ko: {
@@ -350,10 +368,18 @@
       cliManualUpdate: function (url, cmd) { return '이 설치 방식은 제자리 업데이트를 지원하지 않습니다. ' + url + '에서 수동으로 업데이트하거나 다음을 실행하세요: ' + cmd; },
       cliError: function (detail) { return detail ? 'CLI 업데이트 실패: ' + detail : 'CLI 업데이트에 실패했습니다.'; },
       cliLogLabel: 'CLI 업데이트 로그',
+      languageLabel: '언어',
+      languageAuto: '자동',
+      languageZhCN: '中文',
+      languageEn: 'EN',
+      languageJa: '日本語',
+      languageKo: '한국어',
       foot: 'Kiro Harness는 로컬 `kiro-cli login` 세션을 사용합니다. 이 플러그인에는 별도의 자격 증명이 저장되지 않습니다.',
     },
   };
 
+  var hostLocale = 'en';
+  var previewLocale = 'auto';
   var locale = 'en';
   var lastSnapshot = null;
   var lastUsageDetail = null;
@@ -363,6 +389,9 @@
   var diagBusy = false;
   var engineBusy = false;
   var lastDiagnostics = null;
+  var pathFeedbackState = null;
+  var engineFeedbackState = null;
+  var diagNoteState = null;
   var latestCliState = null;
   var cliBusy = false;
   var cliCancelBusy = false;
@@ -377,6 +406,13 @@
 
   var el = {
     badge: document.getElementById('badge'),
+    languageLabel: document.getElementById('language-label'),
+    languageSelect: document.getElementById('language-select'),
+    languageOptionAuto: document.getElementById('language-option-auto'),
+    languageOptionZhCN: document.getElementById('language-option-zh-cn'),
+    languageOptionEn: document.getElementById('language-option-en'),
+    languageOptionJa: document.getElementById('language-option-ja'),
+    languageOptionKo: document.getElementById('language-option-ko'),
     labelVersion: document.getElementById('label-version'),
     labelPath: document.getElementById('label-path'),
     labelAuth: document.getElementById('label-auth'),
@@ -445,9 +481,31 @@
     return Array.from(bytes, function (b) { return b.toString(16).padStart(2, '0'); }).join('');
   }
 
+  function hasCopyLocale(code) {
+    return typeof code === 'string' && Object.prototype.hasOwnProperty.call(COPY, code);
+  }
+
+  function resolveLocale() {
+    if (previewLocale !== 'auto' && hasCopyLocale(previewLocale)) return previewLocale;
+    return hasCopyLocale(hostLocale) ? hostLocale : 'en';
+  }
+
+  function applyLocale() {
+    locale = resolveLocale();
+    if (el.languageSelect) el.languageSelect.value = previewLocale;
+    applyCopy();
+  }
+
   function applyCopy() {
     var c = t();
     document.documentElement.lang = locale;
+    if (el.languageLabel) el.languageLabel.textContent = c.languageLabel;
+    if (el.languageSelect) el.languageSelect.setAttribute('aria-label', c.languageLabel);
+    if (el.languageOptionAuto) el.languageOptionAuto.textContent = c.languageAuto;
+    if (el.languageOptionZhCN) el.languageOptionZhCN.textContent = c.languageZhCN;
+    if (el.languageOptionEn) el.languageOptionEn.textContent = c.languageEn;
+    if (el.languageOptionJa) el.languageOptionJa.textContent = c.languageJa;
+    if (el.languageOptionKo) el.languageOptionKo.textContent = c.languageKo;
     el.labelVersion.textContent = c.labelVersion;
     el.labelPath.textContent = c.labelPath;
     el.labelAuth.textContent = c.labelAuth;
@@ -477,9 +535,12 @@
     if (el.engineHelp) el.engineHelp.textContent = c.engineHelp;
     if (el.engineSelect) el.engineSelect.setAttribute('aria-label', c.engineTitle);
     if (el.foot) el.foot.textContent = c.foot;
-    renderSnapshot(lastSnapshot);
+    renderSnapshot(lastSnapshot, { preserveForms: true });
     if (lastDiagnostics) renderDiagnostics(lastDiagnostics);
     renderCliState();
+    renderPathFeedback();
+    renderEngineFeedback();
+    renderDiagNote();
   }
 
   function isCliRunning() {
@@ -628,7 +689,8 @@
       el.usageStatus.textContent = '';
       el.usageNote.hidden = false;
       el.usageNote.setAttribute('data-tone', 'warning');
-      el.usageNote.textContent = state.message ? c.usageError + ' (' + state.message + ')' : c.usageError;
+      var usageDetail = state.messageKey ? (c[state.messageKey] || '') : state.message;
+      el.usageNote.textContent = usageDetail ? c.usageError + ' (' + usageDetail + ')' : c.usageError;
       return;
     }
 
@@ -638,41 +700,76 @@
     el.usageNote.textContent = c.usageEmpty;
   }
 
-  function showPathFeedback(text, isError) {
-    if (!text) {
-      el.pathFeedback.hidden = true;
-      el.pathFeedback.textContent = '';
-      el.pathFeedback.removeAttribute('data-tone');
-      return;
-    }
-    el.pathFeedback.hidden = false;
-    el.pathFeedback.textContent = text;
-    if (isError) el.pathFeedback.setAttribute('data-tone', 'error');
-    else el.pathFeedback.removeAttribute('data-tone');
+  function feedbackMessage(key, detail, joinDetail) {
+    return {
+      key: key,
+      detail: detail == null ? '' : String(detail),
+      joinDetail: Boolean(joinDetail),
+    };
   }
 
-  function showEngineFeedback(text, isError) {
-    if (!el.engineFeedback) return;
-    if (!text) {
-      el.engineFeedback.hidden = true;
-      el.engineFeedback.textContent = '';
-      el.engineFeedback.removeAttribute('data-tone');
+  function feedbackText(message) {
+    if (!message) return '';
+    var c = t();
+    var copy = c[message.key];
+    if (typeof copy === 'function') return String(copy(message.detail) || '');
+    if (typeof copy !== 'string') return '';
+    return message.joinDetail && message.detail ? copy + ' (' + message.detail + ')' : copy;
+  }
+
+  function applyFeedback(target, state) {
+    if (!target) return;
+    if (!state) {
+      target.hidden = true;
+      target.textContent = '';
+      target.removeAttribute('data-tone');
       return;
     }
-    el.engineFeedback.hidden = false;
-    el.engineFeedback.textContent = text;
-    if (isError) el.engineFeedback.setAttribute('data-tone', 'error');
-    else el.engineFeedback.removeAttribute('data-tone');
+    var text = feedbackText(state.message);
+    if (!text) {
+      target.hidden = true;
+      target.textContent = '';
+      target.removeAttribute('data-tone');
+      return;
+    }
+    target.hidden = false;
+    target.textContent = text;
+    if (state.isError) target.setAttribute('data-tone', 'error');
+    else target.removeAttribute('data-tone');
+  }
+
+  function setPathFeedback(message, isError) {
+    pathFeedbackState = message ? { message: message, isError: Boolean(isError) } : null;
+    renderPathFeedback();
+  }
+
+  function renderPathFeedback() {
+    applyFeedback(el.pathFeedback, pathFeedbackState);
+  }
+
+  function setEngineFeedback(message, isError) {
+    engineFeedbackState = message ? { message: message, isError: Boolean(isError) } : null;
+    renderEngineFeedback();
+  }
+
+  function renderEngineFeedback() {
+    applyFeedback(el.engineFeedback, engineFeedbackState);
+  }
+
+  function setDiagNote(message, isError) {
+    diagNoteState = message ? { message: message, isError: Boolean(isError) } : null;
+    renderDiagNote();
+  }
+
+  function renderDiagNote() {
+    applyFeedback(el.diagNote, diagNoteState);
   }
 
   function engineErrorMessage(code, detail) {
-    var c = t();
-    var base = code === 'invalid-mode' ? c.engineInvalid
-      : code === 'timeout' ? c.errTimeout
-      : code === 'worker-failed' ? c.engineError
-      : code === 'store-failed' ? c.engineError
-      : c.engineError;
-    return detail ? base + ' (' + detail + ')' : base;
+    var key = code === 'invalid-mode' ? 'engineInvalid'
+      : code === 'timeout' ? 'errTimeout'
+      : 'engineError';
+    return feedbackMessage(key, detail, true);
   }
 
   function showCliFeedback(text, tone) {
@@ -744,7 +841,7 @@
         text = c.cliManualUpdate(st.installUrl || 'https://kiro.dev/cli/', st.installCommand || '');
         tone = 'warning';
       } else if (st.error) {
-        text = c.cliError(st.detail || st.error);
+        text = c.cliError(st.detail || (st.error === 'timeout' ? c.errTimeout : st.error));
         tone = 'error';
       } else if (st.state === 'newer') {
         text = c.cliNewerAvailable(st.currentVersion || '?', st.latestVersion || '?');
@@ -833,7 +930,7 @@
         state: 'unknown',
         op: action,
         error: 'timeout',
-        detail: t().errTimeout,
+        detail: null,
       });
       renderCliState();
     }, action === 'update' ? 300000 : CLI_CHECK_PAGE_TIMEOUT_MS);
@@ -843,7 +940,7 @@
     if (engineBusy || !el.engineSelect) return;
     var mode = el.engineSelect.value;
     if (ENGINE_MODES.indexOf(mode) === -1) {
-      showEngineFeedback(t().engineInvalid, true);
+      setEngineFeedback(feedbackMessage('engineInvalid'), true);
       return;
     }
     var previousMode = lastSnapshot && (lastSnapshot.engineMode || (lastSnapshot.result && lastSnapshot.result.engineMode));
@@ -851,7 +948,7 @@
     engineBusy = true;
     el.engineSelect.disabled = true;
     el.engineStatus.textContent = t().engineSaving;
-    showEngineFeedback('', false);
+    setEngineFeedback(null, false);
     renderCliState();
     sendChannelRequest(
       { type: 'engine-mode-request', mode: mode },
@@ -876,14 +973,14 @@
           lastSnapshot = { engineMode: saved };
         }
         el.engineSelect.value = saved;
-        showEngineFeedback(t().engineSaved, false);
+        setEngineFeedback(feedbackMessage('engineSaved'), false);
         return;
       }
       var result = data && data.result;
       var code = result ? result.error : (data && data.timeout ? 'timeout' : 'worker-failed');
       var detail = result && (result.message || result.detail);
       el.engineSelect.value = previousMode;
-      showEngineFeedback(engineErrorMessage(code, detail), true);
+      setEngineFeedback(engineErrorMessage(code, detail), true);
     });
   }
 
@@ -898,8 +995,9 @@
     return c.authUnknown;
   }
 
-  function renderSnapshot(snap) {
+  function renderSnapshot(snap, options) {
     var c = t();
+    var preserveForms = Boolean(options && options.preserveForms);
     if (!snap) {
       el.badge.textContent = c.checking;
       el.badge.removeAttribute('data-tone');
@@ -913,7 +1011,7 @@
       el.note.hidden = true;
       el.detail.hidden = true;
       el.guide.hidden = true;
-      if (el.engineSelect && !engineBusy) el.engineSelect.value = 'auto';
+      if (el.engineSelect && !engineBusy && !preserveForms) el.engineSelect.value = 'auto';
       renderUsage(null);
       return;
     }
@@ -924,7 +1022,7 @@
     var res = snap.result;
     var mode = snap.engineMode || (res && res.engineMode);
     if (ENGINE_MODES.indexOf(mode) === -1) mode = 'auto';
-    if (el.engineSelect && !engineBusy && document.activeElement !== el.engineSelect) {
+    if (el.engineSelect && !engineBusy && !preserveForms && document.activeElement !== el.engineSelect) {
       el.engineSelect.value = mode;
     }
     el.version.textContent = (res && res.version) ? 'v' + res.version : c.unknown;
@@ -989,7 +1087,7 @@
       el.models.hidden = true;
       var msg = (res && res.messages && (res.messages[locale] || res.messages.en))
         || (res && res.message)
-        || snap.error
+        || (snap.errorKey ? (c[snap.errorKey] || '') : snap.error)
         || '';
       el.note.hidden = !msg;
       el.note.textContent = msg;
@@ -1004,7 +1102,7 @@
     var isChosen = !!(res && res.source === 'chosen');
     el.pathStatus.textContent = isChosen ? c.pathChosen : c.pathAuto;
     el.pathClear.hidden = !isChosen;
-    if (isChosen && res.path && document.activeElement !== el.pathInput) {
+    if (isChosen && res.path && !preserveForms && document.activeElement !== el.pathInput) {
       el.pathInput.value = res.path;
     }
     renderUsage(snap);
@@ -1014,20 +1112,6 @@
       autoUsageRequested = true;
       refreshUsage(false);
     }
-  }
-
-  function showDiagNote(text, isError) {
-    if (!el.diagNote) return;
-    if (!text) {
-      el.diagNote.hidden = true;
-      el.diagNote.textContent = '';
-      el.diagNote.removeAttribute('data-tone');
-      return;
-    }
-    el.diagNote.hidden = false;
-    el.diagNote.textContent = text;
-    if (isError) el.diagNote.setAttribute('data-tone', 'error');
-    else el.diagNote.removeAttribute('data-tone');
   }
 
   function renderDiagnostics(diagnostics) {
@@ -1043,7 +1127,8 @@
       el.diagOutput.textContent = '';
       el.diagCopyRow.hidden = true;
       var detail = diagnostics && (diagnostics.error || diagnostics.message);
-      showDiagNote(c.diagFailed(detail ? String(detail).slice(0, 200) : ''), true);
+      if (detail === 'timeout') detail = c.errTimeout;
+      setDiagNote(feedbackMessage('diagFailed', detail ? String(detail).slice(0, 200) : ''), true);
       return;
     }
     var checks = Array.isArray(diagnostics.checks) ? diagnostics.checks : [];
@@ -1052,7 +1137,6 @@
     el.diagOutput.textContent = report;
     el.diagOutput.hidden = false;
     el.diagCopyRow.hidden = false;
-    showDiagNote('', false);
   }
 
   function requestDiagnostics() {
@@ -1066,7 +1150,7 @@
     el.diagOutput.hidden = true;
     el.diagOutput.textContent = '';
     el.diagCopyRow.hidden = true;
-    showDiagNote('', false);
+    setDiagNote(null, false);
     sendChannelRequest(
       { type: 'diagnostics-request' },
       'diagnostics-ack',
@@ -1081,7 +1165,7 @@
       } else {
         renderDiagnostics({
           ok: false,
-          error: data && data.timeout ? t().errTimeout : 'worker-failed',
+          error: data && data.timeout ? 'timeout' : 'worker-failed',
         });
       }
     });
@@ -1095,11 +1179,11 @@
     if (typeof navigator !== 'undefined' && navigator.clipboard
       && typeof navigator.clipboard.writeText === 'function') {
       navigator.clipboard.writeText(report).then(
-        function () { showDiagNote(t().diagCopied, false); },
-        function () { showDiagNote(t().diagCopyFailed, true); },
+        function () { setDiagNote(feedbackMessage('diagCopied'), false); },
+        function () { setDiagNote(feedbackMessage('diagCopyFailed'), true); },
       );
     } else {
-      showDiagNote(t().diagCopyFailed, true);
+      setDiagNote(feedbackMessage('diagCopyFailed'), true);
     }
   }
 
@@ -1154,11 +1238,10 @@
       .then(function () { return cindy.request({ kind: 'app-context' }); })
       .then(function (response) {
         var next = response && response.ok && response.context && (response.context.uiLocale || response.context.locale);
-        if (next && Object.prototype.hasOwnProperty.call(COPY, next)) locale = next;
-        else locale = 'en';
-        applyCopy();
+        hostLocale = hasCopyLocale(next) ? next : 'en';
+        applyLocale();
       })
-      .catch(function () { applyCopy(); });
+      .catch(function () { applyLocale(); });
   }
 
   function probeOpenSettings() {
@@ -1186,20 +1269,19 @@
         lastSnapshot = data.snapshot;
         renderSnapshot(lastSnapshot);
       } else {
-        renderSnapshot({ ok: false, result: null, error: t().errTimeout });
+        renderSnapshot({ ok: false, result: null, errorKey: 'errTimeout' });
       }
     });
   }
 
   function errorMessageFor(code, detail) {
-    var c = t();
-    var base = code === 'invalid-path' ? c.errInvalidPath
-      : code === 'not-kiro' ? c.errNotKiro
-      : code === 'not-found' ? c.errNotFound
-      : code === 'not-executable' ? c.errNotExecutable
-      : code === 'not-runnable' ? c.errNotRunnable
-      : c.errStoreFailed;
-    return detail ? base + ' (' + detail + ')' : base;
+    var key = code === 'invalid-path' ? 'errInvalidPath'
+      : code === 'not-kiro' ? 'errNotKiro'
+      : code === 'not-found' ? 'errNotFound'
+      : code === 'not-executable' ? 'errNotExecutable'
+      : code === 'not-runnable' ? 'errNotRunnable'
+      : 'errStoreFailed';
+    return feedbackMessage(key, detail, true);
   }
 
   function refreshUsage(force) {
@@ -1227,7 +1309,7 @@
         lastUsageDetail = {
           ok: false,
           error: 'timeout',
-          message: t().errTimeout,
+          messageKey: 'errTimeout',
           // A transport timeout cannot establish that the old account is still active.
           usage: null,
           detail: null,
@@ -1245,7 +1327,7 @@
   function submitPath(op, value) {
     if (busy) return;
     setControlsDisabled(true);
-    showPathFeedback('', false);
+    setPathFeedback(null, false);
     sendChannelRequest(
       { type: 'path-request', op: op, path: value },
       'path-ack',
@@ -1253,7 +1335,7 @@
     ).then(function (data) {
       setControlsDisabled(false);
       if (!data || data.timeout || !data.result) {
-        showPathFeedback(t().errTimeout, true);
+        setPathFeedback(feedbackMessage('errTimeout'), true);
         return;
       }
       if (data.snapshot) {
@@ -1263,9 +1345,9 @@
       if (data.result.ok) {
         clearCliStateForPathChange();
         if (op === 'clear') el.pathInput.value = '';
-        showPathFeedback(op === 'clear' ? t().pathCleared : t().pathSaved, false);
+        setPathFeedback(feedbackMessage(op === 'clear' ? 'pathCleared' : 'pathSaved'), false);
       } else {
-        showPathFeedback(errorMessageFor(data.result.error, data.result.detail), true);
+        setPathFeedback(errorMessageFor(data.result.error, data.result.detail), true);
       }
     });
   }
@@ -1315,6 +1397,13 @@
     };
   }
 
+  if (el.languageSelect) {
+    el.languageSelect.addEventListener('change', function () {
+      var next = el.languageSelect.value;
+      previewLocale = (next === 'auto' || hasCopyLocale(next)) ? next : 'auto';
+      applyLocale();
+    });
+  }
   el.recheck.addEventListener('click', function () {
     autoUsageRequested = false;
     runDetect(true);

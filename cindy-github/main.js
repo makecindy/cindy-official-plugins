@@ -303,6 +303,8 @@ var MESSAGES = {
     prSettingsLater: '卡片设置暂时读不到，改名和跟进的待办留到下次调用 pr_card 时再给',
     prSettingsReadFailed: "无法读取 PR 跟进设置，请稍后重试；当前不能判断自动跟进是否开启。",
     prSettingsUnreadable: '卡片设置暂时读不到，没有发出。请稍后再点一次',
+    prCardRecordsUnreadable: '暂时读不到 PR 卡片记录。请稍后在当前任务刷新本卡，不要新建自动跟进。',
+    prFollowOtherTask: '关联这个 PR 的自动化（ID：{id}）属于别的任务。请到那个任务继续；如果不再需要，先在自动化设置中删除它，再回来刷新本卡。',
     prOwnershipUnknown: '无法确认 PR 卡片所属任务，请先回原任务刷新已有卡片，不要新建自动跟进。',
     prOtherTask: '已展示只读 PR 状态卡片。跳转入口已在卡片内，不要在回复中重复显示 task_url；不要改名、操作原卡片或在当前任务启动自动跟进。',
     prReadOnly: '其他任务正在跟进',
@@ -661,6 +663,8 @@ var MESSAGES = {
     prSettingsLater: 'The card settings could not be read, so the rename and follow to-do list will come with the next pr_card call.',
     prSettingsReadFailed: "Could not read PR follow-up settings. Try again later; whether auto-follow is enabled is currently unknown.",
     prSettingsUnreadable: 'The card settings could not be read, so nothing was sent. Try again in a moment.',
+    prCardRecordsUnreadable: 'PR card records cannot be read right now. Refresh this card in this task later. Do not create another follow-up.',
+    prFollowOtherTask: 'Automation {id} for this PR belongs to another task. Continue there, or delete it in Automation settings and refresh this card.',
     prOwnershipUnknown: 'Cannot verify the PR card task. Refresh the existing card in its original task before starting any follow-up.',
     prOtherTask: 'A read-only PR status card is shown. The card contains the task link; do not repeat task_url in your reply; do not rename, operate the original card, or start following here.',
     prReadOnly: 'Following in another task',
@@ -1019,6 +1023,8 @@ var MESSAGES = {
     prSettingsLater: 'カードの設定を読み込めなかったため、改名とフォローの作業は次回の pr_card 呼び出しでお知らせします',
     prSettingsReadFailed: "PR のフォロー設定を読み取れません。後で再試行してください。自動フォローが有効かどうかは現在不明です。",
     prSettingsUnreadable: 'カードの設定を読み込めなかったため、何も送信していません。しばらくしてからもう一度お試しください',
+    prCardRecordsUnreadable: 'PR カードの記録を一時的に読み取れません。後でこのタスクのカードを更新してください。新しいフォローは作成しないでください。',
+    prFollowOtherTask: 'この PR の自動化（ID：{id}）は別のタスクのものです。そのタスクで続けるか、不要なら自動化設定で削除してからこのカードを更新してください。',
     prOwnershipUnknown: 'PR カードの所属タスクを確認できません。元のタスクで既存カードを更新してからフォローしてください。',
     prOtherTask: '読み取り専用の PR 状態カードを表示しました。タスクへのリンクはカード内にあるため返信で task_url を繰り返さず、改名・元のカードの操作・ここでのフォローは行わないでください。',
     prReadOnly: '別のタスクでフォロー中',
@@ -1377,6 +1383,8 @@ var MESSAGES = {
     prSettingsLater: '카드 설정을 읽지 못해 이름 변경과 팔로우 할 일은 다음 pr_card 호출 때 알려 드립니다',
     prSettingsReadFailed: "PR 팔로우 설정을 읽을 수 없습니다. 나중에 다시 시도하세요. 자동 팔로우 활성화 여부는 현재 알 수 없습니다.",
     prSettingsUnreadable: '카드 설정을 읽지 못해 아무것도 보내지 않았습니다. 잠시 후 다시 시도하세요',
+    prCardRecordsUnreadable: 'PR 카드 기록을 일시적으로 읽을 수 없습니다. 나중에 이 작업에서 카드를 새로 고치세요. 새 팔로우를 만들지 마세요.',
+    prFollowOtherTask: '이 PR의 자동화(ID: {id})는 다른 작업에 속합니다. 그 작업에서 계속하거나, 필요 없으면 자동화 설정에서 삭제한 뒤 이 카드를 새로 고치세요.',
     prOwnershipUnknown: 'PR 카드의 작업을 확인할 수 없습니다. 팔로우를 시작하기 전에 원래 작업에서 기존 카드를 새로 고치세요.',
     prOtherTask: '읽기 전용 PR 상태 카드가 표시되었습니다. 작업 링크는 카드 안에 있으므로 답변에 task_url을 반복하지 마세요. 이름 변경, 원래 카드 조작 또는 여기서 팔로우를 시작하지 마세요.',
     prReadOnly: '다른 작업에서 팔로우 중',
@@ -4226,7 +4234,7 @@ async function syncPrCardDir(options) {
   try {
     listing = await cindy.send({ type: 'fs-request', root: 'data', op: 'list', path: PR_CARD_DIR });
   } catch (e) {
-    if (strict) throw new Error(t('prOwnershipUnknown'));
+    if (strict) throw new Error(t('prCardRecordsUnreadable'));
     return { ok: false, items: [], truncated: false, readFailed: true, unreadIds: Object.create(null) };
   }
   if (listing && !listing.ok && listing.errorCode === 'NOT_FOUND') {
@@ -4234,7 +4242,7 @@ async function syncPrCardDir(options) {
     return { ok: true, missing: true, entryCount: 0, items: [], truncated: false, readFailed: false, unreadIds: Object.create(null) };
   }
   if (!listing || !listing.ok || !Array.isArray(listing.entries)) {
-    if (strict) throw new Error(t('prOwnershipUnknown'));
+    if (strict) throw new Error(t('prCardRecordsUnreadable'));
     return { ok: false, items: [], truncated: false, readFailed: true, unreadIds: Object.create(null) };
   }
   var present = Object.create(null);
@@ -4276,7 +4284,7 @@ async function syncPrCardDir(options) {
       var task = res.task;
       var saved = res.saved;
       if (res.err || !saved || !saved.ok) {
-        if (strict) throw new Error(t('prOwnershipUnknown'));
+        if (strict) throw new Error(t('prCardRecordsUnreadable'));
         if (res.err || !saved || saved.errorCode !== 'NOT_FOUND') {
           readFailed = true;
           unreadIds[task.id] = true;
@@ -4287,12 +4295,12 @@ async function syncPrCardDir(options) {
       try {
         record = JSON.parse(saved.content);
       } catch (e) {
-        if (strict) throw e;
+        if (strict) throw new Error(t('prCardRecordsUnreadable'));
         unreadIds[task.id] = true;
         continue;
       }
       if (!record || typeof record !== 'object') {
-        if (strict) throw new Error(t('prOwnershipUnknown'));
+        if (strict) throw new Error(t('prCardRecordsUnreadable'));
         unreadIds[task.id] = true;
         continue;
       }
@@ -4648,7 +4656,10 @@ async function resolveLiveOtherTaskOwner(repo, number, sessionId, candidates, fa
     // If reconciliation's final schedule_get saw the schedule vanish or change owner,
     // do not return a stale owner snapshot from the earlier read.
     if (!peerCard.scheduleId && (!peerCard.scheduleError ||
-        (peerCard.scheduleErrorSource === 'verify' && peerCard.scheduleError === t('prScheduleFailed', { detail: t('prOwnershipUnknown') })))) {
+        (peerCard.scheduleErrorSource === 'verify' &&
+          [t('prOwnershipUnknown'), t('prFollowOtherTask', { id: live.id })].some(function (detail) {
+            return peerCard.scheduleError === t('prScheduleFailed', { detail: detail });
+          })))) {
       return null;
     }
   }
@@ -7198,7 +7209,7 @@ async function settleTerminalCardSchedule(card) {
       card.following = false;
       card.legacyHookRepair = null;
       card.scheduleStatus = 'unverified';
-      setCardScheduleError(card, t('prOwnershipUnknown'), 'verify');
+      setCardScheduleError(card, ownershipErrorText([owned], card), 'verify');
       card.note = card.scheduleError;
       return;
     }
@@ -7659,6 +7670,12 @@ function mentionsPr(row, url) {
   return links.indexOf(url) >= 0;
 }
 
+// A one-shot automation (such as a temporary CI check) can name the PR but is never its
+// follow-up. Rows without the field stay candidates, so an unknown record still blocks.
+function isFollowCandidate(row) {
+  return !!row && row.recurring !== false;
+}
+
 function isFollowScheduleForUrl(row, url) {
   if (!row || !row.recurring || !row.preRunHook) return false;
   var command = String(row.preRunHook.command).replace(/\\/g, '/').toLowerCase();
@@ -7682,7 +7699,7 @@ async function fetchSessionAndPrSchedules(sessionId, currentUrl) {
   var otherActivePrSchedules = 0;
   for (var i = 0; i < rows.length; i++) {
     var row = rows[i];
-    if (!row) continue;
+    if (!isFollowCandidate(row)) continue;
     if (currentUrl && mentionsPr(row, currentUrl)) {
       prRows.push(row);
       continue;
@@ -7699,6 +7716,18 @@ function ownedFollowSchedule(row, card) {
     (card.scheduleId === row.id && !row.prTrigger || mentionsPr(row, followUrl(card)));
 }
 
+/** Why these schedules were refused: all owned by other tasks, or not enough evidence to tell. */
+function ownershipErrorText(rows, card) {
+  var ownerId = prFollowOwnerSessionId(card);
+  var foreign = rows.filter(function (row) {
+    // A dedicated follow-up rebound to the card's own task is not another task's.
+    return row && row.id && row.targetSessionId && row.targetSessionId !== ownerId && row.targetSessionId !== card.sessionId;
+  });
+  return foreign.length && foreign.length === rows.length
+    ? t('prFollowOtherTask', { id: foreign[0].id })
+    : t('prOwnershipUnknown');
+}
+
 function mentionsHandoffPr(row, card) {
   var url = followUrl(card);
   return mentionsPr(row, url) || (row.targetSessionId === prFollowOwnerSessionId(card) &&
@@ -7709,7 +7738,9 @@ async function schedulesForPrRef(repo, number, handoffCard) {
   var url = prFollowUrl(repo, number);
   var rows = await prSchedule('schedule_list', { query: url });
   if (!Array.isArray(rows)) throw new Error('schedule_list');
-  return rows.filter(function (row) { return handoffCard ? mentionsHandoffPr(row, handoffCard) : mentionsPr(row, url); });
+  return rows.filter(function (row) {
+    return isFollowCandidate(row) && (handoffCard ? mentionsHandoffPr(row, handoffCard) : mentionsPr(row, url));
+  });
 }
 
 async function schedulesForPr(card, confirmHandoff) {
@@ -8045,7 +8076,7 @@ async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearO
     if (rows.length) {
       var candidate = rows.length === 1 && rows[0];
       if (!candidate || !candidate.id || !verifiesOwner(candidate)) {
-        error = t('prOwnershipUnknown');
+        error = ownershipErrorText(rows, card);
         errorSource = 'verify';
       } else {
         // An unavailable approved directory is not evidence of a custom
@@ -8054,7 +8085,7 @@ async function reconcileLegacyFollow(card, readError, fromStop, hadClaim, clearO
         var saved = await prSchedule('schedule_get', { id: candidate.id });
         if (saved) {
           if (saved.id !== candidate.id || !verifiesOwner(saved)) {
-            error = t('prOwnershipUnknown');
+            error = ownershipErrorText([saved], card);
             errorSource = 'verify';
           } else if (confirmHandoff && (!saved.prTrigger || saved.prTrigger.change !== 'any' ||
               String(saved.prTrigger.url).toLowerCase() !== followUrl(card))) {
@@ -8271,7 +8302,7 @@ async function reconcileBoundSchedule(card, row, options) {
     card.legacyHookRepair = null;
     card.followNotice = null;
     card.scheduleStatus = 'unverified';
-    setCardScheduleError(card, t('prOwnershipUnknown'), 'verify');
+    setCardScheduleError(card, ownershipErrorText([row], card), 'verify');
     return;
   }
   var checkEnv = null;
@@ -8917,7 +8948,7 @@ async function syncCardSchedule(card, settings, mode, options) {
       if (!ownedFollowSchedule(row, card) || !row.id || (row.status !== 'active' && row.status !== 'paused')) {
         card.pending = card.scheduleAction = null;
         errorSource = 'verify';
-        throw new Error(t('prOwnershipUnknown'));
+        throw new Error(ownershipErrorText(rows, card));
       }
       errorSource = 'read';
       var env = await cardFollowSkillEnv();
@@ -8980,7 +9011,7 @@ async function syncCardSchedule(card, settings, mode, options) {
           card.scheduleStatus = 'unverified';
           card.pending = card.scheduleAction = null;
           errorSource = 'verify';
-          throw new Error(t('prOwnershipUnknown'));
+          throw new Error(ownershipErrorText([ownedToResume], card));
         }
         errorSource = 'read';
         var resumeEnv = await cardFollowSkillEnv();
@@ -9019,7 +9050,7 @@ async function syncCardSchedule(card, settings, mode, options) {
             card.scheduleStatus = 'unverified';
             card.pending = card.scheduleAction = null;
             errorSource = 'verify';
-            throw new Error(t('prOwnershipUnknown'));
+            throw new Error(ownershipErrorText([finalSchedule], card));
           } else if (finalSchedule.status !== 'active') {
             card.following = false;
             card.legacyHookRepair = null;
@@ -9081,7 +9112,7 @@ async function syncCardSchedule(card, settings, mode, options) {
           card.scheduleStatus = 'unverified';
           card.pending = card.scheduleAction = null;
           errorSource = 'verify';
-          throw new Error(t('prOwnershipUnknown'));
+          throw new Error(ownershipErrorText([ownedToPause], card));
         }
         if (!exactFollowHook(ownedToPause, card, pauseEnv)) {
           if (isCustomPrHook(ownedToPause, card)) {
@@ -9117,7 +9148,7 @@ async function syncCardSchedule(card, settings, mode, options) {
             card.scheduleStatus = 'unverified';
             card.pending = card.scheduleAction = null;
             errorSource = 'verify';
-            throw new Error(t('prOwnershipUnknown'));
+            throw new Error(ownershipErrorText([finalPaused], card));
           } else if (finalPaused.status !== 'paused') {
             card.following = false;
             card.legacyHookRepair = null;
@@ -9153,7 +9184,7 @@ async function syncCardSchedule(card, settings, mode, options) {
       if (owned) {
         if (!ownedFollowSchedule(owned, card) || owned.id !== card.scheduleId) {
           errorSource = 'verify';
-          throw new Error(t('prOwnershipUnknown'));
+          throw new Error(ownershipErrorText([owned], card));
         }
         if (!exactFollowHook(owned, card, stopEnv)) {
           if (isCustomPrHook(owned, card)) {
@@ -9274,7 +9305,7 @@ async function syncCardSchedule(card, settings, mode, options) {
               card.legacyHookRepair = null;
               card.scheduleStatus = 'unverified';
               card.pending = card.scheduleAction = null;
-              setCardScheduleError(card, t('prOwnershipUnknown'), 'verify');
+              setCardScheduleError(card, ownershipErrorText([afterResume], card), 'verify');
               card.note = card.scheduleError;
             }
           }
@@ -9321,7 +9352,7 @@ async function syncCardSchedule(card, settings, mode, options) {
               card.legacyHookRepair = null;
               card.scheduleStatus = 'unverified';
               card.pending = card.scheduleAction = null;
-              setCardScheduleError(card, t('prOwnershipUnknown'), 'verify');
+              setCardScheduleError(card, ownershipErrorText([afterPause], card), 'verify');
               card.note = card.scheduleError;
             }
           } else {
@@ -9446,7 +9477,7 @@ async function expirePrClaim(card, now) {
           card.legacyHookRepair = null;
           card.scheduleStatus = 'unverified';
           setCardScheduleError(card,
-            ownedFollowSchedule(queried, card) && queried.id === card.scheduleId ? t('prScheduleHookUnknown') : t('prOwnershipUnknown'),
+            ownedFollowSchedule(queried, card) && queried.id === card.scheduleId ? t('prScheduleHookUnknown') : ownershipErrorText([queried], card),
             'verify');
         }
       } catch (err) {
@@ -10051,7 +10082,7 @@ async function prCardTool(args, callId, fromLegacyStop) {
       var currentSchedule = await prSchedule('schedule_get', { id: card.scheduleId });
       if ((stateOp || !hasCustomPrHook(card)) && currentSchedule &&
           (!ownedFollowSchedule(currentSchedule, card) || currentSchedule.id !== card.scheduleId))
-        return fail(t('prScheduleFailed', { detail: t('prOwnershipUnknown') }));
+        return fail(t('prScheduleFailed', { detail: ownershipErrorText([currentSchedule], card) }));
       if (currentSchedule && a.following === false) return fail(t('prScheduleFailed', { detail: currentSchedule.status }));
       if (currentSchedule && a.following === true && currentSchedule.status !== 'active')
         return fail(t('prScheduleFailed', { detail: currentSchedule.status }));

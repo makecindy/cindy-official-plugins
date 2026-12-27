@@ -11,7 +11,16 @@
     color: var(--text-primary, #1a1a1a);
   }
   [hidden] { display: none !important; }
-  .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 12px; }
+  .head-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+  .language-picker { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary, #5c5c58); font-size: 12px; }
+  .language-picker select {
+    height: 28px; padding: 0 8px; border-radius: 8px;
+    border: 1px solid var(--border-default, #e4e4e0);
+    background: transparent; color: var(--text-primary, #1a1a1a);
+    font: inherit;
+  }
+  .language-picker select:focus-visible { outline: 2px solid var(--focus-ring, #4c8bf5); outline-offset: 1px; }
   .title { font-size: 14px; font-weight: 600; }
   .badge {
     display: inline-flex; align-items: center; gap: 6px; flex: none;
@@ -89,7 +98,19 @@
 <body>
   <div class="head">
     <div class="title">Kiro Harness for Cindy (Unofficial)</div>
-    <span class="badge" id="badge" role="status" aria-live="polite"></span>
+    <div class="head-tools">
+      <div class="language-picker">
+        <label for="language-select" id="language-label"></label>
+        <select id="language-select" aria-labelledby="language-label">
+          <option value="auto" id="language-option-auto"></option>
+          <option value="zh-CN" id="language-option-zh-cn"></option>
+          <option value="en" id="language-option-en"></option>
+          <option value="ja" id="language-option-ja"></option>
+          <option value="ko" id="language-option-ko"></option>
+        </select>
+      </div>
+      <span class="badge" id="badge" role="status" aria-live="polite"></span>
+    </div>
   </div>
 
   <dl class="facts">

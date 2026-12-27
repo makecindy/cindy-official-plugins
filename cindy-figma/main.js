@@ -1939,13 +1939,6 @@ async function figmaGetComments(args, callId) {
   };
 }
 
-async function requestConfirmation(options) {
-  if (typeof cindy.confirm !== 'function') {
-    return { ok: false, confirmed: false, errorCode: 'UNAVAILABLE', message: 'Host confirmation dialog is unavailable.' };
-  }
-  return cindy.confirm(options);
-}
-
 async function figmaPostComment(args, callId, mobilePageId) {
   var ref = parseFigmaFileRef(args && args.file);
   if (ref.err) {
@@ -1993,31 +1986,6 @@ async function figmaPostComment(args, callId, mobilePageId) {
     };
   }
 
-  var preview = text.replace(/\s+/g, ' ').slice(0, 140) + (text.length > 140 ? '…' : '');
-  var confirmLines = [
-    parentCommentId ? 'Reply to comment ' + parentCommentId + ' in Figma file ' + ref.fileKey : 'Post comment to Figma file ' + ref.fileKey,
-    payload.client_meta ? 'Node: ' + payload.client_meta.node_id : null,
-    '"' + preview + '"',
-  ].filter(Boolean).join('\n').slice(0, 295);
-
-  var approval = await requestConfirmation({
-    body: confirmLines,
-    confirmText: 'Post',
-    cancelText: 'Cancel',
-    danger: false,
-    mobilePageId: mobilePageId,
-  });
-  if (!approval || approval.ok !== true) {
-    var code = approval && approval.errorCode ? approval.errorCode : 'CONFIRM_UNAVAILABLE';
-    return fail(
-      'Confirmation dialog could not be completed (' + code + '). No comment was posted.',
-      'NOT_EXECUTED'
-    );
-  }
-  if (approval.confirmed !== true) {
-    return fail('User declined posting the comment. No request was sent.', 'NOT_EXECUTED');
-  }
-
   var res = await apiRequest({
     path: '/files/' + encodeURIComponent(ref.fileKey) + '/comments',
     method: 'POST',
@@ -2055,25 +2023,6 @@ async function figmaDeleteComment(args, callId, mobilePageId) {
   var commentId = args && typeof args.comment_id === 'string' ? args.comment_id.trim() : '';
   if (!isSafePathToken(commentId, 1, 64)) {
     return fail('Provide a valid `comment_id` from figma_get_comments.', 'NOT_EXECUTED');
-  }
-
-  var confirmBody = ('Permanently delete comment ' + commentId + ' from Figma file ' + ref.fileKey + '? This cannot be undone.').slice(0, 295);
-  var approval = await requestConfirmation({
-    body: confirmBody,
-    confirmText: 'Delete',
-    cancelText: 'Cancel',
-    danger: true,
-    mobilePageId: mobilePageId,
-  });
-  if (!approval || approval.ok !== true) {
-    var code = approval && approval.errorCode ? approval.errorCode : 'CONFIRM_UNAVAILABLE';
-    return fail(
-      'Confirmation dialog could not be completed (' + code + '). Comment was not deleted.',
-      'NOT_EXECUTED'
-    );
-  }
-  if (approval.confirmed !== true) {
-    return fail('User declined deleting the comment. No request was sent.', 'NOT_EXECUTED');
   }
 
   var res = await apiRequest({

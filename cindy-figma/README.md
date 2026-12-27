@@ -4,7 +4,7 @@ Send any Figma, FigJam, or Figma Slides link directly in chat, including specifi
 - **Inspect a design** with a layer outline, relative positions, layout, colors, typography and a preview in chat.
 - **Save assets** as PNG, JPG, SVG or PDF, or inspect SVG markup. Export complete node JSON with nested and hidden layers, batch render nodes, or save specific original image fills by ID. Choose a destination folder for local exports. Existing files are preserved.
 - **Trace a component** to its source file and node using a published key. Inspect components, styles, versions, Dev Mode links and, on Enterprise plans, variables.
-- **Review comments** on a file or layer with replies included. Cindy asks for confirmation each time you post, reply or delete.
+- **Review and manage comments** on a file or layer with replies included. Comment writes follow Cindy's unified tool approval policy.
 
 ### First connection
 

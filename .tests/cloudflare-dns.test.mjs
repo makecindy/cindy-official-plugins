@@ -40,23 +40,26 @@ test('only the provider API receives host-injected credentials', () => {
   assert.deepEqual(network.secrets[0].inject, {header: 'Authorization', format: 'Bearer {value}', hosts: network.hosts});
 });
 
+test('manifest delegates write approval to Cindy unified layer without client confirm', () => {
+  const manifest = JSON.parse(read('ghost.json'));
+  assert.equal(manifest.confirm, undefined);
+  assert.equal(read('main.js').includes('cindy.confirm'), false);
+  const byName = new Map(manifest.tools.map(t => [t.name, t.approval]));
+  assert.equal(byName.get('list_zones'), 'auto');
+  assert.equal(byName.get('list_dns_records'), 'auto');
+  assert.equal(byName.get('create_dns_record'), 'each-call');
+  assert.equal(byName.get('update_dns_record'), 'each-call');
+  assert.equal(byName.get('delete_dns_record'), 'each-call');
+});
+
 for (const tool of ['create_dns_record', 'update_dns_record', 'delete_dns_record']) {
-  test(tool + ' requires explicit approval before any request', async () => {
-    for (const approval of [{ok: true, confirmed: false}, {ok: false, confirmed: true}, {}]) {
-      const {reply, requests, dialogs} = await invoke(tool, [], approval);
-      assert.equal(reply.errorCode, 'not_executed');
-      assert.equal(requests.length, 0);
-      assert.equal(dialogs.length, 1);
-      if (tool !== 'create_dns_record') assert.ok(dialogs[0].body.includes(before.content));
-      if (tool !== 'delete_dns_record') assert.ok(dialogs[0].body.includes(record.content));
-    }
-  });
-  test(tool + ' reads back the target after a confirmed mutation', async () => {
+  test(tool + ' reads back the target after mutation without calling cindy.confirm', async () => {
     const update = tool === 'update_dns_record';
     const del = tool === 'delete_dns_record';
     const responses = [success({id}), del ? missing : success({...record, id})];
     if (del || update) responses.unshift(success(before));
-    const {reply, requests} = await invoke(tool, responses);
+    const {reply, requests, dialogs} = await invoke(tool, responses);
+    assert.equal(dialogs.length, 0);
     assert.equal(reply.result?.verified, true);
     assert.deepEqual(requests.map(r => r.method), del ? ['GET', 'DELETE', 'GET'] :
       update ? ['GET', 'PATCH', 'GET'] : ['POST', 'GET']);

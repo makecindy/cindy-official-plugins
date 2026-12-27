@@ -3,9 +3,9 @@
   "minCindyVersion": "0.1.64",
   "id": "cloudflare-dns",
   "name": "Cloudflare DNS",
-  "version": "0.1.0",
-  "description": "Read Cloudflare zones and DNS records. Preview and confirm single A, AAAA and CNAME changes.",
-  "whenToUse": "Read Cloudflare zones and DNS records. Preview and confirm single A, AAAA and CNAME changes.",
+  "version": "0.1.1",
+  "description": "Read Cloudflare zones and DNS records, and apply single A, AAAA and CNAME changes with pre-write verification.",
+  "whenToUse": "Read Cloudflare zones and DNS records, and apply single A, AAAA and CNAME changes with pre-write verification.",
   "command": "cloudflare-dns",
   "entry": "main.js",
   "locales": {
@@ -14,7 +14,6 @@
     "ja": "locales/ja.json",
     "ko": "locales/ko.json"
   },
-  "confirm": true,
   "network": {
     "hosts": [
       "api.cloudflare.com"
@@ -52,7 +51,8 @@
           }
         },
         "required": []
-      }
+      },
+      "approval": "auto"
     },
     {
       "name": "list_dns_records",
@@ -75,7 +75,8 @@
         "required": [
           "zone_id"
         ]
-      }
+      },
+      "approval": "auto"
     },
     {
       "name": "create_dns_record",
@@ -125,7 +126,8 @@
           "zone_id",
           "record"
         ]
-      }
+      },
+      "approval": "each-call"
     },
     {
       "name": "update_dns_record",
@@ -214,7 +216,8 @@
           "before",
           "record"
         ]
-      }
+      },
+      "approval": "each-call"
     },
     {
       "name": "delete_dns_record",
@@ -268,7 +271,8 @@
           "zone_id",
           "before"
         ]
-      }
+      },
+      "approval": "each-call"
     }
   ],
   "settingsHtml": "settings.html",

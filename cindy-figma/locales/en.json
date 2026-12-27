@@ -1,6 +1,6 @@
 {
   "name": "Figma",
-  "description": "Find Figma files, inspect designs, save complete node JSON and image assets, locate published components, and review comments. Cindy confirms each comment change.",
+  "description": "Find Figma files, inspect designs, save complete node JSON and image assets, locate published components, and review or manage comments.",
   "whenToUse": "Figma designs, FigJam and Slides: find files by name, inspect layouts, export raw node JSON, render PNG/JPG/SVG/PDF, download image fills by reference, locate library keys, check styles, variables, versions and Dev Mode links, or read and manage comments.",
   "network": {
     "secrets": {
@@ -39,10 +39,10 @@
       "description": "Read Figma comment threads with replies. Filter by node_id or resolved state and optionally limit the newest threads."
     },
     "figma_post_comment": {
-      "description": "Post a new comment or reply on a Figma file after user confirmation in Cindy. On an ambiguous failure, verify with figma_get_comments before retrying."
+      "description": "Post a new comment or reply on a Figma file. On an ambiguous failure, verify with figma_get_comments before retrying."
     },
     "figma_delete_comment": {
-      "description": "Permanently delete a comment from a Figma file after a destructive confirmation dialog in Cindy. On an ambiguous failure, verify with figma_get_comments before retrying."
+      "description": "Permanently delete a comment from a Figma file. On an ambiguous failure, verify with figma_get_comments before retrying."
     },
     "find_files": {
       "description": "Search file and folder names across a Figma team and its subfolders via api.figma.com. Requires a team ID or URL. Caches name and folder hints locally for up to 24 hours per verified account. Rechecks access before returning results. Optional out_file writes workspace JSON."

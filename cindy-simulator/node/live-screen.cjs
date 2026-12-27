@@ -37,6 +37,9 @@ const BEAT_MS=250;
 // sending, like a still screen: once the picture is still this long, check
 // (at most this often) that it still runs.
 const ALIVE_MS=4000,CHECK_MS=15000;
+// Cindy waits 5 s for a list and 15 s for a screen to open. A list answers within LIST_WAIT_MS once
+// something is known; its read may run longer (nobody waits for it) instead of starting over each time.
+const LIST_WAIT_MS=3000,LIST_READ_MS=20000,CURRENT_READ_MS=10000;
 const ID=/^[A-Za-z0-9._:-]{1,128}$/,PATH=/^\/live-screen\/([0-9a-f]{64})$/;
 const ORIENTATIONS=['portrait','landscape-left','portrait-upside-down','landscape-right'];
 const PHASES=['began','moved','stationary','ended','cancelled'],ENDED=new Set(['ended','cancelled']);
@@ -386,16 +389,36 @@ function createLiveScreen({devices,tasks,controls,appleBase,android,appleHost=pr
       // One check at a time; one that never answers (a busy device list) is not waited on.
       if(s.res&&(!s.checking||t-s.checkedAt>=CHECK_MS)&&t-(s.lastFrameAt||0)>=ALIVE_MS&&t-(s.checkedAt||0)>=ALIVE_MS){
         const at=s.checking=s.checkedAt=t;
-        simulators().then(all=>{const d=all.find(x=>deviceId(x.udid)===s.key);if(!d||stateOf(d)!=='running')end(s);},()=>{})
+        devices({_listMs:CURRENT_READ_MS}).then(read=>{const d=read.devices.find(x=>deviceId(x.udid)===s.key);if(d?stateOf(d)!=='running':!unread(read,s.kind==='android'?'android':'ios'))end(s);},()=>{})
           .finally(()=>{if(s.checking===at)s.checking=false;});
       }
     }
     if(sessions.size)Promise.resolve().then(()=>controls().assertEnabled()).catch(()=>closeAll());
   }
-  // Simulators only: a physical device has its own live view and is not offered here yet.
-  const simulators=async()=>(await devices()).filter(d=>d.kind!=='physical');
+  // `devices` reads simulators only: a physical device has its own live view and is not offered here
+  // yet. A platform that could not be read is in platformErrors; its devices are unknown, not gone.
+  const unread=(read,platform)=>read.platformErrors?.find(e=>e.platform===platform);
+  // What the list shows. On a busy Mac simctl alone can take longer than the caller waits, so one
+  // read is shared and goes on for the next list, which meanwhile shows the devices of the last one.
+  // For showing only: opening a screen and checking an open one always read for themselves.
+  const known=new Map(['ios','android'].map(platform=>[platform,null]));// null: never read
+  const rows=()=>[...known.values()].flatMap(devices=>devices||[]);
+  let reading=null;
+  function readKnown(){
+    return reading||=devices({_listMs:LIST_READ_MS}).then(read=>{
+      for(const platform of known.keys())if(!unread(read,platform))known.set(platform,read.devices.filter(d=>d.platform===platform));
+      return rows();
+    }).finally(()=>{reading=null;});
+  }
+  async function shown(){
+    const pending=readKnown();
+    if([...known.values()].includes(null))return pending;
+    let timer;
+    try{return await Promise.race([pending,new Promise(resolve=>{timer=setTimeout(()=>resolve(rows()),LIST_WAIT_MS);})]);}
+    finally{clearTimeout(timer);}
+  }
   async function list(){
-    const all=(await simulators()).filter(d=>typeof d.udid==='string'&&ID.test(d.udid));
+    const all=(await shown()).filter(d=>typeof d.udid==='string'&&ID.test(d.udid));
     return {screens:await Promise.all(all.map(async d=>({id:d.udid,name:String(d.name||'').slice(0,128),platform:kindOf(d),state:stateOf(d),
       taskIds:await Promise.resolve(tasks?.forDevice(d.udid,32)).catch(()=>[])||[]})))};
   }
@@ -403,8 +426,8 @@ function createLiveScreen({devices,tasks,controls,appleBase,android,appleHost=pr
     const key=checkId(p.id,locale);
     if(!only(p,['id']))throw fail('INVALID_ARGUMENT',locale);
     await enabled(locale);
-    const device=(await simulators()).find(d=>deviceId(d.udid)===key);
-    if(!device)throw fail('NOT_FOUND',locale);
+    const read=await devices({_listMs:CURRENT_READ_MS}),device=read.devices.find(d=>deviceId(d.udid)===key);
+    if(!device){const error=read.platformErrors?.[0];throw error?failure(error.code,error.message):fail('NOT_FOUND',locale);}
     if(stateOf(device)!=='running')throw fail('NOT_RUNNING',locale);
     const kind=kindOf(device);
     if(kind!=='android'&&(!appleHost||typeof WebSocket!=='function'))throw fail('UNSUPPORTED',locale);

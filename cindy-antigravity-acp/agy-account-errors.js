@@ -356,6 +356,20 @@ function normalizeCode(value) {
   return typeof value === 'string' ? value.trim().toUpperCase() : '';
 }
 
+const AGY_OAUTH_VALIDATION_FAILURE_RE = /\bValidation failed:\s*(.+)$/;
+
+function isOAuthValidationNetworkError(logText) {
+  if (typeof logText !== 'string' || !logText) return false;
+  for (const line of logText.split(/\r?\n/)) {
+    const match = /^E\d{4} [\d:.]+\s+\d+ server_oauth\.go:\d+\] (.+)$/.exec(line);
+    if (!match) continue;
+    const detail = AGY_OAUTH_VALIDATION_FAILURE_RE.exec(match[1])?.[1];
+    if (!detail) continue;
+    if (parseProxyDialFailure(detail) || DIRECT_TRANSPORT_ERROR_RE.test(detail)) return true;
+  }
+  return false;
+}
+
 function isSignInRequired(error) {
   return !!error && (error.code === -32000 || (!parseProxyDialFailure(error.message || '') && AUTH_TEXT.test(error.message || '')));
 }
@@ -781,4 +795,4 @@ function accountErrorRelay(nowFn = Date.now, options) {
   };
 }
 
-module.exports = { isSignInRequired, accountErrorRelay, classifyAccountErrorResponse, isolationViolationLine };
+module.exports = { isSignInRequired, isOAuthValidationNetworkError, accountErrorRelay, classifyAccountErrorResponse, isolationViolationLine };

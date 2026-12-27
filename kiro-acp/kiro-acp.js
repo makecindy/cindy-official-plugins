@@ -404,6 +404,28 @@ function run(kiroPath, account) {
     }
   }
 
+  // The launch directory must never replace the project cwd in ACP messages.
+  let launchDir = remoteSandbox?.dir;
+  if (!isRemoteWorkspace) {
+    try {
+      launchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-kiro-local-'));
+    } catch (error) {
+      log(`could not create local launch directory, inheriting cwd (${describe(error)})`);
+    }
+  }
+  function cleanupLaunchDir() {
+    if (!launchDir) return;
+    if (remoteSandbox) remoteSandbox.cleanup();
+    else {
+      try {
+        fs.rmSync(launchDir, { recursive: true, force: true });
+      } catch (error) {
+        log(`could not clean local launch directory (${describe(error)})`);
+      }
+    }
+    launchDir = null;
+  }
+
   const spawnArgs = isRemoteWorkspace
     ? REMOTE_ACP_ARGS
     : (engineMode === 'v3' ? ENGINE_MODE_V3_ARGS : (engineMode === 'v2' ? ENGINE_MODE_V2_ARGS : ACP_ARGS));
@@ -418,10 +440,10 @@ function run(kiroPath, account) {
     child = spawnKiro(kiroPath, spawnArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: childEnv,
-      ...(remoteSandbox ? { cwd: remoteSandbox.dir } : {}),
+      ...(launchDir ? { cwd: launchDir } : {}),
     });
   } catch (error) {
-    if (remoteSandbox) remoteSandbox.cleanup();
+    cleanupLaunchDir();
     exitAfterStderr(`[kiro-acp] Could not start Kiro CLI at ${kiroPath} (${describe(error)}).`, NOT_FOUND_EXIT_CODE);
     return;
   }
@@ -435,8 +457,35 @@ function run(kiroPath, account) {
   let forceTimer = null;
   let catalogRefreshStarted = false;
 
-  let stdinBuf = '';
-  let stdoutBuf = '';
+  let blocked = false;
+  let outputTimer;
+  let childClosed = false;
+  let exitStatus;
+  let flushed = false;
+  // Only extra replies from the current bridge call or its timers can queue.
+  const pending = [];
+
+  function armOutputTimeout(ms) {
+    clearTimeout(outputTimer);
+    outputTimer = setTimeout(() => {
+      log('timed out waiting for output to flush');
+      if (childExited) finish(stopCode ?? (exitStatus || 1));
+      else stop('SIGTERM');
+    }, ms);
+  }
+
+  function writeLine(line) {
+    if (finished) return;
+    if (blocked) {
+      pending.push(line);
+      return;
+    }
+    if (!process.stdout.write(line + '\n')) {
+      blocked = true;
+      process.stdout.once('drain', onDrain);
+      armOutputTimeout(childExited ? FLUSH_TIMEOUT_MS : 30_000);
+    }
+  }
 
   const isProxiedRemoteWorkspace = isRemoteWorkspace && !isGuestWorkspace && !isHostToolsOnly;
   const mcpProxy = isProxiedRemoteWorkspace && process.env.KIRO_ACP_MCP_ALIAS !== '0'
@@ -470,11 +519,17 @@ function run(kiroPath, account) {
   }
 
   function writeToCindy(outgoing) {
-    try {
-      process.stdout.write(JSON.stringify(restoreAliasTitleFields(outgoing)) + '\n');
-    } catch {
-      stop('SIGTERM');
-    }
+    writeLine(JSON.stringify(restoreAliasTitleFields(outgoing)));
+  }
+
+  function onDrain() {
+    blocked = false;
+    clearTimeout(outputTimer);
+    if (childExited) armOutputTimeout(FLUSH_TIMEOUT_MS);
+    while (!blocked && pending.length) writeLine(pending.shift());
+    readAgent();
+    if (!childExited) readClient();
+    maybeFinish();
   }
 
   function writeToAgent(outgoing) {
@@ -514,23 +569,29 @@ function run(kiroPath, account) {
     finished = true;
     stopSilenceWatch();
     clearTimeout(forceTimer);
-    const proxyClose = mcpProxy ? mcpProxy.close() : Promise.resolve();
-    let exited = false;
+    clearTimeout(outputTimer);
+    process.stdout.off('drain', onDrain);
     const done = () => {
-      if (exited) return;
-      exited = true;
-      if (remoteSandbox) remoteSandbox.cleanup();
+      cleanupLaunchDir();
       process.exit(code);
     };
-    Promise.resolve(proxyClose).catch(() => {}).then(() => {
-      if (process.stdout.writableLength > 0) {
-        process.stdout.once('drain', done);
-        setTimeout(done, FLUSH_TIMEOUT_MS).unref();
-      } else {
-        done();
-      }
-    });
+    if (mcpProxy) {
+      mcpProxy.close().catch(() => {}).then(done);
+    } else {
+      done();
+    }
   };
+
+  function maybeFinish() {
+    if (!childClosed || blocked || finished) return;
+    if (!flushed) {
+      flushed = true;
+      for (const out of bridge.flushAll()) writeToCindy(out);
+      if (blocked) return;
+    }
+    // A successful write below the high-water mark need not emit drain.
+    process.stdout.write('', () => finish(stopCode ?? exitStatus));
+  }
 
   const terminate = () => {
     if (childExited) return;
@@ -619,7 +680,7 @@ function run(kiroPath, account) {
   function handleAgentLine(line) {
     let msg;
     try { msg = JSON.parse(line); } catch {
-      process.stdout.write(line + '\n');
+      writeLine(line);
       return;
     }
     if (mcpProxy && msg && msg.id !== undefined && msg.id !== null && (msg.result || msg.error)) {
@@ -747,6 +808,7 @@ function run(kiroPath, account) {
 
   child.on('error', (error) => {
     if (child.pid === undefined) {
+      cleanupLaunchDir();
       childExited = true;
       finished = true;
       exitAfterStderr(`[kiro-acp] Could not start Kiro CLI at ${kiroPath} (${describe(error)}).`, NOT_FOUND_EXIT_CODE);
@@ -765,59 +827,68 @@ function run(kiroPath, account) {
     stopSilenceWatch();
     if (mcpProxy) mcpProxy.close().catch(() => {});
     log(`kiro-cli exited (code=${code === null ? 'null' : code}, signal=${signal || 'none'})`);
-    const status = stopCode !== null ? stopCode : exitCodeFor(code, signal);
-    const finalizeExit = () => {
-      const pending = bridge.flushAll();
-      for (const out of pending) {
-        writeToCindy(out);
-      }
-      finish(status);
-    };
-    // Wait for child stdout/stderr streams to close and flush to Cindy, with a hard cap.
-    const closeTimer = setTimeout(finalizeExit, FLUSH_TIMEOUT_MS);
-    closeTimer.unref();
-    child.once('close', () => {
-      clearTimeout(closeTimer);
-      finalizeExit();
-    });
+    exitStatus = exitCodeFor(code, signal);
+    armOutputTimeout(FLUSH_TIMEOUT_MS);
+  });
+  child.once('close', () => {
+    childClosed = true;
+    maybeFinish();
   });
 
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', (chunk) => {
-    stdinBuf += chunk;
-    let index;
-    while ((index = stdinBuf.indexOf('\n')) !== -1) {
-      const line = stdinBuf.slice(0, index).replace(/\r$/, '');
-      stdinBuf = stdinBuf.slice(index + 1);
-      if (line) enqueueClientLine(line);
+  // Pull only while writable. Keep the remainder of a multi-line chunk
+  // untouched until drain, even if the child exits in the meantime.
+  function lineReader(stream, handleLine, onEnd, onFirstByte) {
+    let buffer = '';
+    let ended = false;
+    let complete = false;
+    function read() {
+      while (!blocked && !complete) {
+        const index = buffer.indexOf('\n');
+        if (index !== -1) {
+          const line = buffer.slice(0, index).replace(/\r$/, '');
+          buffer = buffer.slice(index + 1);
+          if (line) handleLine(line);
+        } else if (ended) {
+          complete = true;
+          if (buffer) handleLine(buffer.replace(/\r$/, ''));
+          buffer = '';
+          if (onEnd) onEnd();
+        } else {
+          const chunk = stream.read();
+          if (chunk === null) return;
+          if (onFirstByte) {
+            onFirstByte();
+            onFirstByte = null;
+          }
+          buffer += chunk;
+        }
+      }
     }
+    stream.setEncoding('utf8');
+    stream.on('readable', read);
+    stream.once('end', () => {
+      ended = true;
+      read();
+    });
+    return read;
+  }
+
+  const readClient = lineReader(process.stdin, enqueueClientLine, () => {
+    stdinChain.finally(() => {
+      try { child.stdin.end(); } catch { /* ignore */ }
+    });
+  });
+  const readAgent = lineReader(child.stdout, handleAgentLine, null, () => {
+    firstChildByte = true;
+    stopSilenceWatch();
+    maybeRefreshCatalogAsync();
   });
   child.stdin.on('error', () => {
     // EPIPE after kiro-cli exited; exit handler takes care of shutdown.
   });
-  child.stdout.setEncoding('utf8');
-  child.stdout.on('data', (chunk) => {
-    if (!firstChildByte) {
-      firstChildByte = true;
-      stopSilenceWatch();
-      maybeRefreshCatalogAsync();
-    }
-    stdoutBuf += chunk;
-    let index;
-    while ((index = stdoutBuf.indexOf('\n')) !== -1) {
-      const line = stdoutBuf.slice(0, index).replace(/\r$/, '');
-      stdoutBuf = stdoutBuf.slice(index + 1);
-      if (line) handleAgentLine(line);
-    }
-  });
   child.stderr.pipe(process.stderr, { end: false });
 
   process.stdin.on('end', () => {
-    if (stdinBuf) {
-      const lastLine = stdinBuf.replace(/\r$/, '');
-      stdinBuf = '';
-      if (lastLine) enqueueClientLine(lastLine);
-    }
     log('stdin ended');
     stdinChain.finally(() => {
       try { child.stdin.end(); } catch { /* ignore */ }
@@ -827,6 +898,7 @@ function run(kiroPath, account) {
     });
   });
 
+  process.stdout.on('close', () => stop('SIGTERM'));
   process.stdout.on('error', () => {
     stop('SIGTERM');
   });
@@ -851,7 +923,7 @@ function run(kiroPath, account) {
   process.on('exit', () => {
     if (mcpProxy) mcpProxy.close().catch(() => {});
     if (!childExited) killTree(child, 'SIGKILL');
-    if (remoteSandbox) remoteSandbox.cleanup();
+    cleanupLaunchDir();
   });
 }
 

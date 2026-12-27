@@ -333,7 +333,7 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
         return result;
       }
       if(method==='retain_device'){
-        const device=(await dispatch('devices',{},deadline)).devices.find(d=>deviceId(d.udid)===params.udid&&d.kind!=='physical');
+        const device=(await dispatch('devices',{_phones:false},deadline)).devices.find(d=>deviceId(d.udid)===params.udid&&d.kind!=='physical');
         if(!device)throw failure('DEVICE_NOT_OWNED','Select a simulator from devices.');
         await lifecycle.retain(params.udid);return {ok:true,udid:params.udid,retention:'permanent',execution:'executed'};
       }
@@ -402,7 +402,7 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
     if(params.isolationReason!==undefined&&(typeof params.isolationReason!=='string'||!params.isolationReason.trim()||params.isolationReason.length>500))throw failure('INVALID_ARGUMENT','Provide a non-empty isolationReason (at most 500 characters).');
     await lifecycle.snapshot(); // Fail before creation if provenance cannot be persisted.
     if(agent){
-      const listed=await dispatch('devices',{},deadline),saved=await lifecycle.snapshot();
+      const listed=await dispatch('devices',{_phones:false},deadline),saved=await lifecycle.snapshot();
       if(listed.platformErrors?.some(e=>e.platform!=='physical'))throw failure('DEVICE_LIST_INCOMPLETE','Cannot safely allocate with an incomplete simulator list.');
       const session=sessionOf(params);
       if(!params.isolationReason){
@@ -440,7 +440,7 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
   async function collect(deadline=now()+110000){
     reclaiming=true;
     try {
-      const listed=await dispatch('devices',{},deadline);
+      const listed=await dispatch('devices',{_phones:false},deadline);
       if(listed.platformErrors?.some(e=>e.platform!=='physical'))return;
       const visible=viewing();
       await lifecycle.observe(listed.devices,d=>visible||protectedDevice(d));
@@ -449,7 +449,7 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       const plan=planReclamation(listed.devices,saved.devices,now()).filter(p=>p.reclaimAt<=now());
       for(const entry of plan){
         if(deadline-now()<5000)break;
-        const current=await dispatch('devices',{},deadline);
+        const current=await dispatch('devices',{_phones:false},deadline);
         if(current.platformErrors?.some(e=>e.platform!=='physical'))break;
         const d=current.devices.find(d=>deviceId(d.udid)===deviceId(entry.udid));
         if(!d||d.kind==='physical'||d.state!=='Shutdown'||protectedDevice(d)||viewing())continue;

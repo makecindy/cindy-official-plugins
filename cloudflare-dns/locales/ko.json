@@ -1,7 +1,7 @@
 {
   "name": "Cloudflare DNS",
-  "description": "Cloudflare 영역 및 DNS 레코드를 조회하고 A, AAAA, CNAME 변경을 한 건씩 확인 후 적용합니다.",
-  "whenToUse": "Cloudflare 영역 및 DNS 레코드를 조회하고 A, AAAA, CNAME 변경을 한 건씩 확인 후 적용합니다.",
+  "description": "Cloudflare 영역 및 DNS 레코드를 조회하고 A, AAAA, CNAME 변경을 한 건씩 적용 및 검증합니다.",
+  "whenToUse": "Cloudflare 영역 및 DNS 레코드를 조회하고 A, AAAA, CNAME 변경을 한 건씩 적용 및 검증합니다.",
   "tools": {
     "list_zones": {
       "description": "영역 조회"

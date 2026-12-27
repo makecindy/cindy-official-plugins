@@ -6,9 +6,9 @@
  *   token and injects `Authorization: token <value>` only into requests to that
  *   connection's host. This file never sees, stores or returns the token.
  * - Tool surface is a two-stage catalog: list_tools describes operations,
- *   call_tool runs one. Operations live in the OPS table below.
- * - Writes are confirmed through cindy.confirm before the single request is
- *   sent and are never retried. A failure after the request may have reached
+ *   call_tool runs read operations, and write_tool (approval: each-call) runs
+ *   write operations under Cindy unified tool authorization.
+ * - Writes are never retried. A failure after the request may have reached
  *   the server is reported as an unknown outcome.
  * - Every path segment taken from arguments is validated and percent-encoded
  *   so values cannot change which API endpoint is called.
@@ -28,7 +28,6 @@ var TEXT_DEFAULT_CHARS = 20000;
 var TEXT_MAX_CHARS = 40000;
 var FILE_MAX_BYTES = 1024 * 1024;
 var DIR_MAX_ENTRIES = 300;
-var CONFIRM_BODY_MAX = 300;
 var MESSAGE_SNIPPET_MAX = 300;
 var LIST_BODY_MAX = 300;
 var ITEM_BODY_MAX = 20000;
@@ -107,20 +106,15 @@ var MESSAGES = {
     labelsRequired: 'labels is required for add/replace and must be an array of label ids or names.',
     labelsEmpty: 'labels must not be empty for add.',
     labelsItems: 'labels must contain label ids or non-empty names.',
-    noLabels: '(none)',
     styleRequired: 'style is required: {styles}. Ask the user which merge style to use.',
     headCommitInvalid: 'head_commit_id must be a hex commit sha.',
     statusTypesInvalid: 'status_types must contain unread, read or pinned.',
     subjectTypeInvalid: 'subject_type must contain issue, pull, commit or repository.',
-    overviewHint: 'Pass category to see its operations, then run one with call_tool({name, args}). Repository operations need owner and repo. With several instances, pass args.instance.',
+    overviewHint: 'Pass category to see its operations, then run reads with call_tool({name, args}) or writes with write_tool({name, args}). Repository operations need owner and repo. With several instances, pass args.instance.',
+    useWriteTool: 'Operation "{name}" is a write operation. Call write_tool instead of call_tool.',
     categoryHint: 'Notation: * = required, ? = optional.',
     unknownCategory: 'Unknown category "{category}". Available: {categories}.',
     paramsSuffix: ' Parameters: {params}',
-    confirmUnsupported: 'Not executed: this Cindy version cannot show a confirmation dialog, so writes are disabled. Update Cindy to use write operations.',
-    confirmFailedReason: 'Not executed: the confirmation dialog could not be shown ({reason}).',
-    confirmUnavailableReason: 'Not executed: the confirmation dialog could not be shown ({reason}). Try again in a few seconds.',
-    confirmUnavailable: 'Not executed: the confirmation dialog could not be shown. Try again in a few seconds.',
-    confirmDeclined: 'Not executed: the user declined the confirmation (or it timed out). Do not retry unless the user asks again.',
     nameRequired: 'name is required; use list_tools to see the operations.',
     unknownOperation: 'Unknown operation "{name}". Use list_tools (categories: {categories}).',
     resultTooLarge: 'The result is {size} characters, over the {max} limit. Narrow it: lower limit, use page, a smaller max_chars or a more specific path.',
@@ -128,33 +122,6 @@ var MESSAGES = {
     connectionTestFailed: 'Connection test failed.',
     unknownTool: 'Unknown tool "{tool}".',
     unexpectedError: 'The Gitea plugin hit an unexpected error: {detail}',
-    confirmCreateIssue: 'Create an issue in {repo} on {host}?\nTitle: {title}',
-    confirmComment: 'Post a comment on #{index} in {repo} ({host})?\n{body}',
-    confirmClose: 'Close #{index} in {repo} ({host})?',
-    confirmReopen: 'Reopen #{index} in {repo} ({host})?',
-    confirmRemoveLabel: 'Remove label id {id} on #{index} in {repo} ({host})?',
-    confirmAddLabels: 'Add labels {labels} on #{index} in {repo} ({host})?',
-    confirmReplaceLabels: 'Replace all labels with {labels} on #{index} in {repo} ({host})?',
-    confirmCreatePull: 'Open a pull request in {repo} ({host}) from {head} into {base}?\nTitle: {title}',
-    confirmMerge: 'Merge pull request #{index} in {repo} ({host}) using "{style}"? This cannot be undone.',
-    confirmMergeDelete: 'Merge pull request #{index} in {repo} ({host}) using "{style}" and delete the head branch? This cannot be undone.',
-    confirmRelease: 'Create {kind} {tag} in {repo} ({host})?',
-    confirmReleaseAt: 'Create {kind} {tag} in {repo} ({host}) at {target}?',
-    releaseNameLine: '\nName: {name}',
-    moreItems: '{shown} (+{count} more)',
-    kindRelease: 'release',
-    kindDraftRelease: 'draft release',
-    kindPreRelease: 'pre-release',
-    buttonCreate: 'Create',
-    buttonComment: 'Comment',
-    buttonClose: 'Close',
-    buttonReopen: 'Reopen',
-    buttonRemove: 'Remove',
-    buttonAdd: 'Add',
-    buttonReplace: 'Replace',
-    buttonOpenPr: 'Open PR',
-    buttonMerge: 'Merge',
-    buttonCancel: 'Cancel',
   },
   'zh-CN': {
     invalidRequired: '{key} 为必填项，且必须是非空字符串。',
@@ -214,20 +181,15 @@ var MESSAGES = {
     labelsRequired: 'add/replace 需要 labels，且必须是由标签 id 或名称组成的数组。',
     labelsEmpty: 'add 时 labels 不能为空。',
     labelsItems: 'labels 只能包含标签 id 或非空名称。',
-    noLabels: '（无）',
     styleRequired: 'style 为必填项：{styles}。请询问用户要使用哪种合并方式。',
     headCommitInvalid: 'head_commit_id 必须是十六进制的提交 sha。',
     statusTypesInvalid: 'status_types 只能包含 unread、read 或 pinned。',
     subjectTypeInvalid: 'subject_type 只能包含 issue、pull、commit 或 repository。',
-    overviewHint: '传入 category 查看该类目下的操作，再用 call_tool({name, args}) 执行其中一个。仓库级操作需要 owner 和 repo。配置了多个实例时，请传入 args.instance。',
+    overviewHint: '传入 category 查看该类目下的操作，读操作用 call_tool({name, args})，写操作用 write_tool({name, args})。仓库级操作需要 owner 和 repo。配置了多个实例时，请传入 args.instance。',
+    useWriteTool: '操作 "{name}" 是写操作，请改用 write_tool 而不是 call_tool。',
     categoryHint: '标记说明：* = 必填，? = 可选。',
     unknownCategory: '未知类目 "{category}"。可用类目：{categories}。',
     paramsSuffix: '参数：{params}',
-    confirmUnsupported: '未执行：当前 Cindy 版本无法显示确认框，因此写操作已停用。请更新 Cindy 后再使用写操作。',
-    confirmFailedReason: '未执行：无法显示确认框（{reason}）。',
-    confirmUnavailableReason: '未执行：无法显示确认框（{reason}）。请几秒后再试。',
-    confirmUnavailable: '未执行：无法显示确认框。请几秒后再试。',
-    confirmDeclined: '未执行：用户拒绝了确认（或确认已超时）。除非用户再次要求，否则不要重试。',
     nameRequired: 'name 为必填项；请用 list_tools 查看可用操作。',
     unknownOperation: '未知操作 "{name}"。请使用 list_tools（类目：{categories}）。',
     resultTooLarge: '结果有 {size} 个字符，超过了 {max} 的上限。请缩小范围：降低 limit、使用 page、减小 max_chars 或指定更具体的路径。',
@@ -235,33 +197,6 @@ var MESSAGES = {
     connectionTestFailed: '连接测试失败。',
     unknownTool: '未知工具 "{tool}"。',
     unexpectedError: 'Gitea 插件遇到意外错误：{detail}',
-    confirmCreateIssue: '在 {host} 的 {repo} 中创建 Issue？\n标题：{title}',
-    confirmComment: '在 {repo}（{host}）的 #{index} 上发表评论？\n{body}',
-    confirmClose: '关闭 {repo}（{host}）中的 #{index}？',
-    confirmReopen: '重新打开 {repo}（{host}）中的 #{index}？',
-    confirmRemoveLabel: '从 {repo}（{host}）的 #{index} 上移除 id 为 {id} 的标签？',
-    confirmAddLabels: '为 {repo}（{host}）的 #{index} 添加标签 {labels}？',
-    confirmReplaceLabels: '将 {repo}（{host}）中 #{index} 的全部标签替换为 {labels}？',
-    confirmCreatePull: '在 {repo}（{host}）中创建从 {head} 合并到 {base} 的合并请求？\n标题：{title}',
-    confirmMerge: '使用 "{style}" 方式合并 {repo}（{host}）中的合并请求 #{index}？此操作无法撤销。',
-    confirmMergeDelete: '使用 "{style}" 方式合并 {repo}（{host}）中的合并请求 #{index} 并删除源分支？此操作无法撤销。',
-    confirmRelease: '在 {repo}（{host}）中创建{kind} {tag}？',
-    confirmReleaseAt: '在 {repo}（{host}）的 {target} 上创建{kind} {tag}？',
-    releaseNameLine: '\n名称：{name}',
-    moreItems: '{shown}（另有 {count} 个）',
-    kindRelease: '发布',
-    kindDraftRelease: '发布草稿',
-    kindPreRelease: '预发布',
-    buttonCreate: '创建',
-    buttonComment: '评论',
-    buttonClose: '关闭',
-    buttonReopen: '重新打开',
-    buttonRemove: '移除',
-    buttonAdd: '添加',
-    buttonReplace: '替换',
-    buttonOpenPr: '创建合并请求',
-    buttonMerge: '合并',
-    buttonCancel: '取消',
   },
   ja: {
     invalidRequired: '{key} は必須で、空でない文字列である必要があります。',
@@ -321,20 +256,15 @@ var MESSAGES = {
     labelsRequired: 'add/replace には labels が必要で、ラベル ID または名前の配列である必要があります。',
     labelsEmpty: 'add の場合、labels を空にすることはできません。',
     labelsItems: 'labels にはラベル ID または空でない名前だけを含めてください。',
-    noLabels: '（なし）',
     styleRequired: 'style は必須です：{styles}。どのマージ方式を使うかユーザーに確認してください。',
     headCommitInvalid: 'head_commit_id は 16 進数のコミット SHA である必要があります。',
     statusTypesInvalid: 'status_types には unread、read、pinned のみ指定できます。',
     subjectTypeInvalid: 'subject_type には issue、pull、commit、repository のみ指定できます。',
-    overviewHint: 'category を指定するとそのカテゴリの操作を確認でき、call_tool({name, args}) でそのうち 1 つを実行できます。リポジトリ操作には owner と repo が必要です。複数のインスタンスがある場合は args.instance を指定してください。',
+    overviewHint: 'category を指定するとそのカテゴリの操作を確認でき、読み取りは call_tool({name, args})、書き込みは write_tool({name, args}) で実行できます。リポジトリ操作には owner と repo が必要です。複数のインスタンスがある場合は args.instance を指定してください。',
+    useWriteTool: '操作 "{name}" は書き込み操作です。call_tool ではなく write_tool を使ってください。',
     categoryHint: '表記：* = 必須、? = 任意。',
     unknownCategory: '不明なカテゴリ "{category}"。利用可能：{categories}。',
     paramsSuffix: 'パラメータ：{params}',
-    confirmUnsupported: '実行されていません：この Cindy のバージョンでは確認ダイアログを表示できないため、書き込みは無効です。書き込み操作を使うには Cindy を更新してください。',
-    confirmFailedReason: '実行されていません：確認ダイアログを表示できませんでした（{reason}）。',
-    confirmUnavailableReason: '実行されていません：確認ダイアログを表示できませんでした（{reason}）。数秒後に再試行してください。',
-    confirmUnavailable: '実行されていません：確認ダイアログを表示できませんでした。数秒後に再試行してください。',
-    confirmDeclined: '実行されていません：ユーザーが確認を拒否しました（またはタイムアウトしました）。ユーザーが改めて依頼しない限り再試行しないでください。',
     nameRequired: 'name は必須です。list_tools で操作一覧を確認してください。',
     unknownOperation: '不明な操作 "{name}"。list_tools を使用してください（カテゴリ：{categories}）。',
     resultTooLarge: '結果は {size} 文字で、上限の {max} 文字を超えています。limit を下げる、page を使う、max_chars を小さくする、より具体的なパスを指定するなどして絞り込んでください。',
@@ -342,33 +272,6 @@ var MESSAGES = {
     connectionTestFailed: '接続テストに失敗しました。',
     unknownTool: '不明なツール "{tool}"。',
     unexpectedError: 'Gitea プラグインで予期しないエラーが発生しました：{detail}',
-    confirmCreateIssue: '{host} の {repo} に Issue を作成しますか？\nタイトル：{title}',
-    confirmComment: '{repo}（{host}）の #{index} にコメントを投稿しますか？\n{body}',
-    confirmClose: '{repo}（{host}）の #{index} をクローズしますか？',
-    confirmReopen: '{repo}（{host}）の #{index} を再オープンしますか？',
-    confirmRemoveLabel: '{repo}（{host}）の #{index} からラベル ID {id} を削除しますか？',
-    confirmAddLabels: '{repo}（{host}）の #{index} にラベル {labels} を追加しますか？',
-    confirmReplaceLabels: '{repo}（{host}）の #{index} のラベルをすべて {labels} に置き換えますか？',
-    confirmCreatePull: '{repo}（{host}）で {head} から {base} へのプルリクエストを作成しますか？\nタイトル：{title}',
-    confirmMerge: '{repo}（{host}）のプルリクエスト #{index} を "{style}" でマージしますか？この操作は元に戻せません。',
-    confirmMergeDelete: '{repo}（{host}）のプルリクエスト #{index} を "{style}" でマージし、head ブランチを削除しますか？この操作は元に戻せません。',
-    confirmRelease: '{repo}（{host}）に{kind} {tag} を作成しますか？',
-    confirmReleaseAt: '{repo}（{host}）の {target} に{kind} {tag} を作成しますか？',
-    releaseNameLine: '\n名前：{name}',
-    moreItems: '{shown}（ほか {count} 件）',
-    kindRelease: 'リリース',
-    kindDraftRelease: 'ドラフトリリース',
-    kindPreRelease: 'プレリリース',
-    buttonCreate: '作成',
-    buttonComment: 'コメント',
-    buttonClose: 'クローズ',
-    buttonReopen: '再オープン',
-    buttonRemove: '削除',
-    buttonAdd: '追加',
-    buttonReplace: '置き換え',
-    buttonOpenPr: 'PR を作成',
-    buttonMerge: 'マージ',
-    buttonCancel: 'キャンセル',
   },
   ko: {
     invalidRequired: '{key}은(는) 필수이며 비어 있지 않은 문자열이어야 합니다.',
@@ -428,20 +331,15 @@ var MESSAGES = {
     labelsRequired: 'add/replace에는 labels가 필요하며 라벨 ID나 이름의 배열이어야 합니다.',
     labelsEmpty: 'add에서는 labels를 비워 둘 수 없습니다.',
     labelsItems: 'labels에는 라벨 ID나 비어 있지 않은 이름만 포함해야 합니다.',
-    noLabels: '(없음)',
     styleRequired: 'style은 필수입니다: {styles}. 어떤 병합 방식을 사용할지 사용자에게 물어보세요.',
     headCommitInvalid: 'head_commit_id는 16진수 커밋 SHA여야 합니다.',
     statusTypesInvalid: 'status_types에는 unread, read, pinned만 포함할 수 있습니다.',
     subjectTypeInvalid: 'subject_type에는 issue, pull, commit, repository만 포함할 수 있습니다.',
-    overviewHint: 'category를 전달하면 해당 카테고리의 작업을 볼 수 있고, call_tool({name, args})로 그중 하나를 실행합니다. 저장소 작업에는 owner와 repo가 필요합니다. 인스턴스가 여러 개면 args.instance를 전달하세요.',
+    overviewHint: 'category를 전달하면 해당 카테고리의 작업을 볼 수 있고, 읽기는 call_tool({name, args}), 쓰기는 write_tool({name, args})로 실행합니다. 저장소 작업에는 owner와 repo가 필요합니다. 인스턴스가 여러 개면 args.instance를 전달하세요.',
+    useWriteTool: '작업 "{name}"은(는) 쓰기 작업입니다. call_tool 대신 write_tool을 사용하세요.',
     categoryHint: '표기: * = 필수, ? = 선택.',
     unknownCategory: '알 수 없는 카테고리 "{category}". 사용 가능: {categories}.',
     paramsSuffix: ' 매개변수: {params}',
-    confirmUnsupported: '실행되지 않음: 이 Cindy 버전은 확인 대화상자를 표시할 수 없어 쓰기 작업이 비활성화되어 있습니다. 쓰기 작업을 사용하려면 Cindy를 업데이트하세요.',
-    confirmFailedReason: '실행되지 않음: 확인 대화상자를 표시하지 못했습니다({reason}).',
-    confirmUnavailableReason: '실행되지 않음: 확인 대화상자를 표시하지 못했습니다({reason}). 몇 초 후 다시 시도하세요.',
-    confirmUnavailable: '실행되지 않음: 확인 대화상자를 표시하지 못했습니다. 몇 초 후 다시 시도하세요.',
-    confirmDeclined: '실행되지 않음: 사용자가 확인을 거부했습니다(또는 시간이 초과되었습니다). 사용자가 다시 요청하지 않는 한 다시 시도하지 마세요.',
     nameRequired: 'name은 필수입니다. list_tools로 작업 목록을 확인하세요.',
     unknownOperation: '알 수 없는 작업 "{name}". list_tools를 사용하세요(카테고리: {categories}).',
     resultTooLarge: '결과가 {size}자로 상한인 {max}자를 넘습니다. limit을 낮추거나, page를 사용하거나, max_chars를 줄이거나, 더 구체적인 경로를 지정해 범위를 좁히세요.',
@@ -449,33 +347,6 @@ var MESSAGES = {
     connectionTestFailed: '연결 테스트에 실패했습니다.',
     unknownTool: '알 수 없는 도구 "{tool}".',
     unexpectedError: 'Gitea 플러그인에서 예기치 않은 오류가 발생했습니다: {detail}',
-    confirmCreateIssue: '{host}의 {repo}에 이슈를 만들까요?\n제목: {title}',
-    confirmComment: '{repo}({host})의 #{index}에 댓글을 게시할까요?\n{body}',
-    confirmClose: '{repo}({host})의 #{index}을(를) 닫을까요?',
-    confirmReopen: '{repo}({host})의 #{index}을(를) 다시 열까요?',
-    confirmRemoveLabel: '{repo}({host})의 #{index}에서 라벨 ID {id}을(를) 제거할까요?',
-    confirmAddLabels: '{repo}({host})의 #{index}에 라벨 {labels}을(를) 추가할까요?',
-    confirmReplaceLabels: '{repo}({host})의 #{index} 라벨을 모두 {labels}(으)로 바꿀까요?',
-    confirmCreatePull: '{repo}({host})에서 {head}을(를) {base}(으)로 병합하는 풀 리퀘스트를 열까요?\n제목: {title}',
-    confirmMerge: '{repo}({host})의 풀 리퀘스트 #{index}을(를) "{style}" 방식으로 병합할까요? 되돌릴 수 없습니다.',
-    confirmMergeDelete: '{repo}({host})의 풀 리퀘스트 #{index}을(를) "{style}" 방식으로 병합하고 head 브랜치를 삭제할까요? 되돌릴 수 없습니다.',
-    confirmRelease: '{repo}({host})에 {kind} {tag}을(를) 만들까요?',
-    confirmReleaseAt: '{repo}({host})의 {target}에 {kind} {tag}을(를) 만들까요?',
-    releaseNameLine: '\n이름: {name}',
-    moreItems: '{shown} 외 {count}개',
-    kindRelease: '릴리스',
-    kindDraftRelease: '초안 릴리스',
-    kindPreRelease: '사전 릴리스',
-    buttonCreate: '만들기',
-    buttonComment: '댓글 달기',
-    buttonClose: '닫기',
-    buttonReopen: '다시 열기',
-    buttonRemove: '제거',
-    buttonAdd: '추가',
-    buttonReplace: '바꾸기',
-    buttonOpenPr: 'PR 열기',
-    buttonMerge: '병합',
-    buttonCancel: '취소',
   },
 };
 
@@ -1189,49 +1060,10 @@ function readOp(name, cat, scope, desc, params, run) {
   OPS[name] = { cat: cat, scope: scope, desc: desc, params: params + ', ' + INSTANCE_DOC, run: run, write: false };
 }
 
-/**
- * Confirmation text that fits the host's limit (CONFIRM_BODY_MAX) while the
- * destination (number, owner/repo, host) stays whole. render(v) builds the
- * text from v; when it is too long, the variable parts in `shrink` are cut in
- * order: { name, items } lists become "a, b (+N more)", plain names are text
- * clipped with "...". Only if the destination alone is over the limit does
- * confirmWrite's final cut apply.
- */
-function fitConfirm(render, vars, shrink) {
-  var limit = CONFIRM_BODY_MAX - 3;
-  var v = {};
-  for (var k in vars) if (hasOwn.call(vars, k)) v[k] = vars[k];
-  var overflow = function () { return render(v).length - limit; };
-  var clipVar = function (name, keep) {
-    var value = String(v[name] === undefined ? '' : v[name]);
-    var room = value.length - overflow() - 3;
-    if (overflow() > 0 && value.length > keep) v[name] = value.slice(0, Math.max(keep, room)) + '...';
-  };
-  for (var i = 0; i < shrink.length && overflow() > 0; i++) {
-    var part = shrink[i];
-    if (typeof part === 'string') {
-      clipVar(part, 1);
-      continue;
-    }
-    var items = part.items;
-    for (var shown = items.length - 1; shown >= 1 && overflow() > 0; shown--) {
-      v[part.name] = t('moreItems', { shown: items.slice(0, shown).join(', '), count: items.length - shown });
-    }
-    if (overflow() > 0 && items.length) {
-      var first = String(items[0]);
-      var cut = Math.max(1, first.length - overflow() - 3);
-      v[part.name] = items.length === 1
-        ? first.slice(0, cut) + '...'
-        : t('moreItems', { shown: first.slice(0, cut) + '...', count: items.length - 1 });
-    }
-  }
-  return render(v);
-}
-
-/** prepare(a, inst) -> { request, confirm: { body, button, danger }, shape(data) } */
+/** prepare(a, inst) -> { request, shape(data) } */
 function writeOp(name, cat, scope, desc, params, prepare) {
   OPS[name] = {
-    cat: cat, scope: scope, desc: 'WRITE (asks the user to confirm in Cindy first): ' + desc,
+    cat: cat, scope: scope, desc: 'WRITE (use write_tool): ' + desc,
     params: params + ', instance?:required when several instances are configured', prepare: prepare, write: true,
   };
 }
@@ -1415,10 +1247,6 @@ writeOp('create_issue', 'issues', 'write:issue', 'Create an issue.',
     if (milestone) payload.milestone = milestone;
     return {
       request: { method: 'POST', path: rp.path + '/issues', body: payload },
-      confirm: {
-        body: fitConfirm(function (v) { return t('confirmCreateIssue', v); }, { repo: rp.full, host: inst.host, title: title }, ['title']),
-        button: t('buttonCreate'), danger: false,
-      },
       shape: function (d) { return { created: true, issue: trimIssue(d || {}, false) }; },
     };
   });
@@ -1431,10 +1259,6 @@ writeOp('comment_issue', 'issues', 'write:issue', 'Add a comment to an issue or 
     var body = reqString(a, 'body', WRITE_TEXT_MAX);
     return {
       request: { method: 'POST', path: rp.path + '/issues/' + index + '/comments', body: { body: body } },
-      confirm: {
-        body: fitConfirm(function (v) { return t('confirmComment', v); }, { index: index, repo: rp.full, host: inst.host, body: body }, ['body']),
-        button: t('buttonComment'), danger: false,
-      },
       shape: function (d) { return { created: true, comment: trimComment(d || {}) }; },
     };
   });
@@ -1446,13 +1270,8 @@ writeOp('set_issue_state', 'issues', 'write:issue', 'Close or reopen an issue or
     var index = reqInt(a, 'index');
     var state = optEnum(a, 'state', ['open', 'closed']);
     if (!state) throw invalid(t('stateRequired'));
-    var closing = state === 'closed';
     return {
       request: { method: 'PATCH', path: rp.path + '/issues/' + index, body: { state: state } },
-      confirm: {
-        body: t(closing ? 'confirmClose' : 'confirmReopen', { index: index, repo: rp.full, host: inst.host }),
-        button: t(closing ? 'buttonClose' : 'buttonReopen'), danger: false,
-      },
       shape: function (d) { return { updated: true, issue: trimIssue(d || {}, false) }; },
     };
   });
@@ -1466,13 +1285,11 @@ writeOp('edit_issue_labels', 'issues', 'write:issue',
     var action = optEnum(a, 'action', ['add', 'replace', 'remove']);
     if (!action) throw invalid(t('actionRequired'));
     var base = rp.path + '/issues/' + index + '/labels';
-    var where = { index: index, repo: rp.full, host: inst.host };
     var shapeLabels = function (d) { return { updated: true, labels: Array.isArray(d) ? d.map(function (l) { return l.name; }) : null }; };
     if (action === 'remove') {
       var id = reqInt(a, 'label_id');
       return {
         request: { method: 'DELETE', path: base + '/' + id },
-        confirm: { body: t('confirmRemoveLabel', { id: id, index: where.index, repo: where.repo, host: where.host }), button: t('buttonRemove'), danger: false },
         shape: function () { return { updated: true, removed_label_id: id }; },
       };
     }
@@ -1485,16 +1302,8 @@ writeOp('edit_issue_labels', 'issues', 'write:issue',
       if (typeof x === 'string' && x.trim() && x.length <= 100) return x.trim();
       throw invalid(t('labelsItems'));
     });
-    var shown = labels.length ? labels.join(', ') : t('noLabels');
-    var labelsKey = action === 'add' ? 'confirmAddLabels' : 'confirmReplaceLabels';
     return {
       request: { method: action === 'add' ? 'POST' : 'PUT', path: base, body: { labels: labels } },
-      confirm: {
-        body: fitConfirm(function (v) { return t(labelsKey, v); },
-          { labels: shown, index: where.index, repo: where.repo, host: where.host },
-          [{ name: 'labels', items: labels.map(String) }]),
-        button: t(action === 'add' ? 'buttonAdd' : 'buttonReplace'), danger: false,
-      },
       shape: shapeLabels,
     };
   });
@@ -1574,11 +1383,6 @@ writeOp('create_pull_request', 'pulls', 'write:repository', 'Open a pull request
     if (milestone) payload.milestone = milestone;
     return {
       request: { method: 'POST', path: rp.path + '/pulls', body: payload },
-      confirm: {
-        body: fitConfirm(function (v) { return t('confirmCreatePull', v); },
-          { repo: rp.full, host: inst.host, head: head, base: base, title: title }, ['title', 'head', 'base']),
-        button: t('buttonOpenPr'), danger: false,
-      },
       shape: function (d) { return { created: true, pull_request: trimPull(d || {}, false) }; },
     };
   });
@@ -1605,10 +1409,6 @@ writeOp('merge_pull_request', 'pulls', 'write:repository',
     }
     return {
       request: { method: 'POST', path: rp.path + '/pulls/' + index + '/merge', body: payload },
-      confirm: {
-        body: t(del ? 'confirmMergeDelete' : 'confirmMerge', { index: index, repo: rp.full, host: inst.host, style: style }),
-        button: t('buttonMerge'), danger: true,
-      },
       shape: function () { return { merged: true, index: index, style: style }; },
     };
   });
@@ -1737,15 +1537,8 @@ writeOp('create_release', 'releases', 'write:repository',
     if (draft !== undefined) payload.draft = draft;
     var pre = optBool(a, 'prerelease');
     if (pre !== undefined) payload.prerelease = pre;
-    var kind = t(draft ? 'kindDraftRelease' : pre ? 'kindPreRelease' : 'kindRelease');
     return {
       request: { method: 'POST', path: rp.path + '/releases', body: payload },
-      confirm: {
-        body: fitConfirm(function (v) {
-          return t(target ? 'confirmReleaseAt' : 'confirmRelease', v) + (v.name ? t('releaseNameLine', v) : '');
-        }, { kind: kind, tag: tag, repo: rp.full, host: inst.host, target: target, name: name }, ['name', 'target', 'tag']),
-        button: t('buttonCreate'), danger: false,
-      },
       shape: function (d) { return { created: true, release: trimRelease(d || {}) }; },
     };
   });
@@ -1806,41 +1599,16 @@ function withParams(err, entry) {
   return err;
 }
 
-async function confirmWrite(msg, confirm) {
-  if (typeof cindy.confirm !== 'function') {
-    throw opError('CONFIRM_UNAVAILABLE', t('confirmUnsupported'));
-  }
-  var spec = {
-    body: cleanText(confirm.body, CONFIRM_BODY_MAX - 3),
-    confirmText: confirm.button,
-    cancelText: t('buttonCancel'),
-    danger: confirm.danger === true,
-  };
-  if (msg && typeof msg.mobilePageId === 'string') spec.mobilePageId = msg.mobilePageId;
-  var answer;
-  try {
-    answer = await cindy.confirm(spec);
-  } catch (e) {
-    throw opError('CONFIRM_UNAVAILABLE', t('confirmFailedReason', { reason: cleanText(e && e.message ? e.message : String(e), 120) }));
-  }
-  if (!answer || answer.ok !== true) {
-    var reason = answer && (answer.message || answer.errorCode || answer.code);
-    throw opError('CONFIRM_UNAVAILABLE', reason
-      ? t('confirmUnavailableReason', { reason: cleanText(reason, 120) })
-      : t('confirmUnavailable'));
-  }
-  if (answer.confirmed !== true) {
-    throw opError('CONFIRM_DECLINED', t('confirmDeclined'));
-  }
-}
-
-async function callTool(args, msg) {
+async function callTool(args, msg, allowWrites) {
   var name = typeof args.name === 'string' ? args.name : '';
   if (!name) throw opError('INVALID_ARGS', t('nameRequired'));
   if (!Object.prototype.hasOwnProperty.call(OPS, name)) {
     throw opError('UNKNOWN_OPERATION', t('unknownOperation', { name: cleanText(name, 64), categories: Object.keys(CATEGORIES).join(', ') }));
   }
   var entry = OPS[name];
+  if (entry.write && !allowWrites) {
+    throw opError('WRITE_OP_USE_WRITE_TOOL', t('useWriteTool', { name: name }));
+  }
   var a = args.args && typeof args.args === 'object' && !Array.isArray(args.args) ? args.args : {};
   var inst = await resolveInstance(a, entry.write);
   var ctx = { host: inst.host, callId: msg.callId, write: entry.write, scope: entry.scope };
@@ -1865,7 +1633,6 @@ async function callTool(args, msg) {
   } catch (e) {
     throw withParams(e, entry);
   }
-  await confirmWrite(msg, plan.confirm);
   var r = await request(ctx, plan.request);
   var shaped;
   try {
@@ -1929,7 +1696,9 @@ cindy.onHostMessage(async function (msg) {
     if (msg.tool === 'list_tools') {
       result = listTools(msg.args || {});
     } else if (msg.tool === 'call_tool') {
-      result = await callTool(msg.args || {}, msg);
+      result = await callTool(msg.args || {}, msg, false);
+    } else if (msg.tool === 'write_tool') {
+      result = await callTool(msg.args || {}, msg, true);
     } else {
       throw opError('UNKNOWN_TOOL', t('unknownTool', { tool: cleanText(msg.tool, 64) }));
     }
