@@ -2467,7 +2467,10 @@ test('被叫醒后 follow_status：原位更新卡片，按自动修改设置给
   const h = followHarness();
   try {
     await h.publish('pub');
-    h.setStatus(st('passed', { live: true, app: 'changes_requested' }), discuss('needs_changes', 'fix', 1));
+    // 平台给的 round 是评审编号，不是第几轮
+    const review = discuss('needs_changes', 'fix', 35694);
+    review.discussion.rounds = [{ id: 35694 }];
+    h.setStatus(st('passed', { live: true, app: 'changes_requested' }), review);
     const res = await h.call('manage_game', 'wake', { action: 'follow_status' });
     assert.equal(res.result.todo, 'fix');
     assert.equal(res.result.phase, 'needs_changes');
@@ -3487,6 +3490,32 @@ test('a review waiting for replies asks AI for drafts and sends nothing before t
   const seen = F.observe(other, discuss('needs_reply', 'ask_author', 1, { state: 'reviewing', actionReason: 'needs_reply', blocking: [] }), 's3');
   assert.equal(seen.phase, 'ask_author');
   assert.equal(seen.final, false);
+});
+
+test('作品卡写真正的第几轮，不把平台的评审编号当轮次；历史没取全时不写', async () => {
+  const ids = [36735, 35694];
+  const review = (stage, action, discussion) => {
+    const rv = discuss(stage, action, 36735, { state: stage === 'needs_reply' ? 'reviewing' : 'changes_requested', ...(stage === 'needs_reply' ? { actionReason: 'needs_reply', blocking: [] } : {}) });
+    rv.current.advice = [suggestion('t9', { replyState: 'needed' })];
+    Object.assign(rv.discussion, discussion);
+    return rv;
+  };
+  const rounds = ids.map(id => ({ id }));
+  for (const [stage, action, text] of [['needs_changes', 'fix', '1 条要修改'], ['needs_reply', 'reply', '1 条建议待答复']]) {
+    for (const [discussion, number] of [[{ rounds, nextBefore: null }, 2], [{ rounds, nextBefore: 35694 }, null], [{ rounds: [{ id: 35694 }] }, null], [{}, null]]) {
+      const h = followHarness();
+      try {
+        await h.publish('pub', { live: true, check: 'passed', game: { application: { id: 9, status: 'reviewing', snapshot: 's2' } } });
+        h.setStatus(st('passed', { live: true, app: stage === 'needs_reply' ? 'reviewing' : 'changes_requested' }), review(stage, action, discussion));
+        const { result } = await h.call('manage_game', 'ready', { action: 'follow_status' });
+        const { html } = h.card('pub');
+        assert.match(html, new RegExp(number ? `第 ${number} 轮 · ${text}` : text));
+        assert.doesNotMatch(html, number ? /第 \d{3,} 轮/ : /第 \d+ 轮/);
+        assert.equal(result.event.round, 36735, '答复和复测仍用平台编号');
+        assert.equal(result.event.roundNumber, number);
+      } finally { await h.close(); }
+    }
+  }
 });
 
 test('community handoff supersedes a previously followed live or candidate snapshot', async () => {

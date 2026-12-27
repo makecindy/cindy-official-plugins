@@ -140,6 +140,14 @@ function issueOf(i) {
   return out;
 }
 
+// round 是平台的评审编号（如 35694），答复和复测要用它；给人看的「第几轮」从这条申请的历史里数。
+// 历史分页没取全，或找不到这一轮时返回 null，卡片就不写轮次。
+function roundNumber(discussion, round) {
+  const rounds = Array.isArray(discussion?.rounds) ? discussion.rounds : [];
+  if (round == null || discussion?.nextBefore || !rounds.some(r => r?.id === round)) return null;
+  return new Set(rounds.map(r => r?.id).filter(id => Number.isInteger(id) && id <= round)).size;
+}
+
 // recommend status → 卡片和 AI 用得上的部分。旧服务端没有 stage / action 时按 application.status 推
 function summarize(res) {
   const app = res.application || null;
@@ -152,6 +160,7 @@ function summarize(res) {
   const advice = cur ? (cur.advice || []).map(issueOf) : [];
   // 逐条评审给每条建议标 replyState；旧服务端只列出待答复的 thread
   const pending = new Set(Array.isArray(res.discussion?.pendingReplies) ? res.discussion.pendingReplies.map(String) : []);
+  const round = cur?.round ?? res.discussion?.round ?? null;
   const toAnswer = advice.filter(i => i.replyState ? i.replyState === 'needed' : !pending.size || pending.has(i.thread));
   return {
     state,
@@ -165,7 +174,8 @@ function summarize(res) {
     reason: app?.reason ?? null,
     pendingVersion: res.pendingVersion || null,
     events: Array.isArray(res.events) ? res.events.length : 0,
-    round: cur?.round ?? res.discussion?.round ?? null,
+    round,
+    roundNumber: roundNumber(res.discussion, round),
     full: !!cur?.full,
     canReply: res.discussion?.canReply === true,
     canRecheck: res.discussion?.canRecheck === true,
