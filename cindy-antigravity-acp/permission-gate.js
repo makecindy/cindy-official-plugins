@@ -219,6 +219,17 @@ function createHookServer(decide) {
   });
 }
 
+function permissionHookTemplate(runner) {
+  const commands = hookCommands(runner);
+  const handler = (command) => ({ type: 'command', command, timeout: HOOK_TIMEOUT_SECONDS });
+  return `${JSON.stringify({
+    [HOOK_NAME]: {
+      PreInvocation: [handler(commands.advisory)],
+      PreToolUse: [{ matcher: '*', hooks: [handler(commands.gated)] }],
+    },
+  }, null, 2)}\n`;
+}
+
 /**
  * Installs the hooks into `hookDir` (a private directory of this launch) and returns the relay
  * side of the gate, or null when this computer cannot run the hooks.
@@ -229,14 +240,7 @@ function createPermissionGate(hookDir, { platform = process.platform, runner = d
   const hooksFile = path.join(agentsDir, 'hooks.json');
   const socketFile = path.join(hookDir, SOCKET_FILE);
   const tracker = createTurnTracker();
-  const commands = hookCommands(runner);
-  const handler = (command) => ({ type: 'command', command, timeout: HOOK_TIMEOUT_SECONDS });
-  const hooks = `${JSON.stringify({
-    [HOOK_NAME]: {
-      PreInvocation: [handler(commands.advisory)],
-      PreToolUse: [{ matcher: '*', hooks: [handler(commands.gated)] }],
-    },
-  }, null, 2)}\n`;
+  const hooks = permissionHookTemplate(runner);
   /** path -> identity of what was made there. */
   const made = new Map();
   let declared = false;
@@ -347,4 +351,4 @@ function createPermissionGate(hookDir, { platform = process.platform, runner = d
   };
 }
 
-module.exports = { NOT_SENT_MESSAGE, PERMISSION_GATE_MIN_VERSION, UNPROTECTED_MESSAGE, createPermissionGate, createTurnTracker };
+module.exports = { NOT_SENT_MESSAGE, PERMISSION_GATE_MIN_VERSION, UNPROTECTED_MESSAGE, createPermissionGate, createTurnTracker, permissionHookTemplate };

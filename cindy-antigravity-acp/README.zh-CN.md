@@ -41,3 +41,17 @@ Cindy 优先通过 `agy` 的 `/usage` 查询额度。在 macOS 和 Linux 上，�
 要减缓后续累积，可以把审批要求相同的相关短命令合成一份可供审阅的脚本。例如，在一次 `run_command` 调用中循环检查一批文件。沿用原有隔离和审批，需要单独审批的步骤仍单独执行。批处理可以减少新建隔离桌面的次数，已经累积的对象仍会保留。
 
 [上游源码与 CLI 说明](https://github.com/makecindy/cindy-antigravity-plugin/tree/768ffa8d26f2e5ea9f0e6e3476d0c49dc1b8681d)
+
+## 在 macOS 上手动恢复单个旧任务
+
+异常退出后，旧钩子可能在每次恢复时拒绝工具调用。只有通过受影响任务的调用记录确认了旧钩子的确切目录，才能使用仓库中的离线工具。先停止所有使用该目录的插件和 agy 进程，包括启动中或暂停的进程，操作期间保持停机。仅凭目录名或套接字缺失无法确认归属，有疑问时停止操作。
+
+使用 Node 22，在仓库根目录把 `DIR` 设为原系统临时目录下该目录的真实绝对路径。不要更改临时根目录或使用通配符。以下检查不会改动文件。
+
+```sh
+node scripts/recover-agy-gate.mjs inspect "$DIR"
+```
+
+将输出的候选标识保存为 `ID`。它只能核对文件身份。独立确认归属并停机后，运行 `node scripts/recover-agy-gate.mjs isolate "$DIR" --verified-owner-and-stopped "$ID"`。工具只将 `.agents/hooks.json` 在原目录改名为 `hooks.json.cindy-disabled`。恢复原任务后，检查受限工具是否仍逐次询问。如果命令失败，先核对两个文件名的现状。
+
+如需回退，再次停机，使用原标识运行 `node scripts/recover-agy-gate.mjs restore "$DIR" --verified-owner-and-stopped "$ID"`。遇到冲突不得覆盖。

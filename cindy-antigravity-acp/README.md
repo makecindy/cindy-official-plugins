@@ -41,3 +41,17 @@ During long sessions that run many short shell commands, try dragging a window i
 To slow further accumulation, group related short commands that share the same approval requirements into one reviewable script. For example, check a list of files in a loop within one `run_command` call. Keep the usual isolation and approval checks, and run steps that need separate approval separately. Batching reduces new desktop creation. Objects already accumulated remain.
 
 [Original source and CLI documentation](https://github.com/makecindy/cindy-antigravity-plugin/tree/768ffa8d26f2e5ea9f0e6e3476d0c49dc1b8681d)
+
+## Recover one old task on macOS
+
+After a crash, a stale hook can deny tools on every resume. Use the repository's offline tool only if a trace of the affected task identifies the exact old hook directory. Stop every plugin and agy process using that directory, including starting or suspended processes. Keep them stopped throughout the operation. A missing socket or a directory name cannot establish ownership. If uncertain, stop here.
+
+From the repository root with Node 22, set `DIR` to that directory's canonical absolute path under the original system temporary directory. Do not override the temporary root or use wildcards. Check the candidate without changing files.
+
+```sh
+node scripts/recover-agy-gate.mjs inspect "$DIR"
+```
+
+Keep the printed candidate ID as `ID`. It identifies the files, not their owner. Once ownership and shutdown are independently confirmed, run `node scripts/recover-agy-gate.mjs isolate "$DIR" --verified-owner-and-stopped "$ID"`. This renames only `.agents/hooks.json` to `hooks.json.cindy-disabled` in place. Resume the same task and verify that restricted tools still ask every time. If the command fails, inspect both names before proceeding.
+
+To undo, stop the same processes again and run `node scripts/recover-agy-gate.mjs restore "$DIR" --verified-owner-and-stopped "$ID"` with the original ID. Never overwrite a conflicting file.

@@ -442,3 +442,94 @@ describe('Antigravity permission gate turn tracking', () => {
     assert.equal(tracker.unprotected('one', { sessionUpdate: 'tool_call_update', toolCallId: 'background', status: 'completed' }), false);
   });
 });
+
+// The maintenance command uses macOS renamex_np(RENAME_EXCL).
+describe('offline gate recovery', { skip: process.platform !== 'darwin' }, () => {
+  const script = path.resolve(pluginRoot, '../scripts/recover-agy-gate.mjs');
+  const confirm = '--verified-owner-and-stopped';
+  function fixture(t, runner) {
+    const root = fs.realpathSync(fs.mkdtempSync('/tmp/agy-recovery-'));
+    const dir = fs.mkdtempSync(path.join(root, 'cindy-agy-gate-'));
+    const gate = createPermissionGate(dir, { runner });
+    assert.ok(gate);
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const file = path.join(dir, '.agents/hooks.json');
+    const run = (action, ...args) => execFileSync(process.execPath, [script, action, dir, ...args],
+      { env: { TMPDIR: root }, encoding: 'utf8', stdio: 'pipe', timeout: 6000 });
+    const inspect = () => run('inspect').match(/Candidate ID: ([a-f0-9]{64})/)[1];
+    return { dir, gate, file, held: file + '.cindy-disabled', run, inspect, root };
+  }
+
+  for (const runner of [detectReadGateRunner(), { kind: 'node', bin: process.execPath }]) {
+    test(`rejects live gates and restores the original ${runner.kind} hook without overwriting`, t => {
+      const { gate, file, held, run, inspect } = fixture(t, runner);
+      try {
+        assert.throws(inspect, /live or its state is uncertain/);
+      } finally {
+        gate.close();
+      }
+      const before = fs.statSync(file);
+      const id = inspect();
+      assert.throws(() => run('isolate'), /verified-owner/);
+      assert.throws(() => run('isolate', confirm, 'other'), /identity changed/);
+      run('isolate', confirm, id);
+      assert.equal(fs.existsSync(file), false);
+      assert.equal(fs.statSync(held).ino, before.ino);
+      fs.writeFileSync(file, 'sentinel');
+      assert.throws(() => run('restore', confirm, id), /conflicting/);
+      assert.equal(fs.readFileSync(file, 'utf8'), 'sentinel');
+      fs.unlinkSync(file);
+      run('restore', confirm, id);
+      assert.equal(fs.statSync(file).ino, before.ino);
+      assert.equal(inspect(), id);
+    });
+  }
+
+  test('only one recovery wins after a crash with a stale socket', async t => {
+    const { gate, dir, root, inspect, run, held } = fixture(t);
+    gate.close();
+    const socket = path.join(dir, 'gate.sock');
+    const child = spawn(process.execPath, ['-e',
+      "require('node:net').createServer().listen(process.argv[1], () => console.log('ready'))", socket]);
+    t.after(() => child.kill());
+    await new Promise((resolve, reject) => {
+      child.stdout.once('data', resolve);
+      child.once('exit', () => reject(new Error('listener exited before ready')));
+    });
+    child.kill('SIGKILL');
+    await new Promise(resolve => child.once('exit', resolve));
+    assert.ok(fs.statSync(socket).isSocket());
+    const id = inspect();
+    const compete = () => new Promise((resolve, reject) => {
+      const proc = spawn(process.execPath, [script, 'isolate', dir, confirm, id], { env: { TMPDIR: root } });
+      proc.on('error', reject);
+      proc.on('exit', resolve);
+    });
+    assert.deepEqual((await Promise.all([compete(), compete()])).sort(), [0, 1]);
+    assert.ok(fs.statSync(held).isFile());
+    run('restore', confirm, id);
+    assert.equal(inspect(), id);
+  });
+
+  test('refuses unexpected content, hard links, symlinks and changed permissions', t => {
+    const { gate, file, root, inspect, run } = fixture(t);
+    gate.close();
+    const id = inspect();
+    const outside = path.join(root, 'sentinel');
+    fs.linkSync(file, outside);
+    assert.throws(inspect, /Linked/);
+    fs.unlinkSync(file);
+    fs.symlinkSync(outside, file);
+    assert.throws(() => run('isolate', confirm, id), /type or permissions/);
+    assert.ok(fs.lstatSync(file).isSymbolicLink());
+    fs.unlinkSync(file);
+    fs.copyFileSync(outside, file);
+    assert.throws(() => run('isolate', confirm, id), /identity changed/);
+    fs.chmodSync(file, 0o644);
+    assert.throws(inspect, /permissions/);
+    fs.chmodSync(file, 0o600);
+    fs.appendFileSync(file, 'unexpected');
+    assert.throws(inspect, /template/);
+    assert.ok(!fs.readFileSync(outside, 'utf8').includes('unexpected'));
+  });
+});
