@@ -29,6 +29,7 @@ const {
   chooseKiro,
   clearChosenKiro,
   detectKiro,
+  invalidateDiscovery,
   killTree,
   makeFingerprint,
   parseKiroVersion,
@@ -86,7 +87,7 @@ let activeLogin = null;
 function usageStateFor(key) {
   let state = usageStates.get(key);
   if (!state) {
-    state = { inflightUsage: null, usageScope: null, usageGeneration: 0 };
+    state = { inflightUsage: null, usageScope: null, usageGeneration: 0, probeGeneration: 0, statusProbes: new Map() };
     usageStates.set(key, state);
   }
   return state;
@@ -94,7 +95,8 @@ function usageStateFor(key) {
 
 function resetAllUsageScopes() {
   catalogs.reset();
-  for (const key of usageStates.keys()) {
+  for (const [key, state] of usageStates) {
+    state.probeGeneration += 1;
     observeUsageScope(key, null, null);
   }
 }
@@ -238,6 +240,7 @@ function observeUsageScope(key, kiroPath, auth) {
   if (scope !== state.usageScope) {
     state.usageScope = scope;
     state.usageGeneration += 1;
+    state.probeGeneration += 1;
     state.inflightUsage = null;
   }
   return { fingerprint, scope, generation: state.usageGeneration };
@@ -398,10 +401,16 @@ function proxyDiagnosticsSummary(env) {
   return parts.length > 0 ? parts.join(',') : 'none';
 }
 
+function defaultGeneration() {
+  return usageStateFor('default').probeGeneration;
+}
+
 async function handleDiagnostics(params) {
   const generatedAt = Date.now();
   const locale = params && typeof params.locale === 'string' ? params.locale : undefined;
   const det = await detectKiro({
+    getGeneration: defaultGeneration,
+    force: Boolean(params?.force),
     locale,
     authTimeoutMs: USAGE_AUTH_TIMEOUT_MS,
     onSpawn: trackChild,
@@ -457,9 +466,13 @@ const handlers = {
   async detect(params) {
     const locale = params && typeof params.locale === 'string' ? params.locale : undefined;
     const scope = catalogs.begin('default');
-    const status = await detectKiro({ locale, onSpawn: trackChild });
-    const observed = catalogs.observe(scope, status.path, status.auth, false, status.version);
-    observeUsageScope('default', status && status.available ? status.path : null, status && status.auth);
+    const skipAuth = Boolean(params?.skipAuth);
+    const status = await detectKiro({
+      locale, onSpawn: trackChild, getGeneration: defaultGeneration,
+      force: Boolean(params?.force), skipAuth,
+    });
+    if (!skipAuth) observeUsageScope('default', status.available ? status.path : null, status.auth);
+    const observed = skipAuth ? null : catalogs.observe(scope, status.path, status.auth, false, status.version);
     return { ...status, ...catalogs.binding(observed), engineMode: readEngineMode() };
   },
   async listModels(params) {
@@ -507,10 +520,21 @@ const handlers = {
       return null;
     }
 
-    const auth = await probeAuthStatus(choice.path, { env, onSpawn: trackChild });
-    catalogs.observe(modelsScope, choice.path, auth, true);
-    observeUsageScope(key, auth && auth.state === 'signed-in' ? choice.path : null, auth);
-    if (!auth || auth.state === 'signed-out') {
+    const state = usageStateFor(key);
+    const generation = state.probeGeneration;
+    const probeKey = JSON.stringify([choice.path, generation, Boolean(params?.force)]);
+    if (!state.statusProbes.has(probeKey)) {
+      const pending = probeAuthStatus(choice.path, { env, onSpawn: trackChild }).then(auth => {
+        if (generation !== state.probeGeneration || resolveKiroLaunchChoice().path !== choice.path) return null;
+        catalogs.observe(modelsScope, choice.path, auth, true);
+        observeUsageScope(key, auth.state === 'signed-in' ? choice.path : null, auth);
+        return auth;
+      }).finally(() => state.statusProbes.delete(probeKey));
+      state.statusProbes.set(probeKey, pending);
+    }
+    const auth = await state.statusProbes.get(probeKey);
+    if (!auth) return null;
+    if (auth.state === 'signed-out') {
       return { state: 'signed-out' };
     }
     if (auth.state === 'unknown') return null;
@@ -550,6 +574,7 @@ const handlers = {
 
     const loginState = { key, child: null, probeChild: null, progressTimer: null, cancelled: false, timedOut: false };
     activeLogin = loginState;
+    usageStateFor(key).probeGeneration += 1;
     const modelsScope = catalogs.begin(key, true);
     modelsScope.login = true;
     observeUsageScope(key, null, null);
@@ -701,7 +726,14 @@ const handlers = {
     return handleDiagnostics(params);
   },
   async cliMaintenance(params) {
-    return cliMaintenanceManager.handle(params);
+    try {
+      return await cliMaintenanceManager.handle(params);
+    } finally {
+      if (params?.action === 'update') {
+        invalidateDiscovery();
+        resetAllUsageScopes();
+      }
+    }
   },
   async cliMaintenanceCancel() {
     return cliMaintenanceManager.cancel();
