@@ -761,3 +761,156 @@ test('kiro-acp.js installs remote contextSnapshot/systemPrompt once, strips priv
 
   relay.stdin.end();
 });
+
+function localFixture(t, script) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-local-test-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const mock = path.join(home, 'mock.cjs');
+  fs.writeFileSync(mock, "if (process.argv[2] !== 'acp') process.exit(0);\n" + script);
+  fs.writeFileSync(path.join(home, 'kiro-cli'),
+    `#!/bin/sh\nexec "${process.execPath}" "${mock}" "$@"\n`, { mode: 0o755 });
+  function start(extra = {}) {
+    const relay = spawnRelay([], { HOME: home, TMPDIR: home, PATH: `${home}:/usr/bin:/bin`, ...extra });
+    t.after(() => relay.kill());
+    relay.stderr.resume();
+    const closed = new Promise((resolve) => relay.once('close', resolve));
+    return { relay, closed };
+  }
+  return { home, start };
+}
+
+test('parallel local launches start empty and preserve session project paths', { timeout: 10000 }, async (t) => {
+  const { home, start } = localFixture(t, `
+    const files = require('node:fs').readdirSync('.');
+    const paths = [];
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      paths.push(JSON.parse(line).params.cwd);
+      if (paths.length === 3) {
+        console.log(JSON.stringify({ cwd: process.cwd(), files, paths }));
+        process.exit(0);
+      }
+    });
+  `);
+  const dirs = await Promise.all([1, 2].map(async (id) => {
+    const { relay, closed } = start();
+    let output = '';
+    relay.stdout.on('data', chunk => { output += chunk; });
+    const cwd = path.join(home, String(id));
+    fs.mkdirSync(cwd);
+    for (const method of ['session/new', 'session/load', 'session/resume']) {
+      relay.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: method, method, params: { cwd, sessionId: 's' } }) + '\n');
+    }
+    assert.equal(await closed, 0);
+    const result = JSON.parse(output);
+    assert.deepEqual(result.files, []);
+    assert.deepEqual(result.paths, [cwd, cwd, cwd]);
+    assert.equal(fs.existsSync(result.cwd), false);
+    assert.ok(fs.existsSync(cwd));
+    return result.cwd;
+  }));
+  assert.notEqual(...dirs);
+});
+
+test('slow pipe stops each batch at false and preserves mixed lines through exit', { timeout: 15000 }, async (t) => {
+  function line(i) {
+    const text = i + '-' + 'x'.repeat(2048);
+    return i % 2 ? text : JSON.stringify({ jsonrpc: '2.0', id: i, result: text });
+  }
+  const { home, start } = localFixture(t, `
+    ${line}
+    process.stdout.write(Array.from({ length: 4096 }, (_, i) => line(i) + '\\n').join('') + '{"final":true}');
+  `);
+  // Observe real writes without changing return values or drain timing.
+  const probe = path.join(home, 'probe.cjs');
+  fs.writeFileSync(probe, `
+    if (process.argv[1].endsWith('kiro-acp.js')) {
+      const out = process.stdout;
+      const write = out.write;
+      let peak = 0, pauses = 0, violations = 0;
+      out.write = function (...args) {
+        if (out.writableNeedDrain) violations++;
+        const ok = write.apply(this, args);
+        if (!ok) pauses++;
+        peak = Math.max(peak, out.writableLength);
+        return ok;
+      };
+      process.on('exit', () => require('node:fs').writeFileSync(
+        ${JSON.stringify(path.join(home, 'stats'))},
+        JSON.stringify({ peak, pauses, violations, limit: out.writableHighWaterMark })));
+    }
+  `);
+  const { relay, closed } = start({ NODE_OPTIONS: `--require "${probe}"` });
+  const chunks = [];
+  for await (const chunk of relay.stdout) {
+    chunks.push(chunk);
+    await new Promise(resolve => setTimeout(resolve, 4));
+  }
+  assert.equal(await closed, 0);
+  const stats = JSON.parse(fs.readFileSync(path.join(home, 'stats')));
+  t.diagnostic(JSON.stringify(stats));
+  assert.ok(stats.pauses > 1);
+  assert.equal(stats.violations, 0);
+  assert.ok(stats.peak <= stats.limit + 2200);
+  const lines = Buffer.concat(chunks).toString().split('\n');
+  assert.equal(lines.length, 4098);
+  for (let i = 0; i < 4096; i++) assert.equal(lines[i], line(i));
+  assert.equal(lines[4096], '{"final":true}');
+});
+
+test('local launch falls back only when the temporary directory is unavailable', async (t) => {
+  const { home, start } = localFixture(t, 'console.log(process.cwd());');
+  const { relay, closed } = start({ TMPDIR: path.join(home, 'missing') });
+  let output = '';
+  relay.stdout.on('data', chunk => { output += chunk; });
+  assert.equal(await closed, 0);
+  assert.equal(output.trim(), process.cwd());
+});
+
+test('failed spawn removes its local launch directory', async (t) => {
+  const { home, start } = localFixture(t, '');
+  fs.writeFileSync(path.join(home, 'kiro-cli'), '#!/nonexistent/kiro-interpreter\n');
+  const { closed } = start();
+  assert.equal(await closed, 127);
+  assert.deepEqual(fs.readdirSync(home).filter(name => name.startsWith('cindy-kiro-local-')), []);
+});
+
+for (const action of ['EOF', 'SIGTERM', 'broken pipe']) {
+  test(`local relay reaps the child and cleans up after ${action}`, { timeout: 10000 }, async (t) => {
+    const { start } = localFixture(t, `
+      console.log(JSON.stringify({ cwd: process.cwd(), pid: process.pid }));
+      process.stdin.resume();
+      if (${action === 'broken pipe'}) setInterval(() => console.log('x'.repeat(8192)), 5);
+    `);
+    const { relay, closed } = start();
+    const first = await new Promise(resolve => relay.stdout.once('data', resolve));
+    const { cwd, pid } = JSON.parse(first.toString().split('\n')[0]);
+    assert.ok(fs.existsSync(cwd));
+    if (action === 'EOF') relay.stdin.end();
+    else if (action === 'SIGTERM') relay.kill();
+    else relay.stdout.destroy();
+    assert.equal(await closed, { EOF: 0, SIGTERM: os.constants.signals.SIGTERM, 'broken pipe': 143 }[action]);
+    assert.equal(fs.existsSync(cwd), false);
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  });
+}
+
+test('child exit while blocked waits for the last response and drain', { timeout: 10000 }, async (t) => {
+  const { start } = localFixture(t, `
+    process.stdout.write('x'.repeat(1024 * 1024) + '\\n{"id":42,"result":"last"}\\n');
+  `);
+  const { relay, closed } = start();
+  let diagnostics = '';
+  await new Promise((resolve, reject) => {
+    relay.stderr.on('data', chunk => {
+      diagnostics += chunk;
+      if (diagnostics.includes('kiro-cli exited')) resolve();
+    });
+    closed.then(() => reject(new Error(diagnostics)));
+  });
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(relay.exitCode, null);
+  let output = '';
+  relay.stdout.on('data', chunk => { output += chunk; });
+  assert.equal(await closed, 0);
+  assert.equal(output, 'x'.repeat(1024 * 1024) + '\n{"id":42,"result":"last"}\n');
+});
