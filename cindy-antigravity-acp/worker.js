@@ -24,7 +24,7 @@
  *     subscription tier name agy reports. A listing that names no model is reported as an error, so
  *     Cindy keeps the models it has. While the original login is signed out it lists with a signed-in
  *     added account: the one whose last status named the most models, then by directory.
- *   accountStatus({ harnessId, accountDir? }) -> { state: 'signed-in', identity?, plan?, fingerprint?, models?, verification? } | { state: 'signed-out' } | null
+ *   accountStatus({ harnessId, accountDir?, force? }) -> { state: 'signed-in', identity?, plan?, fingerprint?, models?, verification? } | { state: 'signed-out' } | null
  *     Cindy's engine accounts (the engine publishes `accounts: { methods: [{ id: 'oauth-personal', kind: 'browser' }] }`):
  *     reads either the original agy login (no `accountDir`) or an isolated account directory Cindy created.
  *     `identity.email` and `fingerprint` come from agy's own log of the check, for both alike.
@@ -332,7 +332,8 @@ const handlers = {
     const target = targetAccountOf(params, false);
     if (!target) return null;
     const { key, accountDir } = target;
-    if (!accountDir) {
+    const force = params?.force === true;
+    if (!accountDir && !force) {
       const retry = defaultStatusRetry.current();
       if (retry) return retry.signedOut ? { state: 'signed-out' } : null;
     }

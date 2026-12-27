@@ -22,7 +22,7 @@ const {
   parseAccountDirArg,
 } = require(path.join(root, 'agy-account-dir.js'));
 const { emailFromAgyLog } = require(path.join(root, 'agy-account.js'));
-const { accountErrorRelay, classifyAccountErrorResponse } = require(path.join(root, 'agy-account-errors.js'));
+const { accountErrorRelay, classifyAccountErrorResponse, isOAuthValidationNetworkError } = require(path.join(root, 'agy-account-errors.js'));
 
 /** Where the fake agy keeps an isolated account's sign-in. The plugin itself never opens it. */
 const tokenFileOf = (accountDir) => path.join(accountDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
@@ -255,6 +255,14 @@ process.stdin.on('data', (chunk) => {
       send({ id, result: {} });
     } else if (method === 'session/list' || method === 'session/resume') {
       if (process.env.FAKE_STATUS_HANG && !geminiDir) continue;
+      if (process.env.FAKE_OAUTH_NETWORK_EOF && !geminiDir) {
+        if (logFile) {
+          fs.appendFileSync(logFile,
+            'E1226 17:26:49.888032 391 server_oauth.go:244] Validation failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\\n');
+        }
+        send({ id, error: { code: -32000, message: 'Authentication required' } });
+        continue;
+      }
       if (process.env.FAKE_DEFAULT_STATUS_ERROR && !geminiDir) {
         send({ id, error: { code: -32603, message: 'OAuth service unavailable' } });
         continue;
@@ -545,6 +553,19 @@ describe('agy-account-errors classification', () => {
     const promptErr = { jsonrpc: '2.0', id: 2, error: { code: -32001, message: 'You have exhausted your quota on this model.' } };
     assert.deepEqual(relay.response(promptErr).error.data._meta.cindy, { kind: 'usage-limit' });
   });
+
+  test('isOAuthValidationNetworkError distinguishes transport validation failures from real sign-out', () => {
+    assert.equal(isOAuthValidationNetworkError(
+      'E1226 17:26:49.888032 391 server_oauth.go:244] Validation failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\n',
+    ), true);
+    assert.equal(isOAuthValidationNetworkError(
+      'E1226 17:26:49.888032 391 server_oauth.go:244] Validation failed: proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused\n',
+    ), true);
+    assert.equal(isOAuthValidationNetworkError(
+      'E1226 17:26:49.888032 391 server_oauth.go:244] Validation failed: oauth2: token expired and refresh failed: invalid_grant\n',
+    ), false);
+    assert.equal(isOAuthValidationNetworkError(''), false);
+  });
 });
 
 describe('multi-account worker, ACP entry, remote workspace, and main.js', () => {
@@ -666,6 +687,44 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'default@example.test' }));
     advance(60_000);
     assert.equal(await status(), 'signed-in', 'success reset the delay');
+  });
+
+  test('accountStatus({ force: true }) bypasses saved default signed-out backoff and clears it on recovery', async t => {
+    const fx = makeMultiFixture(t);
+    const clock = path.join(fx.dir, 'clock');
+    const preload = path.join(fx.dir, 'clock.cjs');
+    fs.writeFileSync(preload, "Date.now = () => Number(require('node:fs').readFileSync(process.env.TEST_CLOCK, 'utf8'));");
+    let now = Date.now();
+    fs.writeFileSync(clock, String(now));
+    const worker = startWorker({ ...fx.env, TEST_CLOCK: clock, NODE_OPTIONS: '--require "' + preload.split(path.sep).join('/') + '"' });
+    t.after(() => worker.close());
+    const retryFile = path.join(fx.env.XDG_CONFIG_HOME, 'cindy-antigravity-acp', 'status-retry.json');
+    const launches = () => fs.readFileSync(fx.launchLog, 'utf8').trim().split('\n').length;
+
+    assert.deepEqual((await worker.call('accountStatus', {})).result, { state: 'signed-out' });
+    assert.equal(JSON.parse(fs.readFileSync(retryFile, 'utf8')).signedOut, true);
+    assert.equal(launches(), 1);
+
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'default@example.test' }));
+    assert.deepEqual((await worker.call('accountStatus', {})).result, { state: 'signed-out' });
+    assert.equal(launches(), 1);
+
+    const forced = await worker.call('accountStatus', { force: true });
+    assert.equal(forced.result.state, 'signed-in');
+    assert.equal(forced.result.identity.email, 'default@example.test');
+    assert.equal(launches(), 2);
+    assert.equal(fs.existsSync(retryFile), false);
+  });
+
+  test('accountStatus treats OAuth validation EOF as unknown instead of signed-out', async t => {
+    const fx = makeMultiFixture(t);
+    const worker = startWorker({ ...fx.env, FAKE_OAUTH_NETWORK_EOF: '1' });
+    t.after(() => worker.close());
+    const retryFile = path.join(fx.env.XDG_CONFIG_HOME, 'cindy-antigravity-acp', 'status-retry.json');
+
+    const reply = await worker.call('accountStatus', {});
+    assert.equal(reply.result, null);
+    assert.equal(JSON.parse(fs.readFileSync(retryFile, 'utf8')).signedOut ?? false, false);
   });
 
   test('login clears a saved default cooldown and a late pre-login failure cannot recreate it', async t => {

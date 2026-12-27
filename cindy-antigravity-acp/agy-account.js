@@ -32,6 +32,7 @@ const {
   markIsolationUnverified,
   snapshotIsolatedStoreFiles,
 } = require('./agy-account-dir.js');
+const { isOAuthValidationNetworkError } = require('./agy-account-errors.js');
 const { isSignInRequired, openAgy, tierFromMeta } = require('./agy-client.js');
 const recovery = require('./login-recovery.js');
 const { modelsFromConfigOptions, probeFolder } = require('./agy-models.js');
@@ -181,6 +182,7 @@ async function status(params, options) {
     const identity = log ? await readStatusIdentity(log) : undefined;
     return { ...base, signedIn: true, ...(tier ? { tier } : {}), ...(models && models.length ? { models } : {}), ...identity };
   };
+  const isTransientOAuthNetworkError = () => Boolean(log && isOAuthValidationNetworkError(log.readText()));
   try {
     if (sessionId && sessionCaps.resume) {
       try {
@@ -190,7 +192,10 @@ async function status(params, options) {
         if (sessionCaps.close) await call('session/close', { sessionId }).catch(() => {});
         return answer;
       } catch (error) {
-        if (isSignInRequired(error)) return { ...base, signedIn: false };
+        if (isSignInRequired(error)) {
+          if (isTransientOAuthNetworkError()) throw error;
+          return { ...base, signedIn: false };
+        }
         // The session is gone from agy's history: check without it.
       }
     }
@@ -198,7 +203,10 @@ async function status(params, options) {
       await call('session/list', { cwd: probeFolder() });
       return await signedIn();
     } catch (error) {
-      if (isSignInRequired(error)) return { ...base, signedIn: false };
+      if (isSignInRequired(error)) {
+        if (isTransientOAuthNetworkError()) throw error;
+        return { ...base, signedIn: false };
+      }
       throw error;
     }
   } finally {
