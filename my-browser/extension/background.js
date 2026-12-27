@@ -1430,6 +1430,101 @@ function sanitizeResult(result) {
 }
 // Tab-level actions: no page script. Returns null for actions that run inside the page.
 const MAIN_WORLD_ACTIONS = new Set(['evaluate','console','requests','responseBody','dialog']);
+// captureVisibleTab can succeed with an older frame of the same document.
+// Serialize the visible-tab path (including window restoration) across jobs.
+let screenshotBusy = false, nextCaptureAt = 0;
+const frameError = () => Error('SCREENSHOT_FRAME_UNVERIFIED');
+
+// Runs in the main frame's isolated world. Never keep a mark up during backoff.
+async function screenshotProbe(phase,bits,expires,remove) {
+  const key = '__cindyFrameProbe';
+  const viewport = () => [innerWidth,innerHeight,devicePixelRatio,scrollX,scrollY,
+    visualViewport.width,visualViewport.height,visualViewport.scale,visualViewport.offsetLeft,visualViewport.offsetTop];
+  if (remove) {
+    const current = globalThis[key];
+    if (current?.bits === bits) current.clear();
+    return {view:viewport(),removed:current?.bits === bits};
+  }
+  if (globalThis[key] || Date.now() >= expires) return null;
+  if (phase === 2) return {view:viewport()};
+  const canvas = document.createElement('canvas');
+  canvas.width = 32;
+  canvas.height = 16;
+  canvas.setAttribute('aria-hidden','true');
+  canvas.style.cssText = 'all:initial!important;position:fixed!important;top:0!important;'+
+    (phase ? 'right' : 'left')+':0!important;width:32px!important;height:16px!important;'+
+    'pointer-events:none!important;z-index:2147483647!important';
+  const ctx = canvas.getContext('2d');
+  for (let i=0;i<32;i++) {
+    ctx.fillStyle = bits[i] === '1' ? '#999' : '#666';
+    ctx.fillRect(i%8*4,Math.floor(i/8)*4,4,4);
+  }
+  let finish;
+  const clear = () => {
+    finish?.();
+    canvas.remove();
+    if (globalThis[key]?.clear === clear) delete globalThis[key];
+    clearTimeout(timer);
+  };
+  const timer = setTimeout(clear,Math.min(350,expires-Date.now()));
+  globalThis[key] = {bits,clear};
+  document.documentElement.append(canvas);
+  await new Promise(resolve => {
+    finish = resolve;
+    requestAnimationFrame(()=>requestAnimationFrame(resolve));
+  });
+  const {x,y,width,height} = canvas.getBoundingClientRect();
+  return canvas.isConnected ? {view:viewport(),rect:[x,y,width,height]} : null;
+}
+
+async function screenshotPixels(url,format,view) {
+  const prefix = 'data:image/'+format+';base64,';
+  if (!url.startsWith(prefix)) throw frameError();
+  const bytes = Uint8Array.from(atob(url.slice(prefix.length)),c=>c.charCodeAt(0));
+  const bitmap = await createImageBitmap(new Blob([bytes],{type:'image/'+format}));
+  try {
+    const {width,height} = bitmap;
+    const [w,h,dpr] = view;
+    if (Math.abs(width-w*dpr)>1 || Math.abs(height-h*dpr)>1 || view[7]!==1 || view[8] || view[9]) throw frameError();
+    const ctx = new OffscreenCanvas(width,height).getContext('2d');
+    ctx.drawImage(bitmap,0,0);
+    return {width,height,pixels:new Uint32Array(ctx.getImageData(0,0,width,height).data.buffer)};
+  } finally { bitmap.close(); }
+}
+
+function hasProbe(frame,rect,bits,dpr) {
+  const [x,y,w,h] = rect;
+  if (w!==32 || h!==16 || dpr<0.75) return false;
+  const {width,height,pixels} = frame;
+  for (let i=0;i<32;i++) {
+    const col = Math.floor((x+i%8*4+2)*dpr), row = Math.floor((y+Math.floor(i/8)*4+2)*dpr);
+    if (col<0 || row<0 || col>=width || row>=height) return false;
+    const pixel = pixels[row*width+col], expected = bits[i]==='1' ? 153 : 102;
+    for (const shift of [0,8,16]) if (Math.abs(((pixel>>>shift)&255)-expected)>20) return false;
+  }
+  return true;
+}
+
+function probeRegion(rect,format,dpr) {
+  const [x,y,w,h] = rect;
+  // Chrome JPEG uses at most 16x16 MCUs. Include adjacent chroma/filter blocks.
+  const block = format==='jpeg' ? 16 : 1;
+  const low = n => (Math.floor(n*dpr/block)-2)*block;
+  const high = n => (Math.ceil(n*dpr/block)+2)*block;
+  return {left:low(x),right:high(x+w),top:low(y),bottom:high(y+h)};
+}
+
+function matchesProbe(clean,probe) {
+  const {width,height,pixels} = clean;
+  const {left,right,top,bottom} = probe.region;
+  for (let y=0,i=0;y<height;y++) {
+    for (let x=0;x<width;x++,i++) {
+      if (pixels[i]!==probe.pixels[i] && (x<left || x>=right || y<top || y>=bottom)) return false;
+    }
+  }
+  return true;
+}
+
 function watchScreenshotTarget(tab) {
   let changed = false, documentId;
   const invalidate = id => { if (id === tab.id) changed = true; };
@@ -1447,6 +1542,7 @@ function watchScreenshotTarget(tab) {
   const assertUnchanged = () => { if (changed) throw Error('SCREENSHOT_TARGET_CHANGED'); };
   return {
     assertUnchanged,
+    get documentId() { return documentId; },
     async verify(requireActive,timeout = 2000) {
       assertUnchanged();
       const [current,frame] = await withDeadline(Promise.all([
@@ -1508,7 +1604,9 @@ async function tabAction(job,tab,target) {
     if (allowed) return debuggerScreenshot(tab,a,jobTaskId);
     if (userWindowBackground) return fail('TAB_NOT_VISIBLE',"This tab is behind another tab in a window the user is using. Capturing it would switch the user's view. Open the page with open (it goes to Cindy's own window).");
     network.assertSupported(tab.url,PAGE_ACCESS);
+    if (screenshotBusy) throw frameError();
     const observed = watchScreenshotTarget(tab);
+    screenshotBusy = true;
     const format = a.type === 'jpeg' ? 'jpeg' : 'png';
     let reminimize = false, markHidden = false, dataUrl;
     try {
@@ -1541,31 +1639,102 @@ async function tabAction(job,tab,target) {
         const authorization = await fetchJSON(target.base,'/authorize',target.session,{id:job.id,url:tab.url.slice(0,PAGE_URL_MAX)},timeout).catch(() => null);
         if (authorization?.ok !== true) throw Error('SCREENSHOT_AUTH_UNVERIFIED');
       };
-      let settled = false;
-      for (let attempt = 0; ; attempt++) {
-        await verify();
-        await authorize();
-        await verify();
-        const limit = budget();
-        let image;
-        try { image = await withDeadline(chrome.tabs.captureVisibleTab(tab.windowId,{format,...(format === 'jpeg' ? {quality:85} : {})}),limit,Error('SCREENSHOT_TIMEOUT')); }
+      const checked = async promise => {
+        try { return await withDeadline(promise,budget(),Error('SCREENSHOT_TIMEOUT')); }
         catch (e) {
           observed.assertUnchanged();
-          const cause = chromeErrorCause(e);
-          if (cause === 'CAPTURE_RATE_LIMITED' && attempt < 3 && remaining() > 550) { await sleep(550); continue; }
-          if (cause === 'FRAME_NOT_READY' && !settled && remaining() > CAPTURE_SETTLE_MS + 1000) { settled = true; await sleep(CAPTURE_SETTLE_MS); continue; }
-          throw e;
+          if (e.message==='SCREENSHOT_TIMEOUT') throw e;
+          throw frameError();
         }
-        observed.assertUnchanged();
-        await authorize();
-        await verify();
-        budget();
-        dataUrl = image;
-        break;
+      };
+      const script = async args => {
+        const result = await checked(chrome.scripting.executeScript({
+          target:{tabId:tab.id,documentIds:[observed.documentId]},func:screenshotProbe,args,
+        }));
+        return result[0]?.result;
+      };
+      let settled = false, attempts = 0;
+      const capture = async (phase,previous) => {
+        for (;;) {
+          const wait = nextCaptureAt-Date.now();
+          if (wait>0) {
+            if (wait>=budget()) throw Error('SCREENSHOT_TIMEOUT');
+            await sleep(wait);
+          }
+          await verify();
+          await authorize();
+          await verify();
+          const bits = crypto.getRandomValues(new Uint32Array(1))[0].toString(2).padStart(32,'0');
+          const expires = Date.now()+Math.min(500,budget());
+          let before,after,image,failure;
+          try {
+            before = await script([phase,bits,expires,false]);
+            if (!before || (previous && JSON.stringify(previous.view)!==JSON.stringify(before.view))) throw frameError();
+            observed.assertUnchanged();
+            const limit = budget();
+            attempts++;
+            nextCaptureAt = Date.now()+550;
+            try {
+              image = await withDeadline(chrome.tabs.captureVisibleTab(tab.windowId,
+                {format,...(format==='jpeg' ? {quality:85} : {})}),limit,Error('SCREENSHOT_TIMEOUT'));
+            } catch (e) { failure = e; }
+          } finally {
+            // The isolated world also expires the layer if the worker goes away.
+            if (remaining()>0) {
+              try { after = await script([phase,bits,expires,true]); }
+              catch (e) { if (!failure) { await verify(); throw e; } }
+            }
+          }
+          observed.assertUnchanged();
+          if (failure) {
+            const cause = chromeErrorCause(failure);
+            if (cause==='CAPTURE_RATE_LIMITED' && attempts<4 && remaining()>550) { await sleep(550); continue; }
+            if (cause==='FRAME_NOT_READY' && !settled && remaining()>CAPTURE_SETTLE_MS+1000) {
+              settled = true;
+              await sleep(CAPTURE_SETTLE_MS);
+              continue;
+            }
+            throw failure;
+          }
+          await authorize();
+          await verify();
+          if ((phase<2 && !after?.removed) || JSON.stringify(before.view)!==JSON.stringify(after?.view)) throw frameError();
+          const frame = await checked(screenshotPixels(image,format,before.view));
+          if (previous && (frame.width!==previous.width || frame.height!==previous.height)) throw frameError();
+          if (phase===2) return {...frame,image};
+          if (!hasProbe(frame,before.rect,bits,before.view[2])) throw frameError();
+          const region = probeRegion(before.rect,format,before.view[2]);
+          return {...frame,region,view:before.view,rect:before.rect,bits};
+        }
+      };
+      for (let round=0; ; round++) {
+        try {
+          const first = await capture(0);
+          const second = await capture(1,first);
+          // Neither probe may hide a change from the other one.
+          if (first.bits===second.bits || first.region.right>second.region.left) throw frameError();
+          const dpr = first.view[2];
+          if (hasProbe(second,first.rect,first.bits,dpr)) throw frameError();
+          const clean = await capture(2,first);
+          if (hasProbe(clean,first.rect,first.bits,dpr) || hasProbe(clean,second.rect,second.bits,dpr)) throw frameError();
+          if (!matchesProbe(clean,first) || !matchesProbe(clean,second)) throw frameError();
+          await authorize();
+          await verify();
+          budget();
+          dataUrl = clean.image;
+          break;
+        } catch (e) {
+          observed.assertUnchanged();
+          if (e.message!=='SCREENSHOT_FRAME_UNVERIFIED') throw e;
+          budget();
+          await verify();
+          if (round || remaining()<1800) throw e;
+        }
       }
     } finally {
       observed.stop();
       if (reminimize) await chrome.windows.update(tab.windowId,{state:'minimized'}).catch(() => {});
+      screenshotBusy = false;
       if (markHidden) markAgentTab(tab.id,undefined,jobTaskId);
     }
     const data = dataUrl.slice(dataUrl.indexOf(',')+1);
@@ -1841,6 +2010,7 @@ async function handle(job,policy,target) {
     const messages = {SCREENSHOT_TIMEOUT:'Chrome did not render a frame for this window in time (it may be occluded or on another desktop space). Retry or use a DOM read.',BROWSER_PAGE_RESTRICTED:'Chrome protects this Web Store domain from extension access, including the legacy developer console. Store-installed extensions have the same restriction. Refreshing or granting site access will not help; no page content was read or modified.',ADDRESS_UNVERIFIED:'The browser could not identify an accessible current document. See reason for the document or local-URL restriction. No page content was read. Inspect the retained tab; do not open replacements or retry in a loop.',PAGE_NOT_OPEN:'This action has no open target. Inspect browser_tabs once; do not repeatedly open the URL to repair a stale action.',PAGE_CHANGED:'The existing tab navigated. No new tab was opened. Inspect browser_tabs once and use the actual URL; do not retry the old URL or invent URL variants.',TAB_ACCESS_FAILED:'The existing tab is still present but inaccessible. No replacement was opened. Check browser permissions.',PAGE_LOAD_TIMEOUT:'Loading timed out; the same tab was retained. Inspect its state once. Do not loop retries, change query strings, or open duplicate URLs.',REDIRECT_BLOCKED:'The existing tab redirected to a site that is not allowed. No replacement will be opened. Review its permissions; do not bypass the denial.'};
     const code = String(e?.message ?? '');
     if (code === 'SCREENSHOT_TARGET_CHANGED') return {...fail(code,'The screenshot target changed or could not be verified. No image was returned. Inspect browser_tabs before taking another screenshot.'),retryable:false};
+    if (code === 'SCREENSHOT_FRAME_UNVERIFIED') return {...fail(code,'Chrome could not confirm a current frame. No image was returned. Retry once when the window is visible, or use snapshot or read for page content.'),retryable:false};
     if (code === 'SCREENSHOT_AUTH_UNVERIFIED') return {...fail(code,'The screenshot authorization could not be verified. No image was returned.'),retryable:false};
     if (Object.hasOwn(messages,code)) return {...fail(code,messages[code],failureState()),...(code==='ADDRESS_UNVERIFIED' ? {reason:e.reason || 'UNKNOWN'} : {}),...(code==='PAGE_LOAD_TIMEOUT'?{tabId:e.tabId,status:e.tabStatus}:{}),retryable:false};
     // Anything else keeps the CHROME_OPERATION_FAILED code older hosts know, plus a fixed cause and a
