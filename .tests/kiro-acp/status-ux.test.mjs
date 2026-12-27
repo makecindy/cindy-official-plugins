@@ -559,6 +559,40 @@ test('settings.js clears displayed quota on transport timeout, not showing the p
   assert.match(elements.usageNote.textContent, /Timed out/);
 });
 
+test('settings.js shows stale cached balance with a warning and clears it on a fresh result', async () => {
+  const driver = await loadSettings({ manualUsage: true });
+  const { elements } = driver;
+  const stale = quota('KIRO PRO', 75, 100);
+  stale.cached = true;
+  stale.stale = true;
+  await driver.respondUsage(driver.usageRequests()[0], stale, quotaSnapshot(AVAILABLE, stale));
+  assert.equal(elements.usageSection.hidden, false);
+  assert.equal(elements.usageBars.children.length, 1);
+  assert.equal(elements.usageNote.hidden, false);
+  assert.equal(elements.usageNote.attrs['data-tone'], 'warning');
+  assert.match(elements.usageNote.textContent, /cached balance/i);
+
+  const failedStale = { ...stale, ok: false, error: 'exec-failed', message: 'probe failed' };
+  driver.channel.deliver({
+    type: 'snapshot-updated',
+    snapshot: quotaSnapshot(AVAILABLE, failedStale),
+  });
+  assert.equal(elements.usageBars.children.length, 1);
+  assert.equal(elements.usageNote.hidden, false);
+  assert.match(elements.usageNote.textContent, /KIRO PRO|cached balance/i);
+
+  const fresh = quota('KIRO PRO', 60, 100);
+  elements.usageRefresh.click();
+  await tick(5);
+  await driver.respondUsage(
+    driver.usageRequests().at(-1),
+    fresh,
+    quotaSnapshot(AVAILABLE, fresh),
+  );
+  assert.equal(elements.usageBars.children.length, 1);
+  assert.equal(elements.usageNote.hidden, true);
+});
+
 test('main.js runs sanitized diagnostics through the worker and returns the report', async () => {
   const report = {
     ok: true,

@@ -29,7 +29,7 @@ Ask 模式下，我们用一条 shell 命令验证了审批流程。执行 `slee
 - 设置页可用 `kiro-cli update --check` 只读检查 CLI 更新，并仅在用户明确点击后运行 `kiro-cli update` 原地升级。检查更新结果与解析到的 CLI 路径绑定：切换路径会清除旧的更新结果，升级前若解析路径与已检查路径不一致则拒绝执行，升级后的 `--version` 校验也始终绑定本次更新的路径而不会回退采用另一份安装的版本。维护操作串行互斥，支持取消与超时清理，日志自动脱敏 ANSI/控制字符、用户主目录路径、URL 凭据与常见令牌；升级后执行 `--version` 版本校验，不支持原地升级时给出官方手动更新指引。升级不会中断正在运行的任务或其 `kiro-cli` 进程。
 - 支持本机工作区、远程工作区（`--cindy-remote-workspace`，通过独立沙箱内的 `cindy-remote` Agent 禁用 Kiro 本地内置工具，仅允许挂载的 Cindy 远程 MCP 工具）、同账号仅宿主工具工作区（`--cindy-remote-workspace --cindy-host-tools-only`）与多账号隔离目录（`--cindy-account-dir`）。跨账号访客工作区（`--cindy-guest-workspace`）暂时停用，收到访客参数时拒绝启动且不回退普通会话。
 - 账号池登录通过 `PUT /harnesses` 发布两个固定浏览器登录方式：Google（`kiro-google` → `kiro-cli login --social google`）与 GitHub（`kiro-github` → `kiro-cli login --social github`），支持四语标签；旧 method ID `kiro-cli` 保留为普通 `kiro-cli login` 的兼容别名。两个新方式沿用隔离账号目录预检、取消/超时清理与登录后会话校验；进度只发送 `{ stage: 'waiting-for-browser' }`，失败返回通用错误，不转发登录 URL、验证码、令牌或凭据。已登录账号会先校验现有会话且不隐式登出：同 provider 重新登录可成功，不同或无法确认的 provider 会 fail-closed 拒绝。Builder ID / IAM Identity Center 设备码登录与 Pro 配置仍未发布，等待 Cindy 提供设备码展示 UI。
-- 支持套餐/赠送额度余量查询（`usage` / `usageDetail`）、实时上下文窗口环形进度（兼容 ACP V2 与 V3），以及原生 `/compact` 上下文压缩。
+- 支持套餐/赠送额度余量查询（`usage` / `usageDetail`）、实时上下文窗口环形进度（兼容 ACP V2 与 V3），以及原生 `/compact` 上下文压缩。额度探测仅复用同一已验证账号、同一 CLI 路径与同一账号缓存目录的缓存；探测失败时回退到 24 小时内的旧快照并标记 `stale: true`，在账号缓存目录持久化有上限的指数退避（30 秒起、最多 10 分钟），仅显式 `force` 请求可绕过两者。账号或路径切换绝不复用其他账号的缓存或退避，未识别登录实时查询且不缓存。诊断仅报告脱敏后的缓存匹配/年龄、活跃状态、退避状态与静态协议就绪度，不额外启动 ACP 进程。
 - 对实验模型偶发泄出的工具调用 XML 文本做流式过滤与单次自动纠偏重试，并对瞬时网络/超时错误自动退避重试。ACP 错误附带结构化 `error.data._meta.cindy` 元数据（`usage-limit` 重置时间/模型、脱敏 `network-error` 代理、`auth-required`、`overloaded` 及可操作的 `action-required` 提示），重试遵循 `Retry-After` 并带抖动，且绝不重放工具副作用状态不明的请求。
 - 在 Kiro CLI v3 上支持 `_session/steering` 轮次中插话并丢弃被覆盖的旧轮次响应；`todo_list` / `todowrite` 工具调用会转换为 ACP `plan` 步骤清单；`_kiro/terminal/shell_type` 请求会按宿主平台自动应答。
 - V3 上下文更新根据累计输出 token 上报步级 `_meta.cindy.requestUsage.outputTokens`；`modelFallback` 会更新当前模型并记录到 stderr。异步 `session/new` 模型目录超时时，从缓存目录生成兜底 `model` 配置项。经校验的 Git worktree 公共目录会加入 `additionalDirectories`，未知协议字段与 `_meta` 扩展字段原样透传。
@@ -56,7 +56,7 @@ Ask 模式下，我们用一条 shell 命令验证了审批流程。执行 `slee
 - **CLI 无法原地升级或升级失败** —— 打开插件设置页点击「检查更新」。若当前安装方式不支持原地升级，按设置页给出的官方命令或 https://kiro.dev/cli/ 手动更新；否则查看脱敏更新日志定位失败步骤后重试。
 - **仅宿主工具任务被拒绝启动** —— 请确认宿主同时传入 `--cindy-remote-workspace` 与 `--cindy-host-tools-only`，并在 `session/new` 提供唯一 HTTP MCP 服务及绝对路径 `storageDirectory`。首期仅支持显式新会话，历史恢复/加载会返回 `-32602`。
 
-- **切换账号后的额度** —— 请在设置页重新检测。额度查询仅复用同一已识别账号及 CLI 路径的缓存；CLI 无法识别账号时实时读取，不缓存额度；检测到账号切换后丢弃旧请求的迟到结果。这不等同于多账号会话隔离。
+- **切换账号后的额度** —— 请在设置页重新检测。额度查询仅复用同一已识别账号及 CLI 路径的缓存；CLI 无法识别账号时实时读取，不缓存额度；探测失败后可在 24 小时内显示带 `stale` 标记的旧缓存，同时按有上限的退避避免反复慢探测，点击「刷新额度」可绕过退避；检测到账号切换后丢弃旧请求的迟到结果。这不等同于多账号会话隔离。
 
 ## 开发与测试
 
