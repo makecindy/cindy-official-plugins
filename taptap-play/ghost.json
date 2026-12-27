@@ -8,7 +8,7 @@
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
   "version": "0.15.2",
   "author": "zqchris",
-  "releaseNotes": "Synced bundled taptap-play CLI (1.0.0+90dc99c4df) for the updated open-publishing devModel requirement: devModel is now required in game.json when publishing or updating, accepting a concrete lead AI model release name, \"human-only\" for hand-coded games, or \"undisclosed\" (with gentle guidance and a note that \"undisclosed\" may affect recommendation and discovery exposure). Updated Studio manual and check guidance to match.",
+  "releaseNotes": "The game controller button at the top of a task now opens the latest preview directly, even when a new version was renamed or moved to another folder. Earlier previews stay on their cards in the conversation. A menu still appears when the task has previews of different published games.\nPreviews nobody is viewing or editing now close after 2 hours, so they no longer use up the local ports that new previews need. Tap Play on the card to start one again.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",

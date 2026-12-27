@@ -3649,7 +3649,7 @@ test('试玩快捷入口仅绑定 open_phone，恢复和停止只更新同任务
   }
 });
 
-test('同一款游戏换文件夹改版：任务快捷入口只指向最新的试玩，旧卡仍可单独打开', async () => {
+test('任务快捷入口只指向最新的试玩，换文件夹或改名都一样，旧卡仍可单独打开', async () => {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-shortcut-copies-')));
   const worker = startWorker(tmp);
   const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
@@ -3689,7 +3689,57 @@ test('同一款游戏换文件夹改版：任务快捷入口只指向最新的�
     await preview('c3', 'v1/game');
     assert.deepEqual(shortcuts(), ['b1', 'c1', 'o1']);
     assert.doesNotMatch(cards.get('c1').html, /有更新的试玩/);
+    // 没发布过又改了名：认不出是哪一款，入口也只留最新的，其他任务不受影响
+    add('v3', '迷宫手记'); add('v4', '我的迷宫');
+    await preview('c4', 'v3/game');
+    assert.deepEqual(shortcuts(), ['b1', 'c4']);
+    await preview('c5', 'v4/game');
+    assert.deepEqual(shortcuts(), ['b1', 'c5']);
+    assert.match(cards.get('c4').html, /data-ghost-action="open_phone"/);
+    assert.match(cards.get('c4').html, /有更新的试玩/);
   } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('没人看的预览闲置后自动关闭并让出端口，开着工作台或还在改文件时不关，再打开会重新启动', async () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-preview-idle-')));
+  const idleMs = 1200;
+  const worker = startWorker(tmp, undefined, { TAPTAP_PLAY_PREVIEW_IDLE_MS: String(idleMs) });
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const alive = url => fetch(url).then(async r => { await r.arrayBuffer(); return r.ok; }, () => false);
+  const open = dir => worker.request('preview/start', { workdir: tmp, dir, sessionId: 'a' });
+  const watching = new AbortController();
+  try {
+    for (const dir of ['idle', 'watched', 'edited']) {
+      fs.mkdirSync(path.join(tmp, dir));
+      fs.writeFileSync(path.join(tmp, dir, 'game.json'), JSON.stringify({ title: dir }));
+      fs.writeFileSync(path.join(tmp, dir, 'index.html'), '<!doctype html><title>x</title>');
+    }
+    const [idle, watched, edited] = [await open('idle'), await open('watched'), await open('edited')];
+    const studio = new URL(watched.studioUrl);
+    const events = await fetch(`${studio.origin}/_studio/events?game=${watched.gameKey}`, { signal: watching.signal });
+    assert.equal(events.status, 200);
+    for (let i = 0; i < 12; i++) {
+      await wait(idleMs / 4);
+      fs.writeFileSync(path.join(tmp, 'edited', 'index.html'), `<!doctype html><title>${i}</title>`);
+    }
+    // 先查这两个：请求本身也算使用
+    assert.equal(await alive(watched.mobilePreviewUrl), true);
+    assert.equal(await alive(edited.mobilePreviewUrl), true);
+    assert.equal(await alive(idle.mobilePreviewUrl), false);
+
+    const again = await open('idle');
+    assert.equal(again.ok, true);
+    assert.equal(await alive(again.mobilePreviewUrl), true);
+
+    // 关掉工作台后重新计时
+    watching.abort();
+    await wait(idleMs * 3);
+    assert.equal(await alive(watched.mobilePreviewUrl), false);
+  } finally {
+    watching.abort();
     await worker.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
