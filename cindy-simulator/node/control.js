@@ -97,7 +97,7 @@
     if (r.status === 403) throw Object.assign(Error('VIEWER_EXPIRED'), { code: 'VIEWER_EXPIRED' });
     const p = await r.json();
     if (!r.ok || p.ok === false) throw Object.assign(Error(p.errorCode || 'CONTROL_FAILED'), {
-      code: p.errorCode, bootFailure: ['ANDROID_BOOT_FAILED','ANDROID_BOOT_TIMEOUT'].includes(p.errorCode) ? p.message : undefined,
+      code: p.errorCode, bootFailure: (p.bootDiscovery===true || ['ANDROID_BOOT_FAILED','ANDROID_BOOT_TIMEOUT'].includes(p.errorCode)) ? p.message : undefined,
     });
     return p;
   }

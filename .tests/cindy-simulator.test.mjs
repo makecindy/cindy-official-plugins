@@ -46,6 +46,7 @@ import './baguette/native-spatial-protocol.test.cjs';
 import './baguette/agent-health.test.cjs';
 import './baguette/android.test.cjs';
 import './baguette/android-renderer.test.cjs';
+import './baguette/android-boot.test.cjs';
 
 import './baguette/android-parity.test.cjs';
 import './baguette/android-gestures.test.cjs';
