@@ -146,7 +146,7 @@ function message(text, error = false) {
   clearTimeout(messageTimer); if (text && !error && !batch) messageTimer = setTimeout(() => message(''), 4000);
 }
 function errorText(r) {
-  if (['ANDROID_BOOT_FAILED','ANDROID_BOOT_TIMEOUT'].includes(r?.errorCode) && r.message) return r.message;
+  if ((r?.bootDiscovery===true || ['ANDROID_BOOT_FAILED','ANDROID_BOOT_TIMEOUT'].includes(r?.errorCode)) && r.message) return r.message;
   return ({ BUSY: T.busy, TIMEOUT: T.timeout, PLUGIN_OFF: T.pluginOff, RUNTIME_DISABLED: T.pausedTitle, TASK_NOT_BOUND:T.noTask, HOST_UPDATE_REQUIRED:T.hostUpdate })[r?.errorCode || r?.code] || T.failed; }
 function select(udid) { selected = udid; try { localStorage.setItem(SELECTED, udid || ''); } catch {} render(); }
 

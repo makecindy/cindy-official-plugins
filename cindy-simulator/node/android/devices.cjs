@@ -140,7 +140,9 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:
     if(ep&&p.audioEnabled!==undefined&&(await audioStatus(d)).enabled!==p.audioEnabled)throw fail('AUDIO_RESTART_REQUIRED','改变安卓电脑声音需要重启设备。确认 App 可以退出后，使用 device action=audio restart=true。');
     if(!local.ready)throw fail('ANDROID_SETUP_REQUIRED','Open simulator setup to install the Android environment.');
     const requestedGpuMode=chosenGpuMode;
-    let started=false,gpu=null,termination,fallback;
+    let started=false,gpu=null,termination,fallback,attempt;
+    const zh=p._locale==='zh-CN';
+    const exitLabel=()=>Number.isSafeInteger(attempt?.exitCode)?(zh?'退出码 ':'exit code ')+attempt.exitCode:'';
     const failureText=()=>fallback?('Requested '+requestedGpuMode+'. '+fallback.reason+'. Fallback to '+fallback.mode+'. '):'';
     const launch=async mode=>{
       const configPath=path.join(d.directory,'config.ini'),config=ini(await fs.readFile(configPath,'utf8'));
@@ -158,12 +160,17 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:
       }
       children.add(child);processes.set(d.udid,child);started=true;gpu=mode;
       child.requestedGpuMode=requestedGpuMode;
+      // A late exit belongs to the child that registered this handler, never its replacement.
+      const current={};attempt=current;
       const stopped=reason=>{
         if(processes.get(d.udid)===child){termination=reason;processes.delete(d.udid);}
         children.delete(child);
       };
       child.once('error',()=>stopped('process error'));
-      child.once('exit',(code,signal)=>stopped(signal?'signal '+signal:'exit '+code));
+      child.once('exit',(code,signal)=>{
+        if(Number.isSafeInteger(code))current.exitCode=code;
+        stopped(signal?'signal '+signal:'exit '+code);
+      });
       try{await logs.close();}catch(e){e.execution='unknown';throw e;}
     };
     if(!ep&&!processes.has(d.udid)){
@@ -178,7 +185,14 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:
     }
     const deadline=p._deadline??Date.now()+105000;
     while(Date.now()<deadline-1000){
-      try{ep=await endpoint(d);}catch(e){if(started)e.execution='unknown';throw e;}
+      try{ep=await endpoint(d);}catch(e){
+        if(!started)throw e;
+        // Discovery may fail before the stopped-process check. Never expose the filesystem error.
+        const detail=[zh?'查找设备':'discovery',exitLabel()].filter(Boolean).join(zh?'，':', ');
+        const message=zh?'安卓启动未完成（'+detail+'）。请先刷新设备列表。'
+          :'Android startup did not complete ('+detail+'). Refresh the device list before retrying.';
+        throw Object.assign(fail(e.code||'ANDROID_BOOT_FAILED',failureText()+message,'unknown'),{bootDiscovery:true});
+      }
       if(ep){try{const r=await adb(d,['shell','getprop','sys.boot_completed'],{deadline,timeout:3000});if(r.stdout==='1')return {udid:d.udid,state:'Booted',platform:'android',execution:started?'executed':'not_executed',requestedGpuMode:processes.get(d.udid)?.requestedGpuMode||'unknown',renderer:await renderer(d),...(fallback?{fallback}:{})};}catch{}}
       if(started&&!processes.has(d.udid)){
         // A host without a usable GPU exits during startup. Retry once with
@@ -194,7 +208,12 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:
       }
       await sleep(500);
     }
-    throw fail('ANDROID_BOOT_TIMEOUT',failureText()+'Android is still starting. Refresh devices before trying to start it again.','unknown');
+    // The last sleep can observe an exit without leaving time for another poll.
+    const exit=exitLabel();
+    const timeout=exit?(zh?'安卓启动超时（'+exit+'）。请先刷新设备列表。'
+      :'Android startup timed out ('+exit+'). Refresh devices before trying to start it again.')
+      :'Android is still starting. Refresh devices before trying to start it again.';
+    throw fail('ANDROID_BOOT_TIMEOUT',failureText()+timeout,'unknown');
   }
   async function shutdown(p){
     const d=await target(p,false);if(!d.endpoint){

@@ -711,7 +711,7 @@ function startWorker() {
       return reply({jsonrpc:'2.0',id:request.id,result:{ok:true,running}});
     }
       try {reply({jsonrpc:'2.0',id:request.id,result:{ok:true,...await runtime.request(request.method,request.params)}});}
-      catch(e){reply({jsonrpc:'2.0',id:request.id,result:{ok:false,errorCode:e.code||'FAILED',message:e.message,execution:e.execution||'not_executed',...(e.busy?{busy:e.busy}:{})}});}
+      catch(e){reply({jsonrpc:'2.0',id:request.id,result:{ok:false,errorCode:e.code||'FAILED',message:e.message,execution:e.execution||'not_executed',...(e.busy?{busy:e.busy}:{}),...(e.bootDiscovery===true?{bootDiscovery:true}:{})}});}
   });
   input.on('close',stop);process.on('SIGTERM',stop);process.on('SIGINT',stop);
 }

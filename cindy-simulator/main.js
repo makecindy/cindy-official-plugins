@@ -395,7 +395,7 @@ const PAGE_ACTIONS = {
   android_plan: () => worker('android_setup_plan', {}),
   android_status: () => worker('android_setup_status', {}),
   android_install: (m) => str(m.planId) && m.acceptLicenses === true && worker('android_setup_install', {planId:m.planId, acceptLicenses:true}),
-  boot: (m) => str(m.udid) && worker('settings_boot', {udid:m.udid, memoryMode:m.memoryMode}),
+  boot: (m, l) => str(m.udid) && worker('settings_boot', {udid:m.udid, memoryMode:m.memoryMode, _locale:l}),
   restart_device: (m) => str(m.udid) && worker('settings_restart', {udid:m.udid, memoryMode:m.memoryMode}),
   shutdown: (m) => str(m.udid) && worker('settings_shutdown', {udid:m.udid}),
   rename: (m) => str(m.udid) && str(m.name, 64) && worker('rename_device', {udid:m.udid, name:m.name}),
