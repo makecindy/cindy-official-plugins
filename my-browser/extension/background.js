@@ -1448,16 +1448,21 @@ async function screenshotProbe(phase,bits,expires,remove) {
   if (globalThis[key] || Date.now() >= expires) return null;
   if (phase === 2) return {view:viewport()};
   const canvas = document.createElement('canvas');
-  canvas.width = 32;
-  canvas.height = 16;
+  // Keep each cell at least four physical pixels wide even at 25% zoom.
+  const cell = Math.max(4,Math.ceil(4/devicePixelRatio));
+  canvas.width = 8*cell;
+  canvas.height = 4*cell;
+  // A manual popover paints above fullscreen elements and modal backdrops
+  // without dismissing the page's own top-layer UI or taking focus.
+  canvas.popover = 'manual';
   canvas.setAttribute('aria-hidden','true');
   canvas.style.cssText = 'all:initial!important;position:fixed!important;top:0!important;'+
-    (phase ? 'right' : 'left')+':0!important;width:32px!important;height:16px!important;'+
+    (phase ? 'right' : 'left')+':0!important;width:'+canvas.width+'px!important;height:'+canvas.height+'px!important;'+
     'pointer-events:none!important;z-index:2147483647!important';
   const ctx = canvas.getContext('2d');
   for (let i=0;i<32;i++) {
     ctx.fillStyle = bits[i] === '1' ? '#999' : '#666';
-    ctx.fillRect(i%8*4,Math.floor(i/8)*4,4,4);
+    ctx.fillRect(i%8*cell,Math.floor(i/8)*cell,cell,cell);
   }
   let finish;
   const clear = () => {
@@ -1469,6 +1474,7 @@ async function screenshotProbe(phase,bits,expires,remove) {
   const timer = setTimeout(clear,Math.min(350,expires-Date.now()));
   globalThis[key] = {bits,clear};
   document.documentElement.append(canvas);
+  canvas.showPopover();
   await new Promise(resolve => {
     finish = resolve;
     requestAnimationFrame(()=>requestAnimationFrame(resolve));
@@ -1494,10 +1500,11 @@ async function screenshotPixels(url,format,view) {
 
 function hasProbe(frame,rect,bits,dpr) {
   const [x,y,w,h] = rect;
-  if (w!==32 || h!==16 || dpr<0.75) return false;
+  const cell = Math.max(4,Math.ceil(4/dpr));
+  if (Math.abs(w-8*cell)>0.1 || Math.abs(h-4*cell)>0.1) return false;
   const {width,height,pixels} = frame;
   for (let i=0;i<32;i++) {
-    const col = Math.floor((x+i%8*4+2)*dpr), row = Math.floor((y+Math.floor(i/8)*4+2)*dpr);
+    const col = Math.floor((x+(i%8+0.5)*cell)*dpr), row = Math.floor((y+(Math.floor(i/8)+0.5)*cell)*dpr);
     if (col<0 || row<0 || col>=width || row>=height) return false;
     const pixel = pixels[row*width+col], expected = bits[i]==='1' ? 153 : 102;
     for (const shift of [0,8,16]) if (Math.abs(((pixel>>>shift)&255)-expected)>20) return false;

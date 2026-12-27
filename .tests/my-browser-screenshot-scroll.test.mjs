@@ -439,3 +439,59 @@ test('the previous round cannot supply the next probe image',async()=>{
   assertWithheld(h,await screenshot(h),'SCREENSHOT_FRAME_UNVERIFIED');
   assert.equal(n,3);
 });
+
+test('zoomed-out probes remain readable but still require all 32 bits',()=>{
+  const {hasProbe}=harness().context;
+  const bits='10110001'.repeat(4);
+  const pixels=new Uint32Array(32*16);
+  for(let i=0;i<pixels.length;i++){
+    const bit=bits[Math.floor(i/128)*8+Math.floor(i%32/4)];
+    pixels[i]=bit==='1'?0xff999999:0xff666666;
+  }
+  for(const dpr of [0.25,0.5,2/3]){
+    const rect=[0,0,32/dpr,16/dpr],frame={width:32,height:16,pixels};
+    assert.equal(hasProbe(frame,rect,bits,dpr),true);
+    assert.equal(hasProbe(frame,rect,bits.slice(0,-1)+'0',dpr),false);
+  }
+});
+
+test('frame probes stay visible above modal and fullscreen content at reduced zoom',
+  {skip:!process.env.PLAYWRIGHT_CORE,timeout:60000},async()=>{
+    const {chromium}=require(process.env.PLAYWRIGHT_CORE);
+    const browser=await chromium.launch({headless:true});
+    try {
+      const {screenshotProbe,hasProbe,screenshotPixels}=harness().context;
+      for(const dpr of [1,2/3,0.5,0.25]){
+        const page=await browser.newPage({viewport:{width:1000,height:560},deviceScaleFactor:dpr});
+        await page.setContent('<style>dialog::backdrop{background:green}</style><dialog><button>OK</button></dialog><canvas id="player"></canvas>');
+        // Exercise the actual injected function and pixel reader in Chromium.
+        await page.addScriptTag({content:[screenshotProbe,hasProbe,screenshotPixels].join('\n')});
+        for(const fullscreen of [false,true]){
+          await page.evaluate(async fullscreen=>{
+            const dialog=document.querySelector('dialog');
+            if(!fullscreen)return dialog.showModal();
+            dialog.close();
+            await document.querySelector('#player').requestFullscreen();
+          },fullscreen);
+          const state=()=>page.evaluate(()=>[document.querySelector('dialog').open,document.fullscreenElement?.id,document.activeElement.tagName]);
+          const before=await state();
+          assert.equal(before[0],!fullscreen);
+          if(fullscreen)assert.equal(before[1],'player');
+          for(const phase of [0,1]){
+            const bits='10110001'.repeat(4);
+            const probe=await page.evaluate(([phase,bits])=>screenshotProbe(phase,bits,Date.now()+500,false),[phase,bits]);
+            const image=await page.screenshot({scale:'device'});
+            const matched=await page.evaluate(async({probe,bits,url})=>{
+              const frame=await screenshotPixels(url,'png',probe.view);
+              return hasProbe(frame,probe.rect,bits,devicePixelRatio);
+            },{probe,bits,url:'data:image/png;base64,'+image.toString('base64')});
+            assert.equal(matched,true,JSON.stringify({dpr,fullscreen,phase}));
+            await page.evaluate(bits=>screenshotProbe(0,bits,0,true),bits);
+            assert.equal(await page.locator('canvas').count(),1);
+            assert.deepEqual(await state(),before);
+          }
+        }
+        await page.close();
+      }
+    } finally { await browser.close(); }
+  });
