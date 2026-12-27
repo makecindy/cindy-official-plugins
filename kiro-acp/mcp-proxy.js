@@ -760,22 +760,46 @@ function createMcpProxy(options = {}) {
       if (type.toLowerCase().includes('text/event-stream')) {
         const decoder = new TextDecoder();
         let buffer = '';
-        const writeLine = async (line) => {
-          let next = line;
-          const match = /^data:\s*/.exec(line);
-          if (match) {
-            try {
-              const parsed = JSON.parse(line.slice(match[0].length).trim());
-              const eol = line.endsWith('\r\n') ? '\r\n' : (line.endsWith('\n') ? '\n' : '');
-              const rewritten = Array.isArray(parsed)
-                ? parsed.map((item) => rewriteOutgoing(route, item))
-                : rewriteOutgoing(route, parsed);
-              next = `data: ${JSON.stringify(rewritten)}${eol}`;
-            } catch {
-              // Keep non-JSON event lines unchanged.
+        let eventLines = [];
+        const flushEvent = async (separator = '') => {
+          if (eventLines.length === 0) {
+            return separator ? writeStreamChunk(res, separator) : true;
+          }
+          const dataLines = [];
+          const otherLines = [];
+          for (const rawLine of eventLines) {
+            const lineNoEol = rawLine.replace(/\r?\n$/, '');
+            if (lineNoEol.startsWith('data:')) {
+              const value = lineNoEol.slice(5);
+              dataLines.push(value.startsWith(' ') ? value.slice(1) : value);
+            } else {
+              otherLines.push(rawLine);
             }
           }
-          return writeStreamChunk(res, next);
+          const rawEvent = eventLines.join('') + separator;
+          eventLines = [];
+          if (dataLines.length === 0) {
+            return writeStreamChunk(res, rawEvent);
+          }
+          try {
+            const parsed = JSON.parse(dataLines.join('\n'));
+            const rewritten = Array.isArray(parsed)
+              ? parsed.map((item) => rewriteOutgoing(route, item))
+              : rewriteOutgoing(route, parsed);
+            const eol = separator.includes('\r\n') ? '\r\n' : '\n';
+            const out = `${otherLines.join('')}data: ${JSON.stringify(rewritten)}${eol}${separator}`;
+            return writeStreamChunk(res, out);
+          } catch {
+            // Keep non-JSON SSE events unchanged.
+            return writeStreamChunk(res, rawEvent);
+          }
+        };
+        const handleLine = async (line) => {
+          if (line === '\n' || line === '\r\n') {
+            return flushEvent(line);
+          }
+          eventLines.push(line);
+          return true;
         };
         for await (const chunk of upstream.body) {
           buffer += decoder.decode(chunk, { stream: true });
@@ -784,12 +808,13 @@ function createMcpProxy(options = {}) {
           while ((index = buffer.indexOf('\n', start)) >= 0) {
             const line = buffer.slice(start, index + 1);
             start = index + 1;
-            if (!(await writeLine(line))) return;
+            if (!(await handleLine(line))) return;
           }
           if (start > 0) buffer = buffer.slice(start);
         }
         buffer += decoder.decode();
-        if (buffer && !(await writeLine(buffer))) return;
+        if (buffer && !(await handleLine(buffer))) return;
+        if (!(await flushEvent(''))) return;
         if (!res.writableEnded) res.end();
         return;
       }

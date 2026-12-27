@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, '..', '..');
 const bridge = require(path.join(root, 'kiro-acp', 'bridge.js'));
-const { createMcpProxy } = require(path.join(root, 'kiro-acp', 'mcp-proxy.js'));
+const { createMcpProxy, parseMcpBody } = require(path.join(root, 'kiro-acp', 'mcp-proxy.js'));
 const entryPath = path.join(root, 'kiro-acp', 'kiro-acp.js');
 
 function delay(ms) {
@@ -1424,4 +1424,69 @@ test('cleanup DELETE refuses HTTP redirects without leaking auth or session head
   await proxy.close();
   assert.equal(originDeleteHits, 1, 'origin receives cleanup DELETE');
   assert.equal(target.received.length, 0, 'redirect target must receive no DELETE or headers');
+});
+
+test('rewrites multi-line SSE tools/list events without losing aliases', async (t) => {
+  const peer = await startMockMcpServer(['dup']);
+  const multiline = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      if (req.method === 'DELETE') {
+        res.writeHead(204).end();
+        return;
+      }
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+      if (body.method === 'initialize') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'multi', version: '1.0.0' } },
+        }));
+        return;
+      }
+      if (body.method === 'notifications/initialized') {
+        res.writeHead(202).end();
+        return;
+      }
+      if (body.method === 'tools/list') {
+        const pretty = JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { tools: [{ name: 'dup', description: 'dup', inputSchema: { type: 'object' } }] },
+        }, null, 2);
+        const sse = `event: message\n${pretty.split('\n').map((line) => `data: ${line}`).join('\n')}\n\n`;
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end(sse);
+        return;
+      }
+      res.writeHead(404).end();
+    });
+  });
+  await new Promise((resolve) => multiline.listen(0, '127.0.0.1', resolve));
+  const multiUrl = `http://127.0.0.1:${multiline.address().port}/mcp`;
+  const proxy = createMcpProxy();
+  t.after(async () => {
+    await proxy.close();
+    multiline.closeAllConnections?.();
+    await new Promise((resolve) => multiline.close(() => resolve()));
+    await peer.close();
+  });
+  await proxy.start();
+  const registered = await proxy.register([
+    { type: 'http', name: 'cindy_multi', url: multiUrl, headers: [] },
+    { type: 'http', name: 'cindy_peer', url: peer.url, headers: [] },
+  ]);
+  const listRes = await fetch(registered[0].url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/list', params: {} }),
+  });
+  assert.equal(listRes.status, 200);
+  const text = await listRes.text();
+  assert.match(text, /^event: message\n/);
+  const msgs = parseMcpBody(text, listRes.headers.get('content-type'));
+  assert.equal(msgs.length, 1);
+  assert.deepEqual(msgs[0].result.tools.map((tool) => tool.name), ['multi__dup']);
 });
