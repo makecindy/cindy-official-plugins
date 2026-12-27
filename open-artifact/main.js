@@ -64,6 +64,16 @@ async function stageWriteArgs(params) {
   return { ...call, argsTransfer: transfer };
 }
 
+async function resolveDestination(session) {
+  if (typeof session !== 'string' || !session.trim()) return null;
+  const target = await cindy.targets.resolve({ session });
+  if (target?.kind === 'task' && target.id === session) return { kind: 'task', id: session };
+  if (target?.kind === 'bot' && typeof target.id === 'string' && target.id.trim()) {
+    return { kind: 'bot', id: target.id };
+  }
+  return null;
+}
+
 async function answerHost({ method, params }) {
   const { id, session, url, text, requestKey } = params;
   let answer = method === 'artifact/wake' ? 'failed' : false;
@@ -75,26 +85,28 @@ async function answerHost({ method, params }) {
         answer = opened?.ok === true;
       }
     } else if (method === 'artifact/confirm-adopt') {
-      const target = await cindy.targets.resolve({ session });
-      if (target?.kind === 'task' && target.id === session) {
+      const target = await resolveDestination(session);
+      if (target) {
         const title = params.title.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 70) || 'Untitled work';
-        const destination = session.slice(0, 64);
+        const destination = target.kind === 'bot'
+          ? `bot ${target.id.replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 64)}`
+          : `task ${session.slice(0, 64)}`;
         const previous = params.owner?.replace(/^cindy:/, '').replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 64);
-        const action = previous ? `Transfer “${title}” from task ${previous} to task ${destination}?` : `Adopt “${title}” into task ${destination}?`;
+        const action = previous ? `Transfer “${title}” from task ${previous} to ${destination}?` : `Adopt “${title}” into ${destination}?`;
         const consent = await cindy.confirm({
-          body: `${action} New comments and edit requests will go to that task.`,
+          body: `${action} New comments and edit requests will go to that ${target.kind}.`,
           danger: params.owner !== null,
         });
         if (consent?.ok === true && consent.confirmed === true) {
-          const current = await cindy.targets.resolve({ session });
-          answer = current?.kind === 'task' && current.id === session;
+          const current = await resolveDestination(session);
+          answer = current?.kind === target.kind && current.id === target.id;
         }
       }
     } else {
-      const target = await cindy.targets.resolve({ session });
-      if (target?.kind === 'task' && target.id === session) {
+      const target = await resolveDestination(session);
+      if (target) {
         const result = await cindy.targets.send({
-          target: { kind: 'task', id: session }, requestKey, text, delivery: 'queue',
+          target, requestKey, text, delivery: 'queue',
         });
         if (result?.accepted === true) answer = 'queued';
       }
