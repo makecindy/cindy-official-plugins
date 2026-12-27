@@ -6,7 +6,7 @@ import test from 'node:test';
 
 const source = await readFile(new URL('../open-artifact/main.js', import.meta.url), 'utf8');
 
-function harness({ accepted = true, openDuringCall = true, confirmation = { ok: true, confirmed: true }, nodeResponse } = {}) {
+function harness({ resolve = ({ session }) => ({ kind: 'task', id: session }), send, accepted = true, openDuringCall = true, confirmation = { ok: true, confirmed: true }, nodeResponse } = {}) {
   let onMessage;
   const calls = [];
   const cindy = {
@@ -15,8 +15,8 @@ function harness({ accepted = true, openDuringCall = true, confirmation = { ok: 
     async preview(args) { calls.push(['preview', args]); return { ok: true }; },
     async confirm(args) { calls.push(['confirm', args]); return confirmation; },
     targets: {
-      async resolve({ session }) { return { kind: 'task', id: session }; },
-      async send(args) { calls.push(['send', args]); return { accepted }; },
+      resolve,
+      async send(args) { calls.push(['send', args]); return send ? send(args) : { accepted }; },
     },
     node: {
       async request(frame) {
@@ -336,6 +336,68 @@ test('a wake acknowledges queue acceptance and retains the same request key on r
     await onMessage(event);
     assert.deepEqual(calls.filter(([type]) => type === 'send').map(([, frame]) => frame.requestKey), ['same-key', 'same-key']);
     assert.equal(calls.at(-1)[1].params.answer, accepted ? 'queued' : 'failed');
+  }
+});
+
+const bot = { kind: 'bot', id: 'bot-one' };
+const wake = {
+  type: 'event', name: 'node-notification', method: 'artifact/wake',
+  params: { id: 'wake-bot', session: 'home-one', requestKey: 'edit-one', text: 'Change A to B' },
+};
+const adopt = {
+  ...wake, method: 'artifact/confirm-adopt',
+  params: { id: 'adopt-bot', session: 'home-one', title: 'A', owner: null },
+};
+
+test('bot wake preserves the host deduplication key and queues only to the resolved bot', async () => {
+  const { calls, onMessage } = harness({ resolve: ({ session }) => session === 'home-one' ? bot : null });
+  for (let i = 0; i < 2; i++) {
+    await onMessage(wake);
+    assert.equal(calls.at(-1)[1].params.answer, 'queued');
+  }
+  const sends = calls.filter(([type]) => type === 'send');
+  assert.equal(sends.length, 2);
+  for (const [, frame] of sends) {
+    assert.deepEqual(structuredClone(frame), {
+      target: bot, requestKey: 'edit-one', text: 'Change A to B', delivery: 'queue',
+    });
+  }
+});
+
+test('unavailable or unrelated targets cannot receive wakes or prompt adoption', async () => {
+  for (const resolve of [
+    () => null, () => { throw new Error('TARGET_UNAVAILABLE'); },
+    () => ({ kind: 'task', id: 'other' }), () => ({ kind: 'project', id: 'home-one' }),
+    () => ({ kind: 'bot', id: ' ' }), () => ({ kind: 'bot' }),
+  ]) {
+    const { calls, onMessage } = harness({ resolve });
+    await onMessage(wake);
+    await onMessage(adopt);
+    assert.deepEqual(calls.map(([type, frame]) => [type, frame.method, frame.params?.answer]), [
+      ['node', 'host/complete', 'failed'], ['node', 'host/complete', false],
+    ]);
+  }
+});
+
+test('bot wake requires explicit acceptance even when send completes', async () => {
+  for (const send of [
+    () => ({ accepted: false }), () => ({ accepted: 'true' }), () => undefined,
+    () => { throw new Error('disconnected'); },
+  ]) {
+    const { calls, onMessage } = harness({ resolve: () => bot, send });
+    await onMessage(wake);
+    assert.equal(calls[0][0], 'send');
+    assert.equal(calls.at(-1)[1].params.answer, 'failed');
+  }
+});
+
+test('adoption rechecks the confirmed bot identity after consent', async () => {
+  for (const current of [bot, { kind: 'bot', id: 'other' }, { kind: 'task', id: 'home-one' }, null]) {
+    const targets = [bot, current];
+    const { calls, onMessage } = harness({ resolve: () => targets.shift() });
+    await onMessage(adopt);
+    assert.match(calls[0][1].body, /into bot bot-one/);
+    assert.equal(calls.at(-1)[1].params.answer, current === bot);
   }
 });
 
