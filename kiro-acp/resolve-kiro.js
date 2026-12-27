@@ -30,6 +30,7 @@ const ENGINE_MODE_FILE = 'engine-mode.json';
 const ENGINE_MODES = Object.freeze(['auto', 'v3', 'v2']);
 const MAX_ENGINE_MODE_FILE_BYTES = 4 * 1024;
 const USAGE_CACHE_FILE = 'usage-cache.json';
+const USAGE_RETRY_FILE = 'usage-retry.json';
 const MODEL_CATALOG_FILE = 'model-catalog.json';
 const MAX_CHOSEN_PATH = 1024;
 const MAX_CHOSEN_FILE_BYTES = 16 * 1024;
@@ -721,6 +722,11 @@ function usageCacheFile(options) {
   return ctx.p.join(cacheStoreRoot(options), USAGE_CACHE_FILE);
 }
 
+function usageRetryFile(options) {
+  const ctx = context(options);
+  return ctx.p.join(cacheStoreRoot(options), USAGE_RETRY_FILE);
+}
+
 function modelCatalogFile(options) {
   const ctx = context(options);
   return ctx.p.join(cacheStoreRoot(options), MODEL_CATALOG_FILE);
@@ -738,12 +744,33 @@ function writeUsageCache(nextCache, options) {
   }
 }
 
+function readUsageRetryState(options) {
+  return readJsonCacheFile(usageRetryFile(options));
+}
+
+function writeUsageRetryState(state, options) {
+  try {
+    writeJsonAtomic(usageRetryFile(options), state);
+  } catch {
+    // Ignore retry state write errors.
+  }
+}
+
+function clearUsageRetryState(options) {
+  try {
+    fs.rmSync(usageRetryFile(options), { force: true });
+  } catch {
+    // Ignore retry state cleanup errors.
+  }
+}
+
 function clearUsageCache(options) {
   try {
     fs.rmSync(usageCacheFile(options), { force: true });
   } catch {
     // Ignore cache cleanup errors.
   }
+  clearUsageRetryState(options);
 }
 
 function touchActiveTimestamp(nowMs = Date.now(), options) {
@@ -1044,6 +1071,7 @@ module.exports = {
   ENGINE_MODES,
   clearChosenKiro,
   clearUsageCache,
+  clearUsageRetryState,
   engineModeFile,
   detectKiro,
   findKiroCandidates,
@@ -1063,6 +1091,7 @@ module.exports = {
   readEngineMode,
   readModelCatalogCache,
   readUsageCache,
+  readUsageRetryState,
   resolveKiroChoice,
   resolveKiroLaunchChoice,
   runKiroCommand,
@@ -1070,7 +1099,9 @@ module.exports = {
   storeRoot,
   touchActiveTimestamp,
   usageCacheFile,
+  usageRetryFile,
   writeEngineMode,
+  writeUsageRetryState,
   writeModelCatalogCache,
   writeUsageCache,
 };

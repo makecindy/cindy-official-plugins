@@ -20,15 +20,19 @@ function makeMockKiro(t, scriptBody) {
   return { dir, binDir, home, kiroPath, env: { HOME: home, PATH: `${binDir}:/usr/bin:/bin` } };
 }
 
-test('clearUsageCache removes the cached usage file', (t) => {
+test('clearUsageCache removes cached usage and retry state files', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-usage-clear-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const options = { cacheRoot: dir };
   const file = resolveKiro.usageCacheFile(options);
+  const retry = resolveKiro.usageRetryFile(options);
   resolveKiro.writeUsageCache({ updatedAt: 1 }, options);
+  resolveKiro.writeUsageRetryState({ failures: 1 }, options);
   assert.equal(fs.existsSync(file), true);
+  assert.equal(fs.existsSync(retry), true);
   resolveKiro.clearUsageCache(options);
   assert.equal(fs.existsSync(file), false);
+  assert.equal(fs.existsSync(retry), false);
 });
 
 test('parseKiroVersion extracts SemVer from CLI output', () => {
