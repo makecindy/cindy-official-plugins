@@ -64,6 +64,54 @@ async function stageWriteArgs(params) {
   return { ...call, argsTransfer: transfer };
 }
 
+// A failed live wake can go to the inbox, a waiting tool or neither. Only the
+// daemon knows which happened. Keep this notice independent of message content.
+const wakeNotices = {
+  'zh-CN': {
+    not_sent: '未发起自动唤醒。\n原对话没回应，再提醒查看作品留言。',
+    unknown: '无法确认入队。\n请回原对话核对进度，先别重发。',
+  },
+  en: {
+    not_sent: 'The original chat wasn’t woken automatically. If there’s no reply, ask Cindy there to check the artifact’s feedback.',
+    unknown: 'We couldn’t confirm your message was queued. Check the original chat before resending.',
+  },
+  ja: {
+    not_sent: '自動呼び出しは行っていません。元の会話で返信がなければ、作品のコメントと依頼の確認を頼んでください。',
+    unknown: '依頼がキューに入ったか確認できません。再送する前に元の会話で進捗を確認してください。',
+  },
+  ko: {
+    not_sent: '자동으로 호출하지 않았습니다. 원래 대화에 답변이 없으면 작품의 댓글과 요청을 확인해 달라고 하세요.',
+    unknown: '요청이 대기열에 들어갔는지 확인할 수 없습니다. 다시 보내기 전에 원래 대화에서 진행 상황을 확인하세요.',
+  },
+};
+
+const recentWakeNotices = new Map();
+const wakeNoticeWindowMs = 60000;
+const maxWakeNotices = 128;
+
+async function showWakeStatus(status, requestKey) {
+  if (status !== 'not_sent' && status !== 'unknown') return;
+  // The worker hashes the original session into requestKey. Suppress only
+  // repeated notices, including replays while the first locale lookup is pending.
+  if (typeof requestKey === 'string' && /^open-artifact:[a-f0-9]{64}$/.test(requestKey)) {
+    const now = Date.now();
+    for (const [key, time] of recentWakeNotices) {
+      if (time > now || now - time >= wakeNoticeWindowMs) recentWakeNotices.delete(key);
+    }
+    const key = `${requestKey}:${status}`;
+    if (recentWakeNotices.has(key)) return;
+    if (recentWakeNotices.size >= maxWakeNotices) recentWakeNotices.delete(recentWakeNotices.keys().next().value);
+    recentWakeNotices.set(key, now);
+  }
+  let locale;
+  try {
+    const { context } = await cindy.request({ kind: 'app-context' });
+    locale = context?.uiLocale ?? context?.locale;
+  } catch { /* Use English when the host language is unavailable. */ }
+  const copy = Object.hasOwn(wakeNotices, locale) ? wakeNotices[locale] : wakeNotices.en;
+  await cindy.send({ type: 'notify', text: copy[status], tone: 'warning' });
+}
+
 async function resolveDestination(session) {
   if (typeof session !== 'string' || !session.trim()) return null;
   const target = await cindy.targets.resolve({ session });
@@ -76,7 +124,8 @@ async function resolveDestination(session) {
 
 async function answerHost({ method, params }) {
   const { id, session, url, text, requestKey } = params;
-  let answer = method === 'artifact/wake' ? 'failed' : false;
+  const unsent = params.expiresAt === undefined ? 'failed' : 'not_sent';
+  let answer = method === 'artifact/wake' ? unsent : false;
   try {
     if (method === 'artifact/open') {
       // The Node worker checks the attached task before sending this event.
@@ -104,7 +153,8 @@ async function answerHost({ method, params }) {
       }
     } else {
       const target = await resolveDestination(session);
-      if (target) {
+      if (target && (params.expiresAt === undefined || Date.now() < params.expiresAt)) {
+        answer = 'failed'; // A missing send acknowledgement is inconclusive.
         const result = await cindy.targets.send({
           target, requestKey, text, delivery: 'queue',
         });
@@ -117,9 +167,12 @@ async function answerHost({ method, params }) {
 }
 
 cindy.onHostMessage(async msg => {
-  if (msg.type === 'event' && msg.name === 'node-notification' &&
-      (msg.method === 'artifact/open' || msg.method === 'artifact/wake' || msg.method === 'artifact/confirm-adopt')) {
-    await answerHost(msg).catch(() => {});
+  if (msg.type === 'event' && msg.name === 'node-notification') {
+    if (msg.method === 'artifact/wake-status') {
+      await showWakeStatus(msg.params?.status, msg.params?.requestKey).catch(() => {});
+    } else if (msg.method === 'artifact/open' || msg.method === 'artifact/wake' || msg.method === 'artifact/confirm-adopt') {
+      await answerHost(msg).catch(() => {});
+    }
     return;
   }
   if (msg.type !== 'tool-call' || !Object.hasOwn(tools, msg.tool)) return;
