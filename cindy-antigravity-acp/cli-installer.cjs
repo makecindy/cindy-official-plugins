@@ -3,7 +3,7 @@
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { createMaintenance, download, fail, json, run, versionPattern, watch } = require('./cli-maintenance.cjs');
+const { createMaintenance, download, fail, json, run, versionPattern, watch, windowsStage } = require('./cli-maintenance.cjs');
 const { detectAgy, killTree, readCustomAgyConfig, spawnAgy } = require('./resolve-agy.js');
 
 const manifestHost = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app';
@@ -53,7 +53,15 @@ function plan(current) {
   return win ? ['download', 'probe', 'activate'] : ['download', 'extract', 'probe', 'activate'];
 }
 
-async function install(release, current, report) {
+async function checkWindowsTarget(stage, current) {
+  const now = await installed();
+  if (now.path !== current.path || now.version !== current.version ||
+      now.customPathConfigured !== current.customPathConfigured) fail('busy');
+  const owner = await fs.lstat(stage).catch(() => fail('busy'));
+  if (!owner.isDirectory()) fail('busy');
+}
+
+async function install(release, current, report, signal) {
   if (!current.present && (current.customPathConfigured || readCustomAgyConfig().kind !== 'none')) {
     fail('custom-path');
   }
@@ -63,12 +71,16 @@ async function install(release, current, report) {
     return updateNative(current.path, report);
   }
   await fs.mkdir(bin, { recursive: true });
-  const stage = await fs.mkdtemp(path.join(bin, '.agy-install-'));
+  const stage = win ? await windowsStage(bin) : await fs.mkdtemp(path.join(bin, '.agy-install-'));
   try {
+    // A different worker may have activated a newer version during manifest lookup.
+    if (win) await checkWindowsTarget(stage, current);
     const file = path.join(stage, win ? 'agy.exe' : 'payload.tar.gz');
-    report.step('download');
+    report.step('download', win);
     const size = await download(release.url, [storage], file, 'sha512', release.sha512, maxPackageBytes, undefined,
-      (loaded, total) => report.bytes(loaded, total));
+      (loaded, total) => report.bytes(loaded, total),
+      win ? { bin, version: release.version, arch: process.arch, signal } : undefined);
+    if (signal.aborted) fail('cancelled');
     report.note('downloaded', { size });
     const archive = new URL(release.url).pathname.endsWith('.tar.gz');
     const executable = archive ? path.join(stage, 'antigravity') : file;
@@ -84,13 +96,20 @@ async function install(release, current, report) {
     });
     if ((stdout.trim() || stderr.trim()).replace(/^(?:agy\s+)?v?/i, '') !== release.version) fail('verify');
     report.note('probe', { version: release.version });
+    // The transfer can take minutes. Recheck ownership and the original version at activation.
+    if (win) await checkWindowsTarget(stage, current);
+    if (signal.aborted) fail('cancelled');
     report.step('activate');
     await fs.rename(executable, target).catch(error => {
       if (['EBUSY', 'EPERM'].includes(error.code) && current.present) fail('close-agy');
       throw error;
     });
   } finally {
-    await fs.rm(stage, { recursive: true, force: true }).catch(() => {});
+    // Release only our own stage. A missing marker must not trigger parent cleanup.
+    try {
+      await fs.rm(stage, { recursive: true });
+      if (win) await fs.rmdir(path.dirname(stage));
+    } catch { /* A missing stage or another owner's non-empty lock must be left alone. */ }
   }
 }
 

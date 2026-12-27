@@ -547,6 +547,7 @@
       if (CLI_STEPS.includes(event.step)) {
         if (!running) continue;
         Object.assign(cliProgress, { step: event.step, index: cliCount(event.index), count: cliCount(event.count),
+          cancellable: event.step === 'download' && event.cancellable === true,
           loaded: undefined, total: undefined, speed: undefined, rateAt: undefined, rateFrom: undefined });
       } else if (cliCount(event.loaded) !== undefined) {
         if (!running) continue;
@@ -578,6 +579,14 @@
   function handleCliMaintenance(data) {
     if (data?.type === 'cli-state-request') {
       announceCliState();
+      return true;
+    }
+    if (data?.type === 'cli-cancel') {
+      if (cliState.active && cliState.reqId === data.reqId && cliProgress?.cancellable) {
+        void cindy.node.request({
+          method: 'cliMaintenance', params: { action: 'cancel', op: data.reqId }, timeoutMs: 10000,
+        }).catch(() => {});
+      }
       return true;
     }
     if (data?.type !== 'cli-maintenance') return false;
