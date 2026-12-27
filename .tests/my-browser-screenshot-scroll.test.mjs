@@ -1,5 +1,6 @@
 // Background-window screenshots, Chrome failure causes and directional scroll (2026-12). Runs the real
 // background.js against a fake chrome API, and the real in-page scroll against a fake DOM.
+import {installScreenshotFixture} from './screenshot-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -45,6 +46,7 @@ function harness() {
     Date:class extends Date{static now(){return clock.now ?? Date.now();}},
     // Short waits run at once and are recorded; long ones (capture deadlines, idle timers) never fire.
     setTimeout(fn,ms){timers.push(ms);if(ms<1500)queueMicrotask(fn);return 0;},clearTimeout(){}};
+  installScreenshotFixture(context);
   vm.runInNewContext(source.replace(/\nchain\(\);\s*$/,'')+'\nglobalThis.tabTest={handle};',context);
   const run=(action,payload)=>context.tabTest.handle({id:'job',action,payload},P.defaults(),{base:'http://fixture',session:'fixture'});
   return {run,tabs,windows,calls,marks,timers,clock,chrome,context,documents,authorizations};
@@ -56,8 +58,8 @@ test('a capture that finds no painted frame right after restoring Cindy\'s windo
   h.chrome.tabs.captureVisibleTab=async(...args)=>{if(failures-->0){h.calls.push(['capture',args[0],'failed']);throw new Error('Failed to capture tab: unknown error');}return capture(...args);};
   const shot=await h.run('screenshot',{url:'https://example.test/agent',tabId:10});
   assert.equal(shot.ok,true,JSON.stringify(shot));assert.equal(shot.data,'AAAA');
-  assert.equal(captures(h).length,2);
-  assert.deepEqual(h.authorizations,Array.from({length:3},()=>({id:'job',url:'https://example.test/agent'})));
+  assert.equal(captures(h).length,4);
+  assert.deepEqual(h.authorizations,Array.from({length:8},()=>({id:'job',url:'https://example.test/agent'})));
   assert.ok(h.timers.includes(500),'waits for the window to paint before the second try');
   // Shown unfocused for the capture only, minimized again afterwards, Cindy's mark back on the page.
   assert.deepEqual(plain(h.calls.find(c=>c[0]==='windows.update')),['windows.update',500,{state:'normal',focused:false}]);
@@ -82,7 +84,7 @@ test('the retry shares the first capture\'s 12 s deadline, and none starts when 
   const h=harness();const capture=h.chrome.tabs.captureVisibleTab;let failures=1;h.clock.now=1000000;
   h.chrome.tabs.captureVisibleTab=async(...args)=>{if(failures-->0){h.clock.now+=3000;throw new Error('Failed to capture tab: unknown error');}return capture(...args);};
   assert.equal((await h.run('screenshot',{url:'https://example.test/agent',tabId:10})).ok,true);
-  assert.deepEqual(h.timers.filter(ms=>ms>=5000 && ms<=12000),[12000,9000],'the second try gets only what is left');
+  assert.deepEqual(h.timers.filter(ms=>ms>=5000 && ms<=12000),[12000,12000,...Array(13).fill(9000)],'the second try gets only what is left');
   const late=harness();late.clock.now=1000000;
   late.chrome.tabs.captureVisibleTab=async windowId=>{late.calls.push(['capture',windowId]);late.clock.now+=11000;throw new Error('Failed to capture tab: unknown error');};
   const shot=await late.run('screenshot',{url:'https://example.test/agent',tabId:10});
@@ -102,10 +104,13 @@ test('a refusal is not retried and its page URL never reaches the result',async(
 
 test('the per-second capture limit still waits for the next slot',async()=>{
   const h=harness();const capture=h.chrome.tabs.captureVisibleTab;let failures=2;
+  h.clock.now=1000000;
+  const schedule=h.context.setTimeout;
+  h.context.setTimeout=(fn,ms)=>schedule(()=>{h.clock.now+=ms;fn();},ms);
   h.chrome.tabs.captureVisibleTab=async(...args)=>{if(failures-->0){h.calls.push(['capture',args[0],'limited']);throw new Error('This request exceeds the MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND quota.');}return capture(...args);};
   const shot=await h.run('screenshot',{url:'https://example.test/user',tabId:1});
-  assert.equal(shot.ok,true,JSON.stringify(shot));assert.equal(captures(h).length,3);
-  assert.equal(h.timers.filter(ms=>ms===550).length,2);
+  assert.equal(shot.ok,true,JSON.stringify(shot));assert.equal(captures(h).length,5);
+  assert.equal(h.timers.filter(ms=>ms===550).length,4);
 });
 
 function assertWithheld(h,shot,error='SCREENSHOT_TARGET_CHANGED') {
@@ -304,3 +309,189 @@ test('a selector that matches nothing scrolls nothing; a stale ref is refused as
   assert.equal(stale.error,'STALE_REF');
   assert.equal(p.win.calls.length,0);assert.equal(p.feed.calls.length,0);
 });
+
+test('a successful API replay of an old unmarked frame is withheld',async()=>{
+  const h=harness();
+  h.chrome.tabs.captureVisibleTab=async()=> 'data:image/png;base64,AAAA';
+  assertWithheld(h,await h.run('screenshot',{url:'https://example.test/agent',tabId:10}),'SCREENSHOT_FRAME_UNVERIFIED');
+});
+
+const screenshot = h => h.run('screenshot',{url:'https://example.test/agent',tabId:10});
+
+for (const x of [0,31,120,235,255]) {
+  test('the clean frame cannot replay even one changed pixel at x='+x,async()=>{
+    const h=harness();
+    h.context.frame.edit=(data,bits)=>{if(bits.length!==32)data[4*x]=1;};
+    const result=await screenshot(h);
+    assertWithheld(h,result,'SCREENSHOT_FRAME_UNVERIFIED');
+    assert.match(result.message,/Retry once.*snapshot/);
+    assert.equal(captures(h).length,6);
+    assert.equal(h.context.frame.phase,null);
+  });
+}
+
+test('a transient stale final frame requires two fresh probes on retry',async()=>{
+  const h=harness(),patterns=new Set();
+  h.context.frame.edit=(data,bits)=>{
+    if(bits.length===32)patterns.add(bits);
+    else if(patterns.size===2)data[0]=1;
+  };
+  assert.equal((await screenshot(h)).data,'AAAA');
+  assert.equal(patterns.size,4);
+  assert.equal(captures(h).length,6);
+});
+
+test('overlapping probe regions fail without releasing a candidate',async()=>{
+  const h=harness();
+  h.context.frame.width=67;
+  assertWithheld(h,await screenshot(h),'SCREENSHOT_FRAME_UNVERIFIED');
+  assert.equal(captures(h).length,4);
+});
+
+for(const denied of [2,3,4,5,6]) {
+  test('authorization recheck '+denied+' prevents further captures and delivery',async()=>{
+    const h=harness(),fetch=h.context.fetch;
+    h.context.fetch=async(...args)=>h.authorizations.length===denied ? {ok:false} : fetch(...args);
+    assertWithheld(h,await screenshot(h),'SCREENSHOT_AUTH_UNVERIFIED');
+    assert.equal(captures(h).length,Math.ceil(denied/2));
+    assert.equal(h.context.frame.phase,null);
+  });
+}
+
+test('concurrent requests cannot replace an active probe',async()=>{
+  const h=harness(),capture=h.chrome.tabs.captureVisibleTab;
+  let concurrent;
+  h.chrome.tabs.captureVisibleTab=async(...args)=>{
+    concurrent ??= screenshot(h);
+    return capture(...args);
+  };
+  assert.equal((await screenshot(h)).ok,true);
+  assert.equal((await concurrent).error,'SCREENSHOT_FRAME_UNVERIFIED');
+  assert.equal(captures(h).length,3);
+});
+
+test('rate limit and missing frame share one retry allowance across probes',async()=>{
+  const h=harness(),capture=h.chrome.tabs.captureVisibleTab;
+  let n=0;
+  h.chrome.tabs.captureVisibleTab=async(...args)=>{
+    n++;
+    if(n===1)throw Error('This request exceeds the MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND quota.');
+    if(n===2 || n===4)throw Error('Failed to capture tab: view is invisible');
+    return capture(...args);
+  };
+  assert.equal((await screenshot(h)).cause,'FRAME_NOT_READY');
+  assert.equal(n,4);
+});
+
+test('adjacent expanded regions still cover the entire candidate',async()=>{
+  const h=harness();
+  h.context.frame.width=68;
+  assert.equal((await screenshot(h)).ok,true);
+});
+
+test('a residual first probe in both later images is rejected',async()=>{
+  const h=harness();
+  let first;
+  h.context.frame.edit=data=>{
+    if(h.context.frame.x===0 && h.context.frame.phase===null && !first)first=data.slice();
+    else for(let i=0;i<data.length;i++)data[i]|=first[i];
+  };
+  assertWithheld(h,await screenshot(h),'SCREENSHOT_FRAME_UNVERIFIED');
+});
+
+test('a page without a painted probe returns no image and releases the lock',async()=>{
+  const h=harness(),script=h.chrome.scripting.executeScript;
+  h.chrome.scripting.executeScript=async options=>options.args[3]?script(options):[{result:null}];
+  assertWithheld(h,await screenshot(h),'SCREENSHOT_FRAME_UNVERIFIED');
+  assert.equal(captures(h).length,0);
+  h.chrome.scripting.executeScript=script;
+  assert.equal((await screenshot(h)).ok,true);
+});
+
+test('a failed decoder cannot return the captured payload or leak an exception',async()=>{
+  const h=harness();
+  h.context.createImageBitmap=async()=>{throw Error('private-image');};
+  assertWithheld(h,await screenshot(h),'SCREENSHOT_FRAME_UNVERIFIED');
+  assert.equal(captures(h).length,2);
+});
+
+test('switching away and back during final decode invalidates the result',async()=>{
+  const h=harness();
+  h.context.frame.edit=(_,bits)=>{
+    if(bits.length!==32){
+      h.chrome.tabs.onActivated.emit({windowId:500,tabId:11});
+      h.chrome.tabs.onActivated.emit({windowId:500,tabId:10});
+    }
+  };
+  assertWithheld(h,await screenshot(h));
+  assert.equal(captures(h).length,3);
+});
+
+test('the previous round cannot supply the next probe image',async()=>{
+  const h=harness(),capture=h.chrome.tabs.captureVisibleTab;
+  let first,n=0;
+  h.chrome.tabs.captureVisibleTab=async(...args)=>{
+    const image=await capture(...args);
+    n++;
+    if(n===1)first=image;
+    return n===1?image:first;
+  };
+  assertWithheld(h,await screenshot(h),'SCREENSHOT_FRAME_UNVERIFIED');
+  assert.equal(n,3);
+});
+
+test('zoomed-out probes remain readable but still require all 32 bits',()=>{
+  const {hasProbe}=harness().context;
+  const bits='10110001'.repeat(4);
+  const pixels=new Uint32Array(32*16);
+  for(let i=0;i<pixels.length;i++){
+    const bit=bits[Math.floor(i/128)*8+Math.floor(i%32/4)];
+    pixels[i]=bit==='1'?0xff999999:0xff666666;
+  }
+  for(const dpr of [0.25,0.5,2/3]){
+    const rect=[0,0,32/dpr,16/dpr],frame={width:32,height:16,pixels};
+    assert.equal(hasProbe(frame,rect,bits,dpr),true);
+    assert.equal(hasProbe(frame,rect,bits.slice(0,-1)+'0',dpr),false);
+  }
+});
+
+test('frame probes stay visible above modal and fullscreen content at reduced zoom',
+  {skip:!process.env.PLAYWRIGHT_CORE,timeout:60000},async()=>{
+    const {chromium}=require(process.env.PLAYWRIGHT_CORE);
+    const browser=await chromium.launch({headless:true});
+    try {
+      const {screenshotProbe,hasProbe,screenshotPixels}=harness().context;
+      for(const dpr of [1,2/3,0.5,0.25]){
+        const page=await browser.newPage({viewport:{width:1000,height:560},deviceScaleFactor:dpr});
+        await page.setContent('<style>dialog::backdrop{background:green}</style><dialog><button>OK</button></dialog><canvas id="player"></canvas>');
+        // Exercise the actual injected function and pixel reader in Chromium.
+        await page.addScriptTag({content:[screenshotProbe,hasProbe,screenshotPixels].join('\n')});
+        for(const fullscreen of [false,true]){
+          await page.evaluate(async fullscreen=>{
+            const dialog=document.querySelector('dialog');
+            if(!fullscreen)return dialog.showModal();
+            dialog.close();
+            await document.querySelector('#player').requestFullscreen();
+          },fullscreen);
+          const state=()=>page.evaluate(()=>[document.querySelector('dialog').open,document.fullscreenElement?.id,document.activeElement.tagName]);
+          const before=await state();
+          assert.equal(before[0],!fullscreen);
+          if(fullscreen)assert.equal(before[1],'player');
+          for(const phase of [0,1]){
+            const bits='10110001'.repeat(4);
+            const probe=await page.evaluate(([phase,bits])=>screenshotProbe(phase,bits,Date.now()+500,false),[phase,bits]);
+            const image=await page.screenshot({scale:'device'});
+            const matched=await page.evaluate(async({probe,bits,url})=>{
+              const frame=await screenshotPixels(url,'png',probe.view);
+              return hasProbe(frame,probe.rect,bits,devicePixelRatio);
+            },{probe,bits,url:'data:image/png;base64,'+image.toString('base64')});
+            assert.equal(matched,true,JSON.stringify({dpr,fullscreen,phase}));
+            await page.evaluate(bits=>screenshotProbe(0,bits,0,true),bits);
+            assert.equal(await page.locator('canvas').count(),1);
+            assert.deepEqual(await state(),before);
+          }
+        }
+        await page.close();
+      }
+    } finally { await browser.close(); }
+  });
