@@ -351,14 +351,17 @@ test('tab titles mark ownership by default and restore on takeover or extension 
     const page=await browser.newPage({colorScheme});
     await page.route('https://example.test/**',route=>route.fulfill({contentType:'text/html',body:'<title>Original</title><button id="takeover">Take over</button>'}));
     await page.goto('https://example.test/');
-    await page.evaluate(()=>{
-      globalThis.sent=[];
-      globalThis.browser={runtime:{id:'fixture',getURL:()=>'',onMessage:{addListener(fn){globalThis.command=fn;},removeListener(){}},
-        async sendMessage(m){sent.push(m);return m.type==='cindy-learning'?{ok:true,locale:'zh-CN',features:[]}:{ok:true,opened:false};}},
-        storage:{local:{async get(){return {cindyReadingPreferences:{autoVideo:false}};}},onChanged:{addListener(){},removeListener(){}}}};
-    });
-    for(const name of ['brand-icon','learning-core','subtitle-playback','ui','reading-ui','content'])
-      await page.addScriptTag({path:new URL('../my-browser/extension/'+name+'.js',import.meta.url).pathname});
+    async function loadContent(){
+      await page.evaluate(()=>{
+        globalThis.sent=[];
+        globalThis.browser={runtime:{id:'fixture',getURL:()=>'',onMessage:{addListener(fn){globalThis.command=fn;},removeListener(){}},
+          async sendMessage(m){sent.push(m);return m.type==='cindy-learning'?{ok:true,locale:'zh-CN',features:[]}:{ok:true,opened:false};}},
+          storage:{local:{async get(){return {cindyReadingPreferences:{autoVideo:false}};}},onChanged:{addListener(){},removeListener(){}}}};
+      });
+      for(const name of ['brand-icon','learning-core','subtitle-playback','ui','reading-ui','content'])
+        await page.addScriptTag({path:new URL('../my-browser/extension/'+name+'.js',import.meta.url).pathname});
+    }
+    await loadContent();
     const mark=()=>page.evaluate(()=>new Promise(resolve=>command({type:'cindy-agent-mark',opened:true},{id:'fixture'},resolve)));
     assert.equal(await page.title(),'Original','user tabs stay unchanged');
     await mark();assert.equal(await page.title(),'[Cindy] Original');
@@ -378,6 +381,23 @@ test('tab titles mark ownership by default and restore on takeover or extension 
     await page.evaluate(()=>new Promise(resolve=>command({type:'cindy-ui',action:'settings'},{id:'fixture'},resolve)));
     // Settings live in the side panel now; the page only asks the extension to open it there.
     await page.waitForFunction(()=>sent.some(m=>m.type==='cindy-open-sidepanel'&&m.view==='settings'));
+    // Bound the fixture itself so a regression cannot hang the browser.
+    await page.reload();
+    await loadContent();
+    await page.evaluate(()=>{
+      globalThis.restores=0;
+      new MutationObserver(()=>{
+        if(document.title!=='Original'&&restores<50){restores++;document.title='Original';}
+      }).observe(document.head,{childList:true,subtree:true,characterData:true});
+    });
+    await mark();
+    const restores=await page.evaluate(()=>globalThis.restores);
+    assert.ok(restores>0&&restores<50);
+    assert.equal(await page.title(),'Original');
+    await mark();
+    assert.equal(await page.evaluate(()=>globalThis.restores),restores,'repeated marks cannot restart the loop');
+    await page.locator('#takeover').click();
+    assert.equal(await page.evaluate(()=>sent.filter(m=>m.type==='cindy-user-took-over').length),1);
     // A fresh document obtains ownership again through the normal message path.
     await page.reload();
     await page.evaluate(()=>{
