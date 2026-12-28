@@ -107,7 +107,11 @@ async function runCli(argv = process.argv.slice(2), deps = {}) {
           const compact = flags['include-base64']
             ? verified
             : { ...verified, screenshots: verified.screenshots.map(({ base64, ...rest }) => ({ ...rest, bytes: Buffer.byteLength(base64, 'base64') })) };
-          response = { ok: true, method: 'project/verify', result: compact };
+          response = { ok: verified.passed, method: 'project/verify', result: compact };
+          if (!verified.passed) {
+            response.code = 'VERIFY_FAILED';
+            response.message = '浏览器复验未通过，请查看 result 中的检查结果。';
+          }
         } catch (error) {
           response = { ok: false, method: 'project/verify', code: error.code || 'VERIFY_FAILED', message: error.message, details: error.details };
         }

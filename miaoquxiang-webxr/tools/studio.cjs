@@ -121,13 +121,14 @@ function renderStudioHtml({ token, title, mode, platform, buildId, previewUrl })
     let mode;
     const tag = document.querySelector('.sim-tag');
     function loadPreview() {
+      if (!previewUrl) return; // An evicted preview needs a fresh URL from the state request.
       const target = new URL(previewUrl);
       if (mode === 'sim-xr') target.searchParams.set('webxrSimulation', '45');
       tag.textContent = '方形视口 · 未确认投影';
       frame.src = target.href;
     }
     addEventListener('message', event => {
-      if (event.source !== frame.contentWindow || event.origin !== new URL(previewUrl).origin ||
+      if (!previewUrl || event.source !== frame.contentWindow || event.origin !== new URL(previewUrl).origin ||
           event.data?.type !== 'webxr-simulation' || mode !== 'sim-xr') return;
       const result = event.data.result;
       tag.textContent = !result?.active ? '方形视口 · 未确认投影' :
@@ -337,7 +338,15 @@ class StudioHost {
         res.end(JSON.stringify({ ok: false, code: 'STUDIO_HOST_INVALID', message: 'Studio 请求地址与当前预览地址不匹配。' }));
         return;
       }
-      const url = new URL(req.url, session.origin);
+      let url;
+      try {
+        url = new URL(req.url, session.origin);
+      } catch (error) {
+        console.warn('STUDIO_INVALID_REQUEST_URL', error.code);
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, code: 'STUDIO_INVALID_REQUEST_URL', message: 'Studio 请求地址无效。' }));
+        return;
+      }
       if (req.method === 'GET' && url.pathname === '/') {
         const reqMode = url.searchParams.get('mode') || session.mode;
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -347,7 +356,7 @@ class StudioHost {
           mode: reqMode,
           platform: process.platform,
           buildId: session.buildId,
-          previewUrl: session.previewUrl,
+          previewUrl: this.tools.previews.current(session.dir, session.buildId)?.url ?? null,
         }));
         return;
       }
@@ -388,7 +397,13 @@ class StudioHost {
             return;
           }
           try {
-            const opened = await openInLauncher({ url: session.previewUrl, buildId: session.buildId, requestId: crypto.randomUUID() });
+            const preview = await this.ensurePreview(session);
+            if (!preview.ok) {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify(preview));
+              return;
+            }
+            const opened = await openInLauncher({ url: preview.result.url, buildId: preview.result.buildId, requestId: crypto.randomUUID() });
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ ok: true, result: opened }));
           } catch (error) {
@@ -420,6 +435,25 @@ class StudioHost {
     };
   }
 
+  async ensurePreview(session, buildId = session.buildId) {
+    const current = this.tools.previews.current(session.dir, buildId);
+    if (current && buildId === session.buildId) {
+      session.previewUrl = current.url;
+      return { ok: true, result: current };
+    }
+    // Refresh and concurrent state requests must share one validated restart.
+    if (!session.starting) {
+      session.starting = this.tools.call('preview/start', { dir: session.dir })
+        .finally(() => { session.starting = null; });
+    }
+    const next = await session.starting;
+    if (next.ok) {
+      session.buildId = next.result.buildId;
+      session.previewUrl = next.result.url;
+    }
+    return next;
+  }
+
   async state(session) {
     const { dir } = session;
     const read = () => this.tools.call('project/diagnostics', { dir, buildId: session.buildId });
@@ -428,11 +462,9 @@ class StudioHost {
     const latest = diag.result.attempt;
     // Only switch to a validated snapshot. Keep the last good preview and its
     // runtime log visible while the next build is in progress or has failed.
-    if (latest?.status === 'succeeded' && latest.buildId !== session.buildId) {
-      const next = await this.tools.call('preview/start', { dir });
-      if (!next.ok) return next;
-      session.buildId = next.result.buildId;
-      session.previewUrl = next.result.url;
+    const next = await this.ensurePreview(session, latest?.status === 'succeeded' ? latest.buildId : session.buildId);
+    if (!next.ok) return next;
+    if (diag.result.buildId !== session.buildId) {
       diag = await read();
       if (!diag.ok) return diag;
     }
@@ -455,6 +487,8 @@ class StudioHost {
           session.server.closeAllConnections();
         });
       }
+      // Finish any pending restart before the worker stops this project's previews.
+      if (session.starting) await session.starting;
     }
     return { ok: true, result: { stopped: targets.map(t => t.dir) } };
   }

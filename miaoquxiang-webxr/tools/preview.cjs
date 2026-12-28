@@ -217,6 +217,12 @@ class Previews {
     return { dir: session.dir, buildId: session.buildId, url: session.url };
   }
 
+  // Studio polling must not count as traffic for the preview eviction policy.
+  current(dir, buildId) {
+    const session = this.sessions.get(dir + ':' + buildId);
+    return session?.server.listening ? this.describe(session) : undefined;
+  }
+
   async trim(keepKey) {
     const evictedDirs = new Set();
     const eligible = candidates => candidates

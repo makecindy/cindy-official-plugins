@@ -254,6 +254,8 @@ async function initProject({ dir, template = 'sandbox', title, force = false }) 
   const written = [];
   const skipped = [];
   return locked(actual, 'init', state => {
+    // Check even dangling links before writing any template files.
+    const agentsEntry = safeEntry(actual, 'AGENTS.md');
     for (const [file, data] of files) {
       const target = path.join(actual, file);
       safeEntry(actual, file);
@@ -266,8 +268,8 @@ async function initProject({ dir, template = 'sandbox', title, force = false }) 
       written.push(file);
     }
     const agentsFile = path.join(actual, 'AGENTS.md');
-    if (!force || !fs.existsSync(agentsFile)) {
-      fs.writeFileSync(agentsFile, generateProjectAgentsMd({ title: title || undefined, template }), 'utf8');
+    if (!force || !agentsEntry) {
+      fs.writeFileSync(agentsFile, generateProjectAgentsMd({ title: title || undefined, template }), { flag: 'wx' });
       written.push('AGENTS.md');
     } else {
       skipped.push('AGENTS.md');
