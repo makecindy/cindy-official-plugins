@@ -2,13 +2,19 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { buildAsset, parseHtml } = require('./project-dependencies.cjs');
+const { generateProjectAgentsMd } = require('./guide.cjs');
 
 const repository = path.resolve(__dirname, '..');
-const templates = {
+const publicTemplates = {
+  sandbox: 'templates/sandbox',
+  blank: 'templates/blank',
+};
+const legacyTemplates = {
   starter: 'skills/webxr-author/assets/starter',
   ocean: 'examples/ocean',
   solar: 'examples/solar',
 };
+const templates = { ...publicTemplates, ...legacyTemplates };
 const excluded = new Set(['node_modules', 'dist', 'build', 'package.json', 'package-lock.json']);
 const hash = data => crypto.createHash('sha256').update(data).digest('hex');
 const id = () => crypto.randomUUID();
@@ -208,15 +214,76 @@ function requireCheckpoint(state, checkpointId) {
 }
 
 function listTemplates() {
-  return Object.entries(templates).map(([template, relative]) => {
+  return Object.entries(publicTemplates).map(([template, relative]) => {
     const source = path.join(repository, relative);
     return { template, source, revision: buildRevision(inventory(collect(source))) };
   });
 }
 
-async function createProject({ dir, template = 'ocean', creationId }) {
+function applyTitle(files, title) {
+  const clean = typeof title === 'string' ? title.trim() : '';
+  if (!clean) return files;
+  const escapedHtml = clean.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  const next = new Map(files);
+  if (next.has('index.html')) {
+    const html = next.get('index.html').toString('utf8')
+      .replace(/<title>[^<]*<\/title>/i, `<title>${escapedHtml}</title>`)
+      .replace(/<h1([^>]*)>[^<]*<\/h1>/i, `<h1$1>${escapedHtml}</h1>`);
+    next.set('index.html', Buffer.from(html, 'utf8'));
+  }
+  if (next.has('scene.js')) {
+    const js = next.get('scene.js').toString('utf8')
+      .replace(/title:\s*'[^']*'/, `title: ${JSON.stringify(clean)}`);
+    next.set('scene.js', Buffer.from(js, 'utf8'));
+  }
+  return next;
+}
+
+async function initProject({ dir, template = 'sandbox', title, force = false }) {
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) fail('INVALID_DIRECTORY', '需要工程的绝对目录。');
+  if (!Object.hasOwn(publicTemplates, template)) fail('UNKNOWN_TEMPLATE', '请选择 sandbox 或 blank 模板。');
+  const sourceDir = path.join(repository, publicTemplates[template]);
+  if (!fs.existsSync(sourceDir)) fail('TEMPLATE_UNAVAILABLE', '当前环境缺少所选模板文件。', { template });
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const actual = projectDir(dir);
+  const existingEntries = fs.readdirSync(actual).filter(name => name !== '.webxr');
+  if (existingEntries.length && !force) {
+    fail('DIRECTORY_NOT_EMPTY', '目录中已有内容；如需仅补齐缺失文件请传入 force: true，或指定一个新的相对子目录。', { dir: actual });
+  }
+  const files = applyTitle(collect(sourceDir), title);
+  const written = [];
+  const skipped = [];
+  return locked(actual, 'init', state => {
+    for (const [file, data] of files) {
+      const target = path.join(actual, file);
+      safeEntry(actual, file);
+      if (force && fs.existsSync(target)) {
+        skipped.push(file);
+        continue;
+      }
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, data);
+      written.push(file);
+    }
+    const agentsFile = path.join(actual, 'AGENTS.md');
+    if (!force || !fs.existsSync(agentsFile)) {
+      fs.writeFileSync(agentsFile, generateProjectAgentsMd({ title: title || undefined, template }), 'utf8');
+      written.push('AGENTS.md');
+    } else {
+      skipped.push('AGENTS.md');
+    }
+    if (!state.template) state.template = template;
+    if (!state.createdAt) state.createdAt = new Date().toISOString();
+    saveJSON(stateFile(actual), state);
+    return { dir: actual, template, title: title || null, written, skipped, files: written.length };
+  });
+}
+
+async function createProject({ dir, template = 'sandbox', creationId }) {
   if (typeof dir !== 'string' || !path.isAbsolute(dir)) fail('INVALID_DIRECTORY', '需要新工程的绝对目录。');
-  if (!Object.hasOwn(templates, template)) fail('UNKNOWN_TEMPLATE', '请选择 starter、ocean 或 solar。');
+  if (!Object.hasOwn(templates, template) || !fs.existsSync(path.join(repository, templates[template]))) {
+    fail('UNKNOWN_TEMPLATE', '请选择 sandbox 或 blank 模板。');
+  }
   const parent = fs.realpathSync(path.dirname(dir));
   const destination = path.join(parent, path.basename(dir));
   const files = collect(path.join(repository, templates[template]));
@@ -815,7 +882,125 @@ function diagnostics({ dir: input, buildId }) {
   };
 }
 
+async function checkProject(input, options = {}) {
+  const built = await build(input, options);
+  const ready = readyBuild(built.dir);
+  const publicFiles = await shareFiles(ready);
+  const warnings = [];
+  let hasXrApi = false;
+  for (const file of publicFiles) {
+    const ext = path.extname(file).toLowerCase();
+    if (!['.html', '.js', '.mjs', '.css'].includes(ext)) continue;
+    const text = fs.readFileSync(path.join(ready.root, 'site', file), 'utf8');
+    if (text.includes('navigator.xr') || text.includes('.xr.enabled')) hasXrApi = true;
+    if (/http:\/\/(?!127\.0\.0\.1|localhost|www\.w3\.org)/i.test(text)) {
+      warnings.push({ code: 'MIXED_CONTENT_HTTP', file, message: '检测到非 HTTPS 外部链接，部署到 Quest/PICO 等设备的 HTTPS 站点时可能被拦截。' });
+    }
+    if (/https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?/i.test(text)) {
+      warnings.push({ code: 'LOCALHOST_REFERENCE', file, message: '检测到本机 localhost/127.0.0.1 引用，发布到跨设备 HTTPS 时将无法访问。' });
+    }
+  }
+  if (!hasXrApi) {
+    warnings.push({ code: 'XR_ENTRY_NOT_DETECTED', file: 'index.html', message: '未检测到 navigator.xr 或 WebGLRenderer.xr 入口，请确认是否支持进入沉浸式 XR。' });
+  }
+  return {
+    dir: built.dir,
+    buildId: built.buildId,
+    revision: built.revision,
+    status: built.status,
+    publicFileCount: publicFiles.size,
+    publicFiles: [...publicFiles].sort(),
+    diagnostics: built.diagnostics || [],
+    warnings,
+    next: warnings.length ? '建议先修复告警，再运行 verify_scene 进行自动化视觉复验。' : '构建与静态检查通过，下一步可运行 verify_scene 进行视觉与交互复验，或运行 preview_scene 预览。',
+  };
+}
+
+function checkExportTarget(root, targetDir, custom) {
+  const relativeTarget = path.relative(root, targetDir);
+  if (!relativeTarget) fail('INVALID_EXPORT_DIR', '导出目录不能与源码根目录相同，请指定独立子目录或外部目录。');
+  if (!path.isAbsolute(relativeTarget) && relativeTarget.split(path.sep)[0] !== '..') {
+    safeEntry(root, relativeTarget.split(path.sep).join('/'));
+  }
+  if (!custom) return;
+  const stat = fs.lstatSync(targetDir, { throwIfNoEntry: false });
+  if (!stat) return;
+  if (!stat.isDirectory()) fail('INVALID_EXPORT_DIR', '请选择一个空文件夹作为导出目录。', { outDir: targetDir });
+  if (fs.readdirSync(targetDir).length) {
+    fail('EXPORT_DIR_NOT_EMPTY', '导出目录非空，未写入文件。请选择空目录或新目录，或省略导出目录使用默认位置。', { outDir: targetDir });
+  }
+}
+
+async function exportSite({ dir: input, outDir }, options = {}) {
+  const root = projectDir(input);
+  const customDir = outDir && path.resolve(root, outDir);
+  if (customDir) checkExportTarget(root, customDir, true);
+  const built = await build({ dir: root }, options);
+  const ready = readyBuild(built.dir);
+  const publicFiles = await shareFiles(ready);
+  const targetDir = customDir || path.join(metadata(ready.dir), 'export', ready.buildId);
+  // The destination may have changed while building and collecting public files.
+  checkExportTarget(ready.dir, targetDir, Boolean(customDir));
+  for (const file of publicFiles) safeEntry(targetDir, file);
+  fs.mkdirSync(targetDir, { recursive: true });
+  const exported = [];
+  for (const file of [...publicFiles].sort()) {
+    const src = path.join(ready.root, 'site', file);
+    const dst = path.join(targetDir, file);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(src, dst, customDir ? fs.constants.COPYFILE_EXCL : 0);
+    exported.push(file);
+  }
+  return {
+    dir: ready.dir,
+    buildId: ready.buildId,
+    revision: built.revision,
+    outDir: targetDir,
+    entry: 'index.html',
+    files: exported,
+    fileCount: exported.length,
+    next: '可将导出目录直接上传至 Cloudflare Pages / GitHub Pages 或自有 HTTPS 站点，在 Quest/PICO 浏览器打开后验收。',
+  };
+}
+
+async function communityCheck({ dir: input, url }, options = {}) {
+  const checked = await checkProject({ dir: input }, options);
+  const issues = [];
+  if (url) {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'https:') {
+        issues.push({ code: 'HTTPS_REQUIRED', message: '社区目录作品入口必须使用公开可访问的 https:// 网址。' });
+      }
+      if (['localhost', '127.0.0.1'].includes(parsed.hostname)) {
+        issues.push({ code: 'PUBLIC_HOST_REQUIRED', message: '社区目录不能填写本机 localhost/127.0.0.1 地址。' });
+      }
+    } catch {
+      issues.push({ code: 'INVALID_URL', message: '提供的作品网址格式无效。' });
+    }
+  } else {
+    issues.push({ code: 'URL_PENDING', message: '尚未提供已部署的公开 HTTPS 作品入口；先执行 export 并自行部署后再生成正式投稿清单。' });
+  }
+  return {
+    dir: checked.dir,
+    buildId: checked.buildId,
+    readyForExport: checked.status === 'succeeded',
+    url: url || null,
+    publicReachability: 'not_checked',
+    verificationNote: '仅离线检查作品构建和网址格式，未验证公网可达性。投稿前请从外部网络打开部署后的 HTTPS 网址，确认作品可正常加载。',
+    warnings: checked.warnings,
+    issues,
+    requiredMetadata: {
+      catalogRepo: 'miaoquxiang/webxr-community-catalog',
+      files: ['sites/<publisher>/<site>/site.json', 'sites/<publisher>/<site>/items/<item>.json'],
+      bilingualFields: ['title (<=100)', 'summary (<=500)', 'translations.en.title (<=100)', 'translations.en.summary (<=500)'],
+      notes: '未实测设备请留空 compatibility.testedOn；区分 HTTPS 可达性与实体设备 XR 验收范围。',
+    },
+  };
+}
+
 module.exports = {
   ToolError, fail, hash, buildRevision, collect, inventory, same, readState, projectDir, writeAtomic, safeEntry, regularFile,
-  listTemplates, createProject, checkpoint, seal, undo, build, pruneProjectBuilds, readyBuild, diagnostics, shareFiles, diagnosticLimit,
+  listTemplates, createProject, initProject, checkpoint, seal, undo, build, checkProject, exportSite, communityCheck,
+  pruneProjectBuilds, readyBuild, diagnostics, shareFiles, diagnosticLimit,
 };

@@ -1,21 +1,31 @@
 {
   "name": "Miaoquxiang WebXR Studio",
-  "description": "Create WebXR scenes for VR and AR devices using natural language. Preview in Cindy or open an HTTPS-hosted project in a compatible browser on devices such as Quest or PICO. Use Miaoquxiang XR Browser on Windows to try the project on compatible RayNeo glasses.",
-  "whenToUse": "Create or edit local WebXR lessons and interactive scenes, save or undo changes, inspect build and runtime errors, preview on desktop, prepare HTTPS deployment for Quest or PICO, or submit a published experience to the Miaoquxiang WebXR Community Catalog.",
-  "mainView": {
-    "title": "Miaoquxiang WebXR Studio"
-  },
-  "taskView": {
-    "title": "Project Preview"
-  },
+  "description": "Create WebXR scenes in chat with $XR创作. Reopen XR Studio from the preview card or folder menu. Check scenes, export for HTTPS hosting or try RayNeo glasses on Windows.",
+  "whenToUse": "Create or edit local WebXR lessons and interactive 3D scenes, run build and automated visual checks, preview in the sidebar, checkpoint or undo changes, export self-hosted HTTPS builds for Quest or PICO, test on Windows RayNeo glasses, or prepare a Miaoquxiang Community Catalog submission.",
   "tools": {
-    "project_action": {
-      "description": "Work on the local WebXR project provided by Cindy. checkpoint saves a snapshot before edits, seal records the work, and build_preview builds and opens a desktop preview in Cindy’s sidebar. Use glasses_preview when the user asks to try a project on compatible glasses connected to Windows. It hands the build to Miaoquxiang XR Browser. The user selects Enter XR on the page. diagnostics reads build and browser errors, undo restores the latest changes, and status reads project state. Writes to .webxr. Undo may restore or remove affected source files.",
-      "parameters": {
-        "/properties/checkpointId": {
-          "description": "For seal and undo, use the ID returned by checkpoint for this round of edits."
-        }
-      }
+    "init_scene": {
+      "description": "Create a WebXR project in the current folder or a relative subfolder. By default, use the interactive sandbox and generate AGENTS.md. After authoring, run check_scene and verify_scene, then preview_scene with the same dir to show the scene and leave a preview card. Skip preview when only initializing."
+    },
+    "preview_scene": {
+      "description": "Open XR Studio in the right sidebar for a preview or handoff. A card in chat lets the user reopen Studio, simulate XR or stop the preview. Reuse the card for the same task and project. Subsequent builds refresh the visible preview automatically."
+    },
+    "open_studio": {
+      "description": "Open XR Studio for the current task folder in the right sidebar. Available only from the folder menu below the input box."
+    },
+    "stop_preview": {
+      "description": "Stop local previews, Studio and LAN sharing for this project or for all managed workspaces."
+    },
+    "check_scene": {
+      "description": "Validate project structure, build with esbuild and check HTTPS compatibility and mixed content. Return the build ID, public files, errors and warnings."
+    },
+    "verify_scene": {
+      "description": "Run the latest build in local Chrome or Edge with bundled playwright-core. Capture desktop and square views, check browser errors, failed requests and visible canvas pixel variation, and test selection feedback when an interaction probe is available. Read passed for the result."
+    },
+    "deliver_scene": {
+      "description": "Use glasses to try a build on RayNeo glasses via Miaoquxiang XR Browser on Windows. Manage LAN sharing with lan_state, lan_start and lan_stop. Use export for a self-hosted Quest/PICO HTTPS site. Custom destinations must be empty or new. community_check checks the build and URL format offline. Public reachability remains unverified."
+    },
+    "manage_scene": {
+      "description": "Save a snapshot before edits (checkpoint), record changes (seal), restore the snapshot (undo), inspect project status (status) or build and runtime errors (diagnostics), or look up WebXR authoring guidance by topic (guide)."
     }
   }
 }

@@ -1,21 +1,31 @@
 {
   "name": "妙趣象 WebXR 创作",
-  "description": "用自然语言创作面向 VR/AR 设备的 WebXR 场景。可在 Cindy 中预览，也可用 Quest、PICO 等兼容设备的 WebXR 浏览器打开已部署的 HTTPS 作品。连接兼容雷鸟眼镜的 Windows 电脑可通过妙趣象 XR 浏览器试玩。",
-  "whenToUse": "创建或修改本机 WebXR 教学场景和三维互动作品，保存、撤销或检查构建与运行错误，打开电脑预览，为 Quest、PICO 等设备准备 HTTPS 部署，或将已上线的作品投稿到妙趣象 WebXR 社区目录。",
-  "mainView": {
-    "title": "妙趣象 WebXR 创作"
-  },
-  "taskView": {
-    "title": "作品试玩"
-  },
+  "description": "在对话里创作 WebXR 互动场景。输入「$XR创作 帮我做一个互动沙盘」，在右侧栏预览，从对话里的作品卡或工作目录菜单重新打开 XR Studio。支持自动复验、HTTPS 导出和 Windows 雷鸟眼镜试玩。",
+  "whenToUse": "创建或修改本机 WebXR 教学场景与三维互动作品，执行构建检查与自动视觉复验，在右侧栏预览，保存或撤销改动，导出自管 HTTPS 站点供 Quest/PICO 试玩，在 Windows 雷鸟眼镜试玩，或准备妙趣象社区目录投稿。",
   "tools": {
-    "project_action": {
-      "description": "操作宿主指定的当前本机 WebXR 工程。checkpoint 保存修改前快照，seal 封存本轮改动，build_preview 构建并打开 Cindy 侧栏预览。用户明确要求在 Windows 上连接的兼容眼镜中试玩时，可用 glasses_preview 把构建交给妙趣象 XR 浏览器，用户仍需在网页点击「进入 XR」。diagnostics 读取构建及网页运行错误，undo 恢复最近一轮修改，status 查询状态。工具会写入 .webxr，撤销会恢复或移除本轮涉及的源码文件。",
-      "parameters": {
-        "/properties/checkpointId": {
-          "description": "seal 和 undo 使用本轮 checkpoint 返回的 ID。"
-        }
-      }
+    "init_scene": {
+      "description": "在当前目录或相对子目录新建 WebXR 作品，默认使用互动沙盘模板并生成 AGENTS.md。完成创作后运行 check_scene 和 verify_scene，再用同一 dir 调用 preview_scene 展示作品并留下预览卡。仅初始化时无需打开预览。"
+    },
+    "preview_scene": {
+      "description": "用户要打开 XR Studio、预览作品或完成新作品交付时调用。在 Cindy 右侧栏打开 Studio，并在对话中保留可再次打开、模拟 XR 和停止预览的作品卡。同一任务的同一作品复用原卡。已显示作品时，后续构建自动刷新，无需重复调用。"
+    },
+    "open_studio": {
+      "description": "在右侧栏打开当前任务目录的 WebXR Studio。仅供输入框下方目录菜单点击使用，不暴露给 AI。"
+    },
+    "stop_preview": {
+      "description": "停止当前工作区（或全部工作区）托管的本地预览、Studio 与同网分享服务。"
+    },
+    "check_scene": {
+      "description": "对 WebXR 作品执行静态结构校验、esbuild 构建与 HTTPS/混合内容兼容性检查，返回构建版本、公开文件清单、错误和告警。"
+    },
+    "verify_scene": {
+      "description": "使用随包 playwright-core 驱动本机 Chrome/Edge 复验最新构建。截取桌面与方形视口画面，检查浏览器报错、请求失败、可见画布区域的像素差异。有交互探针时检查目标点选反馈。用 passed 判断检查结果。"
+    },
+    "deliver_scene": {
+      "description": "glasses 在 Windows 上通过妙趣象 XR 浏览器连接雷鸟眼镜试玩。lan_state、lan_start、lan_stop 管理同网分享。export 导出 Quest/PICO 自管 HTTPS 静态站点，自定义目标须为空目录或新目录。community_check 离线检查构建和网址格式，未验证公网可达性。"
+    },
+    "manage_scene": {
+      "description": "工程状态与规范管理：checkpoint 保存修改前快照，seal 封存本轮改动，undo 恢复快照，status 查询状态，diagnostics 读取构建及运行错误，guide 按主题获取单一真相 WebXR 创作规范。"
     }
   }
 }
