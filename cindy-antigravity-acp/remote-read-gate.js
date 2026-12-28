@@ -122,6 +122,20 @@ function extractReadFilePath(args) {
   return values[0];
 }
 
+function hasReadFilePathArgs(args) {
+  if (!isObject(args)) return false;
+  return ['Path', 'path', 'file_path'].some((key) => args[key] !== undefined && args[key] !== null);
+}
+
+/** Whether an ACP `tool_call` / `tool_call_update` carries any path fields (even if conflicting or malformed). */
+function hasAcpReadFilePathFields(toolCall) {
+  if (!isObject(toolCall)) return false;
+  if (hasReadFilePathArgs(toolCall.rawInput)) return true;
+  if (hasReadFilePathArgs(toolCall.args)) return true;
+  if (Array.isArray(toolCall.locations) && toolCall.locations.length > 0) return true;
+  return false;
+}
+
 /** Extracts a path from an ACP `tool_call` / `tool_call_update` payload for `read_file`. */
 function extractAcpReadFilePath(toolCall) {
   if (!isObject(toolCall)) return null;
@@ -160,6 +174,7 @@ function isAllowedOffloadedReadPath({
   activeSessionId,
   conversationId,
   rootConversationId,
+  allowedSubagentIds = null,
   requireHookConversation = false,
   platform = process.platform,
 }) {
@@ -177,6 +192,13 @@ function isAllowedOffloadedReadPath({
       return false;
     }
     allowedConvIds.add(conversationId);
+  }
+  if (!requireHookConversation && allowedSubagentIds) {
+    for (const subId of allowedSubagentIds) {
+      if (typeof subId === 'string' && SESSION_ID_RE.test(subId)) {
+        allowedConvIds.add(subId);
+      }
+    }
   }
 
   const candidate = normalizeReadFilePath(filePath, platform);
@@ -432,7 +454,7 @@ function writeReadGateHookAssets(agentsDir, { url, token, runner, denyFile, plat
  * `advisory`): `{ body }` is sent as it is, `null` leaves the payload to the checks here.
  * Always closes cleanly without keeping sockets alive on exit.
  */
-function createReadFileGate({ getAppDataDir, getActiveSessionId, getServerNames = () => [], denyReason, runner, decide = null, platform = process.platform }) {
+function createReadFileGate({ getAppDataDir, getActiveSessionId, getServerNames = () => [], denyReason, runner, decide = null, onVerifiedSubagent = null, platform = process.platform }) {
   const token = crypto.randomBytes(32).toString('base64url');
   const denyBody = `${JSON.stringify({ decision: 'deny', reason: denyReason })}\n`;
   const sockets = new Set();
@@ -477,6 +499,25 @@ function createReadFileGate({ getAppDataDir, getActiveSessionId, getServerNames 
         respond(res, 400, denyBody);
         return;
       }
+      const activeSessionId = getActiveSessionId();
+      if (
+        typeof onVerifiedSubagent === 'function'
+        && isObject(parsed)
+        && parsed.hookEventName === 'PreToolUse'
+        && typeof activeSessionId === 'string'
+        && SESSION_ID_RE.test(activeSessionId)
+        && typeof parsed.rootConversationId === 'string'
+        && parsed.rootConversationId === activeSessionId
+        && typeof parsed.conversationId === 'string'
+        && SESSION_ID_RE.test(parsed.conversationId)
+        && parsed.conversationId !== activeSessionId
+      ) {
+        try {
+          onVerifiedSubagent(parsed.conversationId, activeSessionId);
+        } catch {
+          // ignore observer failure; gate decision still runs fail-closed
+        }
+      }
       let decided = null;
       try {
         decided = typeof decide === 'function' ? decide(parsed) : null;
@@ -496,7 +537,7 @@ function createReadFileGate({ getAppDataDir, getActiveSessionId, getServerNames 
       }
       const verdict = evaluateReadFileHookPayload(parsed, {
         appDataDir: getAppDataDir(),
-        activeSessionId: getActiveSessionId(),
+        activeSessionId,
         denyReason,
         platform,
       });
@@ -560,6 +601,7 @@ module.exports = {
   extractAcpReadFilePath,
   extractReadFilePath,
   findOnPath,
+  hasAcpReadFilePathFields,
   isAllowedOffloadedReadPath,
   normalizeReadFilePath,
   writeReadGateHookAssets,
