@@ -346,6 +346,24 @@ process.stdin.on('data', (chunk) => {
   }
 });
 process.stdin.on('end', () => {
+  const closeGate = process.env.FAKE_CLOSE_GATE;
+  const closeMatch = process.env.FAKE_CLOSE_GATE_MATCH;
+  const isIsolationProbe = acctKey.includes('cindy-agy-iso-');
+  const hasBrowserLogin = Boolean(process.env.FAKE_EVENT_LOG && fs.existsSync(process.env.FAKE_EVENT_LOG)
+    && fs.readFileSync(process.env.FAKE_EVENT_LOG, 'utf8').includes('"kind":"login"'));
+  const closeMatches = !closeMatch
+    || (closeMatch === 'pre-login-isolation' && isIsolationProbe && !hasBrowserLogin)
+    || (closeMatch === 'post-login-isolation' && isIsolationProbe && hasBrowserLogin);
+  if (closeGate && closeMatches) {
+    fs.writeFileSync(closeGate + '.entered', JSON.stringify({ kind, acctKey }));
+    const gateTimer = setInterval(() => {
+      if (fs.existsSync(closeGate)) return;
+      clearInterval(gateTimer);
+      recordEnd();
+      process.exit(0);
+    }, 15);
+    return;
+  }
   const closeDelay = Number(process.env.FAKE_CLOSE_DELAY_MS || '0');
   if (closeDelay > 0) {
     setTimeout(() => {
@@ -708,6 +726,49 @@ describe('per-account serialization (#564) and usage preflight/concurrency/backo
 
     assert.deepEqual((await worker.call('accountLogin', { harnessId: 'agy', accountDir: acct, methodId: 'oauth-personal' })).result, { ok: true });
     assert.equal(fs.existsSync(fx.overlapLog), false, 'browser login must not overlap with the ACP child being closed');
+  });
+
+  test('accepted cancellation prevents every later login stage across close boundaries', async (t) => {
+    const scenarios = [
+      { name: 'before agy 1.6 browser login', version: '1.6.4', expectedKinds: ['acp'] },
+      { name: 'during the existing-account isolation preflight close', version: '1.6.4', account: 'existing', closeMatch: 'pre-login-isolation', expectedKinds: ['acp'] },
+      { name: 'during agy 1.5 post-auth close', version: '1.5.27', account: 'fresh', expectedKinds: ['acp'] },
+      { name: 'during post-login isolation-probe close', version: '1.6.4', account: 'fresh', closeMatch: 'post-login-isolation', expectedKinds: ['acp', 'login', 'acp'] },
+      { name: 'during final cleanup close', version: '1.5.27', expectedKinds: ['acp'] },
+    ];
+
+    for (const scenario of scenarios) {
+      await t.test(scenario.name, async (subtest) => {
+        const fx = makeFixture(subtest, {
+          FAKE_AGY_VERSION: scenario.version,
+          ...(scenario.closeMatch ? { FAKE_CLOSE_GATE_MATCH: scenario.closeMatch } : {}),
+        });
+        const closeGate = path.join(fx.dir, 'close-gate');
+        fs.writeFileSync(closeGate, 'hold');
+        fx.env.FAKE_CLOSE_GATE = closeGate;
+        const accountDir = scenario.account
+          ? path.join(fx.dir, 'acct-cancel-close')
+          : undefined;
+        if (scenario.account === 'existing') {
+          seedIsolatedAccount(fx.dir, path.basename(accountDir), 'existing-cancel@example.test');
+        } else if (accountDir) {
+          fs.mkdirSync(accountDir, { recursive: true });
+        }
+        const worker = startWorker(fx.env);
+        subtest.after(() => worker.close());
+        const params = { harnessId: 'agy', ...(accountDir ? { accountDir } : {}), methodId: 'oauth-personal' };
+        const pendingLogin = worker.call('accountLogin', params);
+        await waitFor(() => fs.existsSync(closeGate + '.entered'), 8_000, 'login close gate entered');
+
+        const cancel = worker.call('accountLoginCancel', { harnessId: 'agy', accountDir });
+        assert.deepEqual((await cancel).result, { ok: true });
+
+        fs.rmSync(closeGate, { force: true });
+        assert.deepEqual((await pendingLogin).result, { ok: false, error: 'cancelled' });
+        const events = fs.readFileSync(fx.eventLog, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+        assert.deepEqual(events.filter((event) => event.event === 'start').map((event) => event.kind), scenario.expectedKinds);
+      });
+    }
   });
 
   test('setEnv after worker restart clears stale on-disk isolated retry files for untouched accounts', async (t) => {
