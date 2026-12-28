@@ -1,11 +1,12 @@
 {
-  "name": "@taptap/maker",
-  "version": "0.0.48",
+  "name": "@taptap/maker-mcp",
+  "version": "1.0.1",
   "type": "module",
   "description": "TapTap Maker local development CLI and MCP server",
   "main": "dist/maker.js",
   "bin": {
-    "taptap-maker": "bin/taptap-maker"
+    "taptap-maker": "bin/taptap-maker",
+    "taptap-maker-mcp": "bin/taptap-maker"
   },
   "exports": {
     ".": "./dist/maker.js",
@@ -47,11 +48,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/taptap/instant-games-open-mcp.git",
-    "directory": "packages/maker"
+    "url": "git+https://github.com/taptap/maker-mcp.git"
   },
-  "homepage": "https://github.com/taptap/instant-games-open-mcp/tree/main/packages/maker#readme",
+  "homepage": "https://github.com/taptap/maker-mcp#readme",
   "bugs": {
-    "url": "https://github.com/taptap/instant-games-open-mcp/issues"
+    "url": "https://github.com/taptap/maker-mcp/issues"
   }
 }

@@ -62,7 +62,7 @@ the exact client error. `mcp verify` is not the primary check for an already con
 because it tests only the local launcher and stdio MCP path. Collect the failed tool/resource, redacted
 request parameters, current `tools/list`, exact error code/message/data, complete sanitized
 `remote_result`, request/correlation IDs, timestamp with timezone, OS/architecture, AI client and
-`@taptap/maker` package versions, and stable reproduction steps. Preserve useful nested error,
+`@taptap/maker-mcp` package versions, and stable reproduction steps. Preserve useful nested error,
 warning, debug, and remote status fields while removing credentials. Do not rewrite command, cwd,
 PATH, trust state, credentials, or game code unless the collected evidence identifies that cause.
 
@@ -77,7 +77,7 @@ tool list, do not diagnose project cwd as the registration cause. Current Maker 
 whitelisted proxy tool from local definitions before resolving cwd, project binding, auth, or the
 remote proxy:
 
-1. Capture the active client's exact `tools/list` and loaded `@taptap/maker` version.
+1. Capture the active client's exact `tools/list` and loaded `@taptap/maker-mcp` version.
 2. Verify the configured launcher with `taptap-maker mcp verify --json`; a successful current
    launcher plus a stale active tool list indicates client/session caching, not missing project auth.
 3. Reconnect the active Maker MCP once from the client UI or start a new session so it loads the
@@ -120,7 +120,7 @@ request/correlation ID, reproduction steps, visible Maker tools, client version,
 Do not include the complete conversation. Send that JSON through stdin, never argv, while running:
 
 ```text
-npx -y --package @taptap/maker@0.0.48 taptap-maker mcp report --ide <client> --target-dir <project> --context-stdin --consent --json
+npx -y --package @taptap/maker-mcp@1.0.1 taptap-maker mcp report --ide <client> --target-dir <project> --context-stdin --consent --json
 ```
 
 Prefer the active client's exact Maker MCP `command` plus ordered `args`, then append the `mcp

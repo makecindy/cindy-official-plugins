@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { applyPatches, applyVendorFilePatches, copyVendorOnlyFiles, sha256, validateArchiveEntries, verifyVendor, fileHashes } from '../.github/scripts/sync-maker-runtime.mjs';
 import { assemble } from '../taptap-maker/vendor/taptap-maker/skills/maker-ui-workflow/scripts/assemble-ui.mjs';
 
-const recipe = JSON.parse(readFileSync(new URL('../.github/maker-runtime/0.0.48.json', import.meta.url)));
+const recipe = JSON.parse(readFileSync(new URL('../.github/maker-runtime/1.0.1.json', import.meta.url)));
 const vendor = fileURLToPath(new URL('../taptap-maker/vendor/taptap-maker/', import.meta.url));
 
 test('formal keeps the upstream preview archive digest verification and adds redirect rejection', () => {
@@ -28,7 +28,13 @@ test('formal keeps the virtual stdin PAT path after the module renumbering', () 
   assert.match(source, /Buffer\.concat\(chunks\)\.toString\(\"utf8\"\)/);
 });
 
-test('0.0.48 preserves slice guard, winter flag, and local preview screenshot schema', () => {
+test('1.0.1 keeps the new console IPC listener disabled in Cindy', () => {
+  const source = readFileSync(path.join(vendor, 'dist/maker.js'), 'utf8');
+  assert.ok(source.includes('enabled:process.env.TAPTAP_MAKER_DISTRIBUTION!=="cindy_plugin"&&options3.disableAgentBridge!==!0'));
+  assert.ok(source.includes('async start(){if(!(!this.enabled||this.closed))'));
+});
+
+test('1.0.1 preserves slice guard, winter flag, and local preview screenshot schema', () => {
   const source = readFileSync(path.join(vendor, 'dist/maker.js'), 'utf8');
   assert.ok(source.includes('function requireRegularMakerProject(projectRoot)'));
   assert.ok(source.includes('function getMakerProjectKind(projectId,targetDir)'));

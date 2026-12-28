@@ -655,7 +655,7 @@ test('account commands retain their existing output limit', async () => {
 test('manifest、手动安装策略和官方 Runtime 版本保持一致', () => {
   assert.equal(manifest.id, 'taptap-maker');
   assert.equal(manifest.author, 'Cindy');
-  assert.equal(manifest.version, '2.1.37');
+  assert.equal(manifest.version, '2.1.38');
   assert.equal(manifest.minCindyVersion, '0.1.64');
   assert.match(
     manifest.tools.find((tool) => tool.name === 'maker_build').description,
@@ -700,8 +700,8 @@ test('manifest、手动安装策略和官方 Runtime 版本保持一致', () => 
   const consoleTool = manifest.tools.find((tool) => tool.name === 'maker_console');
   assert.ok(consoleTool);
   assert.match(consoleTool.description, /不自动构建、提交或安装游戏运行环境/);
-  assert.equal(vendorPackage.name, '@taptap/maker');
-  assert.equal(vendorPackage.version, '0.0.48');
+  assert.equal(vendorPackage.name, '@taptap/maker-mcp');
+  assert.equal(vendorPackage.version, '1.0.1');
   assert.match(makerMcpSource, /TAPTAP_MAKER_DISTRIBUTION = 'cindy_plugin'/);
   assert.match(makerChildSource, /TAPTAP_MAKER_DISTRIBUTION = 'cindy_plugin'/);
   const statusTool = manifest.tools.find((tool) => tool.name === 'maker_status');
@@ -3394,7 +3394,7 @@ test('云端修复提交未知态贯通 Runtime 和插件，复查失败不重�
       formatBuildLocalExecutionCheckLines: () => [],
       indent2: value => value,
     });
-    const functions = ['repairCloudWorkspace', 'formatBuildResult', 'formatBuildFailureStageLines',
+    const functions = ['repairCloudWorkspace', 'formatCloudWorkspaceNoticeLines', 'formatBuildResult', 'formatBuildFailureStageLines',
       'formatCloudRepairLines', 'formatPushRecoveryLines', 'pushRecoveryUserMessage', 'formatMakerFailureLines'];
     new Script(functions.map(makerBundleFunction).join('\n')).runInContext(context);
     const repair = await context.repairCloudWorkspace('example-project');
@@ -3671,7 +3671,7 @@ test('云端提交成功后 merge 或 HEAD 异常保留已执行状态', async (
       mergeMakerRemote: async () => { if (failurePoint === 'merge') throw new Error('merge inspection failed'); },
       formatProgressSummary: () => [], formatBuildLocalExecutionCheckLines: () => [], indent2: value => value,
     });
-    const functions = ['pushMakerProject', 'getBlockingRemoteSyncFailure', 'formatBuildResult',
+    const functions = ['pushMakerProject', 'getBlockingRemoteSyncFailure', 'formatCloudWorkspaceNoticeLines', 'formatBuildResult',
       'formatBuildFailureStageLines', 'formatCloudRepairLines', 'formatPushRecoveryLines',
       'pushRecoveryUserMessage', 'formatMakerFailureLines'];
     new Script(functions.map(makerBundleFunction).join('\n')).runInContext(context);
