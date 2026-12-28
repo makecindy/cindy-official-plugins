@@ -3,7 +3,7 @@
 ## 1.0.1 增量复核（2026-12-28）
 
 - 继承 34d5da87 的 V1–V13：V10 上游变量改为 node3，V11 更新五个原生 UI 哈希，V12 对齐 fs121。云端执行态测试载入新增的 formatCloudWorkspaceNoticeLines。
-- 粒子导入与项目文件操作仅在手动控制台，未扩大 Agent 媒体开关适用范围。V14 通过 enabled 关闭插件模式的 ConsoleAgentBridge IPC 监听。新增断言为静态检查，不代表实机验证。
+- 粒子导入与项目文件操作仅在手动控制台，未扩大 Agent 媒体开关适用范围。保留 1.0.1 的 `ConsoleAgentBridge` IPC 监听（不施加禁用补丁），并与插件侧 `node/console-bridge.cjs`（Phase 1 双向桥接）配套运行。
 
 ## 使用方式和证据等级
 

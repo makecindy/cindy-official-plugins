@@ -6,7 +6,7 @@
 
 ### 2.1.38：Runtime 1.0.1
 
-迁至 @taptap/maker-mcp@1.0.1（maker-v1.0.1，ad529c461d41e0b9528e07cfc5046ac08733f629）。0.x 仍使用原包名。保留 59 文件清单、V1–V13 和三份工作流补丁。粒子库与项目文件管理属于控制台手动操作，不是新增 Agent 工具。V14 仅在 cindy_plugin 下关闭新增的 Agent 桥接监听。
+迁至 @taptap/maker-mcp@1.0.1（maker-v1.0.1，ad529c461d41e0b9528e07cfc5046ac08733f629）。0.x 仍使用原包名。保留 59 文件清单、V1–V13 和三份工作流补丁。粒子库与项目文件管理属于控制台手动操作，不是新增 Agent 工具。同时合入 Phase 1 本地控制台双向桥接客户端（`node/console-bridge.cjs`、`agent.tasks`/`agent.targets`、`agent_host=Cindy`），保留 1.0.1 的 `ConsoleAgentBridge` IPC 监听。
 
 ### 2.1.37：Runtime 0.0.48
 

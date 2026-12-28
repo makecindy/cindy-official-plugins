@@ -6,7 +6,7 @@
 
 ### 2.1.38: Runtime 1.0.1
 
-Moved to @taptap/maker-mcp@1.0.1 (maker-v1.0.1, ad529c461d41e0b9528e07cfc5046ac08733f629). Recipes for 0.x retain the old package name. The 59-file inventory, V1–V13 and three workflow patches remain. Particle library and project file management are manual console features, not new Agent tools. V14 disables the new Agent bridge listener only under cindy_plugin.
+Moved to @taptap/maker-mcp@1.0.1 (maker-v1.0.1, ad529c461d41e0b9528e07cfc5046ac08733f629). Recipes for 0.x retain the old package name. The 59-file inventory, V1–V13 and three workflow patches remain. Particle library and project file management are manual console features, not new Agent tools. Phase 1 local console bidirectional bridge client (`node/console-bridge.cjs` + `agent.tasks`/`agent.targets` + `agent_host=Cindy`) is enabled alongside the 1.0.1 `ConsoleAgentBridge` IPC listener.
 
 ### 2.1.37: Runtime 0.0.48
 

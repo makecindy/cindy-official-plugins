@@ -313,16 +313,6 @@
           "count": 1
         }
       ]
-    },
-    {
-      "id": "V14-cindy-console-bridge",
-      "edits": [
-        {
-          "before": "enabled:options3.disableAgentBridge!==!0",
-          "after": "enabled:process.env.TAPTAP_MAKER_DISTRIBUTION!==\"cindy_plugin\"&&options3.disableAgentBridge!==!0",
-          "count": 1
-        }
-      ]
     }
   ],
   "filePatches": [
@@ -408,13 +398,13 @@
       "originalSha256": "17c362306c4af2e464c54ecaa3934858dc546f0cec18d546cedcf74048a7ba80"
     }
   ],
-  "patchedSha256": "7cedc8fc53665dd1ee5238a24d90ed90acd804d4640a6b3848cea60c6bae81cf",
+  "patchedSha256": "d4bbf4b4ec49d425e3e6b17d4d7f55cd39a792570a882e0f30dd394ee71e98d3",
   "vendorHashes": {
     "LICENSE": "4213bd034f953f2cc3197715fdaa227f261e05d2e476a7f12cba70ad99b6dfc6",
     "README.md": "6903ddee56cdf12c4a546fb9681f8047c4ed27961ebd0c21c9001b92d0689e75",
     "THIRD_PARTY_NOTICES.md": "c40725d678ee3cfff5ee4682d5130aef9f5b8b3960db2ba61681713d9d22b291",
     "bin/taptap-maker": "d3cd496fb6cdf9606a809570de2920b7e40101939bc1cb6841f4ae7cda97c718",
-    "dist/maker.js": "7cedc8fc53665dd1ee5238a24d90ed90acd804d4640a6b3848cea60c6bae81cf",
+    "dist/maker.js": "d4bbf4b4ec49d425e3e6b17d4d7f55cd39a792570a882e0f30dd394ee71e98d3",
     "docs/MAKER_CONSOLE.md": "0c768ce591173d6f2d1010a838c403e456f339a75b1ef11e6fe4f447d336e7b8",
     "docs/MAKER_LOCAL_PREVIEW.md": "397db257ee6a5f9a8a3b114f9d3c89f5e8c7d44c1e13f7801ffa7a633019d746",
     "docs/MAKER_MCP_CONNECTION_TROUBLESHOOTING.md": "fb2467f9e7fc007b078cea681de9ebc9c436a5590e8be01c88d5fc97d80f004b",

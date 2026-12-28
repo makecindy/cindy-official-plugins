@@ -28,9 +28,10 @@ test('formal keeps the virtual stdin PAT path after the module renumbering', () 
   assert.match(source, /Buffer\.concat\(chunks\)\.toString\(\"utf8\"\)/);
 });
 
-test('1.0.1 keeps the new console IPC listener disabled in Cindy', () => {
+test('1.0.1 keeps the local console bridge IPC listener enabled for Cindy plugin', () => {
   const source = readFileSync(path.join(vendor, 'dist/maker.js'), 'utf8');
-  assert.ok(source.includes('enabled:process.env.TAPTAP_MAKER_DISTRIBUTION!=="cindy_plugin"&&options3.disableAgentBridge!==!0'));
+  assert.ok(source.includes('enabled:options3.disableAgentBridge!==!0'));
+  assert.ok(!source.includes('enabled:process.env.TAPTAP_MAKER_DISTRIBUTION!=="cindy_plugin"'));
   assert.ok(source.includes('async start(){if(!(!this.enabled||this.closed))'));
 });
 

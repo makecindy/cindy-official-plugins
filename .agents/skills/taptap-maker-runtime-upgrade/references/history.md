@@ -2,7 +2,7 @@
 
 ## 2026-12-28：1.0.1 增量核查
 
-fix/taptap-maker-runtime-1.0.1 基于 origin/main d949f09ddac0e03bb2f4f69f14abb4296b91e49c。旧包按 34d5da87 配方重放与 vendor bundle 一致。新包 @taptap/maker-mcp@1.0.1，tarball SHA-256 a6eae0de58f598dd8d5ed32df0eb190b105fe13c2b6c6815470cf4e16adcd513。cc6ecd4f、9075452d 的控制台客户端属于其他分支，不移入本轮；0e5ebe34 移除 provisioning。
+fix/taptap-maker-runtime-1.0.1 基于 origin/main d949f09ddac0e03bb2f4f69f14abb4296b91e49c。旧包按 34d5da87 配方重放与 vendor bundle 一致。新包 @taptap/maker-mcp@1.0.1，tarball SHA-256 a6eae0de58f598dd8d5ed32df0eb190b105fe13c2b6c6815470cf4e16adcd513。整合 feat/taptap-maker-console-bridge（cc6ecd4f、9075452d）的 Phase 1 本地控制台双向桥接客户端并保留 ConsoleAgentBridge IPC 监听；0e5ebe34 移除 provisioning。
 
 ## 2026-12-22：0.0.48 增量核查
 
