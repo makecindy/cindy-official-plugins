@@ -286,7 +286,7 @@ async function probeEmptyDirIsolation(options, state) {
       throw error;
     }
   } finally {
-    if (probeAgy) probeAgy.close();
+    if (probeAgy) await probeAgy.close();
     if (tmpDir) fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }, () => {});
   }
 }
@@ -469,7 +469,7 @@ async function login(options, onProgress, onRecovery) {
     let result;
     if (versionAtLeast(state.agy.init.agentInfo?.version, [1, 6, 0])) {
       const { agyPath } = state.agy;
-      state.agy.close();
+      await state.agy.close();
       state.agy = null;
       result = await browserLogin(agyPath, options, state, timeoutMs);
     } else {
@@ -491,7 +491,7 @@ async function login(options, onProgress, onRecovery) {
           detail: 'Antigravity did not store the sign-in inside the isolated account directory.',
         };
       }
-      state.agy?.close();
+      if (state.agy) await state.agy.close();
       state.agy = null;
       const postProbe = await probeEmptyDirIsolation(options, state);
       if (!postProbe.ok) return postProbe;
@@ -514,8 +514,8 @@ async function login(options, onProgress, onRecovery) {
     return { ok: false, error: 'failed', detail: detailOf(error) };
   } finally {
     clearInterval(ticker);
+    if (state.agy) await state.agy.close();
     if (activeLogin === state) activeLogin = null;
-    if (state.agy) state.agy.close();
     log?.remove();
   }
 }

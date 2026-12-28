@@ -346,6 +346,14 @@ process.stdin.on('data', (chunk) => {
   }
 });
 process.stdin.on('end', () => {
+  const closeDelay = Number(process.env.FAKE_CLOSE_DELAY_MS || '0');
+  if (closeDelay > 0) {
+    setTimeout(() => {
+      recordEnd();
+      process.exit(0);
+    }, closeDelay);
+    return;
+  }
   recordEnd();
   process.exit(0);
 });
@@ -678,6 +686,28 @@ describe('per-account serialization (#564) and usage preflight/concurrency/backo
 
     fs.rmSync(usageGate, { force: true });
     assert.equal((await worker.call('usage', { harnessId: 'agy', accountDir: acct })).result.windows[0].remainingPercent, 80);
+  });
+
+  test('accountLogin holds the account lock until its ACP child exits', async (t) => {
+    const fx = makeFixture(t, { FAKE_CLOSE_DELAY_MS: '250' });
+    const worker = startWorker(fx.env);
+    t.after(() => worker.close());
+
+    assert.deepEqual((await worker.call('accountLogin', { harnessId: 'agy', methodId: 'oauth-personal' })).result, { ok: true });
+    const status = (await worker.call('accountStatus', { harnessId: 'agy' })).result;
+    assert.equal(fs.existsSync(fx.overlapLog), false, 'accountStatus must not start before the login ACP child exits');
+    assert.equal(status.state, 'signed-in');
+  });
+
+  test('accountLogin waits for the ACP child to exit before starting browser login', async (t) => {
+    const fx = makeFixture(t, { FAKE_AGY_VERSION: '1.6.4', FAKE_CLOSE_DELAY_MS: '250' });
+    const acct = path.join(fx.dir, 'acct-browser-login');
+    fs.mkdirSync(acct, { recursive: true });
+    const worker = startWorker(fx.env);
+    t.after(() => worker.close());
+
+    assert.deepEqual((await worker.call('accountLogin', { harnessId: 'agy', accountDir: acct, methodId: 'oauth-personal' })).result, { ok: true });
+    assert.equal(fs.existsSync(fx.overlapLog), false, 'browser login must not overlap with the ACP child being closed');
   });
 
   test('setEnv after worker restart clears stale on-disk isolated retry files for untouched accounts', async (t) => {
