@@ -54,6 +54,14 @@ if (process.env.FAKE_AGY_VERSION && args.includes('/usage')) {
     command: { name: 'usage', data: { groups: [{ name: process.env.FAKE_AGY_VERSION, buckets: [{ window: '5h', remaining_fraction: 0.75 }] }] } } }));
   process.exit(0);
 }
+if (args.length === 2 && args[0] === 'login' && args[1] === '--status') {
+  if (process.env.FAKE_AGY_STATE && (!fs.existsSync(process.env.FAKE_AGY_STATE) || fs.readFileSync(process.env.FAKE_AGY_STATE, 'utf8').trim() !== 'signed-in')) {
+    process.stderr.write("Error: not signed in; run 'agy login' to sign in\\n");
+    process.exit(1);
+  }
+  process.stdout.write('Signed in as fake@example.test (Google OAuth).\\n');
+  process.exit(0);
+}
 if (args.at(-1) === '/usage') {
   if (process.env.FAKE_AGY_CWDFILE) {
     fs.writeFileSync(process.env.FAKE_AGY_CWDFILE, JSON.stringify({ cwd: process.cwd(), files: fs.readdirSync(process.cwd()) }));
@@ -4364,6 +4372,10 @@ if (official) test('binds usage checks to the opening ACP account and removes a 
     const args = process.argv.slice(2), control = process.env.TEST_CONTROL;
     const log = args[args.indexOf('--log-file') + 1];
     const identity = who => 'I1127 15:13:05.876413     68 server_oauth.go:226] OAuth: authenticated successfully as ' + who + '@example.test\n';
+    if (args.length === 2 && args[0] === 'login' && args[1] === '--status') {
+      process.stdout.write('Signed in as a@example.test (Google OAuth).\n');
+      process.exit(0);
+    }
     if (args.includes('/usage')) {
       const [who, state] = fs.readFileSync(control, 'utf8').split(' ');
       if (process.platform === 'win32' && process.env.AGY_CLI_DISABLE_AUTO_UPDATE !== 'true') process.exit(2);

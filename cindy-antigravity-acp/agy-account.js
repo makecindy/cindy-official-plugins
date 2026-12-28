@@ -49,6 +49,10 @@ const MAX_DETAIL = 300;
 /** The sign-in in progress (at most one): { key, agy, child, cancelled }. */
 let activeLogin = null;
 
+function isCancelled(state) {
+  return Boolean(state && state.cancelled);
+}
+
 function accountKeyOf(options) {
   return options && typeof options.accountDir === 'string' && options.accountDir ? options.accountDir : 'default';
 }
@@ -210,7 +214,7 @@ async function status(params, options) {
       throw error;
     }
   } finally {
-    agy.close();
+    await agy.close();
     if (log) log.remove();
   }
 }
@@ -271,22 +275,23 @@ async function probeEmptyDirIsolation(options, state) {
       onSpawn: (child) => {
         if (state) {
           state.child = child;
-          if (state.cancelled) stopAgy(child);
+          if (isCancelled(state)) stopAgy(child);
         }
       },
     });
     if (!probeAgy) return { ok: false, error: 'not-installed' };
-    if (state && state.cancelled) return { ok: false, error: 'cancelled' };
+    if (isCancelled(state)) return { ok: false, error: 'cancelled' };
     try {
       await probeAgy.call('session/list', { cwd: probeFolder() });
+      if (isCancelled(state)) return { ok: false, error: 'cancelled' };
       return { ok: true, isolated: false };
     } catch (error) {
-      if (state && state.cancelled) return { ok: false, error: 'cancelled' };
+      if (isCancelled(state)) return { ok: false, error: 'cancelled' };
       if (isSignInRequired(error)) return { ok: true, isolated: true };
       throw error;
     }
   } finally {
-    if (probeAgy) probeAgy.close();
+    if (probeAgy) await probeAgy.close();
     if (tmpDir) fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }, () => {});
   }
 }
@@ -420,6 +425,7 @@ async function login(options, onProgress, onRecovery) {
         // Re-login into an existing isolated directory: check with a fresh empty directory first so
         // an agy build that ignores file-based isolation cannot overwrite the default keyring login.
         const preProbe = await probeEmptyDirIsolation(options, state);
+        if (isCancelled(state)) return { ok: false, error: 'cancelled' };
         if (!preProbe.ok) return preProbe;
         if (!preProbe.isolated) {
           // The account's existing sign-in cannot be told apart from the original login any more either.
@@ -437,11 +443,11 @@ async function login(options, onProgress, onRecovery) {
       ...(log ? { logFile: log.file } : null),
       onSpawn: (child) => {
         state.child = child;
-        if (state.cancelled) stopAgy(child);
+        if (isCancelled(state)) stopAgy(child);
       },
     });
+    if (isCancelled(state)) return { ok: false, error: 'cancelled' };
     if (!state.agy) return { ok: false, error: 'not-installed' };
-    if (state.cancelled) return { ok: false, error: 'cancelled' };
     if (!canSignIn(state.agy.init)) return { ok: false, error: 'unsupported' };
     let beforeAuthStore = existingStore;
     if (accountDir) {
@@ -450,6 +456,7 @@ async function login(options, onProgress, onRecovery) {
         // protecting the user's default keyring login if a future agy ignores file token storage.
         try {
           await state.agy.call('session/list', { cwd: probeFolder() });
+          if (isCancelled(state)) return { ok: false, error: 'cancelled' };
           isolation.disprove();
           return {
             ok: false,
@@ -457,7 +464,7 @@ async function login(options, onProgress, onRecovery) {
             detail: 'Antigravity ignored isolated account storage; aborted sign-in to protect the default login.',
           };
         } catch (error) {
-          if (state.cancelled) return { ok: false, error: 'cancelled' };
+          if (isCancelled(state)) return { ok: false, error: 'cancelled' };
           if (!isSignInRequired(error)) throw error;
         }
       }
@@ -469,8 +476,9 @@ async function login(options, onProgress, onRecovery) {
     let result;
     if (versionAtLeast(state.agy.init.agentInfo?.version, [1, 6, 0])) {
       const { agyPath } = state.agy;
-      state.agy.close();
+      await state.agy.close();
       state.agy = null;
+      if (isCancelled(state)) return { ok: false, error: 'cancelled' };
       result = await browserLogin(agyPath, options, state, timeoutMs);
     } else {
       state.recovery = recovery.watchLogin(state.agy, log, onRecovery);
@@ -480,8 +488,8 @@ async function login(options, onProgress, onRecovery) {
         state.recovery?.stop();
       }
     }
+    if (isCancelled(state)) return { ok: false, error: 'cancelled' };
     if (isolation) isolation.finished();
-    if (state.cancelled) return { ok: false, error: 'cancelled' };
     if (accountDir) {
       const afterAuthStore = snapshotIsolatedStoreFiles(accountDir, options);
       if (afterAuthStore.size === 0 || (beforeAuthStore.size === 0 && !hasUpdatedIsolatedStoreFile(beforeAuthStore, afterAuthStore))) {
@@ -491,9 +499,11 @@ async function login(options, onProgress, onRecovery) {
           detail: 'Antigravity did not store the sign-in inside the isolated account directory.',
         };
       }
-      state.agy?.close();
+      if (state.agy) await state.agy.close();
       state.agy = null;
+      if (isCancelled(state)) return { ok: false, error: 'cancelled' };
       const postProbe = await probeEmptyDirIsolation(options, state);
+      if (isCancelled(state)) return { ok: false, error: 'cancelled' };
       if (!postProbe.ok) return postProbe;
       if (!postProbe.isolated) {
         return {
@@ -509,14 +519,21 @@ async function login(options, onProgress, onRecovery) {
     return { ok: true, ...(tier ? { tier } : {}) };
   } catch (error) {
     if (isolation) isolation.abandon();
-    if (state.cancelled) return { ok: false, error: 'cancelled' };
+    if (isCancelled(state)) return { ok: false, error: 'cancelled' };
     if (error && error.code === 'TIMEOUT') return { ok: false, error: 'timeout' };
     return { ok: false, error: 'failed', detail: detailOf(error) };
   } finally {
     clearInterval(ticker);
+    let closeError;
+    try {
+      if (state.agy) await state.agy.close();
+    } catch (error) {
+      closeError = error;
+    }
     if (activeLogin === state) activeLogin = null;
-    if (state.agy) state.agy.close();
     log?.remove();
+    if (isCancelled(state)) return { ok: false, error: 'cancelled' };
+    if (closeError) throw closeError;
   }
 }
 

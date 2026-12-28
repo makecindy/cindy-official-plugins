@@ -99,6 +99,28 @@ if (args.includes('--no-server') && process.env.FAKE_STATUS_LOG) {
   process.exit(0);
 }
 
+if (args.length === 2 && args[0] === 'login' && args[1] === '--status') {
+  if (process.env.FAKE_LOGIN_STATUS_UNSUPPORTED === '1') {
+    process.stderr.write('Error: unknown flag: --status\\n');
+    process.exit(1);
+  }
+  if (process.env.FAKE_LOGIN_STATUS_EOF && fs.existsSync(process.env.FAKE_LOGIN_STATUS_EOF)) {
+    process.stderr.write('Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": EOF\\n');
+    process.exit(1);
+  }
+  if (process.env.FAKE_LOGIN_STATUS_HANG && fs.existsSync(process.env.FAKE_LOGIN_STATUS_HANG)) {
+    afterGate(process.env.FAKE_LOGIN_STATUS_HANG, () => process.exit(0));
+    return;
+  }
+  const tok = readToken();
+  if (!tok && !process.env.FAKE_GATEWAY) {
+    process.stderr.write("Error: not signed in; run 'agy login' to sign in\\n");
+    process.exit(1);
+  }
+  process.stdout.write('Signed in as ' + ((tok && tok.id_token_email) || 'gateway@example.test') + ' (Google OAuth).\\n');
+  process.exit(0);
+}
+
 if (args.at(-1) === '/usage') {
   // Record stdin closed check and env for assertions.
   const tok = readToken();
@@ -802,9 +824,6 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'default@example.test', fake_remaining: 0.91 }));
     const usage = async () => (await worker.call('usage', params)).result;
     assert.equal((await usage()).windows[0].remainingPercent, 42);
-    fs.writeFileSync(error, 'Authentication required');
-    assert.equal(await usage(), null);
-    assert.equal(fs.existsSync(log), false);
     fs.writeFileSync(error, 'Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.');
     const result = await usage();
     assert.deepEqual(result.windows.map(w => [w.windowMinutes, w.remainingPercent, w.models]), [
@@ -819,7 +838,16 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     assert.equal(probe.tty, true);
     assert.equal(fs.existsSync(probe.cwd), false);
 
+    // An authentication print error does not fall back to statusLine.
+    const authAccountDir = path.join(fx.dir, 'isolated auth error');
+    fs.mkdirSync(path.dirname(tokenFileOf(authAccountDir)), { recursive: true });
+    fs.writeFileSync(tokenFileOf(authAccountDir), JSON.stringify({ id_token_email: 'auth@example.test', fake_remaining: 0.42 }));
+    fs.writeFileSync(error, 'Authentication required');
+    assert.equal((await worker.call('usage', { harnessId: 'agy', accountDir: authAccountDir })).result, null);
+    assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1);
+
     // A later print error must not clear a pending Google verification.
+    fs.writeFileSync(error, 'Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.');
     const page = 'https://accounts.google.com/v3/signin/continue?plt=fixture&continue=' +
       'https://developers.google.com/gemini-code-assist/auth/auth_success_gemini';
     fs.writeFileSync(verify, page);

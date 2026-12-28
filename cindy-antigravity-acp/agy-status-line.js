@@ -34,10 +34,29 @@ function geminiGroup(frame, now = Date.now()) {
   return buckets.length ? { name: 'Gemini Models', buckets } : null;
 }
 
+const activeCleanups = new Set();
+let exitCleanupRegistered = false;
+
+function registerExitCleanup(fn) {
+  if (!exitCleanupRegistered) {
+    exitCleanupRegistered = true;
+    process.once('exit', () => {
+      for (const cleanup of [...activeCleanups]) {
+        try { cleanup(); } catch { /* best effort */ }
+      }
+      activeCleanups.clear();
+    });
+  }
+  activeCleanups.add(fn);
+  return () => activeCleanups.delete(fn);
+}
+
 // Only the interactive CLI emits statusLine. Use a private terminal with no
 // input, no prompt and no shared server. The system script utility takes argv
 // on macOS and a fixed shell command on Linux. Never interpolate the CLI path.
 async function readStatusLine(executable, options, deadline) {
+  const signal = options && options.signal;
+  if (signal && signal.aborted) return null;
   const platform = options.platform || process.platform;
   if (platform !== 'darwin' && platform !== 'linux') return null;
   if (Date.now() >= deadline) return null;
@@ -55,7 +74,11 @@ async function readStatusLine(executable, options, deadline) {
     }
     cwd.dispose();
   };
-  process.once('exit', cleanup);
+  const unregisterExit = registerExitCleanup(cleanup);
+  const onAbort = () => {
+    if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  };
+  if (signal) signal.addEventListener('abort', onAbort, { once: true });
   try {
     if (spawnSync('/usr/bin/mkfifo', ['-m', '600', pipe], { stdio: 'ignore', timeout: 1000 }).status !== 0) return null;
     fd = fs.openSync(pipe, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
@@ -109,7 +132,8 @@ async function readStatusLine(executable, options, deadline) {
   } catch {
     return null;
   } finally {
-    process.removeListener('exit', cleanup);
+    if (signal) signal.removeEventListener('abort', onAbort);
+    unregisterExit();
     cleanup();
   }
 }

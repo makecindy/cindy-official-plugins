@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnAgy, killTree, SESSION_SETTINGS } = require('./resolve-agy.js');
 const { hasVerifiedIsolatedSignIn } = require('./agy-account-dir.js');
-const { usageEnvironment, usageFromReport } = require('./agy-usage.js');
+const { preflightLoginStatus, usageEnvironment, usageFromReport } = require('./agy-usage.js');
 
 // The challenge belongs to this account. Only inspect an isolated, fresh /usage invocation.
 // No model turn, shared log search, or reuse of a link from a different request.
@@ -68,6 +68,7 @@ function createVerification(agyPath, options) {
   } catch { return null; }
   const taskLog = path.join(dir, 'session.log');
   const children = new Set();
+  const aborters = new Set();
   const remove = folder => {
     try {
       fs.rmSync(folder, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
@@ -87,14 +88,21 @@ function createVerification(agyPath, options) {
       const accountDir = options && typeof options.accountDir === 'string' && options.accountDir ? options.accountDir : undefined;
       if (accountDir && !hasVerifiedIsolatedSignIn(accountDir, options)) return { status: 'unknown' };
       const cwd = fs.mkdtempSync(path.join(dir, 'probe-'));
+      const controller = new AbortController();
+      aborters.add(controller);
       let child, timer;
       try {
-        child = spawnAgy(agyPath, ['--settings', SESSION_SETTINGS, '--log-file', 'verification.log',
-          '--output-format', 'json', '--print', '/usage'], {
+        const probeOptions = {
           ...options,
           cwd,
           env: usageEnvironment(options),
           ...(accountDir ? { accountDir, accountHome: true } : {}),
+        };
+        const preflight = await preflightLoginStatus(agyPath, probeOptions, 8_000, controller.signal);
+        if (closed || !preflight.ok) return { status: 'unknown' };
+        child = spawnAgy(agyPath, ['--settings', SESSION_SETTINGS, '--log-file', 'verification.log',
+          '--output-format', 'json', '--print', '/usage'], {
+          ...probeOptions,
           stdio: ['ignore', 'pipe', 'ignore'],
         });
         children.add(child);
@@ -120,13 +128,16 @@ function createVerification(agyPath, options) {
       } catch { /* No confirmed result from this account. */ }
       finally {
         clearTimeout(timer);
-        children.delete(child);
+        aborters.delete(controller);
+        if (child) children.delete(child);
         if (!closed) remove(cwd);
       }
       return { status: 'unknown' };
     },
     dispose() {
       closed = true;
+      for (const controller of aborters) controller.abort();
+      aborters.clear();
       for (const child of children) killTree(child, 'SIGKILL');
       remove(dir);
     },

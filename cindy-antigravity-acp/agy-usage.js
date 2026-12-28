@@ -118,8 +118,87 @@ function verificationUrlFromReport(report) {
   return null;
 }
 
+const PREFLIGHT_TIMEOUT_MS = 8_000;
+const PREFLIGHT_MAX_BYTES = 8 * 1024;
+const PREFLIGHT_UNSUPPORTED_RE = /\b(?:unknown|unrecognized)\s+(?:command|subcommand|flag|option)\b|\bflag provided but not defined\b|\binvalid (?:flag|option)\b|\bunexpected\s+argument\s+["']?(?:login|--status)["']?/i;
+const PREFLIGHT_AUTH_OR_NETWORK_RE = /\b(?:not signed in|could not verify saved credentials|oauth|authentication|unauthorized|token)\b/i;
+
+const activeUsageCleanups = new Set();
+let usageExitRegistered = false;
+
+function registerUsageCleanup(fn) {
+  if (!usageExitRegistered) {
+    usageExitRegistered = true;
+    process.once('exit', () => {
+      for (const cleanup of [...activeUsageCleanups]) {
+        try { cleanup(); } catch { /* best effort */ }
+      }
+      activeUsageCleanups.clear();
+    });
+  }
+  activeUsageCleanups.add(fn);
+  return () => activeUsageCleanups.delete(fn);
+}
+
+/**
+ * Verifies saved credentials via `agy login --status` before invoking `agy --print /usage`.
+ * Unlike `--print /usage`, `login --status` never launches an interactive browser OAuth flow
+ * when oauth2.googleapis.com returns a transient network/proxy EOF or when signed out.
+ * Falls back only when an older CLI reports that `login` / `--status` is unsupported.
+ */
+async function preflightLoginStatus(executable, launchOptions, timeoutMs, signal) {
+  if (signal && signal.aborted) return { ok: false, aborted: true };
+  if (timeoutMs <= 0) return { ok: false, timedOut: true };
+  let child;
+  try {
+    child = spawnAgy(executable, ['login', '--status'], {
+      ...launchOptions,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch {
+    return { ok: false, reason: 'error' };
+  }
+  let timedOut = false;
+  let aborted = false;
+  let output = '';
+  const stop = () => killTree(child, 'SIGKILL');
+  const unregisterExit = registerUsageCleanup(stop);
+  const onAbort = () => { aborted = true; stop(); };
+  if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => { timedOut = true; stop(); }, Math.min(PREFLIGHT_TIMEOUT_MS, timeoutMs));
+  try {
+    const append = (chunk) => {
+      if (output.length < PREFLIGHT_MAX_BYTES) output += chunk.toString('utf8');
+    };
+    const code = await new Promise((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', resolve);
+      child.stdout?.on('data', append);
+      child.stderr?.on('data', append);
+      if (signal && signal.aborted) onAbort();
+    });
+    if (aborted) return { ok: false, aborted: true };
+    if (timedOut) return { ok: false, timedOut: true };
+    if (code === 0) return { ok: true };
+    if (PREFLIGHT_UNSUPPORTED_RE.test(output) && !PREFLIGHT_AUTH_OR_NETWORK_RE.test(output)) {
+      return { ok: true, unsupported: true };
+    }
+    return { ok: false, reason: /not signed in/i.test(output) ? 'signed-out' : 'error' };
+  } catch {
+    if (aborted) return { ok: false, aborted: true };
+    if (timedOut) return { ok: false, timedOut: true };
+    return { ok: false, reason: 'error' };
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+    unregisterExit();
+  }
+}
+
 /** The account's quota, or why it has none: `verificationUrl` when Google wants the account verified. */
 async function readUsageReport(options) {
+  const signal = options && options.signal;
+  if (signal && signal.aborted) return { usage: null, aborted: true };
   const accountDir = options && typeof options.accountDir === 'string' && options.accountDir ? options.accountDir : undefined;
   if (accountDir && (accountDirProblem(accountDir, options) || !hasVerifiedIsolatedSignIn(accountDir, options))) return { usage: null };
   const executable = resolveAgy(options);
@@ -137,22 +216,30 @@ async function readUsageReport(options) {
   const usageTimeoutMs = options?.onUsage ? 30_000 : 12_000;
   const deadline = Date.now() + usageTimeoutMs;
   let timedOut = false;
-  let child;
+  let child = null;
+  const internalAbort = new AbortController();
+  const stop = () => { if (child) killTree(child, 'SIGKILL'); };
+  const onExit = () => { internalAbort.abort(); stop(); isolatedCwd?.dispose(); };
+  const onSignalAbort = () => { internalAbort.abort(); stop(); };
+  const timer = setTimeout(() => { timedOut = true; internalAbort.abort(); stop(); }, usageTimeoutMs);
+  const unregisterExit = registerUsageCleanup(onExit);
+  if (signal) signal.addEventListener('abort', onSignalAbort, { once: true });
   try {
+    const preflight = await preflightLoginStatus(
+      executable,
+      launchOptions,
+      Math.max(0, deadline - Date.now()),
+      internalAbort.signal,
+    );
+    if (signal && signal.aborted) return { usage: null, aborted: true };
+    if (timedOut || preflight.timedOut) return { usage: null, timedOut: true };
+    if (!preflight.ok) return { usage: null };
+
     child = spawnAgy(executable, ['--settings', SESSION_SETTINGS, '--output-format', 'json', '--print', '/usage'], launchOptions);
-  } catch (error) {
-    isolatedCwd?.dispose();
-    throw error;
-  }
-  try { child.stdin.end(); } catch { /* already closed */ }
-  const chunks = [];
-  let length = 0;
-  let stderrTail = '';
-  const stop = () => killTree(child, 'SIGKILL');
-  const onExit = () => { stop(); isolatedCwd?.dispose(); };
-  const timer = setTimeout(() => { timedOut = true; stop(); }, usageTimeoutMs);
-  process.once('exit', onExit);
-  try {
+    try { child.stdin.end(); } catch { /* already closed */ }
+    const chunks = [];
+    let length = 0;
+    let stderrTail = '';
     const code = await new Promise((resolve, reject) => {
       child.on('error', reject);
       child.on('close', resolve);
@@ -165,8 +252,11 @@ async function readUsageReport(options) {
         if (stderrTail.length < 2048) stderrTail += chunk.toString('utf8');
         if (/Authentication required/i.test(stderrTail)) stop();
       });
+      if (internalAbort.signal.aborted) stop();
     });
+    child = null;
     clearTimeout(timer);
+    if (signal && signal.aborted) return { usage: null, aborted: true };
     if (timedOut) return { usage: null, timedOut: true };
     if (length > 128 * 1024) return { usage: null };
     let report;
@@ -182,7 +272,8 @@ async function readUsageReport(options) {
       if (code !== 1 || !options?.allowStatusLine || report?.status !== 'ERROR' || report.num_turns !== 0 ||
           typeof report.error !== 'string' || report.error.length > 8192 || /verify your account/i.test(report.error) ||
           !/^Eligibility check failed: [^\r\n]*not currently available in your location\.?$/i.test(report.error)) return { usage: null };
-      const group = await readStatusLine(executable, launchOptions, deadline);
+      const group = await readStatusLine(executable, { ...launchOptions, signal: internalAbort.signal }, deadline);
+      if (signal && signal.aborted) return { usage: null, aborted: true };
       if (!group && Date.now() >= deadline) return { usage: null, timedOut: true };
       groups = group ? [group] : [];
     }
@@ -192,13 +283,14 @@ async function readUsageReport(options) {
     // Reuse the account's dedicated model-list session without switching models to probe efforts.
     options?.onUsage?.(usage);
     const remaining = options?.onUsage ? 8_000 : deadline - Date.now();
-    if (remaining <= 0) return { usage };
+    if (remaining <= 0 || (signal && signal.aborted)) return { usage };
     let catalogTimer;
     try {
       const catalog = await listModels({ sessionId: readModelSession(options) }, {
         ...options,
         env: launchOptions.env,
         catalogOnly: true,
+        signal,
         onSpawn: probe => { catalogTimer = setTimeout(() => killTree(probe, 'SIGKILL'), remaining); },
       });
       if (catalog.sessionId) rememberModelSession(catalog.sessionId, options);
@@ -210,7 +302,8 @@ async function readUsageReport(options) {
     }
   } finally {
     clearTimeout(timer);
-    process.removeListener('exit', onExit);
+    if (signal) signal.removeEventListener('abort', onSignalAbort);
+    unregisterExit();
     isolatedCwd?.dispose();
   }
 }
@@ -234,12 +327,21 @@ function loadRetry(file) {
   return null;
 }
 
-function defaultAccountRetry(filename) {
-  const config = configFilePath();
-  const file = config && path.join(path.dirname(config), filename);
+function accountRetryStore(file, clearedAt = null) {
   let retry = loadRetry(file);
+  if (retry && clearedAt !== null && (retry.until - retry.delay) <= clearedAt) {
+    retry = null;
+    if (file) {
+      try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
+    }
+  }
   function save(next) {
-    if (!next && !retry) return;
+    if (!next && !retry) {
+      if (file) {
+        try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
+      }
+      return;
+    }
     retry = next;
     if (!file) return;
     try {
@@ -264,8 +366,72 @@ function defaultAccountRetry(filename) {
   };
 }
 
+function defaultAccountRetry(filename) {
+  const config = configFilePath();
+  const file = config && path.join(path.dirname(config), filename);
+  return accountRetryStore(file);
+}
+
 const defaultUsageRetry = defaultAccountRetry('usage-retry.json');
 const defaultStatusRetry = defaultAccountRetry('status-retry.json');
+const isolatedUsageRetries = new Map();
+const isolatedStatusRetries = new Map();
+let isolatedRetriesClearedAt = null;
 
-module.exports = { usageEnvironment, readUsage, readUsageReport, usageFromReport, verificationUrlFromReport, windowMinutesOf,
-  defaultUsageRetry, defaultStatusRetry };
+function isolatedAccountRetry(file) {
+  return accountRetryStore(file, isolatedRetriesClearedAt);
+}
+
+function usageRetryFor(accountDir) {
+  if (!accountDir) return defaultUsageRetry;
+  let store = isolatedUsageRetries.get(accountDir);
+  if (!store) {
+    store = isolatedAccountRetry(path.join(accountDir, 'cindy-usage-retry.json'));
+    isolatedUsageRetries.set(accountDir, store);
+  }
+  return store;
+}
+
+function statusRetryFor(accountDir) {
+  if (!accountDir) return defaultStatusRetry;
+  let store = isolatedStatusRetries.get(accountDir);
+  if (!store) {
+    store = isolatedAccountRetry(path.join(accountDir, 'cindy-status-retry.json'));
+    isolatedStatusRetries.set(accountDir, store);
+  }
+  return store;
+}
+
+function resetAllAccountRetries(extraDirs) {
+  const now = Date.now();
+  isolatedRetriesClearedAt = isolatedRetriesClearedAt === null ? now : Math.max(isolatedRetriesClearedAt, now);
+  defaultUsageRetry.reset();
+  defaultStatusRetry.reset();
+  for (const store of isolatedUsageRetries.values()) store.reset();
+  for (const store of isolatedStatusRetries.values()) store.reset();
+  if (extraDirs) {
+    for (const dir of extraDirs) {
+      if (typeof dir === 'string' && dir) {
+        accountRetryStore(path.join(dir, 'cindy-usage-retry.json')).reset();
+        accountRetryStore(path.join(dir, 'cindy-status-retry.json')).reset();
+      }
+    }
+  }
+  isolatedUsageRetries.clear();
+  isolatedStatusRetries.clear();
+}
+
+module.exports = {
+  usageEnvironment,
+  preflightLoginStatus,
+  readUsage,
+  readUsageReport,
+  usageFromReport,
+  verificationUrlFromReport,
+  windowMinutesOf,
+  defaultUsageRetry,
+  defaultStatusRetry,
+  usageRetryFor,
+  statusRetryFor,
+  resetAllAccountRetries,
+};

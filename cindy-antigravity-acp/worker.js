@@ -53,12 +53,12 @@
 
 const readline = require('node:readline');
 const maintain = require('./cli-installer.cjs');
-const { accountDirProblem, hasVerifiedIsolatedSignIn } = require('./agy-account-dir.js');
+const { accountDirProblem, hasVerifiedIsolatedSignIn, isIsolationUnverified } = require('./agy-account-dir.js');
 const { configFilePath, detectAgy, readCustomAgyConfig, runVersion, validateCustomPath, writeCustomAgyPath } = require('./resolve-agy.js');
 const { formatEnvText, readEnvConfig, writeEnvText } = require('./agy-env-vars.js');
 const { listModels, readModelSession, rememberModelSession } = require('./agy-models.js');
 const account = require('./agy-account.js');
-const { readUsageReport, defaultUsageRetry, defaultStatusRetry } = require('./agy-usage.js');
+const { readUsageReport, usageRetryFor, statusRetryFor, resetAllAccountRetries } = require('./agy-usage.js');
 
 const { gatewayMode, saveGatewayMode, managedGatewayPresent } = require('./gateway-mode.js');
 const HARNESS_ID = 'agy';
@@ -110,10 +110,14 @@ function targetAccountOf(params, harnessRequired) {
 
 const usageReads = new Map();
 const accountStatusReads = new Map();
+const accountQueues = new Map();
+const activeAccountProbes = new Map();
+const MAX_CONCURRENT_USAGE = 2;
+let activeUsageCount = 0;
+const usageWaiters = [];
 // Accounts Google asked to verify in a browser ("Verify your account to continue"), learned from
 // /usage: key -> the verification page. In memory only; a later successful /usage clears it.
 const verificationUrls = new Map();
-const verificationProbes = new Map();
 const rememberedPlans = new Map();
 const signedInAccountDirs = new Set();
 // Added account directory -> how many models its last status named (a paid plan names more than a trial).
@@ -125,12 +129,74 @@ let customPathQueue = Promise.resolve();
 let activeLoginPromise = null;
 let activeLoginKey = null;
 
+function registerProbe(key, controller) {
+  let set = activeAccountProbes.get(key);
+  if (!set) {
+    set = new Set();
+    activeAccountProbes.set(key, set);
+  }
+  set.add(controller);
+  return () => {
+    set.delete(controller);
+    if (set.size === 0) activeAccountProbes.delete(key);
+  };
+}
+
+function abortAccountProbes(key) {
+  const set = activeAccountProbes.get(key);
+  if (!set) return;
+  for (const controller of [...set]) controller.abort();
+}
+
+/**
+ * Serializes short-lived agy invocations for the same account directory (or default login `''`),
+ * preventing concurrent token refreshes from corrupting file-backed credentials while allowing
+ * independent accounts to run in parallel.
+ */
+function withAccountLock(key, task, { abortable = false } = {}) {
+  const controller = abortable ? new AbortController() : null;
+  const unregister = controller ? registerProbe(key, controller) : null;
+  const prev = accountQueues.get(key) || Promise.resolve();
+  const run = prev.then(() => {
+    if (controller?.signal.aborted) return undefined;
+    return task(controller?.signal);
+  });
+  const tail = run.catch(() => {}).finally(() => {
+    if (unregister) unregister();
+    if (accountQueues.get(key) === tail) accountQueues.delete(key);
+  });
+  accountQueues.set(key, tail);
+  return run;
+}
+
+/**
+ * Bounds global concurrent usage polls so multi-account refreshes do not burst proxy connections
+ * or spawn dozens of simultaneous CLI processes. Acquired before any per-account lock so queued
+ * usage calls never block `accountStatus` or `accountLogin`.
+ */
+function withUsageSlot(task) {
+  let acquired;
+  if (activeUsageCount < MAX_CONCURRENT_USAGE) {
+    activeUsageCount += 1;
+    acquired = Promise.resolve();
+  } else {
+    acquired = new Promise((resolve) => usageWaiters.push(resolve));
+  }
+  return acquired.then(async () => {
+    try {
+      return await task();
+    } finally {
+      const next = usageWaiters.shift();
+      if (next) next();
+      else activeUsageCount -= 1;
+    }
+  });
+}
+
 function clearAccountCaches() {
-  defaultUsageRetry.reset();
-  defaultStatusRetry.reset();
+  resetAllAccountRetries(signedInAccountDirs);
   usageReads.clear();
   verificationUrls.clear();
-  verificationProbes.clear();
   accountStatusReads.clear();
   rememberedPlans.clear();
   signedInAccountDirs.clear();
@@ -184,31 +250,37 @@ async function applyCustomPath(params) {
   return { ok: true, customPath: saved.customPath, detection };
 }
 
+let activeLoginCancelled = false;
+
 function runAccountLogin(accountDir, timeoutMs) {
   const key = accountDir || '';
   if (customPathPending > 0) return Promise.resolve({ ok: false, error: 'busy' });
   if (activeLoginPromise) return Promise.resolve({ ok: false, error: 'busy' });
   activeLoginKey = key;
+  activeLoginCancelled = false;
   usageReads.delete(key);
+  accountStatusReads.delete(key);
   verificationUrls.delete(key);
+  abortAccountProbes(key);
   const options = {
     ...(accountDir ? { accountDir } : {}),
     ...(timeoutMs ? { timeoutMs } : {}),
   };
-  const run = Promise.resolve(account.login(options, () => {
-    reply({ jsonrpc: '2.0', method: 'progress', params: { stage: 'waiting-for-browser' } });
-  }, (id) => {
-    reply({ jsonrpc: '2.0', method: 'login-recovery', params: { id } });
-  })).then((result) => {
+  const run = withAccountLock(key, () => {
+    if (activeLoginCancelled) return { ok: false, error: 'cancelled' };
+    return account.login(options, () => {
+      reply({ jsonrpc: '2.0', method: 'progress', params: { stage: 'waiting-for-browser' } });
+    }, (id) => {
+      reply({ jsonrpc: '2.0', method: 'login-recovery', params: { id } });
+    });
+  }).then((result) => {
     if (result && result.ok) {
       if (result.tier && typeof result.tier.name === 'string' && result.tier.name.trim()) {
         rememberedPlans.set(key, result.tier.name.trim());
       }
       if (accountDir) signedInAccountDirs.add(accountDir);
-      else {
-        defaultUsageRetry.reset();
-        defaultStatusRetry.reset();
-      }
+      usageRetryFor(accountDir).reset();
+      statusRetryFor(accountDir).reset();
       reply({ jsonrpc: '2.0', method: 'account-ready', params: {} });
     }
     return result;
@@ -216,6 +288,7 @@ function runAccountLogin(accountDir, timeoutMs) {
     if (activeLoginPromise === run) {
       activeLoginKey = null;
       activeLoginPromise = null;
+      activeLoginCancelled = false;
     }
     // A status read that started before the sign-in finished may describe the old state.
     accountStatusReads.delete(key);
@@ -233,23 +306,16 @@ function rememberVerification(key, report) {
 /**
  * While an account waits for verification, every status read checks again with its own /usage, so
  * Cindy sees the account become usable as soon as the user has verified it in the browser.
+ * Runs sequentially inside the caller's per-account lock so it never overlaps `agy acp`.
  */
-function probeVerification(key, accountDir) {
-  let probe = verificationProbes.get(key);
-  if (!probe) {
-    probe = readUsageReport(accountDir ? { accountDir } : undefined)
-      .catch(() => ({ usage: null }))
-      .then((report) => {
-        if (verificationProbes.get(key) !== probe) return;
-        rememberVerification(key, report);
-        if (!accountDir && report.usage) defaultUsageRetry.reset();
-      })
-      .finally(() => {
-        if (verificationProbes.get(key) === probe) verificationProbes.delete(key);
-      });
-    verificationProbes.set(key, probe);
-  }
-  return probe;
+async function runVerificationProbe(key, accountDir, signal) {
+  const report = await readUsageReport({
+    ...(accountDir ? { accountDir } : {}),
+    ...(signal ? { signal } : {}),
+  }).catch(() => ({ usage: null }));
+  if (signal?.aborted || report.aborted) return;
+  rememberVerification(key, report);
+  if (report.usage) usageRetryFor(accountDir).reset();
 }
 
 class UsageTimeout extends Error {
@@ -276,38 +342,44 @@ const handlers = {
     const { key, accountDir } = target;
     const preview = feedback?.usagePreview === true && requestId != null;
     if (activeLoginKey === key) return null;
-    const retry = !accountDir && defaultUsageRetry.current();
+    const usageRetry = usageRetryFor(accountDir);
+    const retry = usageRetry.current();
     if (retry && !(retry.timedOut && feedback?.retryTimedOutUsage === true)) {
       if (preview && retry.timedOut) throw new UsageTimeout();
       return null;
     }
     let read = usageReads.get(key);
     if (!read) {
-      read = (async () => {
+      read = withUsageSlot(async () => {
+        if (usageReads.get(key) !== read || activeLoginKey === key) return null;
         // The provider page can request status and usage concurrently. Share its silent ACP
         // check before starting /usage.
         const status = await withDeadline(handlers.accountStatus(params), 10000, undefined);
-        if (usageReads.get(key) !== read) return null;
+        if (usageReads.get(key) !== read || activeLoginKey === key) return null;
         if (status === undefined && preview) throw new UsageTimeout();
         // A verification check already ran /usage for this status read.
         if (status?.state !== 'signed-in' || status.verification || status.plan === account.GATEWAY_PLAN) return null;
-        const report = await readUsageReport({
-          ...(accountDir ? { accountDir } : {}),
-          // Only an actual /usage success may clear a pending verification.
-          allowStatusLine: !verificationUrls.has(key),
-          ...(preview ? { onUsage(usage) {
-            if (usageReads.get(key) === read) reply({ jsonrpc: '2.0', method: 'cindy/harness-usage-preview', params: { requestId, usage } });
-          } } : {}),
-        }).catch(() => ({ usage: null }));
-        if (usageReads.get(key) !== read) return null;
+        const report = await withAccountLock(key, (signal) => {
+          if (usageReads.get(key) !== read || activeLoginKey === key || signal?.aborted) {
+            return { usage: null, aborted: true };
+          }
+          return readUsageReport({
+            ...(accountDir ? { accountDir } : {}),
+            // Only an actual /usage success may clear a pending verification.
+            allowStatusLine: !verificationUrls.has(key),
+            signal,
+            ...(preview ? { onUsage(usage) {
+              if (usageReads.get(key) === read) reply({ jsonrpc: '2.0', method: 'cindy/harness-usage-preview', params: { requestId, usage } });
+            } } : {}),
+          });
+        }, { abortable: true }).catch(() => ({ usage: null }));
+        if (!report || report.aborted || usageReads.get(key) !== read) return null;
         rememberVerification(key, report);
-        if (!accountDir) {
-          if (report.usage) defaultUsageRetry.reset();
-          else defaultUsageRetry.fail(false, undefined, report.timedOut);
-        }
+        if (report.usage) usageRetry.reset();
+        else usageRetry.fail(false, undefined, report.timedOut);
         if (preview && report.timedOut) throw new UsageTimeout();
         return report.usage;
-      })().finally(() => {
+      }).finally(() => {
         if (usageReads.get(key) === read) usageReads.delete(key);
       });
       usageReads.set(key, read);
@@ -332,9 +404,12 @@ const handlers = {
     const target = targetAccountOf(params, false);
     if (!target) return null;
     const { key, accountDir } = target;
+    if (accountDir && isIsolationUnverified(accountDir)) return { state: 'signed-out' };
+    if (activeLoginKey === key) return null;
     const force = params?.force === true;
-    if (!accountDir && !force) {
-      const retry = defaultStatusRetry.current();
+    const statusRetry = statusRetryFor(accountDir);
+    if (!force) {
+      const retry = statusRetry.current();
       if (retry) return retry.signedOut ? { state: 'signed-out' } : null;
     }
     let read = accountStatusReads.get(key);
@@ -347,29 +422,54 @@ const handlers = {
         ...(sessionId ? { sessionId } : {}),
         ...(fallbackPlan ? { fallbackPlan } : {}),
       };
-      const probe = verificationUrls.has(key) ? probeVerification(key, accountDir) : null;
       let timeoutDelay;
-      const check = Promise.all([account.accountStatus(statusParams, options), probe])
-        .then(([result]) => result, () => null)
+      let probeAborted = false;
+      const check = withAccountLock(key, async (signal) => {
+        if (signal?.aborted || accountStatusReads.get(key) !== read) {
+          probeAborted = true;
+          return null;
+        }
+        let result;
+        try {
+          result = await account.accountStatus(statusParams, { ...(options || {}), signal });
+        } catch {
+          if (signal?.aborted) probeAborted = true;
+          return null;
+        }
+        if (signal?.aborted || accountStatusReads.get(key) !== read) {
+          probeAborted = true;
+          return null;
+        }
+        if (result?.state === 'signed-in' && result.plan !== account.GATEWAY_PLAN && verificationUrls.has(key)) {
+          await runVerificationProbe(key, accountDir, signal);
+        }
+        if (signal?.aborted) {
+          probeAborted = true;
+          return null;
+        }
+        return result;
+      }, { abortable: true })
+        .catch(() => null)
         .then((result) => {
-          if (accountStatusReads.get(key) !== read) return null;
-          if (accountDir) {
-            if (result && result.state === 'signed-in') {
+          if (probeAborted || accountStatusReads.get(key) !== read) return null;
+          if (result?.state === 'signed-in') {
+            statusRetry.reset();
+            if (accountDir) {
               const wasKnown = signedInAccountDirs.has(accountDir);
               signedInAccountDirs.add(accountDir);
               if (Array.isArray(result.models)) accountModelCounts.set(accountDir, result.models.length);
               if (!wasKnown) reply({ jsonrpc: '2.0', method: 'account-ready', params: {} });
-            } else if (result && result.state === 'signed-out') {
-              signedInAccountDirs.delete(accountDir);
-              accountModelCounts.delete(accountDir);
-              rememberedPlans.delete(key);
             }
-          } else if (result?.state === 'signed-in') {
-            defaultStatusRetry.reset();
           } else {
             const signedOut = result?.state === 'signed-out';
-            defaultStatusRetry.fail(signedOut, timeoutDelay);
-            if (signedOut) rememberedPlans.delete('');
+            statusRetry.fail(signedOut, timeoutDelay);
+            if (signedOut) {
+              rememberedPlans.delete(key);
+              if (accountDir) {
+                signedInAccountDirs.delete(accountDir);
+                accountModelCounts.delete(accountDir);
+              }
+            }
           }
           if (result?.plan === account.GATEWAY_PLAN) rememberedPlans.delete(key);
           if (result?.state === 'signed-out' || result?.plan === account.GATEWAY_PLAN) verificationUrls.delete(key);
@@ -381,14 +481,14 @@ const handlers = {
         });
       // Keep the shared entry until ACP settles. The RPC can time out first,
       // and a recycled worker still needs a retry delay for the unanswered probe.
-      read = accountDir ? check : withDeadline(check, ACCOUNT_STATUS_DEADLINE_MS, undefined).then(result => {
+      read = withDeadline(check, ACCOUNT_STATUS_DEADLINE_MS, undefined).then(result => {
         if (result !== undefined) return result;
-        if (accountStatusReads.get(key) === read) timeoutDelay = defaultStatusRetry.fail();
+        if (accountStatusReads.get(key) === read) timeoutDelay = statusRetry.fail();
         return null;
       });
       accountStatusReads.set(key, read);
     }
-    return accountDir ? withDeadline(read, ACCOUNT_STATUS_DEADLINE_MS, null) : read;
+    return read;
   },
   async accountLogin(params) {
     if (!params || params.harnessId !== HARNESS_ID) return { ok: false, error: 'unsupported' };
@@ -412,13 +512,20 @@ const handlers = {
   async accountLoginCancel(params) {
     if (params && params.harnessId !== undefined && params.harnessId !== HARNESS_ID) return { ok: true };
     const accountDir = params && params.accountDir !== undefined ? params.accountDir : null;
+    const cancelKey = accountDir === null ? null : (accountDir || '');
+    if (activeLoginPromise && (cancelKey === null || cancelKey === activeLoginKey)) {
+      activeLoginCancelled = true;
+    }
     account.cancelLogin({ accountDir });
     return { ok: true };
   },
   async listModels(params) {
     const revision = modelSourceRevision;
     try {
-      const primary = await listModels(params);
+      const primary = activeLoginKey === ''
+        ? { supported: false, reason: 'not-signed-in' }
+        : await withAccountLock('', (signal) => listModels(params, { signal }), { abortable: true });
+      if (primary === undefined) throw new Error('model listing aborted');
       if (primary && primary.supported) {
         if (revision === modelSourceRevision && typeof primary.sessionId === 'string') {
           rememberModelSession(primary.sessionId);
@@ -430,6 +537,7 @@ const handlers = {
         // learns the model catalog and working modes, while reporting defaultSignedOut to main.js.
         let failedListing = null;
         for (const dir of fallbackAccountOrder()) {
+          if (activeLoginKey === dir) continue;
           if (accountDirProblem(dir) || !hasVerifiedIsolatedSignIn(dir)) {
             signedInAccountDirs.delete(dir);
             accountModelCounts.delete(dir);
@@ -437,7 +545,11 @@ const handlers = {
           }
           const options = { accountDir: dir };
           const savedSession = readModelSession(options);
-          const fallback = await listModels(savedSession ? { sessionId: savedSession } : {}, options).catch(() => null);
+          const fallback = await withAccountLock(
+            dir,
+            (signal) => listModels(savedSession ? { sessionId: savedSession } : {}, { ...options, signal }),
+            { abortable: true },
+          ).catch(() => null);
           if (fallback && fallback.supported) {
             if (revision === modelSourceRevision && typeof fallback.sessionId === 'string') {
               rememberModelSession(fallback.sessionId, options);
