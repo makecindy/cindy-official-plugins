@@ -349,6 +349,112 @@ test('loopback read_file gate only allows explicit approvals and ignores user cu
   }
 });
 
+test('createOffloadPathRedactor redacts host POSIX and Windows offload paths while preserving unrelated text and binary data', () => {
+  const posixRedactor = gate.createOffloadPathRedactor({
+    platform: 'darwin',
+    roots: [
+      '/var/folders/17/tmp-dir/cindy-agy-remote-abc/.gemini/antigravity-cli',
+      '/Users/alice/Library/Application Support/Cindy/.gemini/antigravity-cli',
+      '/Users/Alice & Bob/.gemini/antigravity-cli',
+    ],
+  });
+
+  assert.equal(
+    posixRedactor.redactText(
+      'The tool\'s output was truncated. You can find the full output in a file at '
+      + 'file:///var/folders/17/tmp-dir/cindy-agy-remote-abc/.gemini/antigravity-cli/brain/sess-1/.system_generated/steps/12/output.txt.',
+    ),
+    'The tool\'s output was truncated. You can find the full output in a file at <offloaded: output.txt>.',
+  );
+
+  assert.equal(
+    posixRedactor.redactText(
+      '[Resource offloaded to file:///Users/alice/Library/Application%20Support/Cindy/.gemini/antigravity-cli/brain/sub-9/.system_generated/steps/4/media_0_deadbeef.png]',
+    ),
+    '[Resource offloaded to <offloaded: media_0_deadbeef.png>]',
+  );
+
+  const ampersandUri = pathToFileURL('/Users/Alice & Bob/.gemini/antigravity-cli/brain/sub-1/.system_generated/steps/4/output.txt').href;
+  assert.match(ampersandUri, /Alice%20&%20Bob/);
+  assert.equal(posixRedactor.redactText(`Output at ${ampersandUri}`), 'Output at <offloaded: output.txt>');
+
+  assert.equal(
+    posixRedactor.redactText(
+      'Bare path: /var/folders/17/tmp-dir/cindy-agy-remote-abc/.gemini/antigravity-cli/brain/sess-1/.system_generated/steps/3/output.txt',
+    ),
+    'Bare path: <offloaded: output.txt>',
+  );
+
+  // Unrelated project or fixture paths and non-offload extensions must stay intact.
+  const unrelated = 'Fixture: file:///other-host/.gemini/antigravity-cli/brain/sess-1/.system_generated/steps/4/output.txt and '
+    + '/var/folders/17/tmp-dir/cindy-agy-remote-abc/.gemini/antigravity-cli/brain/sess-1/.system_generated/steps/4/output.txt.bak';
+  assert.equal(posixRedactor.redactText(unrelated), unrelated);
+
+  const winRedactor = gate.createOffloadPathRedactor({
+    platform: 'win32',
+    roots: [
+      'C:\\Users\\Alice Smith\\AppData\\Local\\Temp\\cindy-agy-remote-1\\.gemini\\antigravity-cli',
+      'C:\\Users\\Alice Smith\\.gemini\\antigravity-cli',
+      'C:\\Users\\Alice & Bob\\.gemini\\antigravity-cli',
+    ],
+  });
+
+  assert.equal(
+    winRedactor.redactText(
+      'Output at file:///c:/Users/Alice%20Smith/AppData/Local/Temp/cindy-agy-remote-1/.gemini/antigravity-cli/brain/sub-1/.system_generated/steps/2/output.txt.',
+    ),
+    'Output at <offloaded: output.txt>.',
+  );
+  assert.equal(
+    winRedactor.redactText(
+      'Encoded drive: file:///C%3A/Users/Alice%20Smith/.gemini/antigravity-cli/brain/sub-1/.system_generated/steps/7/media_0.png',
+    ),
+    'Encoded drive: <offloaded: media_0.png>',
+  );
+  assert.equal(
+    winRedactor.redactText(
+      'Windows URL: file:///C:/Users/Alice%20&%20Bob/.gemini/antigravity-cli/brain/sub-1/.system_generated/steps/8/output.txt',
+    ),
+    'Windows URL: <offloaded: output.txt>',
+  );
+  assert.equal(
+    winRedactor.redactText(
+      'Encoded ampersand: file:///C:/Users/Alice%20%26%20Bob/.gemini/antigravity-cli/brain/sub-1/.system_generated/steps/8/output.txt',
+    ),
+    'Encoded ampersand: <offloaded: output.txt>',
+  );
+  assert.equal(
+    winRedactor.redactText(
+      'JSON escaped: "C:\\\\Users\\\\Alice Smith\\\\.gemini\\\\antigravity-cli\\\\brain\\\\sub-1\\\\.system_generated\\\\steps\\\\7\\\\output.txt"',
+    ),
+    'JSON escaped: "<offloaded: output.txt>"',
+  );
+
+  // redactToolUpdate updates rawOutput & content, skips binary data, and returns same reference when unchanged.
+  const unchanged = {
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'c1',
+    rawOutput: 'plain ok',
+    content: [{ type: 'content', content: { type: 'text', text: 'plain ok' } }],
+  };
+  assert.equal(posixRedactor.redactToolUpdate(unchanged), unchanged);
+
+  const binaryText = '/var/folders/17/tmp-dir/cindy-agy-remote-abc/.gemini/antigravity-cli/brain/sess-1/.system_generated/steps/3/output.txt';
+  const withMedia = {
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'c2',
+    rawOutput: `Full output: file://${binaryText}.`,
+    content: [
+      { type: 'content', content: { type: 'text', text: `[Resource offloaded to file://${binaryText}]` } },
+      { type: 'content', content: { type: 'image', mimeType: 'image/png', data: binaryText } },
+    ],
+  };
+  const redacted = posixRedactor.redactToolUpdate(withMedia);
+  assert.equal(redacted.rawOutput, 'Full output: <offloaded: output.txt>.');
+  assert.equal(redacted.content[0].content.text, '[Resource offloaded to <offloaded: output.txt>]');
+  assert.equal(redacted.content[1].content.data, binaryText, 'binary image data field is never mutated');
+});
+
 test('isAllowedOffloadedReadPath honors allowedSubagentIds only on the relay path and preserves isolation', (t) => {
   const fx = createBrainFixture(t);
   const sid = 'sess-parent-1';

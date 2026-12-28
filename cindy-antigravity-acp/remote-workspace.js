@@ -129,6 +129,7 @@ const { CLOSE_BUDGET_MS, warmMcpServers } = require('./mcp-warmup.js');
 const { GENERATE_IMAGE_TOOL, createGeneratedImageRelay, evaluateGenerateImageHookPayload } = require('./agy-generated-images.js');
 const {
   READ_FILE_TOOL,
+  createOffloadPathRedactor,
   SESSION_ID_RE,
   createReadFileGate,
   detectReadGateRunner,
@@ -887,6 +888,32 @@ function startRemoteWorkspace(agyPath, host) {
     return warmupRelease || Promise.resolve();
   };
   const appDataDir = sourceAppDataDir(host);
+  const tryReal = (target) => {
+    if (typeof target !== 'string' || !target) return null;
+    const realpath = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native : fs.realpathSync;
+    const tail = [];
+    let current = target;
+    while (true) {
+      try {
+        const resolved = realpath(current);
+        return tail.length ? path.join(resolved, ...tail.reverse()) : resolved;
+      } catch {
+        const parent = path.dirname(current);
+        if (parent === current) return null;
+        tail.push(path.basename(current));
+        current = parent;
+      }
+    }
+  };
+  const realLaunchDir = tryReal(dir);
+  const offloadRedactor = createOffloadPathRedactor({
+    roots: [
+      path.join(dir, '.gemini', APP_DATA_DIR_NAME),
+      ...(realLaunchDir ? [path.join(realLaunchDir, '.gemini', APP_DATA_DIR_NAME)] : []),
+      appDataDir,
+      tryReal(appDataDir),
+    ],
+  });
   let serverNames = [];
   let readGate = null;
   let readGateConfig = null;
@@ -1708,6 +1735,10 @@ function startRemoteWorkspace(agyPath, host) {
       }
     }
     if (isToolUpdate) {
+      const redactedUpdate = offloadRedactor.redactToolUpdate(outgoing.params.update);
+      if (redactedUpdate !== outgoing.params.update) {
+        outgoing = { ...outgoing, params: { ...outgoing.params, update: redactedUpdate } };
+      }
       const action = errorRelay.notification(outgoing);
       if (action?.flush) {
         for (const item of action.flush) toClient(item, agent.stdout);
@@ -1721,7 +1752,7 @@ function startRemoteWorkspace(agyPath, host) {
         return;
       }
     }
-    if (verdict.type === 'mcp' || adapted?.action === 'replace') {
+    if (outgoing !== message) {
       toClient(outgoing, agent.stdout);
       return;
     }
