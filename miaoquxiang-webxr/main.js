@@ -72,13 +72,27 @@
         reload: true,
       });
     } catch (error) {
-      return { ok: false, message: error?.message || String(error) };
+      return { ok: false, errorCode: error?.errorCode || error?.code, message: error?.message || String(error) };
     }
   }
 
   const escapeHtml = text => String(text).replace(/[&<>"']/g, ch =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   let locale = 'zh';
+  const rateLimitNote = {
+    zh: '打开预览过于频繁，请等 5 秒再试。',
+    en: 'Preview requests are too frequent. Wait 5 seconds and try again.',
+    ja: 'プレビューの表示間隔が短すぎます。5 秒待ってからもう一度お試しください。',
+    ko: '미리보기 요청이 너무 잦습니다. 5초 후에 다시 시도하세요.',
+  };
+
+  function checkPreview(reply) {
+    if (reply?.ok) return;
+    const code = reply?.errorCode || 'SIDEBAR_OPEN_FAILED';
+    const message = code === 'RATE_LIMITED' ? rateLimitNote[locale] : reply?.message || 'Cindy 未能打开预览。';
+    throw Object.assign(new Error(message), { code });
+  }
+
   const copy = {
     zh: ['打开 XR Studio', '模拟 XR', '停止预览', '本地预览', '预览已停止', '正在打开…', '正在停止…', '重新打开 XR Studio'],
     en: ['Open XR Studio', 'Simulate XR', 'Stop preview', 'Local preview', 'Preview stopped', 'Opening…', 'Stopping…', 'Reopen XR Studio'],
@@ -191,12 +205,17 @@
       try {
         await ack('accepted');
         const result = await this.node('card/action', { sessionId, callId, actionId });
-        if (actionId === 'stop_server' || actionId === 'reopen_studio') await this.sendCard(result.card);
-        if (actionId !== 'stop_server') {
+        if (actionId === 'stop_server') {
+          await this.sendCard(result.card);
+        } else {
           const opened = mobilePageId
             ? await this.host.preview({ url: result.previewUrl + (actionId === 'open_sim' ? '?webxrSimulation=45' : ''), mobilePageId })
             : await openSidebar(this.host, result.studioUrl, sessionId);
-          if (!opened?.ok) throw new Error(opened?.message || opened?.errorCode || '无法打开预览。');
+          checkPreview(opened);
+          if (actionId === 'reopen_studio') {
+            const card = await this.node('card/reopened', { sessionId, callId, studioUrl: result.studioUrl });
+            await this.sendCard(card);
+          }
         }
         await ack('done');
       } catch (error) {
@@ -254,11 +273,7 @@
           }
           const shouldOpen = tool === 'open_studio' || args.openSidebar !== false;
           const sidebar = shouldOpen ? await openSidebar(this.host, opened.studioUrl, sessionId) : { ok: true, skipped: true };
-          if (!sidebar.ok) {
-            throw Object.assign(new Error(sidebar.message || 'Cindy 未能打开右侧栏预览。'), {
-              code: sidebar.errorCode || 'SIDEBAR_OPEN_FAILED',
-            });
-          }
+          checkPreview(sidebar);
           const card = tool === 'preview_scene' ? await this.previewCard(opened, workdir, sessionId, callId) : {};
           return { ...opened, sidebar, ...card };
         }
