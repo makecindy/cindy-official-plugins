@@ -11,7 +11,16 @@
     color: var(--text-primary, #1a1a1a);
   }
   [hidden] { display: none !important; }
-  .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 12px; }
+  .head-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+  .language-picker { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary, #5c5c58); font-size: 12px; }
+  .language-picker select {
+    height: 28px; padding: 0 8px; border-radius: 8px;
+    border: 1px solid var(--border-default, #e4e4e0);
+    background: transparent; color: var(--text-primary, #1a1a1a);
+    font: inherit;
+  }
+  .language-picker select:focus-visible { outline: 2px solid var(--focus-ring, #4c8bf5); outline-offset: 1px; }
   .title { font-size: 14px; font-weight: 600; }
   .badge {
     display: inline-flex; align-items: center; gap: 6px; flex: none;
@@ -81,13 +90,27 @@
   .usage-track { height: 6px; border-radius: 999px; background: var(--surface-chip, #efefec); overflow: hidden; }
   .usage-fill { height: 100%; border-radius: 999px; background: var(--badge-success-fg, #1f6b3a); transition: width 180ms ease-out; }
   .diag-output { margin: 10px 0 0; white-space: pre-wrap; }
+  .cli-log { margin: 10px 0 0; max-height: 180px; overflow: auto; white-space: pre-wrap; }
+  .cli-actions { margin: 0; }
   .foot { margin: 16px 0 0; color: var(--text-tertiary, #8a8a86); font-size: 12px; }
 </style>
 </head>
 <body>
   <div class="head">
     <div class="title">Kiro Harness for Cindy (Unofficial)</div>
-    <span class="badge" id="badge" role="status" aria-live="polite"></span>
+    <div class="head-tools">
+      <div class="language-picker">
+        <label for="language-select" id="language-label"></label>
+        <select id="language-select" aria-labelledby="language-label">
+          <option value="auto" id="language-option-auto"></option>
+          <option value="zh-CN" id="language-option-zh-cn"></option>
+          <option value="en" id="language-option-en"></option>
+          <option value="ja" id="language-option-ja"></option>
+          <option value="ko" id="language-option-ko"></option>
+        </select>
+      </div>
+      <span class="badge" id="badge" role="status" aria-live="polite"></span>
+    </div>
   </div>
 
   <dl class="facts">
@@ -153,6 +176,20 @@
     </div>
     <p class="help" id="engine-help"></p>
     <p class="note" id="engine-feedback" hidden></p>
+  </section>
+
+  <section class="section" id="cli-section">
+    <div class="section-head">
+      <div class="section-title" id="cli-title"></div>
+      <div class="actions cli-actions">
+        <button type="button" id="cli-check"></button>
+        <button type="button" id="cli-update" hidden></button>
+        <button type="button" id="cli-cancel" hidden></button>
+      </div>
+    </div>
+    <p class="help" id="cli-desc"></p>
+    <p class="note" id="cli-feedback" hidden></p>
+    <pre class="code-box cli-log" id="cli-log" hidden></pre>
   </section>
 
   <section class="section" id="diagnostics-section">

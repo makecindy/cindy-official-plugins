@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>作品试玩</title>
+  <link rel="stylesheet" href="assets/workbench-icons.css">
+  <link rel="stylesheet" href="assets/workbench-ui.css">
+  <link rel="stylesheet" href="workbench.css">
+</head>
+<body class="workbench-ui task-page">
+  <main class="workbench-shell">
+    <p id="status" class="ui-secondary" role="status">正在连接创作工具…</p>
+    <div id="error" class="ui-alert error" role="alert" hidden><span data-lucide="circle-alert" aria-hidden="true"></span><p class="error-message"></p></div>
+    <section id="project-section" aria-label="当前作品" hidden>
+      <div class="project-card ui-card">
+        <img id="project-cover" class="project-cover" alt="" hidden>
+        <div class="project-content">
+          <header class="project-heading">
+            <h2 class="ui-work-title" id="project-title"></h2>
+            <select class="ui-field" id="projects" aria-label="选择作品"></select>
+          </header>
+          <p id="work-version" class="ui-secondary muted" role="status"></p>
+          <div class="ui-actions actions" id="work-actions">
+            <button id="glasses" class="ui-button ui-button--primary"><span data-lucide="glasses" aria-hidden="true"></span>眼镜试玩</button>
+            <button class="ui-button" id="preview"><span data-lucide="monitor" aria-hidden="true"></span>电脑预览</button>
+            <button id="more" class="ui-button ui-button--quiet" type="button" popovertarget="more-actions">更多<span data-lucide="chevron-down" aria-hidden="true"></span></button>
+            <div id="more-actions" popover aria-label="更多操作">
+              <button id="show-location" class="ui-button ui-button--quiet" type="button"><span data-lucide="folder-open" aria-hidden="true"></span>作品位置</button>
+              <button id="diagnostics" class="ui-button ui-button--quiet" type="button"><span data-lucide="circle-alert" aria-hidden="true"></span>查看问题</button>
+              <button id="undo" class="ui-button ui-button--quiet" type="button"><span data-lucide="undo-2" aria-hidden="true"></span>撤销最近修改</button>
+            </div>
+          </div>
+          <p id="glasses-hint" class="ui-secondary muted" hidden>本机眼镜试玩需要 Windows 版妙趣象 XR 浏览器。</p>
+          <div id="work-feedback">
+            <p id="work-status" class="ui-secondary" role="status"></p>
+            <div id="work-error" class="ui-alert error" role="alert" hidden><span data-lucide="circle-alert" aria-hidden="true"></span><p class="error-message"></p></div>
+          </div>
+          <details id="xr-device-help">
+            <summary class="ui-disclosure"><span data-lucide="circle-help" aria-hidden="true"></span>在 VR/AR 设备上打开<span data-lucide="chevron-down" aria-hidden="true"></span></summary>
+            <p class="ui-secondary muted">在 Quest、PICO 等兼容设备的 WebXR 浏览器中打开作品的 HTTPS 链接，再点击「进入 XR」。</p>
+            <p class="ui-secondary muted">需要准备发布文件或配置时，可在创作对话里说「帮我准备 WebXR 的 HTTPS 部署」。</p>
+          </details>
+        </div>
+      </div>
+      <section id="work-details" class="ui-card panel work-details" aria-labelledby="details-title" hidden>
+        <header><h3 id="details-title"></h3><button id="details-close" class="ui-button ui-button--quiet"><span data-lucide="x" aria-hidden="true"></span>关闭</button></header>
+        <div id="work-location" class="ui-path-action" hidden>
+          <p id="location"></p>
+          <button id="open-work-folder" class="ui-button ui-button--icon" type="button" aria-label="在文件资源管理器中打开" title="在文件资源管理器中打开"><span data-lucide="folder-open" aria-hidden="true"></span></button>
+        </div>
+        <p id="details-summary" hidden></p>
+        <pre id="report" hidden></pre>
+        <ul id="undo-files" hidden></ul>
+        <div id="undo-actions" class="ui-actions actions panel-footer" hidden>
+          <button class="ui-button" id="undo-cancel">取消</button>
+          <button id="undo-confirm" class="ui-button ui-button--caution"><span data-lucide="undo-2" aria-hidden="true"></span>确认撤销</button>
+        </div>
+        <div id="diagnostics-actions" class="ui-actions actions panel-footer" hidden>
+          <span class="ui-secondary muted">可在当前创作对话中修复。</span>
+        </div>
+      </section>
+      <section id="lan-panel" class="ui-card" aria-labelledby="lan-heading">
+        <header class="share-heading">
+          <div class="share-title"><h3 id="lan-heading" class="ui-section-title">局域网分享</h3><p id="lan-owner" class="ui-status" role="status" hidden><span><span id="lan-badge"></span><strong id="lan-title"></strong></span></p></div>
+          <div class="ui-actions actions share-actions">
+            <button class="ui-button" id="lan-update" hidden><span id="lan-update-icon" data-lucide="refresh-cw" aria-hidden="true"></span><span id="lan-update-label">更新作品</span></button>
+            <button id="lan-stop" class="ui-button ui-button--caution" disabled hidden><span data-lucide="square" aria-hidden="true"></span>停止分享</button>
+          </div>
+        </header>
+        <div id="lan-idle">
+          <p class="ui-secondary muted">同一局域网的 Windows 电脑可用妙趣象 XR 浏览器接收作品。</p>
+          <button class="ui-button" id="lan-setup-open" aria-controls="lan-setup" aria-expanded="false">设置分享<span data-lucide="chevron-down" aria-hidden="true"></span></button>
+        </div>
+        <div id="lan-network" class="share-network" hidden><div class="network-name"><span data-lucide="network" aria-hidden="true"></span><span id="lan-current-network"></span></div><button class="ui-button" id="lan-change-network" aria-controls="lan-setup" aria-expanded="false">更换网络<span data-lucide="chevron-down" aria-hidden="true"></span></button></div>
+        <section id="lan-setup" class="ui-card panel network-picker" aria-labelledby="lan-setup-label" hidden>
+          <header><h3 id="lan-setup-label">选择分享网络</h3><button id="lan-close-network" class="ui-button ui-button--quiet" aria-label="关闭网络选择"><span data-lucide="x" aria-hidden="true"></span>关闭</button></header>
+          <p id="lan-network-status" class="ui-secondary muted" role="status">正在读取网络地址…</p>
+          <div role="radiogroup" aria-label="选择分享网络">
+            <div id="lan-addresses" class="lan-networks"></div>
+            <details id="lan-other-networks" hidden>
+              <summary><span id="lan-other-label">其他网络</span><span data-lucide="chevron-down" aria-hidden="true"></span></summary>
+              <div id="lan-other-addresses" class="lan-networks"></div>
+            </details>
+          </div>
+          <div class="ui-actions actions panel-footer network-footer">
+            <button class="ui-button" id="lan-refresh"><span data-lucide="refresh-cw" aria-hidden="true"></span>刷新网络</button>
+            <button class="ui-button" id="lan-cancel-network">取消</button>
+            <button id="lan-start" disabled class="ui-button ui-button--primary">开始分享</button>
+          </div>
+        </section>
+        <div id="lan-result" class="share-link" hidden>
+          <label class="ui-label" for="lan-url">分享链接</label>
+          <div class="ui-copy-field">
+            <input id="lan-url" class="ui-field" type="text" readonly spellcheck="false">
+            <button id="lan-copy" class="ui-button ui-button--accent" type="button"><span id="lan-copy-icon" data-lucide="copy" aria-hidden="true"></span><span id="lan-copy-label">复制链接</span></button>
+          </div>
+          <p class="ui-secondary muted share-next">在 Windows 体验电脑的妙趣象 XR 浏览器中打开「局域网作品」，粘贴链接。</p>
+          <p id="lan-manual-copy" class="ui-secondary muted" hidden>点击上方地址全选，再用系统快捷键复制。</p>
+          <p id="lan-copy-status" class="ui-sr" role="status"></p>
+        </div>
+        <p id="lan-status" class="share-notice" role="status"></p>
+        <p id="lan-feedback" class="share-notice" role="status"></p>
+        <div id="lan-unavailable" class="ui-alert error" role="alert" hidden><span data-lucide="circle-alert" aria-hidden="true"></span><p class="error-message" id="lan-unavailable-text"></p></div>
+        <div id="lan-error" class="ui-alert error" role="alert" hidden><span data-lucide="circle-alert" aria-hidden="true"></span><p class="error-message"></p></div>
+        <details class="share-help">
+          <summary class="ui-disclosure"><span data-lucide="circle-help" aria-hidden="true"></span>对方怎么打开？<span data-lucide="chevron-down" aria-hidden="true"></span></summary>
+          <ol class="share-steps">
+            <li><small><span data-device-icon="creator" aria-hidden="true"></span>创作电脑</small><strong>Cindy / 妙趣象 WebXR 创作</strong><p>复制分享链接，发给体验者。</p></li>
+            <li><small><span data-device-icon="viewer" aria-hidden="true"></span>体验电脑</small><strong>妙趣象 / XR 浏览器 / 局域网作品</strong><div><p>连接眼镜，粘贴链接并点击「接收并眼镜试玩」。</p><p>作品网页会在这台电脑上自动打开。点击「进入 XR」，就能在眼镜里看到作品。</p></div></li>
+          </ol>
+        </details>
+        <footer class="share-footer">
+          <details>
+            <summary>连接遇到问题？<span data-lucide="chevron-down" aria-hidden="true"></span></summary>
+            <p class="ui-secondary muted">请确认两台电脑的局域网互通，并在体验电脑上打开妙趣象。如果创作电脑运行 Windows，请检查 Cindy 的防火墙专用网络权限。</p>
+          </details>
+        </footer>
+      </section>
+    </section>
+    <button class="ui-button" id="copy-selection" type="button" popover><span data-lucide="copy" aria-hidden="true"></span>复制选中文字</button>
+  </main>
+  <script src="i18n.js"></script>
+  <script src="workbench.js"></script>
+</body>
+</html>

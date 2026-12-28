@@ -5374,7 +5374,7 @@ test('a bound card whose Stop fails transiently on read keeps Stop retryable and
       assert.equal(rows.get('sch-1').targetSessionId, 'other-session', scenario);
       card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
       assert.equal(card.scheduleErrorSource, 'verify', scenario);
-      assert.match(card.scheduleError, /无法确认 PR 卡片所属任务/, scenario);
+      assert.match(card.scheduleError, /sch-1）属于别的任务/, scenario);
       assert.doesNotMatch(rt.lastCard(opened.callId).html, /<button data-ghost-action="pr:stop"/, scenario);
       await rt.click(opened.callId, 'pr:stop');
       assert.equal(calls.includes('schedule_pause'), false, scenario);
@@ -5715,6 +5715,7 @@ test('legacy persisted errors recover after upgrade and locale switch while expl
     const opened = await zh.tool({ repo: 'octo/repo', pr: 42, published: true });
     const key = `pr-cards/${opened.callId}.json`;
     const legacy = JSON.parse(zh.files.get(key));
+    legacy.scheduleError = fill(zhCopy.prScheduleFailed, { detail: zhCopy.prOwnershipUnknown });
     delete legacy.scheduleErrorSource;
     zh.files.set(key, JSON.stringify(legacy));
 
@@ -5744,7 +5745,7 @@ test('a card blocked by another task recovers after a transient schedule_list er
     let card = JSON.parse(rt.files.get(`pr-cards/${opened.callId}.json`));
     assert.equal(card.followedEver, false);
     assert.equal(card.scheduleErrorSource, 'verify');
-    assert.match(card.scheduleError, /无法确认 PR 卡片所属任务/);
+    assert.match(card.scheduleError, /foreign）属于别的任务/);
 
     // Subsequent ordinary refresh hits a transient schedule_list failure, replacing scheduleError with a read error.
     fault.failList = true;
@@ -8521,8 +8522,119 @@ test('start adopts a same-session paused schedule and fails closed when a foreig
     const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true, session_context: { session_id: 's-orig' } });
     assert.equal(opened.reply.result.disposition, undefined, label);
     assert.equal(opened.reply.result.follow_state, 'failed', label);
-    assert.match(opened.reply.result.note, /无法确认 PR 卡片所属任务/, label);
+    assert.match(opened.reply.result.note, /属于别的任务/, label);
     assert.equal(calls.includes('schedule_create'), false, label);
+  }
+});
+
+const oneShotCheck = (id, session, status) => ({
+  id, name: 'CI check', prompt: 'Check CI on ' + PR42 + ' once.', targetSessionId: session, recurring: false, status,
+});
+
+test('a one-shot automation that mentions the PR never counts as its follow-up', async () => {
+  // Publishing starts following although a temporary check for the same PR is still listed.
+  for (const [session, status] of [['s1', 'expired'], ['s1', 'active'], ['s-other', 'expired'], ['s-other', 'active']]) {
+    const label = `${session} ${status}`;
+    const { hostApi, calls, rows } = followScheduler();
+    const check = oneShotCheck('ci-check', session, status);
+    rows.set(check.id, check);
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(opened.reply.result.follow_state, 'active', label);
+    const card = savedCard(rt, opened.callId);
+    assert.equal(card.scheduleId, 'sch-1', label);
+    assert.equal(card.scheduleError, null, label);
+    assert.equal(calls.filter((c) => c === 'schedule_create').length, 1, label);
+    assert.deepEqual(rows.get('ci-check'), check, label);
+  }
+
+  // This task's real follow-up is adopted instead of being reported as ambiguous.
+  {
+    const { hostApi, calls, rows } = followScheduler();
+    rows.set('ci-check', oneShotCheck('ci-check', 's1', 'expired'));
+    rows.set('mine', taskSchedule('mine', 's1'));
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: false } } });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    await rt.click(opened.callId, 'pr:follow');
+    assert.equal(savedCard(rt, opened.callId).scheduleId, 'mine');
+    assert.equal(calls.includes('schedule_create'), false);
+  }
+
+  // A failed creation reports its own cause, not an ownership problem.
+  {
+    const { hostApi, rows } = followScheduler({ reject: true });
+    rows.set('ci-check', oneShotCheck('ci-check', 's1', 'expired'));
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(opened.reply.result.follow_state, 'failed');
+    assert.equal(savedCard(rt, opened.callId).scheduleErrorSource, 'create');
+    assert.match(opened.reply.result.note, /scheduler unavailable/);
+  }
+});
+
+test('a card already blocked by a one-shot automation recovers on refresh and can be followed again', async () => {
+  for (const claim of [false, true]) {
+    const { hostApi, rows } = followScheduler();
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: false } } });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    rows.set('ci-check', oneShotCheck('ci-check', 's1', 'expired'));
+    const stuck = savedCard(rt, opened.callId);
+    stuck.scheduleError = stuck.note = fill(zhCopy.prScheduleFailed, { detail: zhCopy.prOwnershipUnknown });
+    stuck.scheduleErrorSource = 'verify';
+    stuck.managedFollow = true;
+    rt.files.set(`pr-cards/${opened.callId}.json`, JSON.stringify(stuck));
+
+    const refreshed = await rt.tool({ card_id: opened.callId, ...(claim ? { claim_follow: true } : {}) });
+    assert.equal(savedCard(rt, opened.callId).scheduleError, null);
+    assert.equal(refreshed.reply.result.note, undefined);
+    if (claim) {
+      assert.equal(refreshed.reply.result.follow_claimed, true);
+    } else {
+      await rt.click(opened.callId, 'pr:follow');
+      assert.equal(savedCard(rt, opened.callId).following, true);
+    }
+  }
+});
+
+test('follow errors tell unreadable card records apart from an automation owned by another task', async () => {
+  // A recurring automation of another task still blocks, and the message names it.
+  {
+    const { hostApi, calls, rows } = followScheduler();
+    rows.set('patrol', { id: 'patrol', prompt: 'Watch ' + PR42, targetSessionId: 's-other', recurring: true, status: 'active' });
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } } });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(opened.reply.result.follow_state, 'failed');
+    assert.equal(calls.includes('schedule_create'), false);
+    assert.equal(savedCard(rt, opened.callId).scheduleError,
+      fill(zhCopy.prScheduleFailed, { detail: fill(zhCopy.prFollowOtherTask, { id: 'patrol' }) }));
+  }
+  // A dedicated follow-up rebound to the publishing task is not reported as another task's.
+  {
+    const { hostApi, rows } = followScheduler({ supportsDedicatedSession: true });
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true, independentFollow: true } } });
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    const { scheduleId, scheduleTargetSessionId } = savedCard(rt, opened.callId);
+    assert.ok(scheduleTargetSessionId);
+    rows.get(scheduleId).targetSessionId = 's1';
+    const refreshed = await rt.tool({ card_id: opened.callId });
+    assert.ok(JSON.stringify(refreshed.reply).includes(zhCopy.prOwnershipUnknown));
+  }
+  // Card records that cannot be read say so; nothing is started.
+  {
+    const { hostApi, calls } = followScheduler();
+    const rt = createPrRuntime({ github: prGraphql(), hostApi, kv: { prCard: { autoFollow: true } }, failReads: (path) => path === 'pr-cards/broken.json' });
+    rt.files.set('pr-cards/broken.json', '{}');
+    const opened = await rt.tool({ repo: 'octo/repo', pr: 42, published: true });
+    assert.equal(opened.reply.ok, false);
+    assert.ok(JSON.stringify(opened.reply).includes(zhCopy.prCardRecordsUnreadable));
+    assert.equal(calls.includes('schedule_create'), false);
+  }
+  // Saved errors are cut at 160 characters: the advice must survive a full automation ID in every language.
+  const messages = createRuntime().context.MESSAGES;
+  for (const locale of ['zh-CN', 'en', 'ja', 'ko']) {
+    const text = fill(messages[locale].prFollowOtherTask, { id: '0'.repeat(36) });
+    assert.ok(text.length <= 160, `${locale}: ${text.length}`);
+    assert.ok(messages[locale].prCardRecordsUnreadable, locale);
   }
 });
 
@@ -14780,7 +14892,7 @@ test('PR wake rule distinguishes a custom hook from a different owning task', as
   row.targetSessionId = 'other-task';
   const foreign = await rt.tool({ card_id: id });
   assert.equal(foreign.reply.result.follow_state, 'unverified');
-  assert.match(rt.lastCard(id).html, /var\(--error-fg,#d93025\)[^>]*>[^<]*无法确认 PR 卡片所属任务/);
+  assert.match(rt.lastCard(id).html, /var\(--error-fg,#d93025\)[^>]*>[^<]*sch-1）属于别的任务/);
   assert.doesNotMatch(rt.lastCard(id).html, /使用自定义检查/);
 });
 
@@ -14788,7 +14900,7 @@ test('PR wake rule refuses author-only when local gh is the PR author, and does 
   const me = followScheduler({ viewer: 'PR-AUTHOR' });
   const rt = createPrRuntime({ github: prGraphql(), hostApi: me.hostApi });
   const denied = await rt.tool({ repo: 'octo/repo', pr: 42, follow_rule: 'author_replies' });
-  assert.match(denied.reply.message, /gh 登录账号就是 PR 作者/);
+  assert.match(denied.reply.message, /GitHub 登录账号就是 PR 作者/);
   const shown = await rt.tool({ repo: 'octo/repo', pr: 42, follow_rule: 'final' });
   assert.equal(shown.reply.result.follow_rule, 'final');
   assert.equal(me.rows.size, 0);
@@ -16304,4 +16416,157 @@ test('dedicated follow-up resolves aggregate subrepo workingDir, linked worktree
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+});
+test('plugin PR check validates access before creation and reads only the bound PR on each fire', async () => {
+  for (const mode of ['ok', 'denied', 'permission']) {
+    const { hostApi, rows, createAttempts } = followScheduler({ platform: 'darwin' });
+    const read = [];
+    const pluginId = '_root__cindy-github';
+    const request = hostApi.node.request;
+    hostApi.node.request = async message => {
+      if (message.method === 'readFollowSnapshot') {
+        read.push(message.params);
+        return { ok: mode === 'ok' && message.params.runId !== 'expired', result: { login: 'reviewer' } };
+      }
+      const result = await request(message);
+      if (message.method === 'followSkillDir') result.result.pluginId = pluginId;
+      return result;
+    };
+    const runtime = createPrRuntime({ hostApi, github: prGraphql(), kv: { prCard: { autoFollow: true } },
+      requestContext: async () => ({ ok: true, context: { locale: 'en' }, points: [{ id: 'will-schedule-run', active: mode !== 'permission' }] }) });
+    const { reply } = await runtime.tool({ repo: 'octo/repo', pr: 42, published: true });
+    if (mode !== 'ok') {
+      assert.equal(createAttempts.length, 0);
+      assert.equal(reply.result.follow_state, 'failed');
+      assert.equal(read.length, mode === 'permission' ? 0 : 1);
+      continue;
+    }
+    assert.equal(reply.result.follow_state, 'active');
+    assert.equal(read.length, 1);
+    const [row] = rows.values();
+    assert.deepEqual(JSON.parse(JSON.stringify(row.preRunPlugin)), { pluginId, onFailure: 'block' });
+    for (const runId of ['first', 'expired']) {
+      await runtime.context.checkScheduledPr({ data: { scheduleId: row.id, runId }, hookId: runId });
+      assert.equal(runtime.sent.at(-1).action, runId === 'first' ? 'allow' : 'block');
+      assert.equal(read.at(-1).repo, 'octo/repo');
+      assert.equal(read.at(-1).number, 42);
+      assert.equal(read.at(-1).runId, runId);
+    }
+    await runtime.click(reply.result.card_id, 'pr:pause');
+    assert.equal(row.status, 'paused');
+    await runtime.click(reply.result.card_id, 'pr:resume');
+    assert.equal(row.status, 'active');
+    assert.equal(read.length, 4);
+    await runtime.click(reply.result.card_id, 'pr:pause');
+    delete row.preRunPlugin;
+    await runtime.click(reply.result.card_id, 'pr:resume');
+    assert.equal(rows.get(row.id).preRunPlugin.pluginId, pluginId);
+    assert.equal(rows.get(row.id).status, 'active');
+    assert.equal(createAttempts.length, 1);
+  }
+});
+
+test('plugin PR snapshot crosses the scheduler boundary once without a gh executable or token', async t => {
+  const { readFollowSnapshot } = (await import('../cindy-github/node/pr-read.cjs')).default;
+  const dir = mkdtempSync(join(tmpdir(), 'follow-plugin-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const url = 'https://github.com/octo/repo/pull/42';
+  const target = { repo: 'octo/repo', number: 42, scheduleId: 'scheduled', runId: 'first' };
+  const read = async req => {
+    assert.equal(req.headers.Authorization, undefined);
+    assert.ok(req.url.startsWith('https://api.github.com/'));
+    let value;
+    if (req.method === 'POST') {
+      assert.equal(req.url, 'https://api.github.com/graphql');
+      assert.match(JSON.parse(req.body).query, /^\s*query/);
+      value = { data: { viewer: { login: 'reviewer' }, repository: { pullRequest: {
+        state: 'OPEN', mergeStateStatus: 'CLEAN', baseRefName: 'main', headRefOid: 'abc',
+        baseRef: { branchProtectionRule: null }, reviewThreads: { nodes: [] },
+        commits: { nodes: [{ commit: { oid: 'abc', statusCheckRollup: null } }] },
+      } } } };
+    } else if (req.url.endsWith('/pulls/42')) {
+      value = { state: 'open', html_url: url, head: { sha: 'abc' }, mergeable: true };
+    } else {
+      assert.match(req.url, /rules\/branches\/main/);
+      value = [];
+    }
+    return { ok: true, status: 200, body: JSON.stringify(value) };
+  };
+  assert.deepEqual(await readFollowSnapshot(target, dir, read), { login: 'reviewer' });
+  const { consumeSnapshot } = await import('../cindy-github/skills/pr/scripts/lib/plugin-snapshot.mjs');
+  assert.equal(consumeSnapshot(dir, target.repo, 43, target), null);
+  assert.equal(consumeSnapshot(dir, target.repo, 42, { ...target, runId: 'wrong' }), null);
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL('../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs', import.meta.url)), url], {
+    env: { PATH: '', HOME: dir, CINDY_PR_STATE_DIR: dir }, encoding: 'utf8',
+    input: JSON.stringify({ event: 'schedule-pre-run', ...target }), timeout: 10000,
+  });
+  assert.ok([0, 2].includes(run.status), run.stderr + run.stdout);
+  assert.doesNotMatch(run.stdout + run.stderr, /snapshot-failed|binary not found/);
+  assert.match(run.stdout, /CINDY_PRECHECK_OK/);
+  assert.equal(consumeSnapshot(dir, target.repo, 42, target), null);
+  await assert.rejects(readFollowSnapshot({ repo: target.repo, number: 42 }, dir, async () => ({ ok: true, status: 401 })));
+});
+
+test('legacy follow checks the exact PR as the CLI viewer before scheduling', async () => {
+  const target = { repo: 'octo/repo', number: 42 };
+  for (const answer of [null, 'https://github.com/octo/repo/pull/43', 'https://github.com/Octo/Repo/pull/42']) {
+    const result = await followWorker.prRuleViewer(target, async (bin, args) => {
+      assert.equal(bin, 'gh');
+      if (args[3] === 'user') return { stdout: 'reviewer' };
+      assert.equal(args[3], 'repos/octo/repo/pulls/42');
+      if (!answer) throw new Error('404');
+      return { stdout: answer };
+    });
+    assert.equal(result.login, answer?.endsWith('/42') ? 'reviewer' : null);
+  }
+  const { hostApi, createAttempts } = followScheduler({ platform: 'darwin' });
+  const request = hostApi.node.request;
+  let checked;
+  hostApi.node.request = async msg => {
+    if (msg.method !== 'prRuleViewer') return request(msg);
+    checked = msg.params;
+    return { ok: true, result: { login: null } };
+  };
+  const runtime = createPrRuntime({ hostApi, github: prGraphql(), kv: { prCard: { autoFollow: true } } });
+  await runtime.tool({ repo: target.repo, pr: target.number, published: true });
+  assert.deepEqual({ ...checked }, target);
+  assert.equal(createAttempts.length, 0);
+});
+
+test('scheduled plugin failures use gate retry counters, deduplication and shared REST limits', async t => {
+  const { readFollowSnapshot } = (await import('../cindy-github/node/pr-read.cjs')).default;
+  const { stateFilePath, readSharedRateLimit } = await import('../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'follow-backoff-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = 'octo/repo';
+  let requests = 0;
+  async function fire(number, status) {
+    const target = { repo, number, scheduleId: 'scheduled', runId: 'run-' + number + '-' + requests };
+    assert.deepEqual(await readFollowSnapshot(target, dir, async () => {
+      requests++;
+      if (!status) throw new Error('private transport detail');
+      return { status, headers: { 'retry-after': '600' } };
+    }), { gatePending: true });
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL('../cindy-github/skills/pr/scripts/pr-heartbeat-gate.mjs', import.meta.url)),
+      'https://github.com/' + repo + '/pull/' + number], {
+      env: { PATH: '', HOME: dir, CINDY_PR_STATE_DIR: dir }, encoding: 'utf8',
+      input: JSON.stringify({ event: 'schedule-pre-run', ...target }), timeout: 10000,
+    });
+    const raw = readFileSync(stateFilePath(dir, repo, number), 'utf8');
+    assert.doesNotMatch(raw + run.stderr, /private transport detail|binary not found/);
+    return JSON.parse(raw);
+  }
+  for (let count = 1; count <= 3; count++) assert.equal((await fire(42)).consecutiveSnapshotFailures, count);
+  const waiting = await fire(42);
+  assert.equal(requests, 3);
+  assert.equal(waiting.lastDecisionReason, 'snapshot-failure-backoff');
+  assert.ok(waiting.snapshotFailureBackoffUntil > Date.now());
+  assert.equal(Object.keys(waiting.snapshotFailureReports).length, 1);
+  writeFileSync(stateFilePath(dir, repo, 42), JSON.stringify({ ...waiting, snapshotFailureBackoffUntil: 1 }));
+  assert.equal((await fire(42)).lastDecision, 'skip');
+  assert.equal(requests, 4);
+  await fire(43, 429);
+  assert.ok(readSharedRateLimit(dir, Date.now(), 'rest')?.until > Date.now());
+  assert.equal((await fire(44)).lastDecisionReason, 'snapshot-failure-backoff');
+  assert.equal(requests, 5);
 });

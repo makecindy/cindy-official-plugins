@@ -1,7 +1,7 @@
 {
   "name": "X Manager",
-  "description": "Search X and preview or publish posts, replies, images and MP4 videos from a specified connected account.",
-  "whenToUse": "For X or Twitter search, account status, developer balance, or publishing posts, replies, images and MP4 videos, check x_status first. Preview before posting.",
+  "description": "Read X replies and threads, manage connected accounts, and preview or publish posts with images and videos.",
+  "whenToUse": "For X / Twitter posts, comments, mentions, threads, users, DMs, lists, bookmarks, trends, analytics, broadcasts, media, streams or developer API, use x_status and x_catalog first.",
   "tools": {
     "x_status": {
       "description": "List connected accounts, search routes and monthly usage. Local by default. Use credits_for only if asked for the balance.",
@@ -56,6 +56,15 @@
           "description": "Identifier returned for the identical preview."
         }
       }
+    },
+    "x_comments": {
+      "description": "Read direct replies from the last seven days, a recent thread by root post ID, or mentions. Specify a connected @handle. One billed X API page at a time."
+    },
+    "x_catalog": {
+      "description": "Local X API v2 index. Use filter for discovery, operation for inputs and grants, schema for nested types."
+    },
+    "x_api": {
+      "description": "Use an operation from x_catalog with a connected @handle or explicit app for application access. params holds path variables, query holds filters, body holds JSON. Preview writes and repeat identical inputs with preview_id and execute=true only after explicit confirmation."
     }
   },
   "network": {
@@ -69,8 +78,16 @@
         "hint": "The metered fallback channel. Create an API key in the xAI console and paste it here; it is used automatically whenever the subscription authorization is unavailable."
       },
       "x_api_oauth": {
-        "label": "X API (posting)",
-        "hint": "Posting only. Create a Production app at console.x.com, set Native App + callback http://127.0.0.1:57126/callback under User authentication settings, then copy the Client ID from Keys and tokens."
+        "label": "X account access",
+        "hint": "Connect the X account to use. Select extra permissions in settings."
+      }
+    }
+  },
+  "node": {
+    "secretBindings": {
+      "x_app_bearer": {
+        "label": "X app bearer token",
+        "hint": "Only for app access. Obtain it in the X developer console, separate from user authorization."
       }
     }
   }

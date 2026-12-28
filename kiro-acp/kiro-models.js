@@ -18,7 +18,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { classifyCindyError } = require('./bridge.js');
+const { classifyCindyError, detectDefaultShellType } = require('./bridge.js');
 const {
   classifyModelGroup,
   formatContextShort,
@@ -27,7 +27,6 @@ const {
   resolveKiroLaunchChoice,
   runKiroCommand,
   spawnKiro,
-  writeModelCatalogCache,
 } = require('./resolve-kiro.js');
 
 const PROBE_FOLDER = 'cindy-kiro-model-list';
@@ -265,11 +264,10 @@ function connect(child, deadline, onNotification) {
         if (typeof onNotification === 'function') onNotification(message);
       } else if (!disconnectError && message && message.id !== undefined && typeof message.method === 'string') {
         try {
-          child.stdin.write(JSON.stringify({
-            jsonrpc: '2.0',
-            id: message.id,
-            error: { code: -32601, message: 'Not supported' },
-          }) + '\n');
+          const reply = message.method === '_kiro/terminal/shell_type'
+            ? { jsonrpc: '2.0', id: message.id, result: { shellType: detectDefaultShellType() } }
+            : { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Not supported' } };
+          child.stdin.write(JSON.stringify(reply) + '\n');
         } catch {
           // ignore write errors during shutdown
         }
@@ -325,16 +323,6 @@ async function fetchCliModelCatalog(kiroPath, options) {
     if (!res.ok) return null;
     const parsed = parseListModelsJson(res.stdout);
     if (!parsed || parsed.models.length === 0) return null;
-    if (Object.keys(parsed.contextWindows).length > 0) {
-      writeModelCatalogCache(
-        {
-          updatedAt: Date.now(),
-          defaultModel: parsed.defaultModel,
-          contextWindows: parsed.contextWindows,
-        },
-        options,
-      );
-    }
     return parsed;
   } catch {
     return null;
@@ -382,6 +370,30 @@ async function listModels(params, options) {
   const cliCatalogPromise = options?.verifySessionOnly || options?.skipCliCatalog
     ? Promise.resolve(null)
     : fetchCliModelCatalog(kiroPath, options);
+  if (options?.catalogOnly) {
+    const catalog = await cliCatalogPromise;
+    if (!catalog) return { supported: false, reason: 'catalog-failed' };
+    const verified = options.verified;
+    const previous = new Map(verified?.models.map(m => [m.id, m]));
+    const models = catalog.models.map(entry => {
+      const { id, name } = entry;
+      const model = { id, name, group: classifyModelGroup(id) };
+      const description = formatEnrichedDescription(entry.description, entry);
+      if (description) model.description = description;
+      const old = previous.get(id);
+      if (old?.efforts?.length) {
+        model.efforts = old.efforts;
+        if (old.efforts.includes(old.defaultEffort)) model.defaultEffort = old.defaultEffort;
+      }
+      return model;
+    });
+    const result = { supported: true, models };
+    if (verified?.modes?.length) {
+      result.modes = verified.modes;
+      if (result.modes.includes(verified.defaultMode)) result.defaultMode = verified.defaultMode;
+    }
+    return result;
+  }
   const child = spawnKiro(kiroPath, ['acp'], options);
   if (options && typeof options.onSpawn === 'function') options.onSpawn(child);
   child.stderr.resume();
@@ -494,7 +506,7 @@ async function listModels(params, options) {
 
     const modelOption = findModelOption(activeConfigOptions);
     const current = modelOption && typeof modelOption.currentValue === 'string' ? modelOption.currentValue : null;
-    if (modelOption && configModels.length > 0 && !(options && options.catalogOnly)) {
+    if (modelOption && configModels.length > 0) {
       for (const model of models) {
         if (modelHasExplicitEffortMeta(activeConfigOptions, model.id)) continue;
         let configOptions = model.id === current ? activeConfigOptions : null;

@@ -26,6 +26,9 @@ window.createCliMaintenance = function (channel, refresh, refreshId) {
       integrity: '下载文件校验失败，请重试。', unsupported: '官方源不提供适用于这台电脑的安装包。',
       busy: '操作正在另一处进行，请稍后重试。', verify: '安装后仍未检测到目标版本，请重新检测。',
       operation: '安装或更新未完成，请重试。',
+      cancel: '取消下载', cancelled: '已取消下载。', resume: '继续下载',
+      'download-interrupted': '下载中断，已保留进度。',
+      'download-timeout': '下载超时，请重试。若官方文件未变且支持续传，将从上次进度继续。',
       'close-agy': '请关闭正在运行的 Antigravity CLI，再重试。', timeout: '未收到操作结果，请先重新检测。',
       'custom-path': '已配置自定义路径，请先修改路径或点「恢复自动」，再从官方安装。',
       steps: {
@@ -51,6 +54,9 @@ window.createCliMaintenance = function (channel, refresh, refreshId) {
       integrity: 'The download failed verification. Try again.', unsupported: 'The official source has no installer for this computer.',
       busy: 'An operation is already running. Try again later.', verify: 'The expected version was not detected after installation. Check again.',
       operation: 'Installation or update did not finish. Try again.',
+      cancel: 'Cancel download', cancelled: 'Download cancelled.', resume: 'Resume download',
+      'download-interrupted': 'Download interrupted. Your progress has been saved.',
+      'download-timeout': 'Download timed out. Retry to resume if the source supports it and the file is unchanged.',
       'close-agy': 'Close running Antigravity CLI sessions and try again.', timeout: 'No result was received. Check the local CLI again.',
       'custom-path': 'A custom path is configured. Update it or switch back to auto-detect before installing from the official source.',
       steps: {
@@ -164,15 +170,18 @@ window.createCliMaintenance = function (channel, refresh, refreshId) {
     const text = strings[locale];
     const customUnavailable = local?.reason === 'custom-path-unavailable';
     const missing = !customUnavailable && (local?.reason === 'not-installed' || (!local && result?.state === 'missing'));
-    const next = missing ? 'install' : !customUnavailable && ['newer', 'unknown'].includes(result?.state) ? 'update' : 'check';
+    const resume = result?.version && ['download-interrupted', 'download-timeout'].includes(result?.error);
+    const update = !customUnavailable && (resume || ['newer', 'unknown'].includes(result?.state));
+    const next = missing ? 'install' : update ? 'update' : 'check';
     const key = pending ? { install: 'installing', check: 'checking', update: 'updating' }[pending.action] :
       result?.error || result?.state;
     const offer = !detecting && !pending && next !== 'check';
     const message = (pending ? text[key] : key === 'missing' || key === 'newer' || (missing && !result?.error) ? '' : text[key] || '').replace('{version}', result?.version || '');
-    action.dataset.action = next;
-    action.textContent = text[next].replace('{version}', result?.version || '');
-    action.hidden = !offer;
-    action.disabled = !channel || !synchronized || detecting || !!pending;
+    const canCancel = pending?.active && progress?.reqId === pending.reqId && progress.cancellable;
+    action.dataset.action = canCancel ? 'cancel' : next;
+    action.textContent = canCancel ? text.cancel : resume ? text.resume : text[next].replace('{version}', result?.version || '');
+    action.hidden = !offer && !canCancel;
+    action.disabled = !channel || !synchronized || (!canCancel && (detecting || !!pending));
     refreshButton.title = text.check;
     refreshButton.setAttribute('aria-label', text.check);
     refreshButton.disabled = detecting || !!pending || !synchronized || !channel;
@@ -233,7 +242,9 @@ window.createCliMaintenance = function (channel, refresh, refreshId) {
     refresh();
   }
   action.addEventListener('click', () => {
-    if (!action.disabled && !action.hidden) start(action.dataset.action);
+    if (action.disabled || action.hidden) return;
+    if (action.dataset.action === 'cancel') channel.postMessage({ type: 'cli-cancel', reqId: pending.reqId });
+    else start(action.dataset.action);
   });
   refreshButton.addEventListener('click', checkAgain);
   document.addEventListener('visibilitychange', () => {

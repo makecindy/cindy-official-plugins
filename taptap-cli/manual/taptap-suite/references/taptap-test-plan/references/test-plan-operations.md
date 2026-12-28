@@ -12,12 +12,7 @@
 
 ### 用户说"帮我开一个先到先得的测试" / "创建 500 人小范围邀请测试（CBT）"
 
-1. 调 `list-test-plans`（`test_type` 按目标类型）确认当前无进行中计划。
-2. 若有未结束计划，管理请求转现有计划流程；只有用户明确要新建时，才说明需先确认并结束当前计划。
-3. 若无进行中计划且为 CBT，调用 `get-test-plan-policy` 校验当前权益。
-4. 向用户确认关键参数（名称、时间、人数、是否付费/删档）。
-5. 调带稳定 `--idempotency-key` 的 `create-test-plan --dry-run` 预览；用户明确确认后复用同一个 key 并追加 `--yes` 创建计划。
-6. 创建成功后若为 CBT，再读一次 policy，并继续用 `create-delivery-plan` 建立先到先得资格发放计划。
+按[创建指南](taptap-suite/references/taptap-test-plan/references/test-plan-creation.md)核对开测条件、预览并确认。若需[结束原计划](taptap-suite/references/taptap-test-plan/references/test-plan-creation.md#另建前检查)，须单独取得授权。CBT 创建后回读权益，按授权用 `create-delivery-plan` 配置先到先得资格发放。
 
 ### 用户修改参数（创建前或创建后）
 

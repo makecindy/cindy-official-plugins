@@ -1189,7 +1189,7 @@ test('the 2026.10.20 recovery guidance stays on the plugin path', () => {
   assert.match(rules, /完成判据按用户目标和同一资源核对/);
 
   // Version detail returns logs; a field snapshot is not part of the contract.
-  assert.match(analysis, /get-app-version\.result\.logs/);
+  assert.match(analysis, /get-version` 的 `result\.logs/);
   assert.doesNotMatch(analysis, /读取只读的 `detail\.form_data`/, 'the detail snapshot is not a promise');
   assert.match(analysis, /`state="required"`/);
   assert.match(audit, /对目标 item 的 `version` 调用 `get-app-version` 读取详情 `logs`/);
@@ -2616,8 +2616,8 @@ test('the 2026.12.8 sync separates player tests from release status', () => {
   assert.match(packages, /玩家测试计划资格\/激活码/);
 
   // Distribution value 4 is still 正式上线, with a 测试 badge.
-  assert.match(fieldMap, /`4` 为无版号试玩形式，页面展示【测试】标签/);
-  assert.match(fieldMap, /0\/4 都是「正式上线」/);
+  assert.match(fieldMap, /无版号游戏可能以试玩形式公开并展示【测试】标签/);
+  assert.match(fieldMap, /`0` 和 `4` 都可显示为正式上线/);
   assert.match(audit, /复述“敬请期待”“正式上线”/);
   assert.match(qualification, /正式上线（试玩形式，底层值 4/);
 
@@ -3108,4 +3108,111 @@ test('the 2026.12.23 sync adds miniapp ads, sign uploads and qualification/priva
   assert.match(qualMaterials, /## 客户端隐私政策/);
   assert.match(qualMaterials, /## AI 接入声明/);
   assert.match(qualMaterials, /provide_aigc_service:false.*package_types:\[\]/);
+});
+
+test('the 2026.12.25 sync carries readiness, publish scope, ecosystem and sign updates', () => {
+  const manualRoot = path.join(root, 'taptap-cli', 'manual');
+  const read = (relative) => fs.readFileSync(path.join(manualRoot, relative), 'utf8');
+  const suite = read('taptap-suite/MANUAL.md');
+  const shared = read('taptap-suite/references/shared-execution.md');
+  const patterns = read('taptap-suite/references/cli-command-patterns.md');
+  const routing = read('taptap-suite/references/business-routing.md');
+  const appEdit = read('taptap-suite/references/taptap-app-edit/MANUAL.md');
+  const analysis = read('taptap-suite/references/taptap-app-edit/references/app-edit-analysis.md');
+  const audit = read('taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md');
+  const rules = read('taptap-suite/references/taptap-app-edit/references/app-edit-execution-rules.md');
+  const fieldMap = read('taptap-suite/references/taptap-app-edit/references/app-edit-field-map.md');
+  const fields = read('taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md');
+  const ecosystem = read('taptap-suite/references/taptap-app-edit/references/ecosystem-readiness.md');
+  const creation = read('taptap-suite/references/taptap-app-edit/references/publish-game-creation.md');
+  const materials = read('taptap-suite/references/taptap-materials/MANUAL.md');
+  const community = read('taptap-suite/references/taptap-community-management/MANUAL.md');
+  const gameSign = read('taptap-suite/references/taptap-game-sign/MANUAL.md');
+  const signRunbook = read('taptap-suite/references/taptap-game-sign/references/game-sign-runbook.md');
+  const identityRules = read('taptap-suite/references/taptap-identity/references/identity-behavior-rules.md');
+  const diagnostics = read('taptap-suite/references/taptap-package-management/references/package-management-diagnostics.md');
+  const testPlan = read('taptap-suite/references/taptap-test-plan/MANUAL.md');
+  const testCreation = read('taptap-suite/references/taptap-test-plan/references/test-plan-creation.md');
+  const testOperations = read('taptap-suite/references/taptap-test-plan/references/test-plan-operations.md');
+  const qualLifecycle = read('taptap-suite/references/taptap-qualification/references/qualification-lifecycle.md');
+  const qualMaterials = read('taptap-suite/references/taptap-qualification/references/qualification-materials.md');
+  const reserve = read('taptap-suite/references/taptap-reserve-milestone/MANUAL.md');
+  const gameService = read('taptap-suite/references/taptap-game-service/MANUAL.md');
+  const imageGallery = read('taptap-suite/references/taptap-image-gallery/MANUAL.md');
+
+  // Capability discovery exposes name-only schema/skills lookups.
+  assert.match(suite, /names:true/);
+  assert.match(shared, /call_tool\(name:"schema", args:\{names:true\}\)/);
+  assert.match(patterns, /schema.*--names|args:\{names:true\}/);
+  assert.match(patterns, /<pc_zip>/);
+  assert.match(patterns, /<apk_path>/);
+
+  // app-edit: readiness drives next_actions; precheck only when asked if submittable.
+  assert.match(appEdit, /按目标处理 `next_actions`/);
+  assert.match(appEdit, /只问能否提审时给 `app \+readiness` 加 `with_precheck:true`/);
+  assert.match(appEdit, /首次发布区分已选与可增开的平台/);
+  assert.match(appEdit, /H5 可复用主包上官方 PC/);
+  assert.match(appEdit, /预览不代表确认/);
+  assert.match(audit, /#### 发布范围/);
+  assert.match(audit, /还可复用 H5 包增开官方 PC/);
+  assert.match(audit, /若 `changes` 为空/);
+  assert.match(audit, /用户了解全部风险后已明确同意按本次方案提交的，不重复询问/);
+  assert.match(audit, /核对详情中的数字版本 ID（`version_id`）与提审回执一致/);
+  assert.match(fields, /开放 Android 或官方 PC 下载、试玩时，盘点素材就核对实机录屏/);
+  assert.match(fields, /miniapp_ad:"on"/);
+  assert.match(fields, /miniapp_ad:"off"/);
+  assert.match(fields, /普通星火和 TapTap 制造共用 `main\/spark` 地图主包/);
+  assert.match(rules, /普通星火和 TapTap 制造都用/);
+  assert.match(rules, /只有制造项目才引导到 `https:\/\/maker.taptap.cn\/`/);
+  assert.match(rules, /首次汇总必补项和建议/);
+  assert.match(analysis, /按当前目标选入口/);
+  assert.match(analysis, /用提审前已核对的 `version`|读取该版本实际返回的 `logs`/);
+  assert.match(analysis, /先确认预约 \/ 玩家测试/);
+  assert.match(fieldMap, /H5 和星火分发/);
+  assert.match(fieldMap, /制造需竖版封面 `cover_vertical`/);
+
+  // Ecosystem check is only on explicit request and never part of review prep.
+  assert.match(ecosystem, /仅在用户明确要求检查小游戏三端配置或可玩性时使用/);
+  assert.match(ecosystem, /`runtime` 包括 `instant`、`h5`、`spark`、`urhox`、`unknown`/);
+  assert.match(ecosystem, /敬请期待（`1`）和预约（`3`）均不可玩/);
+  assert.match(appEdit, /明确要求检查小游戏三端配置或可玩性[^\n]*不参与提审/);
+
+  // Publish-game follows the original goal and defaults H5 to mobile.
+  assert.match(creation, /H5 默认手机，需官方 PC 时在创建后选平台，复用 H5 包/);
+  assert.match(creation, /创建成功后沿用原请求的目标/);
+  assert.match(creation, /方向选择只影响后续任务/);
+  assert.match(routing, /核对\[发布范围\]/);
+
+  // Materials split uploads by purpose before using the store asset upload shortcut.
+  assert.match(materials, /上传前先核对素材用途/);
+  assert.match(materials, /签到奖励、卡片封面或集卡奖品图转\[签到本地图片交接\]/);
+  assert.match(materials, /新版本预约页素材转\[新版本\]/);
+  assert.match(materials, /先用 `dry_run:true` 预览,用户确认后换成 `yes:true`/);
+
+  // Community / sign / identity / package diagnostics updates.
+  assert.match(community, /发布或回帖结果不明时先回读核对/);
+  assert.match(gameSign, /导码处理中、未知或失败时列为待办/);
+  assert.match(gameSign, /自检通过不能代替核实用户要求是否全部完成/);
+  assert.match(signRunbook, /page_size:100/);
+  assert.match(signRunbook, /同标题、同时段的活动尚未结束（含草稿）时，请用户选择沿用或另建/);
+  assert.match(identityRules, /切换 profile 中的游戏不会覆盖目录绑定/);
+  assert.match(diagnostics, /普通星火、TapTap 制造/);
+  assert.match(diagnostics, /星火地图自测二维码/);
+
+  // Test plan checks policy before CBT changes and adds a rebuild check section.
+  assert.match(testPlan, /CBT 仅在创建、重开或修改人数上限、起止时间前/);
+  assert.match(testPlan, /成功后回读权益/);
+  assert.match(testCreation, /get-test-plan-environment` 确认测试环境/);
+  assert.match(testCreation, /### 另建前检查/);
+  assert.match(testCreation, /季度上限为 0 表示不限/);
+  assert.match(testOperations, /按\[创建指南\]\(taptap-suite\/references\/taptap-test-plan\/references\/test-plan-creation\.md\)核对开测条件/);
+
+  // Qualification, reserve milestone and game service rules.
+  assert.match(qualLifecycle, /发布时按当前版本的必需材料逐项办理/);
+  assert.match(qualMaterials, /ai-declaration` 的独立提审/);
+  assert.match(reserve, /达标看预约进度/);
+  assert.match(reserve, /过审后逐档核实生效/);
+  assert.match(gameService, /客户端需要重试上报时建榜选 `best`/);
+  assert.match(gameService, /`--dry-run --offline` 仅校验本地输入，不查线上差异/);
+  assert.match(imageGallery, /话题省略开头的 `#`，活动开始后不可改/);
 });

@@ -203,7 +203,7 @@ v2 和 v3 均接受 `true`、`false`；省略或设为 `true` 时按原有能力
 
 - `defaultInstall`、`installAudience`、`visibilityAudience` 是服务端和平台策略字段，不是 `ghost.json` 字段。写进清单会被当作未知扩展保留，但不会触发默认安装或改变可见范围。
 - 首次发布默认 `defaultInstall=false`。公开市场的默认安装由具备 `plugin.write` 权限的运营配置；组织插件由组织管理员在企业后台按成员、部门等条件配置。插件包只提供版本和能力，不能决定自己是否默认安装。
-- 官方仓的默认下发范围由仓库根目录 `provisioning.json` 的 audience 决定；新增或调整插件时同步更新该条目，见 README。
+- 原官方仓根目录通过 `provisioning.json`（`audience`）配置默认下发的能力**已下线**；合入官方仓的插件默认仅上架市场由用户自选安装。如需申请默认分发，请单独提 [Issue](https://github.com/makecindy/cindy-official-plugins/issues/new)。
 - 首次安装会列出插件声明的权限并由用户确认；更新只在权限变多时再次确认，权限未变多的市场更新可静默完成。本地 `.cindy` 不自动更新；`defaultInstall` 下发的受信任安装不弹首次确认。
 
 ## 运行时接口：先选择执行边界

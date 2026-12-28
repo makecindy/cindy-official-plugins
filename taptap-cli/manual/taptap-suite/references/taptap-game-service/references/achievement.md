@@ -1,6 +1,6 @@
 # 成就配置与发布（v4）
 
-命令树以 `taptap-cli schema game-service achievement --names` 为准。成就 ID 是服务端十进制 uint64 字符串；`display_id` 是开发者自定义的 1-40 位字母、数字、`-` 或 `_`，两者不能互换。
+用 `taptap-cli game-service achievement --help` 查看成就命令和快捷操作。成就 ID 是服务端十进制 uint64 字符串；`display_id` 是开发者自定义的 1-40 位字母、数字、`-` 或 `_`，两者不能互换。
 
 ## 读取
 

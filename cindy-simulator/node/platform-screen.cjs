@@ -36,4 +36,24 @@ function phoneScreen(output) {
   const orientation = only && Object.hasOwn(TURNED, only.turned || '') ? TURNED[only.turned] : null;
   return {panels, screen: orientation ? {width: only.width, height: only.height, orientation, target: only.target} : null};
 }
-module.exports = {fixedScreen, phoneScreen};
+// A foldable: the hinge says which panel is lit, by the same reading and the same
+// rule as Baguette's own screen check (GuestHinge, HingeAngle.litPanel and
+// IntegratedPanel.named in 0.2.10). Compared with it on iPhone Duo, Xcode 27.1, in
+// every posture and orientation.
+const OPEN_DEGREES = 90;
+const FOLDABLE_TURNED = {...TURNED, 'Portrait Upside Down': 'portrait-upside-down'};
+/** Degrees from `HingeControl read-angle` ("angle 130"), or null. */
+function hingeAngle(output) {
+  const value = String(output).match(/^angle (\S+)\s*$/m)?.[1];
+  return value !== undefined && Number.isFinite(Number(value)) ? Number(value) : null;
+}
+/** The lit panel of a device with two, or null when the outputs cannot settle it. */
+function foldableScreen(output, degrees) {
+  if (!Number.isFinite(degrees) || phoneScreen(output).panels !== 2) return null;
+  const [name, litPanel] = degrees >= OPEN_DEGREES ? ['primary-1', 'secondary'] : ['primary', 'primary'];
+  const lit = connectedScreens(output).filter(s => s.type === 'Integrated' && s.name === name);
+  if (lit.length !== 1 || !Object.hasOwn(FOLDABLE_TURNED, lit[0].turned || '')) return null;
+  const {width, height, turned, target} = lit[0];
+  return {width, height, orientation: FOLDABLE_TURNED[turned], target: {...target, litPanel}};
+}
+module.exports = {fixedScreen, phoneScreen, foldableScreen, hingeAngle};

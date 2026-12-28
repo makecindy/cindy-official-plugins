@@ -24,7 +24,7 @@
  *     subscription tier name agy reports. A listing that names no model is reported as an error, so
  *     Cindy keeps the models it has. While the original login is signed out it lists with a signed-in
  *     added account: the one whose last status named the most models, then by directory.
- *   accountStatus({ harnessId, accountDir? }) -> { state: 'signed-in', identity?, plan?, fingerprint?, models?, verification? } | { state: 'signed-out' } | null
+ *   accountStatus({ harnessId, accountDir?, force? }) -> { state: 'signed-in', identity?, plan?, fingerprint?, models?, verification? } | { state: 'signed-out' } | null
  *     Cindy's engine accounts (the engine publishes `accounts: { methods: [{ id: 'oauth-personal', kind: 'browser' }] }`):
  *     reads either the original agy login (no `accountDir`) or an isolated account directory Cindy created.
  *     `identity.email` and `fingerprint` come from agy's own log of the check, for both alike.
@@ -197,6 +197,8 @@ function runAccountLogin(accountDir, timeoutMs) {
   };
   const run = Promise.resolve(account.login(options, () => {
     reply({ jsonrpc: '2.0', method: 'progress', params: { stage: 'waiting-for-browser' } });
+  }, (id) => {
+    reply({ jsonrpc: '2.0', method: 'login-recovery', params: { id } });
   })).then((result) => {
     if (result && result.ok) {
       if (result.tier && typeof result.tier.name === 'string' && result.tier.name.trim()) {
@@ -291,6 +293,8 @@ const handlers = {
         if (status?.state !== 'signed-in' || status.verification || status.plan === account.GATEWAY_PLAN) return null;
         const report = await readUsageReport({
           ...(accountDir ? { accountDir } : {}),
+          // Only an actual /usage success may clear a pending verification.
+          allowStatusLine: !verificationUrls.has(key),
           ...(preview ? { onUsage(usage) {
             if (usageReads.get(key) === read) reply({ jsonrpc: '2.0', method: 'cindy/harness-usage-preview', params: { requestId, usage } });
           } } : {}),
@@ -328,7 +332,8 @@ const handlers = {
     const target = targetAccountOf(params, false);
     if (!target) return null;
     const { key, accountDir } = target;
-    if (!accountDir) {
+    const force = params?.force === true;
+    if (!accountDir && !force) {
       const retry = defaultStatusRetry.current();
       if (retry) return retry.signedOut ? { state: 'signed-out' } : null;
     }
@@ -400,6 +405,9 @@ const handlers = {
     const error = ACCOUNT_LOGIN_ERRORS.has(rawError) ? rawError : 'failed';
     const message = cleanLoginMessage(result && result.detail);
     return { ok: false, error, ...(message ? { message } : {}) };
+  },
+  recoverLogin(params) {
+    return account.recoverLogin(params?.id);
   },
   async accountLoginCancel(params) {
     if (params && params.harnessId !== undefined && params.harnessId !== HARNESS_ID) return { ok: true };

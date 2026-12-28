@@ -36,12 +36,12 @@ const MAX_CHOSEN_FILE_BYTES = 16 * 1024;
 
 const MESSAGES = Object.freeze({
   'not-installed': Object.freeze({
-    'zh-CN': '未找到 DeepSeek Harness。请先安装：npm i -g @deepseek-ai/dsh（需要 Node.js 24.9 或更高版本）',
-    en: 'DeepSeek Harness was not found. Install it first: npm i -g @deepseek-ai/dsh (requires Node.js 24.9 or later)',
+    'zh-CN': '未找到 DeepSeek Harness。请先安装：npm i -g @deepseek-ai/dsh（需要 Node.js ^24.22.3 或 >=26.13.1）',
+    en: 'DeepSeek Harness was not found. Install it first: npm i -g @deepseek-ai/dsh (requires Node.js ^24.22.3 or >=26.13.1)',
   }),
   'not-runnable': Object.freeze({
-    'zh-CN': '找到了 DeepSeek Harness，但无法运行。请确认已安装 Node.js 24.9 或更高版本，然后重新安装：npm i -g @deepseek-ai/dsh',
-    en: 'DeepSeek Harness was found but could not run. Make sure Node.js 24.9 or later is installed, then reinstall: npm i -g @deepseek-ai/dsh',
+    'zh-CN': '找到了 DeepSeek Harness，但无法运行。请确认已安装 Node.js ^24.22.3 或 >=26.13.1，然后重新安装：npm i -g @deepseek-ai/dsh',
+    en: 'DeepSeek Harness was found but could not run. Make sure Node.js ^24.22.3 or >=26.13.1 is installed, then reinstall: npm i -g @deepseek-ai/dsh',
   }),
   // Published with reason 'not-runnable': the dsh chosen in the settings page stopped working.
   'chosen-unavailable': Object.freeze({

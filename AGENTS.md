@@ -48,11 +48,10 @@ Every AI reviewer (including **Codex** and **Greptile**) MUST follow these rules
      regression) is still unresolved, escalate to a maintainer rather than
      waiving an old defect. Prioritize user experience and shipping important
      fixes over chasing low-probability edge cases.
-5. **Compatibility proportional to `audience`**: check `provisioning.json`.
-   For opt-in / early plugins (`audience` ≠ `"all"`), do NOT require
-   multi-generation local state or cache migration — clean reset or graceful
-   fallback is acceptable. Reserve strict backward-compatibility review for
-   `audience: "all"` plugins touching persistent user data or credentials.
+5. **Pragmatic compatibility**: do NOT require multi-generation local cache or
+   ephemeral state migration — clean reset or graceful fallback is acceptable.
+   Reserve strict backward-compatibility review for changes touching persistent
+   user data, credentials, or core workflows on widely used plugins.
 6. **Reply language**: reply in the PR author's primary language (Simplified
    Chinese for Chinese-speaking authors; English otherwise).
 
@@ -75,10 +74,10 @@ Every AI reviewer (including **Codex** and **Greptile**) MUST follow these rules
     maintainer or plugin owner gives a quick human check and `Approve` before
     merging (no unattended auto-merge).
 - **L2 Boundary changes**:
-  - **New plugin launch or `provisioning.json` changes** (new plugin or widening
-    `audience`): always require human maintainer review & `Approve`
-    (`provisioning.json` is in Greptile `excludePaths`, so these never
-    auto-approve).
+  - **New plugin launch**: always require human maintainer review & `Approve`
+    (repo-level `provisioning.json` / `audience` default distribution has been
+    retired; new official plugins are opt-in on the marketplace by default —
+    open a separate issue if default distribution is needed).
   - **Existing-plugin L2 adjustments** (new/widened permissions, credentials,
     autonomous hosts, events, or subprocesses):
     - **Registered maintainers** (`maintainers` in `.github/plugin-owners.json`):
@@ -134,7 +133,7 @@ Full definitions live in `.greptile/config.json`:
   plugins must migrate to `schemaVersion: 3` with `minCindyVersion` and no
   `slots`.
 - Run repo gates + changed plugin tests:
-  `node --test .tests/plugin-contract.test.mjs .tests/localization.test.mjs .tests/provisioning.test.mjs .tests/publish-workflows.test.mjs`
+  `node --test .tests/plugin-contract.test.mjs .tests/localization.test.mjs .tests/publish-workflows.test.mjs`
   plus `.tests/<plugin>.test.mjs` when present.
 - Keep `zh-CN / en / ja / ko` locales valid (`docs/localization.md` allows
   English fallback for settings UI — do not flag allowed fallback).

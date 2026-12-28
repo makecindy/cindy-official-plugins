@@ -135,6 +135,10 @@ function createHarness(options = {}) {
       await handler({ type: 'tool-call', tool: 'call_tool', callId: 'call-1', args: { name, args }, ...extra });
       return results.at(-1);
     },
+    async write(name, args = {}, extra = {}) {
+      await handler({ type: 'tool-call', tool: 'write_tool', callId: 'call-1', args: { name, args }, ...extra });
+      return results.at(-1);
+    },
     async listTools(category) {
       await handler({ type: 'tool-call', tool: 'list_tools', callId: 'call-1', args: category ? { category } : {} });
       return results.at(-1);
@@ -161,14 +165,15 @@ function assertSuccess(result) {
 
 /* ── manifest, locales, static policy ──────────────────────────────── */
 
-test('manifest declares a v3 package with per-instance token injection and business confirmation', () => {
+test('manifest declares a v3 package with per-instance token injection and unified approval', () => {
   assert.equal(manifest.schemaVersion, 3);
   assert.equal(manifest.id, 'gitea');
   assert.equal(manifest.minCindyVersion, '0.1.64');
   assert.equal(manifest.command, 'gitea');
   assert.equal(manifest.author, 'Rui Valim');
   assert.equal('slots' in manifest, false);
-  assert.equal(manifest.confirm, true);
+  assert.equal(manifest.confirm, undefined);
+  assert.equal(source.includes('cindy.confirm'), false);
   assert.equal(manifest.settingsHtml, 'settings.html');
   assert.equal('notify' in manifest, false);
   assert.equal('fs' in manifest, false);
@@ -176,7 +181,11 @@ test('manifest declares a v3 package with per-instance token injection and busin
   assert.deepEqual(manifest.network.connections.map((c) => [c.key, c.inject]), [
     ['gitea_conn', { header: 'Authorization', format: 'token {value}' }],
   ]);
-  assert.deepEqual(manifest.tools.map((t) => t.name), ['list_tools', 'call_tool']);
+  assert.deepEqual(manifest.tools.map((t) => [t.name, t.approval]), [
+    ['list_tools', 'auto'],
+    ['call_tool', 'auto'],
+    ['write_tool', 'each-call'],
+  ]);
   assert.ok(fs.statSync(path.join(pluginDir, manifest.icon)).size > 0);
 });
 
@@ -187,7 +196,7 @@ test('four locales cover the catalog, connection label and every tool with real 
     for (const key of ['name', 'description', 'whenToUse']) {
       assert.ok(resource[key].trim().length > 0 && resource[key].length <= 300, `${locale}.${key}`);
     }
-    assert.deepEqual(Object.keys(resource.tools).sort(), ['call_tool', 'list_tools']);
+    assert.deepEqual(Object.keys(resource.tools).sort(), ['call_tool', 'list_tools', 'write_tool']);
     for (const tool of Object.values(resource.tools)) assert.ok(tool.description.trim().length > 0);
     assert.ok(resource.network.connections.gitea_conn.label.trim());
     assert.ok(resource.network.connections.gitea_conn.hint.length <= 200);
@@ -235,7 +244,7 @@ test('no configured instance fails before any request', async () => {
   const h = createHarness({ connections: [] });
   const message = assertFailure(await h.call('get_current_user'), 'NO_INSTANCE');
   assert.match(message, /settings/);
-  assertFailure(await h.call('create_issue', { owner: 'o', repo: 'r', title: 'x' }), 'NO_INSTANCE');
+  assertFailure(await h.write('create_issue', { owner: 'o', repo: 'r', title: 'x' }), 'NO_INSTANCE');
   assert.equal(h.requests.length, 0);
   assert.equal(h.confirms.length, 0);
 });
@@ -263,7 +272,7 @@ test('several instances without a default are ambiguous for reads; writes always
   });
   assertSuccess(await withDefault.call('get_current_user'));
   assert.equal(urlOf(withDefault.requests[0]).host, 'git.two.test');
-  assertFailure(await withDefault.call('create_issue', { owner: 'o', repo: 'r', title: 'x' }), 'AMBIGUOUS_INSTANCE');
+  assertFailure(await withDefault.write('create_issue', { owner: 'o', repo: 'r', title: 'x' }), 'AMBIGUOUS_INSTANCE');
   assert.equal(withDefault.confirms.length, 0);
   assert.equal(withDefault.requests.length, 1);
 });
@@ -338,7 +347,7 @@ test('the token never appears in any result, even when servers or the host echo 
     const read = await h.call('list_issues', { owner: 'o', repo: 'r' });
     assert.equal(read.ok, false);
     assert.doesNotMatch(JSON.stringify(read), new RegExp(TOKEN));
-    const write = await h.call('comment_issue', { owner: 'o', repo: 'r', index: 1, body: 'hi' });
+    const write = await h.write('comment_issue', { owner: 'o', repo: 'r', index: 1, body: 'hi' });
     assert.equal(write.ok, false);
     assert.doesNotMatch(JSON.stringify(write), new RegExp(TOKEN));
     for (const req of h.requests) {
@@ -563,77 +572,62 @@ test('file paths and refs are encoded and cannot leave the contents endpoint', a
   assert.equal(commits.searchParams.getAll('path').length, 1);
 });
 
-/* ── writes: confirmation, single attempt, outcome reporting ───────── */
+/* ── writes: unified approval, single attempt, outcome reporting ──── */
 
-test('a declined confirmation sends nothing', async () => {
-  const h = createHarness({ confirmAnswer: { ok: true, confirmed: false } });
-  const message = assertFailure(await h.call('create_issue', { owner: 'o', repo: 'r', title: 'Bug' }), 'CONFIRM_DECLINED');
-  assert.match(message, /Not executed/);
-  assert.equal(h.confirms.length, 1);
-  assert.equal(h.requests.length, 0);
-});
-
-test('an unavailable, busy or failing confirmation sends nothing', async () => {
-  const noApi = createHarness({ confirm: false });
-  assertFailure(await noApi.call('merge_pull_request', { owner: 'o', repo: 'r', index: 1, style: 'merge' }), 'CONFIRM_UNAVAILABLE');
-  assert.equal(noApi.requests.length, 0);
-
-  const busy = createHarness({ confirmAnswer: { ok: false, message: 'BUSY' } });
-  assertFailure(await busy.call('comment_issue', { owner: 'o', repo: 'r', index: 1, body: 'hi' }), 'CONFIRM_UNAVAILABLE');
-  assert.equal(busy.requests.length, 0);
-
-  const throws = createHarness({ confirmAnswer: () => { throw new Error('no window'); } });
-  assertFailure(await throws.call('create_release', { owner: 'o', repo: 'r', tag_name: 'v1' }), 'CONFIRM_UNAVAILABLE');
-  assert.equal(throws.requests.length, 0);
-});
-
-test('invalid write arguments fail before the confirmation dialog', async () => {
+test('call_tool rejects write operations and directs callers to write_tool', async () => {
   const h = createHarness();
-  assertFailure(await h.call('create_issue', { owner: 'o', repo: 'r' }), 'INVALID_ARGS');
-  assertFailure(await h.call('merge_pull_request', { owner: 'o', repo: 'r', index: 1 }), 'INVALID_ARGS');
-  assertFailure(await h.call('merge_pull_request', { owner: 'o', repo: 'r', index: 1, style: 'yolo' }), 'INVALID_ARGS');
-  assertFailure(await h.call('set_issue_state', { owner: 'o', repo: 'r', index: 1, state: 'merged' }), 'INVALID_ARGS');
-  assertFailure(await h.call('edit_issue_labels', { owner: 'o', repo: 'r', index: 1, action: 'add', labels: [] }), 'INVALID_ARGS');
-  assertFailure(await h.call('comment_issue', { owner: '..', repo: 'r', index: 1, body: 'x' }), 'INVALID_ARGS');
+  const message = assertFailure(await h.call('create_issue', { owner: 'o', repo: 'r', title: 'Bug' }), 'WRITE_OP_USE_WRITE_TOOL');
+  assert.match(message, /write_tool/);
   assert.equal(h.confirms.length, 0);
   assert.equal(h.requests.length, 0);
 });
 
-test('a confirmed write sends exactly one request with a bounded confirmation', async () => {
+test('write_tool executes even when the host has no cindy.confirm API', async () => {
+  const h = createHarness({ confirm: false, respond: () => ({ ok: true, status: 200, body: '', headers: {} }) });
+  const data = assertSuccess(await h.write('merge_pull_request', { owner: 'o', repo: 'r', index: 1, style: 'merge' }));
+  assert.deepEqual(data, { merged: true, index: 1, style: 'merge' });
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.confirms.length, 0);
+});
+
+test('invalid write arguments fail before sending any request', async () => {
+  const h = createHarness();
+  assertFailure(await h.write('create_issue', { owner: 'o', repo: 'r' }), 'INVALID_ARGS');
+  assertFailure(await h.write('merge_pull_request', { owner: 'o', repo: 'r', index: 1 }), 'INVALID_ARGS');
+  assertFailure(await h.write('merge_pull_request', { owner: 'o', repo: 'r', index: 1, style: 'yolo' }), 'INVALID_ARGS');
+  assertFailure(await h.write('set_issue_state', { owner: 'o', repo: 'r', index: 1, state: 'merged' }), 'INVALID_ARGS');
+  assertFailure(await h.write('edit_issue_labels', { owner: 'o', repo: 'r', index: 1, action: 'add', labels: [] }), 'INVALID_ARGS');
+  assertFailure(await h.write('comment_issue', { owner: '..', repo: 'r', index: 1, body: 'x' }), 'INVALID_ARGS');
+  assert.equal(h.confirms.length, 0);
+  assert.equal(h.requests.length, 0);
+});
+
+test('write_tool sends exactly one request without invoking cindy.confirm', async () => {
   const h = createHarness({ respond: () => json(rawIssue(12, { title: 'Bug' }), 201) });
   const longTitle = 'B'.repeat(250);
-  const data = assertSuccess(await h.call(
+  const data = assertSuccess(await h.write(
     'create_issue',
     { owner: 'o', repo: 'r', title: longTitle, body: 'Details', labels: [1, '2'] },
-    { mobilePageId: '0f0e0d0c-0b0a-4908-8706-050403020100' },
   ));
   assert.equal(data.created, true);
   assert.equal(data.issue.number, 12);
   assert.equal(h.requests.length, 1);
+  assert.equal(h.confirms.length, 0);
   const req = h.requests[0];
   assert.equal(req.method, 'POST');
   assert.equal(req.url, `https://${HOST}/api/v1/repos/o/r/issues`);
   assert.equal(req.callId, 'call-1');
   assert.deepEqual(JSON.parse(req.body), { title: longTitle, body: 'Details', labels: [1, 2] });
-  const spec = h.confirms[0];
-  assert.ok(spec.body.length <= 300, `confirm body ${spec.body.length}`);
-  assert.match(spec.body, /o\/r/);
-  assert.match(spec.body, /git\.example\.test/);
-  assert.equal(spec.confirmText, 'Create');
-  assert.ok(spec.confirmText.length <= 12 && spec.cancelText.length <= 12);
-  assert.equal(spec.danger, false);
-  assert.equal(spec.mobilePageId, '0f0e0d0c-0b0a-4908-8706-050403020100');
 });
 
-test('merge requires an explicit style, is marked dangerous and maps fields to Gitea names', async () => {
+test('merge requires an explicit style and maps fields to Gitea names', async () => {
   const h = createHarness({ respond: () => ({ ok: true, status: 200, body: '', headers: {} }) });
   const head = 'a'.repeat(40);
-  const data = assertSuccess(await h.call('merge_pull_request', {
+  const data = assertSuccess(await h.write('merge_pull_request', {
     owner: 'o', repo: 'r', index: 9, style: 'squash', title: 'T', message: 'M', delete_branch_after_merge: true, head_commit_id: head,
   }));
   assert.deepEqual(data, { merged: true, index: 9, style: 'squash' });
-  assert.equal(h.confirms[0].danger, true);
-  assert.match(h.confirms[0].body, /squash/);
+  assert.equal(h.confirms.length, 0);
   const req = h.requests[0];
   assert.equal(urlOf(req).pathname, '/api/v1/repos/o/r/pulls/9/merge');
   assert.deepEqual(JSON.parse(req.body), {
@@ -643,18 +637,18 @@ test('merge requires an explicit style, is marked dangerous and maps fields to G
 
 test('issue state and label writes use the documented methods and paths', async () => {
   const h = createHarness({ respond: (req) => (req.method === 'PATCH' ? json(rawIssue(3, { state: 'closed' }), 201) : json([{ id: 1, name: 'bug' }])) });
-  const closed = assertSuccess(await h.call('set_issue_state', { owner: 'o', repo: 'r', index: 3, state: 'closed' }));
+  const closed = assertSuccess(await h.write('set_issue_state', { owner: 'o', repo: 'r', index: 3, state: 'closed' }));
   assert.equal(closed.issue.state, 'closed');
   assert.equal(h.requests[0].method, 'PATCH');
   assert.deepEqual(JSON.parse(h.requests[0].body), { state: 'closed' });
-  assert.match(h.confirms[0].body, /^Close #3/);
+  assert.equal(h.confirms.length, 0);
 
-  assertSuccess(await h.call('edit_issue_labels', { owner: 'o', repo: 'r', index: 3, action: 'replace', labels: ['bug', 4] }));
+  assertSuccess(await h.write('edit_issue_labels', { owner: 'o', repo: 'r', index: 3, action: 'replace', labels: ['bug', 4] }));
   assert.equal(h.requests[1].method, 'PUT');
   assert.equal(urlOf(h.requests[1]).pathname, '/api/v1/repos/o/r/issues/3/labels');
   assert.deepEqual(JSON.parse(h.requests[1].body), { labels: ['bug', 4] });
 
-  assertSuccess(await h.call('edit_issue_labels', { owner: 'o', repo: 'r', index: 3, action: 'remove', label_id: 7 }));
+  assertSuccess(await h.write('edit_issue_labels', { owner: 'o', repo: 'r', index: 3, action: 'remove', label_id: 7 }));
   assert.equal(h.requests[2].method, 'DELETE');
   assert.equal(urlOf(h.requests[2]).pathname, '/api/v1/repos/o/r/issues/3/labels/7');
   assert.equal(h.requests[2].body, undefined);
@@ -669,7 +663,7 @@ test('writes are never retried: 5xx, timeouts and thrown errors report an unknow
   ];
   for (const [label, respond] of scenarios) {
     const h = createHarness({ respond });
-    const message = assertFailure(await h.call('create_release', { owner: 'o', repo: 'r', tag_name: 'v1.0.0' }), 'OUTCOME_UNKNOWN');
+    const message = assertFailure(await h.write('create_release', { owner: 'o', repo: 'r', tag_name: 'v1.0.0' }), 'OUTCOME_UNKNOWN');
     assert.match(message, /may or may not/, label);
     assert.match(message, /Check the current state before retrying/, label);
     assert.equal(h.requests.length, 1, `${label}: exactly one attempt`);
@@ -679,7 +673,7 @@ test('writes are never retried: 5xx, timeouts and thrown errors report an unknow
 test('write rejections (4xx) say nothing was executed and pass Gitea\'s message', async () => {
   for (const [status, code] of [[401, 'AUTH_FAILED'], [403, 'FORBIDDEN'], [404, 'NOT_FOUND'], [405, 'NOT_ALLOWED'], [409, 'CONFLICT'], [422, 'VALIDATION_FAILED'], [429, 'RATE_LIMITED']]) {
     const h = createHarness({ respond: () => ({ ok: true, status, body: JSON.stringify({ message: 'head branch does not exist' }), headers: {} }) });
-    const message = assertFailure(await h.call('create_pull_request', { owner: 'o', repo: 'r', head: 'feat', base: 'main', title: 'T' }), code);
+    const message = assertFailure(await h.write('create_pull_request', { owner: 'o', repo: 'r', head: 'feat', base: 'main', title: 'T' }), code);
     assert.match(message, /^Not executed/);
     if (status === 403) assert.match(message, /"write:repository" scope/);
     if (status === 409 || status === 422 || status === 405) assert.match(message, /head branch does not exist/);
@@ -941,10 +935,7 @@ test('every message key used by code or settings.html exists, and no settings ke
   assert.ok(mainKeys.length >= 60, `found ${mainKeys.length} runtime keys`);
   for (const key of mainKeys) assert.ok(Object.hasOwn(main, key), `main.js ${key}`);
   // Keys picked by a ternary inside t(...) calls.
-  for (const key of ['confirmClose', 'confirmReopen', 'buttonClose', 'buttonReopen', 'confirmAddLabels',
-    'confirmReplaceLabels', 'buttonAdd', 'buttonReplace', 'confirmMerge', 'confirmMergeDelete',
-    'confirmRelease', 'confirmReleaseAt', 'kindRelease', 'kindDraftRelease', 'kindPreRelease',
-    'rateLimited', 'rateLimitedWait', 'confirmUnavailable', 'confirmUnavailableReason']) {
+  for (const key of ['rateLimited', 'rateLimitedWait', 'useWriteTool']) {
     assert.ok(Object.hasOwn(main, key), key);
     assert.match(source, new RegExp(`'${key}'`), `${key} is referenced`);
   }
@@ -997,7 +988,7 @@ test('locale resources keep CJK punctuation full-width', () => {
 });
 
 test('manifest version is bumped for the localized runtime', () => {
-  assert.equal(manifest.version, '1.1.0');
+  assert.equal(manifest.version, '1.2.0');
 });
 
 test('runtime copy falls back to English for unsupported or unavailable host locales', async () => {
@@ -1024,7 +1015,7 @@ test('runtime copy falls back to English for unsupported or unavailable host loc
 });
 
 for (const locale of ['ja', 'ko', 'zh-CN']) {
-  test(`${locale} runtime copy is used for results, errors and confirmations with protocol values intact`, async () => {
+  test(`${locale} runtime copy is used for results and errors with protocol values intact`, async () => {
     const m = createHarness().messages[locale];
 
     const none = createHarness({ locale, connections: [] });
@@ -1037,24 +1028,24 @@ for (const locale of ['ja', 'ko', 'zh-CN']) {
     assert.match(forbiddenMsg, locale === 'zh-CN' ? hanRe : locale === 'ja' ? kanaRe : hangulRe);
 
     const rejected = createHarness({ locale, respond: () => ({ ok: true, status: 409, body: '{"message":"exists"}', headers: {} }) });
-    const rejectedMsg = assertFailure(await rejected.call('create_pull_request', { owner: 'o', repo: 'r', head: 'feat', base: 'main', title: 'T' }), 'CONFLICT');
+    const rejectedMsg = assertFailure(await rejected.write('create_pull_request', { owner: 'o', repo: 'r', head: 'feat', base: 'main', title: 'T' }), 'CONFLICT');
     assert.ok(rejectedMsg.startsWith(m.notExecutedPrefix), rejectedMsg);
-    assert.equal(rejected.confirms[0].confirmText, m.buttonOpenPr);
-    assert.equal(rejected.confirms[0].cancelText, m.buttonCancel);
-    assert.ok(rejected.confirms[0].confirmText.length <= 12 && rejected.confirms[0].cancelText.length <= 12);
-    assert.ok(rejected.confirms[0].body.includes('feat') && rejected.confirms[0].body.includes('main') && rejected.confirms[0].body.includes('o/r'));
+    assert.equal(rejected.confirms.length, 0);
 
     const unknown = createHarness({ locale, respond: () => ({ ok: false, message: 'request timed out' }) });
-    const unknownMsg = assertFailure(await unknown.call('create_release', { owner: 'o', repo: 'r', tag_name: 'v1.0.0' }), 'OUTCOME_UNKNOWN');
+    const unknownMsg = assertFailure(await unknown.write('create_release', { owner: 'o', repo: 'r', tag_name: 'v1.0.0' }), 'OUTCOME_UNKNOWN');
     assert.equal(unknownMsg, m.writeIncomplete.replace('{host}', HOST).replace('{reason}', 'request timed out'));
     assert.equal(unknown.requests.length, 1);
 
-    const declined = createHarness({ locale, confirmAnswer: { ok: true, confirmed: false } });
-    assert.equal(assertFailure(await declined.call('create_issue', { owner: 'o', repo: 'r', title: 'Bug' }), 'CONFIRM_DECLINED'), m.confirmDeclined);
-    assert.equal(declined.requests.length, 0);
+    const wrongTool = createHarness({ locale });
+    assert.equal(
+      assertFailure(await wrongTool.call('create_issue', { owner: 'o', repo: 'r', title: 'Bug' }), 'WRITE_OP_USE_WRITE_TOOL'),
+      m.useWriteTool.replace('{name}', 'create_issue'),
+    );
+    assert.equal(wrongTool.requests.length, 0);
 
     const invalid = createHarness({ locale });
-    const invalidMsg = assertFailure(await invalid.call('merge_pull_request', { owner: 'o', repo: 'r', index: 1 }), 'INVALID_ARGS');
+    const invalidMsg = assertFailure(await invalid.write('merge_pull_request', { owner: 'o', repo: 'r', index: 1 }), 'INVALID_ARGS');
     assert.ok(invalidMsg.startsWith(m.styleRequired.replace('{styles}', 'merge, rebase, rebase-merge, squash, fast-forward-only')), invalidMsg);
     assert.ok(invalidMsg.includes('style*:merge|rebase'), 'parameter notation stays untranslated');
 
@@ -1070,27 +1061,10 @@ for (const locale of ['ja', 'ko', 'zh-CN']) {
   });
 }
 
-test('English runtime output is unchanged for representative results and confirmations', async () => {
+test('English runtime output is unchanged for representative results and errors', async () => {
   const h = createHarness({ respond: () => json(rawIssue(12, { title: 'Bug' }), 201) });
-  assertSuccess(await h.call('create_issue', { owner: 'o', repo: 'r', title: 'Bug' }));
-  assert.equal(h.confirms[0].body, `Create an issue in o/r on ${HOST}?\nTitle: Bug`);
-  assert.equal(h.confirms[0].cancelText, 'Cancel');
-
-  const rel = createHarness({ respond: () => json({ id: 1, tag_name: 'v1' }, 201) });
-  assertSuccess(await rel.call('create_release', { owner: 'o', repo: 'r', tag_name: 'v1', target_commitish: 'main', name: 'One', draft: true }));
-  assert.equal(rel.confirms[0].body, `Create draft release v1 in o/r (${HOST}) at main?\nName: One`);
-  assertSuccess(await rel.call('create_release', { owner: 'o', repo: 'r', tag_name: 'v2', prerelease: true }));
-  assert.equal(rel.confirms[1].body, `Create pre-release v2 in o/r (${HOST})?`);
-
-  const labels = createHarness({ respond: () => json([]) });
-  assertSuccess(await labels.call('edit_issue_labels', { owner: 'o', repo: 'r', index: 3, action: 'replace', labels: [] }));
-  assert.equal(labels.confirms[0].body, `Replace all labels with (none) on #3 in o/r (${HOST})?`);
-  assertSuccess(await labels.call('edit_issue_labels', { owner: 'o', repo: 'r', index: 3, action: 'remove', label_id: 7 }));
-  assert.equal(labels.confirms[1].body, `Remove label id 7 on #3 in o/r (${HOST})?`);
-
-  const merge = createHarness({ respond: () => ({ ok: true, status: 200, body: '', headers: {} }) });
-  assertSuccess(await merge.call('merge_pull_request', { owner: 'o', repo: 'r', index: 9, style: 'merge', delete_branch_after_merge: true }));
-  assert.equal(merge.confirms[0].body, `Merge pull request #9 in o/r (${HOST}) using "merge" and delete the head branch? This cannot be undone.`);
+  assertSuccess(await h.write('create_issue', { owner: 'o', repo: 'r', title: 'Bug' }));
+  assert.equal(h.confirms.length, 0);
 
   const limited = createHarness({ respond: () => ({ ok: true, status: 429, body: '', headers: {} }) });
   assert.equal(assertFailure(await limited.call('list_issues', { owner: 'o', repo: 'r' }), 'RATE_LIMITED'),
@@ -1099,9 +1073,8 @@ test('English runtime output is unchanged for representative results and confirm
   const bad = createHarness();
   assert.equal(assertFailure(await bad.call('get_issue', { owner: 'o', repo: 'r' }), 'INVALID_ARGS'),
     'index is required and must be a positive integer. Parameters: owner*:string, repo*:string (or repo:"owner/name"), index*:int, instance?:connection id or host');
-  const busy = createHarness({ confirmAnswer: { ok: false, message: 'BUSY' } });
-  assert.equal(assertFailure(await busy.call('comment_issue', { owner: 'o', repo: 'r', index: 1, body: 'hi' }), 'CONFIRM_UNAVAILABLE'),
-    'Not executed: the confirmation dialog could not be shown (BUSY). Try again in a few seconds.');
+  assert.equal(assertFailure(await bad.call('comment_issue', { owner: 'o', repo: 'r', index: 1, body: 'hi' }), 'WRITE_OP_USE_WRITE_TOOL'),
+    'Operation "comment_issue" is a write operation. Call write_tool instead of call_tool.');
 });
 
 test('host-context-changed switches runtime copy without another app-context request', async () => {
@@ -1222,45 +1195,6 @@ test('settings page falls back to English for unknown, failed or malformed app-c
 });
 
 /* ── maintainer review: confirmation fit, settings failures, test timeout ─ */
-
-for (const locale of HOST_LOCALES) {
-  test(`${locale} write confirmations keep number, repo and host visible within 300 characters`, async () => {
-    const labels = Array.from({ length: 10 }, (_, i) => `label-${String(i).padStart(2, '0')}-${'x'.repeat(21)}`);
-    assert.ok(labels.every((l) => l.length === 30));
-    for (const action of ['add', 'replace']) {
-      const h = createHarness({ locale, respond: () => json([]) });
-      const m = h.messages[locale];
-      assertSuccess(await h.call('edit_issue_labels', { owner: 'acme', repo: 'widgets', index: 4242, action, labels }));
-      const body = h.confirms[0].body;
-      assert.ok(body.length <= 300, `${action}: ${body.length} characters`);
-      for (const part of ['#4242', 'acme/widgets', HOST]) assert.ok(body.includes(part), `${action} lost ${part}: ${body}`);
-      const shown = labels.filter((l) => body.includes(l)).length;
-      assert.ok(shown >= 1 && shown < labels.length, `${action}: ${shown} labels shown`);
-      const more = m.moreItems.slice(m.moreItems.indexOf('{shown}') + '{shown}'.length).replace('{count}', String(labels.length - shown));
-      assert.ok(body.includes(more), `${action}: missing "${more}" in ${body}`);
-      assert.deepEqual(JSON.parse(h.requests[0].body), { labels }, 'the request still carries every label');
-    }
-
-    const owner = 'o'.repeat(60);
-    const repo = 'r'.repeat(60);
-    const long = 'T'.repeat(255);
-    const cases = [
-      ['create_issue', { owner, repo, title: long }],
-      ['comment_issue', { owner, repo, index: 7, body: 'B'.repeat(2000) }],
-      ['create_pull_request', { owner, repo, head: 'h'.repeat(250), base: 'b'.repeat(250), title: long }],
-      ['create_release', { owner, repo, tag_name: 'v'.repeat(250), target_commitish: 'c'.repeat(250), name: long }],
-    ];
-    for (const [name, args] of cases) {
-      const h = createHarness({ locale, respond: () => json({}, 201) });
-      assertSuccess(await h.call(name, args));
-      const body = h.confirms[0].body;
-      assert.ok(body.length <= 300, `${name}: ${body.length} characters`);
-      assert.ok(body.includes(`${owner}/${repo}`) && body.includes(HOST), `${name} lost the destination: ${body}`);
-      if (args.index) assert.ok(body.includes(`#${args.index}`), name);
-      assert.ok(body.includes('...'), `${name} marks the cut`);
-    }
-  });
-}
 
 test('settings remove and set-default report host failures and keep the row', async () => {
   const connections = [

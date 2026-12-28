@@ -13,7 +13,7 @@
 
 ## 开发者中心广告位
 
-可使用对应的 game-service 资源命令（以 `taptap-cli schema game-service ad-config --names` 为准）：
+用 `taptap-cli game-service ad-config --help` 查看当前环境已注册的广告位命令。
 
 ```bash
 taptap-cli game-service ad-config get --dev-id <developerId> --app-id <appId>

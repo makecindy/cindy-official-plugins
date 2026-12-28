@@ -12,7 +12,7 @@
   <!-- 顶部标签(纯 JS 切 display;高度变化由宿主 ResizeObserver 自动跟随) -->
   <nav class="tabs">
     <button class="tab is-active" id="tab-search" data-tab="search" data-i18n="tab.search">搜索</button>
-    <button class="tab" id="tab-posting" data-tab="posting" data-i18n="tab.posting">发帖</button>
+    <button class="tab" id="tab-posting" data-tab="posting" data-i18n="tab.posting">X API</button>
     <button class="tab" id="tab-usage" data-tab="usage" data-i18n="tab.usage">用量</button>
   </nav>
 
@@ -91,6 +91,11 @@
         <button class="btn is-hidden" id="xapi-client-cancel" data-i18n="action.cancel">取消</button>
       </div>
       <div class="accounts" id="xapi-accounts"></div>
+      <details class="fold">
+        <summary data-i18n="xapi.permissions">额外账号权限</summary>
+        <p class="note" data-i18n="xapi.permissionsNote"></p>
+        <div id="scope-options"></div>
+      </details>
       <div class="row">
         <!-- 未保存应用身份前不可点(初始即禁用,不等状态回来才禁) -->
         <button class="btn primary" id="xapi-connect" data-i18n="xapi.connect" disabled>连接 X 账号</button>
@@ -98,6 +103,29 @@
       <!-- 外链 href 与 ghost.json network.secrets[key=x_api_oauth].url 逐字一致 -->
       <p class="row"><a class="console-link" href="https://console.x.com/" data-i18n="xapi.portal">打开 X 开发者后台 console.x.com ↗</a></p>
       <p class="feedback" id="xapi-feedback"></p>
+    </section>
+    <section class="card">
+      <div class="card-head">
+        <h2 data-i18n="app.title">应用授权</h2>
+        <span class="pill" id="app-pill" data-i18n="state.loading"></span>
+      </div>
+      <p class="hint" data-i18n="app.note"></p>
+      <div class="row">
+        <input class="input" type="password" id="app-input" placeholder="Bearer Token" aria-label="X app Bearer Token" autocomplete="off" spellcheck="false">
+        <button class="btn primary" id="app-save" data-i18n="action.save">保存</button>
+        <button class="btn" id="app-clear" data-i18n="action.clear">清除</button>
+      </div>
+      <p class="feedback" id="app-feedback"></p>
+      <details class="fold">
+        <summary data-i18n="receive.title">接收机器人令牌或直播密钥</summary>
+        <p class="note" id="receive-note" data-i18n="receive.note"></p>
+        <div class="row">
+          <button class="btn" id="receive-start" data-i18n="receive.start">开启一次接收</button>
+          <input class="input" type="password" id="received-value" aria-label="X credential" readonly hidden autocomplete="off">
+          <button class="btn" id="receive-reveal" data-i18n="receive.reveal" aria-controls="received-value" aria-pressed="false" hidden>显示密钥</button>
+          <button class="btn" id="receive-clear" data-i18n="action.clear" hidden>清除</button>
+        </div>
+      </details>
     </section>
   </div>
 

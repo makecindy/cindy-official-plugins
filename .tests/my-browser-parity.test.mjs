@@ -1,6 +1,7 @@
 // Parity with Cindy's dedicated browser (2026-10-28): the user picks which browser the agent uses, so
 // the extension offers the same actions; it must not disturb the user's own browsing. Runs the real
 // background.js tab handling against a fake chrome API.
+import {installScreenshotFixture} from './screenshot-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -34,6 +35,7 @@ function harness(local={clientId:'fixture'},shared,options={}) {
     // 'manual' queues them in options.queue for the test to fire.
     setTimeout(fn,ms){if(options.timers==='manual'){const t={fn,ms};options.queue.push(t);return t;}if(options.timers==='keep-long'){if(ms>=1500){const t={fn,ms};options.queue?.push(t);return t;}queueMicrotask(fn);return 0;}if(options.timers!=='never')queueMicrotask(fn);return 0;},
     clearTimeout(t){const i=options.queue?.indexOf(t);if(i>=0)options.queue.splice(i,1);}};
+  installScreenshotFixture(context);
   vm.runInNewContext(source.replace(/\nchain\(\);\s*$/,'')+'\nglobalThis.tabTest={handle,setBridge(b){bridge=b;},openAgentTask};',context);
   const run=(action,payload,policy=P.defaults(),extra={})=>context.tabTest.handle({id:'job',action,payload,...extra},policy,{base:'http://fixture',session:'fixture'});
   // A tab the user has open in their own window, behind the one they are looking at.

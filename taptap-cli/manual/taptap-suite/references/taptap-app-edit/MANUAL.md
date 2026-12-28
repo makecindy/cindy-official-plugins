@@ -55,6 +55,7 @@
 - 参数不确定时先 `call_tool(name:"schema", args:{_positional:["app","create-app"]})`；预览时生成稳定的 `idempotency_key`。明确确认后，复用相同厂商、`data` 和幂等键，把 `dry_run:true` 换成 `yes:true` 创建一次。
 - 创建成功后给 appId、资料页入口和首批物料状态;此时才说明系统默认图标仅用于完成游戏创建,不代表已通过素材审核,并建议替换为符合要求的正式图标。
 - 创建成功拿到 appId 后,按[游戏物料要求](`ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/material-requirements.md"})`)在同一轮报告当前字段、动态规格和缺失项,并主动提示用户完善素材;不要让用户再次追问尺寸。
+- 创建成功同轮给出 `appId` 和资料页入口,并完成交接检查:用 `app analyze-status` 区分必填缺项、风险和建议;交给 `app-edit` 核对[发布范围](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#发布范围)。首次发布 H5 要区分已选手机和可增开的官方 PC,绑包后复核;沿用用户已明确的目标,未定时再按[创建后推进方式](taptap-suite/references/taptap-app-edit/references/publish-game-creation.md#5-创建后推进方式)介绍可用方向。
 - 创建后读回资料时,从 `analyze-status` 的 `missing_required_fields_summary` 取必填缺项;名称缺失时查当前草稿的字段标签。
 - 如果当前缺失项包含图片素材,紧接着询问用户是否有可用的本地素材或真实游戏截图;用户确认没有后,再询问是否需要生成本地候选图,并转 materials 手册。游戏截图只能使用真实游戏画面。
 - 不要说"已经可以上线"。统一说明:已创建游戏草稿;发布版本不会自动改变分发入口状态。仍显示"敬请期待"的入口,用户已选择带包正式发布时,交给 app-edit 在提审前用 `app +readiness` 的 `play_on`(CLI `--play-on`)核对目标平台和包号,一并保存本次开放设置,随版本审核生效。
@@ -65,17 +66,17 @@
 
 **CRITICAL — 写入前必须 read-before-write:读取真实字段、可见性、必填项、版本状态和最新 `expected`,再构造变更。**
 
-**CRITICAL — 接手草稿/补资料/上线先用 `app +readiness`(完整预检加 `with_precheck:true`)查阻塞;资料详情用 `app analyze-status`。`get-module` 的 `package` 查[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告),返回报告即结束。复核提交需[明确提审意图](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#提审意图门禁)。**
+**CRITICAL — 整版查缺用 `app +readiness`,按目标处理 `next_actions`,查建议用 `app analyze-status`,查单项用 `app get-module`。只问能否提审时给 `app +readiness` 加 `with_precheck:true`,用 `get-module` 核对同版 `package` 的[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告),返回报告即结束。有[明确提审意图](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#提审意图门禁)时在提审流程中统一预检。**
 
 不主动建议关闭广告,回执中的关闭建议不转述。未选择时不列选项。
 
-**CRITICAL — 审核、发布、撤审、取消待发、立即上线、重置草稿和 `+bind-spark-project` 等高影响动作,必须先 dry-run 或等待用户明确确认。Spark 项目绑定不可逆且不会自动切换已有绑定;只用同一意图键重试,并读回确认。**
+**CRITICAL — 审核、发布、撤审、取消待发、立即上线、重置草稿和 `+bind-spark-project` 等高影响动作,执行前必须有明确授权。预览不代表确认。Spark 项目绑定不可逆且不会自动切换已有绑定;只用同一意图键重试,并读回确认。**
 
 **CRITICAL — 创意工坊升级必须由用户明确确认目标游戏、版本及“升级后无法转回关卡”;dry-run、`yes:true` 或隐私声明确认均不能替代升级确认。日常隐私单独办理。明确选“否”且支持时才保存“不处理个人信息”草稿。**
 
-**明确指令"帮我发布游戏"包含上传、绑定、提审和过审立即开放。按[带包发布](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#带包发布)执行。逐端发布用 [正式发布](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#正式发布) 的 `app +readiness --play-on` 核对包号、平台和档期。保留预约、仅资料和未选平台。已发布不能证明玩家可玩。**
+**明确指令"帮我发布游戏"包含上传、绑定、提审和过审立即开放。按[带包发布](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#带包发布)核对本轮范围。首次发布区分已选与可增开的平台,H5 可复用主包上官方 PC。用户已指定范围就沿用,保留预约、仅资料和未选平台。逐端用 `app +readiness` 的 `play_on` 核对包号、平台和档期。已发布不能证明玩家可玩。**
 
-**每次资料、包体、审核、发布或小游戏配置写操作完成后必须输出 handoff:当前阶段、已完成、未完成、用户现在是否需要操作、下一次检查时间、下一步动作和实际返回的页面或试玩入口。审核中不得表述为已上线;定时上线不得表述为已发布。**
+**每次写入后读回。连续操作可合并汇报当前阶段、已办和待办、用户操作及后续安排;有实际入口或下次检查时间时再附上。审核中、定时上线均不能报成已上线。**
 
 **提审前用 `app list-versions --page-all` 读完整历史。成功提交审核或发布并完成状态读回后,按共享「运营阶段手册交接」补充一个官方手册;阶段识别与完整历史门禁以 `taptap-suite/references/operation-handbooks.md`「识别顺序」为唯一正本,历史不完整时不推断阶段。**
 
@@ -90,9 +91,9 @@
 | 查看或设置本次送审的小游戏广告开关 | 读 `get-module` 的 `package`，按[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告)处理；不主动建议关闭 |
 | 小游戏基础配置（简称/域名/自测用户/基础库/方向/隐私） | 先读 `get-mini-app-base-config` 与对应资源，再按写前读回、预览、确认执行；见 [mini-app config](taptap-suite/references/taptap-app-edit/references/mini-app-config.md) |
 | 绑定 Maker/Spark 项目 | `list-spark-user-projects` → `get-spark-binding-info` → `+bind-spark-project` dry-run → 确认后 apply 并读回；见 [mini-app config](taptap-suite/references/taptap-app-edit/references/mini-app-config.md) |
-| 查小游戏三端准备度（Instant/H5/UrhoX × Android/iOS/PC） | 用 `app +ecosystem-status` 只读聚合，不做提审预检；见 [ecosystem readiness](taptap-suite/references/taptap-app-edit/references/ecosystem-readiness.md) |
+| 明确要求检查小游戏三端配置或可玩性（Tap 小游戏/H5/普通星火与制造 × Android/iOS/PC） | 仅此时用 `app +ecosystem-status` 只读核对，不做提审预检、不参与提审；见 [ecosystem readiness](taptap-suite/references/taptap-app-edit/references/ecosystem-readiness.md) |
 | 创意工坊升级 | 查询条件 → 开发者后台或受限声明办理 → 回流核验 → 单独确认升级 → 提交并读回 |
-| "帮我发布游戏 / 帮我上架" | H5 构建目录、ZIP 或 APK 唯一且目标已确认时,用 `app +publish-game` 带包上传→绑定→提审→过审开放;见 [带包发布](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#带包发布) |
+| "帮我发布游戏 / 帮我上架" | 唯一 H5 或 APK 构建且已选平台与目标一致时用 `app +publish-game` 带包上传→绑定→提审→过审开放,其他情况逐端核对;见 [带包发布](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#带包发布) |
 | "想正式上线 / 还差什么 / 能不能提审" | `call_tool(name:"app +readiness", args:{developer_id, app_id})` → 按需查询模块、包体、版本、资质和历史审核 → 在对话正文说清缺项、资质进度、各平台的玩家可见状态、上线档期和下一步(读 skill analysis 与 review risk checklist) |
 | 查字段、选项、图片/视频规格 | `call_tool(name:"app get-module", args:{dev_id, app_id, data:{module_id:"<module_id>"}})` |
 | 为 H5 开启 PC 分发(`platform-status`、`region_flag_pc`) | 读模块 → 保留全部现有平台并追加 `PC_OFFICIAL` → 写后立即重读 → 仅当 `region_flag_pc` 已实际返回且 `options` 含 `4` 时才按最新 `expected` 写入;H5 不得使用 `windows` 槽 |

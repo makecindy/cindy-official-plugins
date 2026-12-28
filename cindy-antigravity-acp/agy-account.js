@@ -32,7 +32,9 @@ const {
   markIsolationUnverified,
   snapshotIsolatedStoreFiles,
 } = require('./agy-account-dir.js');
+const { isOAuthValidationNetworkError } = require('./agy-account-errors.js');
 const { isSignInRequired, openAgy, tierFromMeta } = require('./agy-client.js');
+const recovery = require('./login-recovery.js');
 const { modelsFromConfigOptions, probeFolder } = require('./agy-models.js');
 const { gatewayDiagnostics, openStatusLog } = require('./agy-probe-log.js');
 
@@ -180,6 +182,7 @@ async function status(params, options) {
     const identity = log ? await readStatusIdentity(log) : undefined;
     return { ...base, signedIn: true, ...(tier ? { tier } : {}), ...(models && models.length ? { models } : {}), ...identity };
   };
+  const isTransientOAuthNetworkError = () => Boolean(log && isOAuthValidationNetworkError(log.readText()));
   try {
     if (sessionId && sessionCaps.resume) {
       try {
@@ -189,7 +192,10 @@ async function status(params, options) {
         if (sessionCaps.close) await call('session/close', { sessionId }).catch(() => {});
         return answer;
       } catch (error) {
-        if (isSignInRequired(error)) return { ...base, signedIn: false };
+        if (isSignInRequired(error)) {
+          if (isTransientOAuthNetworkError()) throw error;
+          return { ...base, signedIn: false };
+        }
         // The session is gone from agy's history: check without it.
       }
     }
@@ -197,7 +203,10 @@ async function status(params, options) {
       await call('session/list', { cwd: probeFolder() });
       return await signedIn();
     } catch (error) {
-      if (isSignInRequired(error)) return { ...base, signedIn: false };
+      if (isSignInRequired(error)) {
+        if (isTransientOAuthNetworkError()) throw error;
+        return { ...base, signedIn: false };
+      }
       throw error;
     }
   } finally {
@@ -383,7 +392,7 @@ async function browserLogin(agyPath, options, state, timeoutMs) {
  * @returns {Promise<{ ok: true, tier?: { name: string } } | { ok: false, error: 'busy' | 'not-installed'
  *   | 'unsupported' | 'cancelled' | 'timeout' | 'failed', detail?: string }>}
  */
-async function login(options, onProgress) {
+async function login(options, onProgress, onRecovery) {
   if (activeLogin) return { ok: false, error: 'busy' };
   const accountDir = options && typeof options.accountDir === 'string' && options.accountDir ? options.accountDir : undefined;
   if (accountDir) {
@@ -401,6 +410,7 @@ async function login(options, onProgress) {
   const state = { key: accountKeyOf(options), agy: null, child: null, cancelled: false };
   activeLogin = state;
   const ticker = setInterval(() => { if (onProgress) onProgress(); }, PROGRESS_INTERVAL_MS);
+  const log = recovery.supported && onRecovery ? openStatusLog() : null;
   const isolation = accountDir ? isolationGuard(accountDir, options) : null;
   try {
     let existingStore = null;
@@ -424,6 +434,7 @@ async function login(options, onProgress) {
     }
     state.agy = await openAgy({
       ...(options && typeof options === 'object' ? options : null),
+      ...(log ? { logFile: log.file } : null),
       onSpawn: (child) => {
         state.child = child;
         if (state.cancelled) stopAgy(child);
@@ -462,7 +473,12 @@ async function login(options, onProgress) {
       state.agy = null;
       result = await browserLogin(agyPath, options, state, timeoutMs);
     } else {
-      result = await state.agy.call('authenticate', { methodId: GOOGLE_METHOD }, timeoutMs);
+      state.recovery = recovery.watchLogin(state.agy, log, onRecovery);
+      try {
+        result = await state.agy.call('authenticate', { methodId: GOOGLE_METHOD }, timeoutMs);
+      } finally {
+        state.recovery?.stop();
+      }
     }
     if (isolation) isolation.finished();
     if (state.cancelled) return { ok: false, error: 'cancelled' };
@@ -500,6 +516,7 @@ async function login(options, onProgress) {
     clearInterval(ticker);
     if (activeLogin === state) activeLogin = null;
     if (state.agy) state.agy.close();
+    log?.remove();
   }
 }
 
@@ -516,9 +533,14 @@ function cancelLogin(options) {
     if (state.key !== key) return { ok: true, cancelled: false };
   }
   state.cancelled = true;
+  state.recovery?.stop();
   const child = (state.agy && state.agy.child) || state.child;
   if (child) stopAgy(child);
   return { ok: true, cancelled: true };
 }
 
-module.exports = { GATEWAY_PLAN, statusIdentityFromLog, GOOGLE_METHOD, accountStatus, cancelLogin, emailFromAgyLog, login, status };
+async function recoverLogin(id) {
+  return { ok: await activeLogin?.recovery?.reopen(id) === true };
+}
+
+module.exports = { GATEWAY_PLAN, statusIdentityFromLog, recoverLogin, GOOGLE_METHOD, accountStatus, cancelLogin, emailFromAgyLog, login, status };

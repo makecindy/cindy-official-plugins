@@ -306,9 +306,18 @@
   }
 
   // A persistent result stays above an opened viewer on every boot surface.
-  // Text nodes keep backend diagnostics inert; only explicit dismissal hides it.
+  // A later boot supersedes the previous Android diagnostic for that device.
+  function clearRendererNotice(udid, doc = globalThis.document) {
+    doc.getElementById('renderer-' + udid)?.remove();
+  }
   function showMemoryNotice(result, lang, requested, name = '', doc = globalThis.document) {
-    const text = memoryNotice(result, lang, requested);
+    const fallback = result?.fallback;
+    const noticeId = result?.platform === 'android' && result.udid ? 'renderer-' + result.udid : '';
+    if (noticeId) clearRendererNotice(result.udid, doc);
+    const text = fallback ? (lang === 'zh-CN'
+      ? '请求模式 ' + result.requestedGpuMode + '，已回退到 ' + fallback.mode + '，实际渲染器 ' + result.renderer + '。' + fallback.reason
+      : 'Requested ' + result.requestedGpuMode + ', fell back to ' + fallback.mode + ', actual renderer ' + result.renderer + '. ' + fallback.reason)
+      : memoryNotice(result, lang, requested);
     if (!text) return;
     let notices = doc.getElementById('memory-results');
     if (!notices) {
@@ -316,6 +325,7 @@
       doc.body.append(notices);
     }
     const notice = doc.createElement('div'); notice.className = 'memory-result'; notice.setAttribute('role', 'status');
+    if (noticeId) notice.id = noticeId;
     const body = doc.createElement('span'); body.textContent = (name ? name + ' · ' : '') + text;
     const close = doc.createElement('button'); close.type = 'button'; close.textContent = lang === 'zh-CN' ? '关闭' : 'Dismiss';
     close.addEventListener('click', () => notice.remove()); notice.append(body, close); notices.append(notice);
@@ -510,7 +520,7 @@
   /** The percentage the zoom state shows, given the fitted percentage. */
   const zoomPct = (zoom, fitPct) => Math.round(zoom?.mode === 'pct' ? zoom.pct : (fitPct > 0 ? fitPct : 100));
 
-  const api = { STRINGS, strings, memoryOptions, memoryPicker, memoryHelp, memoryLabel, memoryStatus, showMemoryDetails, restartMemoryMode, memoryNotice, showMemoryNotice, resourceValue, resourceStamp, createResourceSummary, controlHelp, runtimeLabel, family, platform, handheld, screenRadius, screenCorner, presence, overlay, idleLeft, clock, deviceRows, runtimesFor, defaultChoice, ZOOM_STEPS, zoomStep, zoomFactor, zoomPct };
+  const api = { STRINGS, strings, memoryOptions, memoryPicker, memoryHelp, memoryLabel, memoryStatus, showMemoryDetails, restartMemoryMode, memoryNotice, showMemoryNotice, clearRendererNotice, resourceValue, resourceStamp, createResourceSummary, controlHelp, runtimeLabel, family, platform, handheld, screenRadius, screenCorner, presence, overlay, idleLeft, clock, deviceRows, runtimesFor, defaultChoice, ZOOM_STEPS, zoomStep, zoomFactor, zoomPct };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.CindySimModel = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

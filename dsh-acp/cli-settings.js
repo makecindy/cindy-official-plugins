@@ -24,7 +24,7 @@ window.createCliMaintenance = function (channel, refresh, refreshId) {
       missing: '本机尚未安装。', source: '无法连接官方发布源，请稍后重试。',
       integrity: '下载文件校验失败，请重试。', unsupported: '官方源不提供适用于这台电脑的安装包。',
       busy: '操作正在另一处进行，请稍后重试。', verify: '安装后仍未检测到目标版本，请重新检测。',
-      operation: '安装或更新未完成，请重试。', 'node-required': '请先安装 Node.js 24.9 或更高版本（含 npm），再重试。',
+      operation: '安装或更新未完成，请重试。', 'node-required': '请先安装 Node.js ^24.22.3 或 >=26.13.1（含 npm），再重试。',
       timeout: '未收到操作结果，请先重新检测。',
       steps: {
         resolve: '获取官方最新版本', node: '检查 Node.js 和 npm', npm: '从 npm 下载并安装', download: '下载安装包',
@@ -47,7 +47,7 @@ window.createCliMaintenance = function (channel, refresh, refreshId) {
       missing: 'Not installed on this computer.', source: 'Could not reach the official release source. Try again.',
       integrity: 'The download failed verification. Try again.', unsupported: 'The official source has no installer for this computer.',
       busy: 'An operation is already running. Try again later.', verify: 'The expected version was not detected after installation. Check again.',
-      operation: 'Installation or update did not finish. Try again.', 'node-required': 'Install Node.js 24.9 or later with npm, then try again.',
+      operation: 'Installation or update did not finish. Try again.', 'node-required': 'Install Node.js ^24.22.3 or >=26.13.1 with npm, then try again.',
       timeout: 'No result was received. Check the local CLI again.',
       steps: {
         resolve: 'Getting the latest official version', node: 'Checking Node.js and npm', npm: 'Downloading and installing from npm',

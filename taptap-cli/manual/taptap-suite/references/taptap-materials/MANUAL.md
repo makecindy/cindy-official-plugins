@@ -12,6 +12,8 @@
 
 **CRITICAL — 上传成功不等于资料字段已写入,也不等于资料页包体已绑定;不得把上传结果表述为已完成字段写入、槽位绑定或可提审。**
 
+**上传前先核对素材用途。** 签到奖励、卡片封面或集卡奖品图转[签到本地图片交接](taptap-suite/references/taptap-game-sign/references/game-sign-runbook.md#本地图片交接),带原范围、`review_id`、目标天数或 `award_id` / `card_id` 及用途,按该流程预览、确认并上传;仅在授权覆盖配置时另行预览保存请求、执行并回读。新版本预约页素材转[新版本](taptap-suite/references/taptap-new-version/MANUAL.md)。这些素材不走商店素材库上传。
+
 ### 本地盘点
 
 只读盘点命令是 `materials +inspect <directory|archive>`,安全扫描目录或 zip,输出每个文件的路径、识别类型、未知项和需要后续确认的歧义,不上传、不写资料、不绑定包体。`<directory|archive>` 必须是会话工作目录内的相对路径(不能传绝对路径,也不能用 `../` 访问工作目录外的文件):
@@ -145,7 +147,7 @@ call_tool(name:"asset-library +ai-image-validate", args:{dev_id, app_id, _positi
 
 ### 视频收录
 
-视频进素材库分两步(建「视频资源」+ 建「应用素材」),`upload-video` 一次跑完:
+视频进素材库分两步(建「视频资源」+ 建「应用素材」),`asset-library +upload-video` 一次跑完。先用 `dry_run:true` 预览,用户确认后换成 `yes:true` 上传并登记视频和应用素材:
 
 ```text
 call_tool(name:"asset-library +upload-video", args:{_positional:["./trailer.mp4"], dev_id, app_id, idempotency_key, yes:true})

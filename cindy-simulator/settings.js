@@ -42,7 +42,9 @@ channel.onmessage=({data:m})=>{
   if(m.type==='ready'){if(!p.send)return;clearInterval(p.retry);const send=p.send;p.send=null;send();return;}
   if(m.type!=='response')return;pending.delete(m.id);clearTimeout(p.timer);clearInterval(p.retry);p.resolve(m.result);
 };
-function errorText(r){return ({BUSY:T.busy,RUNTIME_DISABLED:T.disabled,STOP_INCOMPLETE:T.partial,PREVIEW_FAILED:T.previewFailed,PREVIEW_NEEDS_SESSION:T.previewNeedsSession})[r?.errorCode]||T.failed;}
+function errorText(r){
+  if((r?.bootDiscovery===true || ['ANDROID_BOOT_FAILED','ANDROID_BOOT_TIMEOUT'].includes(r?.errorCode))&&r.message)return r.message;
+  return ({BUSY:T.busy,RUNTIME_DISABLED:T.disabled,STOP_INCOMPLETE:T.partial,PREVIEW_FAILED:T.previewFailed,PREVIEW_NEEDS_SESSION:T.previewNeedsSession})[r?.errorCode]||T.failed;}
 function h(tag,attrs={},children=[]){const n=document.createElement(tag);for(const [k,v] of Object.entries(attrs)){if(v==null||v===false)continue;if(k==='class')n.className=v;else if(k==='text')n.textContent=v;else if(k==='html')n.innerHTML=v;else if(k.startsWith('on'))n.addEventListener(k.slice(2),v);else n.setAttribute(k,v===true?'':v);}for(const c of [].concat(children))if(c)n.append(c);return n;}
 function render(){
   if(!state)return;
@@ -77,6 +79,7 @@ async function refresh(){
 }
 async function perform(action,params={}){
   if(busy)return;busy=true;render();message(T.working);
+  if(action==='boot'&&state?.devices?.some(d=>d.udid===params.udid&&d.platform==='android'))M.clearRendererNotice(params.udid);
   if(action==='boot')params={...params,...globalThis.CindySimPages.memoryArgs(state?.devices?.find(d=>d.udid===params.udid))};
   try{const result=await rpc(action,params);if(result.settings&&result.devices)state=result;if(result.settings&&!result.devices)state={...state,settings:result.settings};if(!result.ok)throw Error(errorText(result));if(action==='boot')M.showMemoryNotice(result,document.documentElement.lang,params.memoryMode,state?.devices?.find(d=>d.udid===params.udid)?.name);message(action==='shutdown'||action==='stopAll'?T.shutdownDone:action==='create'?T.created:T.saved);}
   catch(e){message(e.message,true);}

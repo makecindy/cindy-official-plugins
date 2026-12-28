@@ -26,6 +26,8 @@ const { createGeneratedImageRelay } = require('./agy-generated-images.js');
 const { createVerification } = require('./agy-verification.js');
 const { attachSteering } = require('./agy-steering.js');
 const { createRequestUsageRelay } = require('./agy-request-usage.js');
+const { createPermissionGate } = require('./permission-gate.js');
+const { recordGateOwners, recoverGates } = require('./gate-recovery.js');
 const {
   HOST_ROUTED_APP_DATA_DIR_NAME,
   HOST_ROUTING_EXIT_CODE,
@@ -109,7 +111,64 @@ function hostRoutedAppDataDir(route) {
   return path.join(home, '.gemini', route.gateway ? GATEWAY_DATA_DIR : HOST_ROUTED_APP_DATA_DIR_NAME);
 }
 
-function run(agyPath, options) {
+function normalizeFsPath(target) {
+  let resolved;
+  try {
+    resolved = fs.realpathSync(target);
+  } catch {
+    resolved = path.resolve(target);
+  }
+  if (resolved === path.sep || /^[A-Za-z]:[\\/]$/.test(resolved)) return resolved;
+  return resolved.replace(/[\\/]+$/, '') || resolved;
+}
+
+function pathsEqual(left, right) {
+  const a = normalizeFsPath(left);
+  const b = normalizeFsPath(right);
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function isPathInside(child, parent) {
+  const realChild = normalizeFsPath(child);
+  const realParent = normalizeFsPath(parent);
+  const from = process.platform === 'win32' ? realParent.toLowerCase() : realParent;
+  const to = process.platform === 'win32' ? realChild.toLowerCase() : realChild;
+  const relative = path.relative(from, to);
+  return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
+}
+
+function readableDirectory(target) {
+  try {
+    if (!target || !fs.statSync(target).isDirectory()) return false;
+    fs.accessSync(target, fs.constants.R_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Local Cindy 2026-12-19+ passes the validated task workingDir as process.cwd().
+ * Keep a private empty cwd only for the old shared-temp launch, plugin-dir locks,
+ * and unreadable working directories.
+ */
+function shouldIsolateLocalCwd() {
+  let cwd;
+  try {
+    cwd = process.cwd();
+  } catch {
+    return true;
+  }
+  if (!readableDirectory(cwd)) return true;
+  try {
+    if (pathsEqual(cwd, os.tmpdir())) return true;
+  } catch {
+    return true;
+  }
+  return isPathInside(cwd, __dirname);
+}
+
+async function run(agyPath, options) {
   const hostModelRoute = options && options.hostModelRoute ? options.hostModelRoute : null;
   const verification = hostModelRoute
     ? null
@@ -118,8 +177,15 @@ function run(agyPath, options) {
   const taskLog = verification ? verification.taskLog : (hostLog ? hostLog.taskLog : null);
   const isolatedCwd = options && typeof options.cwd === 'string' && options.cwd
     ? null
-    : createIsolatedCwd('cindy-agy-cwd-', { parentDir: verification?.dir || hostLog?.dir });
+    : (shouldIsolateLocalCwd()
+      ? createIsolatedCwd('cindy-agy-cwd-', { parentDir: verification?.dir || hostLog?.dir })
+      : null);
+  const gateDir = createIsolatedCwd('cindy-agy-gate-');
+  const permissionGate = createPermissionGate(gateDir?.dir);
+  if (!permissionGate) gateDir?.dispose();
+  if (permissionGate) await recoverGates(os.tmpdir());
   const disposeDiagnostics = () => {
+    if (permissionGate?.close()) gateDir.dispose();
     isolatedCwd?.dispose();
     verification?.dispose();
     hostLog?.dispose();
@@ -138,6 +204,7 @@ function run(agyPath, options) {
     return;
   }
 
+  if (permissionGate && child.pid) recordGateOwners(gateDir.dir, child.pid);
   let childExited = false;
   let finished = false;
   let stopCode = null;
@@ -247,6 +314,7 @@ function run(agyPath, options) {
       },
     }),
     hostRoutingRelay,
+    permissionGate,
   );
   child.stdin.on('error', () => {
     // EPIPE after agy exited; the exit handler takes care of shutting down.

@@ -158,7 +158,41 @@ function loadOptionalAchievements(gameDir) {
   return [];
 }
 
-function resolveGameDir(workdir, dirArg, { allowEmptyTarget = false } = {}) {
+// Cindy 的任务常在项目的 git worktree 里跑，游戏却放在主目录（如 repos/<游戏>）。返回工作区在主目录里对应的文件夹。
+// 只认登记在主仓 .git/worktrees 下、且反向指回本工作区的 worktree，手写的 .git 文件骗不过。
+function mainProjectRoot(root) {
+  try {
+    let top = root;
+    while (!fs.lstatSync(path.join(top, '.git'), { throwIfNoEntry: false })) {
+      if (path.dirname(top) === top) return null;
+      top = path.dirname(top);
+    }
+    const link = path.join(top, '.git');
+    if (!fs.lstatSync(link).isFile()) return null;
+    const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(link, 'utf8'));
+    if (!pointer) return null;
+    const gitDir = fs.realpathSync(path.resolve(top, pointer[1]));
+    const commonDir = path.dirname(path.dirname(gitDir));
+    if (path.basename(path.dirname(gitDir)) !== 'worktrees' || path.basename(commonDir) !== '.git') return null;
+    if (fs.realpathSync(fs.readFileSync(path.join(gitDir, 'gitdir'), 'utf8').trim()) !== link) return null;
+    if (fs.realpathSync(path.resolve(gitDir, fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim())) !== commonDir) return null;
+    // 主目录里对应的文件夹若是指向项目外的链接，不能借它放行项目外目录。
+    const mainTop = fs.realpathSync(path.dirname(commonDir));
+    const mapped = fs.realpathSync(path.join(mainTop, path.relative(top, root)));
+    return isInsideRoot(mainTop, mapped) ? mapped : null;
+  } catch {
+    return null;
+  }
+}
+
+function isInsideProject(root, target) {
+  if (isInsideRoot(root, target)) return true;
+  const main = mainProjectRoot(root);
+  return main !== null && isInsideRoot(main, target);
+}
+
+// projectExisting：目标已存在时，同一项目主目录里的文件夹也认。创建新游戏（init）传 false，只认工作区；更新已有游戏（pull）传 true。
+function resolveGameDir(workdir, dirArg, { allowEmptyTarget = false, projectExisting = !allowEmptyTarget } = {}) {
   // 宿主没给会话工作目录时（远程会话、部分 Agent 引擎），接受绝对路径；有工作目录时仍限定在工作区内
   if (!workdir && dirArg && path.isAbsolute(String(dirArg).trim())) {
     const target = path.resolve(String(dirArg).trim());
@@ -166,10 +200,7 @@ function resolveGameDir(workdir, dirArg, { allowEmptyTarget = false } = {}) {
     return target;
   }
   const root = fs.realpathSync(workdir || process.cwd());
-  const inside = target => {
-    const rel = path.relative(root, target);
-    return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`);
-  };
+  const inside = target => isInsideRoot(root, target);
   if (dirArg && String(dirArg).trim()) {
     const target = path.resolve(root, String(dirArg).trim());
     let parent = target;
@@ -180,8 +211,9 @@ function resolveGameDir(workdir, dirArg, { allowEmptyTarget = false } = {}) {
     let resolved;
     try { resolved = path.resolve(fs.realpathSync(parent), path.relative(parent, target)); }
     catch { throw new Error(`找不到游戏目录：${dirArg}`); }
-    if (!inside(resolved)) {
-      throw new Error(`目录越界：${dirArg} 不在当前工作区内`);
+    // 同一项目里已有的游戏可以直接用；初始化（含主目录里已有的空文件夹）只在当前工作区
+    if (!(projectExisting && parent === target ? isInsideProject(root, resolved) : inside(resolved))) {
+      throw new Error(`目录越界：${dirArg} 不在当前项目内`);
     }
     return resolved;
   }
@@ -419,6 +451,11 @@ async function runCli(args, { cwd, server, timeoutMs = 180000, onProgress, creat
 // =========================================================================
 const studios = new Map();
 const studioStarts = new Map();
+// 每个预览占一对端口，最多 40 对，占满后新游戏就打不开。没人看、文件也没改动的预览闲置够久就关掉，再点「试玩」会重新启动。
+const PREVIEW_IDLE_MS = Number(process.env.TAPTAP_PLAY_PREVIEW_IDLE_MS) || 2 * 60 * 60 * 1000;
+setInterval(() => {
+  for (const s of [...studios.values()]) if (s.idleMs() >= PREVIEW_IDLE_MS) s.close();
+}, Math.min(5 * 60 * 1000, PREVIEW_IDLE_MS)).unref();
 const GAME_KEY_RE = /^[a-f0-9]{12}$/;
 const DEV_PLAY_HINT = '点预览卡片上的「试玩」，在手机上私下体验。';
 
@@ -483,7 +520,7 @@ function resolveSessionGameDir(params) {
       try {
         const realSaved = fs.realpathSync(saved);
         if (realSaved === saved && fs.statSync(path.join(realSaved, 'game.json')).isFile()
-          && (!params.workdir || isInsideRoot(fs.realpathSync(params.workdir), realSaved))) {
+          && (!params.workdir || isInsideProject(fs.realpathSync(params.workdir), realSaved))) {
           return realSaved;
         }
       } catch {}
@@ -537,7 +574,10 @@ async function listenPair(shellSrv, contentSrv, startPort = 8792) {
 
 async function ensureStudioServer(gameDir) {
   const key = fs.realpathSync(gameDir);
-  if (studios.has(key)) return studios.get(key);
+  if (studios.has(key)) {
+    studios.get(key).touch();
+    return studios.get(key);
+  }
   if (studioStarts.has(key)) return studioStarts.get(key);
   const starting = startStudioServer(key);
   studioStarts.set(key, starting);
@@ -556,7 +596,7 @@ function localizedMeta(gameDir, lang) {
 
 async function startStudioServer(key) {
   const gameKey = rememberGameDir(key);
-  const { makeIgnore, readProject, DEFAULT_IGNORE } = await loadPlayHost();
+  const { makeIgnore, readProject, DEFAULT_IGNORE, collectFiles } = await loadPlayHost();
   // 路径也带游戏标识，页面内相对路径加载的资源在端口复用后仍属于原游戏。
   const sandboxPath = `/${gameKey}/dev/`;
   const mockPath = `/${gameKey}/sameorigin/`;
@@ -578,6 +618,24 @@ async function startStudioServer(key) {
     const found = previewFile(rel);
     const size = found && fs.statSync(found.filePath, { throwIfNoEntry: false })?.size;
     return size > 0 && size <= 300 * 1024 ? found.rel : undefined;
+  }
+
+  // 手机加载进度的总量：首包（packs/ 以外）经 Cindy 传到手机的字节数，超过 4 KB 的文本按 gzip 3 级压缩计，和宿主一致
+  let firstPack = null;
+  function mobileBytes() {
+    try {
+      const files = collectFiles(key, { ignore: readProject(key)?.ignore || DEFAULT_IGNORE, hash: false }).files
+        .filter(f => !f.path.startsWith('packs/'));
+      const stamp = files.map(f => `${f.path}:${f.bytes}:${fs.statSync(f.abs).mtimeMs}`).join('\n');
+      if (firstPack?.stamp !== stamp) {
+        const bytes = files.reduce((sum, f) => sum + (f.bytes > 4096 && TEXT_RE.test(f.path)
+          ? Math.min(f.bytes, zlib.gzipSync(fs.readFileSync(f.abs), { level: 3 }).length) : f.bytes), 0);
+        firstPack = { stamp, bytes };
+      }
+      return firstPack.bytes || undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   const sseClients = new Set();
@@ -848,8 +906,11 @@ async function startStudioServer(key) {
       try {
         if (!op) { json(200, { ok: true, ...studioLook(key) }); return; }
         if (op === '/apply' || op === '/discard') {
-          const r = decideCover(key, op.slice(1), { confirm: url.searchParams.get('draft') });
-          if (r.ok) sse('look', {});
+          const { cardId, ...r } = decideCover(key, op.slice(1), { confirm: url.searchParams.get('draft') });
+          if (r.ok) {
+            sse('look', {});
+            if (cardId) reply({ jsonrpc: '2.0', method: 'look/decided', params: { cardId, action: op.slice(1), applied: r.applied } });
+          }
           json(r.ok ? 200 : 409, r);
           return;
         }
@@ -950,6 +1011,18 @@ async function startStudioServer(key) {
     res.end(req.method === 'HEAD' ? undefined : body);
   });
 
+  // 打开着的工作台一直连着 /_studio/events，所以没传完的响应也算有人在看
+  let openResponses = 0;
+  let lastActive = Date.now();
+  const touch = () => { lastActive = Date.now(); };
+  for (const server of [shellSrv, contentSrv]) {
+    server.on('request', (_req, res) => {
+      openResponses += 1;
+      touch();
+      res.once('close', () => { openResponses -= 1; touch(); });
+    });
+  }
+
   [shellPort, contentPort] = await listenPair(shellSrv, contentSrv, 8792);
 
   let watcher = null;
@@ -957,6 +1030,7 @@ async function startStudioServer(key) {
   try {
     watcher = fs.watch(key, { recursive: true }, (_ev, file) => {
       if (!file || String(file).startsWith('.')) return;
+      touch();
       clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         for (const c of sseClients) {
@@ -975,7 +1049,10 @@ async function startStudioServer(key) {
     contentOrigin: `http://127.0.0.1:${contentPort}`,
     readGameMeta,
     mobileCoverPath: () => previewCoverPath(readGameMeta().raw),
+    mobileBytes,
     sse,
+    touch,
+    idleMs: () => openResponses > 0 ? 0 : Date.now() - lastActive,
     onContentTraffic(fn) {
       trafficListeners.add(fn);
       return () => trafficListeners.delete(fn);
@@ -1048,6 +1125,9 @@ async function handleInit(params) {
 const previewTools = "Cindy 本地试玩可用 window.xdPreview?.panel({ '重试': () => restartLevel() }) 注册本作的调试动作，开玩后才显示。别用它授权或发奖。用 window.name 的 feedStore 读档，开玩时发完整 store，桌面「存档」里备份、清空、恢复复测。详见指南 Preview tools。";
 
 async function handlePreviewStart(params) {
+  // Cindy 会收起闲置任务的工作区，任务继续时再恢复。旧卡片在这期间被点到时，说清楚怎么恢复。
+  if (params.workdir && !fs.existsSync(params.workdir)) return { ok: false, error: 'workdir_missing' };
+  if (params.dir && path.isAbsolute(String(params.dir)) && !fs.existsSync(String(params.dir))) return { ok: false, error: 'game_missing' };
   const gameDir = resolveSessionGameDir(params);
   // 目录菜单里的「Play Studio」：文件夹里没有游戏就不开空工作台
   if (params.requireGame && !fs.existsSync(path.join(gameDir, 'game.json'))) return { ok: false, error: 'no_game', gameDir };
@@ -1074,6 +1154,7 @@ async function handlePreviewStart(params) {
     // 宿主在电脑上取文件，用 127.0.0.1（localhost 可能先解析到 ::1，而服务只监听 IPv4）
     mobilePreviewUrl: `http://127.0.0.1:${srv.shellPort}/_m/index.html`,
     mobilePoster: srv.mobileCoverPath(),
+    mobileBytes: srv.mobileBytes(),
     remoteWallUrl: `http://127.0.0.1:${srv.shellPort}/_mv/wall.html`,
     phoneHint: '用户在手机上时，请他点预览卡片上的「试玩」：Cindy 会经自己的通道把游戏传到手机打开，不需要同一网络，也不用扫码。不要让用户扫码或手动输入本机地址。',
     devPlayHint: DEV_PLAY_HINT,
@@ -1081,10 +1162,10 @@ async function handlePreviewStart(params) {
   };
 }
 
-// 绑定过作品的按作品编号认；有一边还没发布过就按标题认（预览里的 gameId 可能只是文件夹名，不能用）
-function samePreviewGame(a, b) {
+// 改版时文件夹和名字都会换，没发布过的认不准是不是同一款。只有两边都绑定了作品、编号又不同，才算两款（预览里的 gameId 可能只是文件夹名，不能用）
+function differentPublishedGames(a, b) {
   const [x, y] = [a, b].map(d => ['.taptap-play.json', '.xd-games.json'].map(f => readJsonSafe(path.join(d.gameDir, f))?.game).find(Boolean));
-  return x && y ? x === y : !!a.title && a.title === b.title;
+  return !!x && !!y && x !== y;
 }
 
 function handlePreviewStop(params) {
@@ -1149,8 +1230,19 @@ function decideCover(key, action, { confirm, legacyDraft, sessionId }) {
   if (confirm !== draft.id && !matches(legacyDraft)) return { ok: false, error: 'draft_changed' };
   const look = action === 'apply' ? cover.applyDraft(key) : cover.discardDraft(key);
   // 对话确认后原地更新同一任务的草稿卡，重启后也能找到。
-  const cardId = sessionId && Object.entries(readPluginState().cards || {}).find(([, st]) =>
-    st.kind === 'cover' && st.sessionId === sessionId && st.data?.gameDir === key && matches(st.data.draft))?.[0];
+  const cards = readPluginState().cards || {};
+  const cardId = Object.keys(cards).find(id => {
+    const st = cards[id];
+    return st.kind === 'cover' && (!sessionId || st.sessionId === sessionId) && st.data?.gameDir === key && matches(st.data.draft);
+  });
+  // Studio 决定可能发生在插件界面休眠时，先保存结果，供原会话恢复。
+  if (cardId && !sessionId) {
+    const st = cards[cardId];
+    st.done = action === 'apply' ? 'applied' : 'discarded';
+    st.data = { ...st.data, draft: null, applied: look.applied };
+    st.refreshCover = true;
+    writePluginState({ cards });
+  }
   return { ok: true, ...look, ...(cardId ? { cardId } : {}) };
 }
 
@@ -1165,10 +1257,17 @@ async function handleCover(params) {
     look = await (action === 'set' ? cover.setCover : cover.makeDraft)(key, image, { loadBrowser: () => require(VENDOR_PLAYWRIGHT) });
   }
   else if (action === 'apply' || action === 'discard') {
+    if (params.coverChoice && params.coverChoice !== coverVersion(key, cover.storeLook(key))) return { ok: false, error: 'cover_changed' };
     look = decideCover(key, action, params);
     if (!look.ok) return look;
+    if (params.coverChoice) look.coverChoice = coverVersion(key, look);
   }
   else throw new Error(`unknown cover action: ${action}`);
+  if (action === 'draft' && params.sessionId) {
+    look.expiredCards = Object.entries(readPluginState().cards || {}).filter(([, st]) =>
+      st.kind === 'cover' && st.sessionId === params.sessionId && st.data?.gameDir === key &&
+      st.data.draft && st.data.draft.id !== look.draft.id).map(([id]) => id);
+  }
   const srv = studios.get(key);
   if (srv && action !== 'status') srv.sse('look', {});
   return { ok: true, action, gameDir: key, ...look, studioUrl: srv ? `${srv.shellOrigin}/_studio/?game=${encodeURIComponent(srv.gameKey)}&tab=look` : null };
@@ -1179,7 +1278,7 @@ function devTestHintForCheck(res) {
     return DEV_PLAY_HINT;
   }
   const blocks = Array.isArray(res?.issues) ? res.issues.filter(i => i && i.level === 'block') : [];
-  if (blocks.length > 0 && blocks.every(i => i.id === 'config.cover')) {
+  if (blocks.some(i => i.id === 'config.cover') && blocks.every(i => i.id === 'config.cover' || i.id === 'config.devModel')) {
     return '可用 verify_game 的实机截图或现有图片调用 set_cover，再查看外观。';
   }
   return '';
@@ -1467,10 +1566,10 @@ async function handleFollowCheck(gameId, ack = false) {
   return { ok: r.exit !== 1, observationId: r.observationId, autoFix: r.autoFix, ...(r.busy ? { busy: true } : {}), message: r.exit === 1 ? r.lines.join(' ') : undefined, ...followOf(gameId) };
 }
 
-async function runProjectCli(args, options, budgetMs = options.timeoutMs, minimumCliMs = 15000) {
+async function runProjectLocked(cwd, budgetMs, minimumWorkMs, fn) {
   const startedAt = Date.now();
-  const waitMs = Math.min(120000, Math.max(0, budgetMs - minimumCliMs));
-  const lock = follow.dirLock(FOLLOW_DIR, options.cwd);
+  const waitMs = Math.min(120000, Math.max(0, budgetMs - minimumWorkMs));
+  const lock = follow.dirLock(FOLLOW_DIR, cwd);
   const deadline = Date.now() + waitMs;
   let release = follow.holdLock(lock);
   while (!release && Date.now() < deadline) {
@@ -1479,17 +1578,45 @@ async function runProjectCli(args, options, budgetMs = options.timeoutMs, minimu
   }
   if (!release) return { ok: false, error: 'game_busy', execution: 'not_executed', message: '游戏正在发布或查询，这次操作没有执行，请稍后重试。' };
   try {
-    const remaining = Math.min(options.timeoutMs, budgetMs - (Date.now() - startedAt));
-    return await runCli(args, { ...options, timeoutMs: remaining });
+    return await fn(() => Math.max(0, budgetMs - (Date.now() - startedAt)));
   } finally {
     release();
   }
+}
+
+async function runProjectCli(args, options, budgetMs = options.timeoutMs, minimumCliMs = 15000) {
+  return runProjectLocked(options.cwd, budgetMs, minimumCliMs, remainingMs => {
+    const remaining = Math.min(options.timeoutMs, remainingMs());
+    return runCli(args, { ...options, timeoutMs: remaining });
+  });
+}
+
+const SYNC_BUDGET_MS = 105000;
+const MIN_SYNC_MS = 35000;
+
+function coverVersion(key, look) {
+  const hash = crypto.createHash('sha256').update(JSON.stringify([look.coverPath, look.cover, look.draft?.id]));
+  if (look.cover && look.cover.bytes <= look.limits.bytes) hash.update(fs.readFileSync(cover.coverFile(key, 'cover')));
+  return hash.digest('hex').slice(0, 24);
+}
+
+function pendingCoverChoice(key, choice) {
+  const look = cover.storeLook(key);
+  if (!look.draft && !choice) return null;
+  const version = coverVersion(key, look);
+  if (choice === version) return null;
+  if (choice) studios.get(key)?.sse('look', {});
+  if (!look.cover && !look.draft) return { ok: false, error: 'cover_changed', execution: 'not_executed', message: '封面有变，请检查后重新发起发布。' };
+  return { ok: false, error: 'cover_choice_required', execution: 'not_executed', gameDir: key,
+    changed: !!choice, version, draft: look.draft, current: look.cover ? look.coverPath : null };
 }
 
 async function handlePublish(params) {
   if (params.public !== true) return { ok: false, error: 'public_required', execution: 'not_executed' };
   const gameDir = resolveGameDir(params.workdir, params.dir);
   const key = fs.realpathSync(gameDir);
+  const pending = pendingCoverChoice(key, params.coverChoice);
+  if (pending) return pending;
   const waitSec = params.waitSeconds == null ? null : Math.min(180, Math.max(0, Number(params.waitSeconds)));
   const { readProject } = await loadPlayHost();
   if ((readProject(key)?.wishId || params.wishReply != null || params.wishChoice) && !wishes.capabilities(await wishHelp()).publish) {
@@ -1505,9 +1632,27 @@ async function handlePublish(params) {
   // 公开授权必须由调用方明确给出：旧调用、旧项目说明和升级前保存的授权卡都没有它，CLI 会在上传前拒绝。
   args.push('--public');
   if (params.submitForReview === true) args.push('--submit-review');
+  // 确认过封面时把同步提前，避免 CLI 在核对后又拉取并重建上传清单。
+  if (params.autoSync === true && !params.coverChoice) args.push('--auto-sync');
   if (params.force) args.push('--force');
   const timeoutMs = ((waitSec ?? 180) + 45) * 1000;
-  const res = await runProjectCli(args, { cwd: key, server: params.server, timeoutMs, creatorApproval: params.creatorApproval }, 325000, timeoutMs);
+  // 与 CLI 保持一致，强制发布、愿望或协议已确认时不自动合并。
+  const syncFirst = params.autoSync === true && params.coverChoice && !params.force && !params.wishChoice && params.creatorApproval === undefined;
+  const res = await runProjectLocked(key, 325000, timeoutMs + (syncFirst ? MIN_SYNC_MS : 0), async remainingMs => {
+    if (syncFirst && readProject(key)?.game) {
+      const deadline = Date.now() + Math.min(SYNC_BUDGET_MS, remainingMs() - timeoutMs);
+      try {
+        const synced = await syncProject(key, { server: params.server }, () => deadline - Date.now());
+        if (synced.ok === false || synced.error) return { ...synced, execution: 'not_executed' };
+      } catch (err) {
+        return { ok: false, error: 'sync_failed', execution: 'not_executed', message: err.message };
+      }
+    }
+    // 等待目录锁或同步期间，草稿和正式封面都可能变化。
+    const changed = pendingCoverChoice(key, params.coverChoice);
+    if (changed) return changed;
+    return runCli(args, { cwd: key, server: params.server, timeoutMs: Math.min(timeoutMs, remainingMs()), creatorApproval: params.creatorApproval });
+  });
   if (res.error === 'authorization_pending' && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
   }
@@ -1561,13 +1706,28 @@ async function projectOverview(cwd, server) {
     state: record.state, autoFix: record.autoFix !== false, checkedAt: followStore.gate(id)?.checkedAt,
   } : null;
   if (status.testBuild) delete status.testBuild.qr;
-  return { ...status, request: 'overview', dir: cwd, bound, wishId: project?.wishId, account, tracking, quality: qualityHint(cwd) };
+  const syncNotice = status.sync?.behind
+    ? (status.sync.reason === 'platform_optimization'
+        ? 'The platform published an optimization for this game since your last pull. Run manage_game(action="sync") before editing so your changes build on top of it.'
+        : 'A newer version exists on TapTap Play. Run manage_game(action="sync") before editing so local files stay up to date.')
+    : null;
+  return {
+    ...status,
+    request: 'overview',
+    dir: cwd,
+    bound,
+    wishId: project?.wishId,
+    account,
+    tracking,
+    ...(syncNotice ? { syncNotice } : {}),
+    quality: qualityHint(cwd),
+  };
 }
 
 function manageDirectory(params) {
   const { workdir, dir, action, gameId } = params;
   if (action === 'pull' && workdir && dir && follow.isWorkId(gameId)) {
-    const target = resolveGameDir(workdir, dir, { allowEmptyTarget: true });
+    const target = resolveGameDir(workdir, dir, { allowEmptyTarget: true, projectExisting: true });
     if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
     // Recheck the actual destination after creation. Existing content still goes through CLI conflict checks.
   }
@@ -1591,12 +1751,61 @@ const wishFlow = wishes.createWishFlow({
   },
 });
 
+async function syncProject(cwd, params, remainingMs) {
+  const minPullMs = 15000;
+  const statusTimeout = Math.min(45000, Math.max(15000, remainingMs() - minPullMs));
+  const st = await runCli(['status', '.'], { cwd, server: params.server, timeoutMs: statusTimeout });
+  if (st.ok === false || st.error) {
+    if ((st.error === 'authorization_pending' || st.status === 'pending') && st.verifyUrl) {
+      st.qrAuthPngBase64 = makeQrBase64(st.verifyUrl);
+    }
+    return { ...st, request: 'sync', dir: cwd };
+  }
+  if (!st.sync?.behind) {
+    return { ok: true, request: 'sync', dir: cwd, bound: true, game: st.game, sync: st.sync, synced: false, upToDate: true };
+  }
+  const pullTimeout = remainingMs();
+  if (pullTimeout < minPullMs) {
+    return {
+      ok: false,
+      error: 'sync_timeout',
+      execution: 'not_executed',
+      request: 'sync',
+      dir: cwd,
+      message: '同步超时：检查线上状态耗时过长，未开始写入本地文件，请重试。',
+    };
+  }
+  const pullArgs = ['pull', '.'];
+  if (params.source && ['auto', 'live', 'author'].includes(params.source)) pullArgs.push('--source', params.source);
+  if (params.force) pullArgs.push('--force');
+  const pulled = await runCli(pullArgs, { cwd, server: params.server, timeoutMs: pullTimeout });
+  if ((pulled.error === 'authorization_pending' || pulled.status === 'pending') && pulled.verifyUrl) {
+    pulled.qrAuthPngBase64 = makeQrBase64(pulled.verifyUrl);
+  }
+  return {
+    ...pulled,
+    request: 'sync',
+    dir: cwd,
+    bound: true,
+    synced: pulled.ok !== false && !pulled.error,
+    previousSync: st.sync,
+  };
+}
+
 async function handleManage(params) {
   const action = String(params.action || '');
   if (wishes.ACTIONS.has(action)) return wishFlow.preview(params);
   const needDir = !['whoami', 'login', 'logout', 'list', 'guide', 'wishes_list', 'wishes_show'].includes(action);
   const cwd = needDir ? manageDirectory(params) : (params.workdir || process.cwd());
   if (action === 'overview') return projectOverview(cwd, params.server);
+  if (action === 'sync') {
+    const { readProject } = await loadPlayHost();
+    const project = readProject(cwd);
+    if (!project?.game) {
+      return { ok: true, request: 'sync', dir: cwd, bound: false, synced: false, behind: false, reason: 'not_bound' };
+    }
+    return runProjectLocked(cwd, SYNC_BUDGET_MS, MIN_SYNC_MS, remainingMs => syncProject(cwd, params, remainingMs));
+  }
   let args;
   let timeoutMs = 60000;
   let extra = {};
@@ -1638,6 +1847,7 @@ async function handleManage(params) {
       args = ['pull', '.'];
       if (params.gameId) args.push('--game', String(params.gameId));
       if (params.snapshot) args.push('--snapshot', snapArg(params.snapshot));
+      if (params.source && ['auto', 'live', 'author'].includes(params.source)) args.push('--source', params.source);
       if (params.force) args.push('--force');
       break;
     // 版本：历史、对比、测试链接
@@ -1725,7 +1935,7 @@ async function handleManage(params) {
       throw new Error(`不支持的操作：${action}`);
   }
   const options = { cwd, server: params.server, timeoutMs };
-  const res = ['status', 'recommend_leave', 'release', 'wishes_save'].includes(action)
+  const res = ['status', 'pull', 'recommend_leave', 'release', 'wishes_save'].includes(action)
     ? await runProjectCli(args, options, timeoutMs - 5000) : await runCli(args, options);
   if ((res.error === 'authorization_pending' || res.status === 'pending') && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
@@ -1847,9 +2057,9 @@ rl.on('line', async line => {
           .filter(([, st]) => st.kind === 'preview' && st.sessionId === p.sessionId && st.data?.gameDir);
         result.previewCards = cards.filter(([, st]) => st.data.gameDir === result.gameDir || (req.method === 'preview/stop' && p.all))
           .map(([id]) => id);
-        // 同一款游戏常换文件夹改下一版。旧文件夹的卡留在对话里，任务的快捷入口只指向最新一张。
+        // 任务的快捷入口只指向最新打开的试玩，之前的卡留在对话里。确定是另一款已发布的作品才保留它的入口。
         if (req.method === 'preview/start' && result.gameDir) {
-          result.olderCards = cards.filter(([, st]) => st.data.gameDir !== result.gameDir && !st.data.hasNewer && samePreviewGame(st.data, result))
+          result.olderCards = cards.filter(([, st]) => st.data.gameDir !== result.gameDir && !st.data.hasNewer && !differentPublishedGames(st.data, result))
             .map(([id]) => id);
         }
       }
@@ -1864,6 +2074,13 @@ rl.on('line', async line => {
     else {
       reply({ jsonrpc: '2.0', id: req.id, error: { code: -32601, message: `Unknown method: ${req.method}` } });
       return;
+    }
+    if (p.sessionId && ['preview/start', 'game/cover', 'game/publish'].includes(req.method)) {
+      const updates = Object.entries(readPluginState().cards || {})
+        .filter(([, st]) => st.kind === 'cover' && st.sessionId === p.sessionId && st.refreshCover)
+        .map(([id, st]) => ({ id, action: st.done === 'applied' ? 'apply' : 'discard', applied: st.data.applied }));
+      if (updates.length) result.coverUpdates = updates;
+      else delete result.coverUpdates;
     }
     reply({ jsonrpc: '2.0', id: req.id, result });
   } catch (err) {

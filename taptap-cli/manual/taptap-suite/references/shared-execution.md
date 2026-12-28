@@ -9,10 +9,13 @@
 ```text
 list_tools()                                                    # 顶层命令
 list_tools(category:"<命令路径>")                                # 逐层下钻;叶子命令会返回它接受的 flag
-call_tool(name:"skills", args:{_positional:["list"]})          # CLI 内置手册清单
+call_tool(name:"schema", args:{names:true})                    # 只查服务名
+call_tool(name:"skills", args:{_positional:["list"]})          # CLI 内置手册清单(只查名称加 names:true)
 call_tool(name:"<命令>", args:{_help:true})                     # 某命令的完整帮助
 call_tool(name:"schema", args:{_positional:[service, method]}) # 某操作的完整输入输出 schema
 ```
+
+已知方法直接用 `call_tool(name:"schema", args:{_positional:[service, method]})`（带资源层级时传 `[service, resource, method]`）查参数和返回值；目录更新时按提示重跑。看命令说明和快捷流程用 `_help:true`，如 `call_tool(name:"app", args:{_help:true})`。查 Skill 用途用 `skills list`，只要名称加 `names:true`。
 
 `schema` 只描述服务命令；其他命令的参数用 `args._help:true` 查看。`schema` 会在 metadata 缓存到期时做一次最多 5 秒的刷新，并在服务不可用时继续使用 embedded/cache；各 service 的 `--help` 反映当前进程启动快照。真实 operation 执行前若发现更新后的 catalog，CLI 会停止并要求重跑，避免按旧的字段或风险策略发请求。Skill 负责流程编排，不能补造 metadata 未声明的 operation、字段或副作用。
 

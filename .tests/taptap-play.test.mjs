@@ -154,6 +154,13 @@ function startWorker(tmp, stub, overrides = {}) {
 
 const GID = 'u-abcdefghjk';
 
+function setTestDevModel(gameDir, devModel = 'Claude Opus 4.6') {
+  const file = path.join(gameDir, 'game.json');
+  const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  cfg.devModel = devModel;
+  fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + '\n');
+}
+
 // taptap-play status 的返回：最新快照 s2；live 时线上就是 s2
 const st = (check, extra = {}) => ({
   ok: true,
@@ -263,6 +270,68 @@ test('前置检查：排队、评审没跑完、等人决定都不叫醒；需�
     assert.equal(JSON.parse(exits[3].lines[1]).phase, 'ask_author');
     assert.equal(JSON.parse(exits[5].lines[1]).phase, 'approved');
     assert.equal(h.store.gate(GID).obs.final, true);
+  } finally { h.cleanup(); }
+});
+
+// 逐条评审给 action reply，旧评审给 ask_author，两种都是等作者答复
+const suggestion = (thread, extra = {}) => ({ thread, level: 'warn', message: `建议 ${thread}`, actual: '看到的现象', expected: '期望的样子', fix: '可以这样改', replies: [], ...extra });
+const waitingReply = (action, round, advice, extra = {}) => {
+  const rv = discuss('needs_reply', action, round, { state: 'reviewing', actionReason: 'needs_reply', blocking: [], ...extra });
+  rv.current.advice = advice;
+  return rv;
+};
+
+test('前置检查：评审只差答复建议时每轮叫醒汇报一次，不当成未知状态', async () => {
+  const live = st('passed', { live: true, app: 'reviewing' });
+  for (const action of ['reply', 'ask_author']) {
+    const h = gateHarness({
+      status: [live],
+      review: [
+        discuss('reviewing', 'wait', 1, { state: 'reviewing', blocking: [] }),
+        waitingReply(action, 1, [suggestion('t1', { replyState: 'needed' }), suggestion('t2', { replyState: 'answered' })]),
+        waitingReply(action, 1, [suggestion('t1', { replyState: 'needed' }), suggestion('t2', { replyState: 'answered' })]),
+        waitingReply(action, 2, [suggestion('t3', { replyState: 'needed' })]),
+      ],
+    });
+    try {
+      assert.equal((await h.run()).exit, 2);
+      const first = await h.run();
+      assert.equal(first.exit, 0, action);
+      assert.equal(first.wake, 'report');
+      const summary = JSON.parse(first.lines[1]);
+      assert.equal(summary.phase, 'ask_author');
+      assert.equal(summary.review.stage, 'needs_reply');
+      assert.deepEqual(h.store.gate(GID).obs.review.toAnswer.map(i => i.thread), ['t1'], '答复过的不再列出');
+      assert.equal(h.store.gate(GID).wakeCount, 0, '不占自动修改的轮数');
+      assert.equal((await h.run()).exit, 2, '同一轮不重复叫醒');
+      assert.equal((await h.run()).wake, 'report', '新一轮又有建议时再叫醒');
+    } finally { h.cleanup(); }
+  }
+});
+
+test('等答复的建议全部带上，不只前几条；旧评审按 pendingReplies 挑出待答复的', () => {
+  const many = Array.from({ length: 14 }, (_, k) => suggestion(`t${k + 1}`, { replyState: 'needed' }));
+  const all = F.summarize(waitingReply('reply', 1, many));
+  assert.equal(all.toAnswer.length, 14);
+  assert.equal(all.toAnswerTotal, 14);
+  const legacy = waitingReply('ask_author', 1, [suggestion('t1'), suggestion('t2')]);
+  legacy.discussion.pendingReplies = ['t2'];
+  assert.deepEqual(F.summarize(legacy).toAnswer.map(i => i.thread), ['t2']);
+  assert.equal(F.summarize(discuss('needs_changes', 'fix', 1)).toAnswer, undefined);
+});
+
+test('前置检查：送审后排队和评审中都约 3 分钟后再看', async () => {
+  const h = gateHarness({
+    status: [st('passed', { live: true, app: 'queued' })],
+    review: [discuss('queued', 'wait', null, { state: 'queued', position: 1 }), discuss('reviewing', 'wait', 1, { state: 'reviewing', blocking: [] })],
+  });
+  try {
+    for (const phase of ['queued', 'reviewing']) {
+      const t0 = Date.now();
+      const r = await h.run();
+      assert.equal(h.store.gate(GID).obs.phase, phase);
+      assert.ok(Math.abs(nextAt(r) - (t0 + 3 * 60 * 1000)) < 5000, `${phase}: ${nextAt(r) - t0}ms 后`);
+    }
   } finally { h.cleanup(); }
 });
 
@@ -541,6 +610,7 @@ test('首次发布在建档后断线时返回结果未知并提示回查', async
     execFileSync(process.execPath, [cli, 'init', 'game', '--example', 'play'], { cwd: tmp, stdio: 'ignore' });
     assert.equal(fs.existsSync(path.join(tmp, 'game/cover.webp')), false);
     fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
+    setTestDevModel(path.join(tmp, 'game'));
     const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, public: true };
     const result = await worker.request('game/publish', params);
     assert.equal(creates, 1);
@@ -606,6 +676,7 @@ test('愿望从 CLI 进入发布卡，作者确认前不写平台、不丢本地
     assert.ok((await manage('brief')).questions.length);
     assert.equal((await manage('wishes_save', { wishId: '123' })).saved, true);
     fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
+    setTestDevModel(path.join(tmp, 'game'));
     const pending = await worker.request('game/publish', params);
     assert.equal(pending.error, 'wish_confirmation_required');
     assert.equal(pending.execution, 'not_executed');
@@ -726,6 +797,7 @@ test('首次发布带愿望：补授权前已建作品，授权后重新确认�
     await worker.request('game/init', { workdir: tmp, dir: 'game', example: 'play' });
     assert.equal((await worker.request('game/manage', { ...params, action: 'wishes_save', wishId: '123' })).saved, true);
     fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
+    setTestDevModel(path.join(tmp, 'game'));
     assert.equal(saved().game, undefined);
     const messages = [];
     let dispatch;
@@ -811,6 +883,7 @@ test('跟进查询先发出时，同目录发布等查询收尾并保留新的�
     assert.equal(fs.existsSync(path.join(tmp, 'game/cover.webp')), false);
     fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
     const gameDir = path.join(tmp, 'game');
+    setTestDevModel(gameDir);
     const project = path.join(gameDir, '.taptap-play.json');
     fs.writeFileSync(project, JSON.stringify({ game: game.id, base, pending: older }));
     const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, public: true };
@@ -907,6 +980,87 @@ test('自动发现和初始化都拒绝越过工作区的游戏目录', async ()
   }
 });
 
+test('任务在 worktree 里时，同一项目主目录里的游戏可以试玩，项目外和伪造的 worktree 照旧拒绝', async () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-project-')));
+  const project = path.join(tmp, 'project');
+  const workdir = path.join(project, '.cindy-worktrees', 'task');
+  const game = path.join(project, 'repos', 'ace', 'game');
+  const outside = path.join(tmp, 'outside', 'demo');
+  const git = (...args) => execFileSync('git', ['-C', project, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { stdio: 'ignore' });
+  for (const dir of [game, outside]) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'game.json'), '{"title":"Game"}');
+  }
+  git('init');
+  git('commit', '--allow-empty', '-m', 'init');
+  git('worktree', 'add', '--detach', workdir);
+  fs.symlinkSync(outside, path.join(project, 'repos', 'escape'), 'junction');
+  const worker = startWorker(tmp);
+  try {
+    const relative = path.relative(workdir, game);
+    for (const dir of [relative, game]) {
+      const preview = await worker.request('preview/start', { workdir, dir, sessionId: 'task', requireGame: true });
+      assert.equal(preview.gameDir, game);
+    }
+    // 之后不带目录也认得这个任务打开过的游戏
+    assert.equal((await worker.request('preview/start', { workdir, sessionId: 'task', requireGame: true })).gameDir, game);
+    // 不指定目录时只在工作区里找，不会翻出别的游戏
+    assert.equal((await worker.request('preview/start', { workdir, requireGame: true })).error, 'no_game');
+    // 新游戏仍只建在工作区里
+    await assert.rejects(worker.request('game/init', { workdir, dir: '../../repos/new' }), /目录越界/);
+    for (const dir of [outside, '../../repos/escape', '../../..']) {
+      await assert.rejects(worker.request('preview/start', { workdir, dir }), /目录越界/);
+    }
+
+    const forged = path.join(tmp, 'forged');
+    fs.mkdirSync(forged);
+    fs.copyFileSync(path.join(workdir, '.git'), path.join(forged, '.git'));
+    await assert.rejects(worker.request('preview/start', { workdir: forged, dir: game }), /目录越界/);
+    const fake = path.join(forged, 'fake', '.git', 'worktrees', 'x');
+    fs.mkdirSync(fake, { recursive: true });
+    fs.writeFileSync(path.join(forged, '.git'), `gitdir: ${fake}\n`);
+    fs.writeFileSync(path.join(fake, 'gitdir'), `${path.join(forged, '.git')}\n`);
+    fs.writeFileSync(path.join(fake, 'commondir'), `${path.join(project, '.git')}\n`);
+    await assert.rejects(worker.request('preview/start', { workdir: forged, dir: game }), /目录越界/);
+
+    // 主目录里已有的空文件夹：初始化仍只认工作区
+    fs.mkdirSync(path.join(project, 'repos', 'empty'));
+    await assert.rejects(worker.request('game/init', { workdir, dir: '../../repos/empty' }), /目录越界/);
+
+    // 主目录里与工作区子目录同名的链接指向项目外时，不能把项目外当成项目内
+    const sub = path.join(workdir, 'sub');
+    fs.mkdirSync(sub);
+    fs.symlinkSync(path.dirname(outside), path.join(project, 'sub'), 'junction');
+    for (const dir of [outside, '../../../../outside/demo']) {
+      await assert.rejects(worker.request('preview/start', { workdir: sub, dir }), /目录越界/);
+    }
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('任务在 worktree 里时，可以更新同一项目主目录里已有的游戏，新目录仍只建在工作区', async t => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-project-pull-')));
+  const project = path.join(tmp, 'project');
+  const workdir = path.join(project, '.cindy-worktrees', 'task');
+  const game = path.join(project, 'repos', 'ace');
+  const git = (...args) => execFileSync('git', ['-C', project, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { stdio: 'ignore' });
+  fs.mkdirSync(game, { recursive: true });
+  git('init');
+  git('commit', '--allow-empty', '-m', 'init');
+  git('worktree', 'add', '--detach', workdir);
+  const cli = path.join(tmp, 'fake.cjs');
+  fs.writeFileSync(cli, 'console.log(JSON.stringify({ok:true,args:process.argv.slice(2)}))');
+  const worker = startWorker(tmp, cli);
+  t.after(async () => { await worker.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+  const pull = dir => worker.request('game/manage', { workdir, dir, action: 'pull', gameId: GID });
+  assert.equal((await pull(game)).dir, game);
+  assert.equal((await pull('../../repos/ace')).dir, game);
+  await assert.rejects(pull('../../repos/new'), /目录越界/);
+  assert.equal(fs.existsSync(path.join(project, 'repos', 'new')), false);
+});
+
 test('Studio 仅监听回环，手机试玩和两种工作台预览可用', async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-studio-'));
   const scaffold = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-studio-init-'));
@@ -1001,6 +1155,11 @@ test('Studio 仅监听回环，手机试玩和两种工作台预览可用', asyn
       assert.equal(await tab.locator('#phoneModal').isVisible(), false);
       await tab.goto(preview.studioUrl + '&tab=look', { waitUntil: 'domcontentloaded' });
       assert.match(await tab.locator('#lkAskBtn').innerText(), /Generate and set cover|让 AI 生成并设置封面/);
+      await tab.locator('#lkDraftNotice').waitFor({ state: 'visible' });
+      await tab.locator('[data-which="cover"]').click();
+      assert.equal(await tab.locator('#lkDraftNotice').isVisible(), false);
+      assert.equal(await tab.locator('#lkApplyBtn').isVisible(), false);
+      await tab.locator('[data-which="draft"]').click();
       const applied = tab.waitForResponse(r => new URL(r.url()).pathname === '/_studio/api/look/apply');
       await tab.locator('#lkApplyBtn').click();
       assert.equal((await applied).status(), 200);
@@ -1149,6 +1308,210 @@ const strictHostRequest = async req => {
   if (req && typeof req === 'object' && req.kind === 'app-context') return { ok: true, context: { locale: 'zh-CN' } };
   throw new Error('[INVALID_PARAMS] 未知的宿主请求类型');
 };
+
+// 600×800 纯色 WebP，可直接走插件的无损草稿路径。
+const [red, green, blue] = ['AChA/wvQ', 'AOh/AQrQ', 'AChAAfrf'].map(part =>
+  Buffer.from('UklGRhoAAABXRUJQVlA4TA4AAAAvV8LH' + part + '/wIAAA==', 'base64'));
+
+test('替换草稿、Studio 决定和发布选择绑定同一份封面', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-cover-publish-'));
+  const game = path.join(tmp, 'game');
+  const log = path.join(tmp, 'calls');
+  const stub = path.join(tmp, 'stub.mjs');
+  fs.writeFileSync(stub, `import fs from 'node:fs';
+    fs.appendFileSync(${JSON.stringify(log)}, process.argv.includes('--submit-review') ? 'R' : 'P');
+    console.log(JSON.stringify({ok:false,error:'local_stop'}));`);
+  const worker = startWorker(tmp, stub);
+  const messages = [];
+  let dispatch;
+  const cindy = {
+    request: strictHostRequest,
+    send: async msg => { messages.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => ({ ok: true, result: await worker.request(method, params) }) },
+  };
+  const sc = localSessionContext({ workdir: tmp });
+  const call = (callId, tool, args) => dispatch({ type: 'tool-call', tool, callId, args: { session_context: sc, dir: 'game', ...args } });
+  const click = (callId, actionId) => dispatch({ type: 'event', name: 'card-action', callId, actionId, sessionId: sc.session_id });
+  const html = id => messages.findLast(m => m.type === 'card-update' && m.callId === id).html;
+  const choice = (id, op) => html(id).match(new RegExp('cover_' + op + ':[a-f0-9]+'))[0];
+  const cover = path.join(game, 'cover.webp');
+  const draft = id => call(id, 'set_cover', { action: 'draft', image: id + '.webp' });
+  try {
+    fs.mkdirSync(game);
+    fs.writeFileSync(path.join(game, 'game.json'), '{"cover":"cover.webp","title":"Test"}');
+    fs.writeFileSync(path.join(game, 'index.html'), '<p>Test</p>');
+    fs.writeFileSync(cover, red);
+    fs.writeFileSync(path.join(game, 'B.webp'), green);
+    fs.writeFileSync(path.join(game, 'C.webp'), blue);
+    vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy });
+    await draft('B');
+    await call('old', 'publish_game', { public: true });
+    const old = choice('old', 'use');
+    await draft('C');
+    assert.doesNotMatch(html('B'), /apply_cover/);
+    assert.match(html('C'), /apply_cover/);
+    await click('B', 'apply_cover');
+    await click('old', old);
+    assert.deepEqual(fs.readFileSync(cover), red);
+    await call('changed', 'publish_game', { public: true });
+    const stale = choice('changed', 'use');
+    fs.writeFileSync(cover, green);
+    await click('changed', stale);
+    assert.deepEqual(fs.readFileSync(cover), green);
+    assert.match(html('changed'), /封面有变/);
+    fs.writeFileSync(cover, red);
+    await call('cancel', 'publish_game', { public: true });
+    await click('cancel', 'cover_cancel');
+    assert.equal(fs.existsSync(log), false);
+    const pending = await worker.request('game/publish', { workdir: game, public: true });
+    await call('keep', 'publish_game', { public: true, coverChoice: pending.version });
+    assert.match(html('keep'), /cover\.webp/);
+    assert.equal(fs.existsSync(log), false);
+    await click('keep', choice('keep', 'keep'));
+    assert.deepEqual(fs.readFileSync(cover), red);
+    assert.equal(fs.readFileSync(log, 'utf8'), 'P');
+    const preview = await worker.request('preview/start', { workdir: game });
+    const page = await (await fetch(preview.studioUrl)).text();
+    const headers = { 'X-TapTap-Studio': page.match(/const STUDIO_TOKEN = "([a-f0-9]+)"/)[1] };
+    const url = new URL(preview.studioUrl).origin + '/_studio/api/look';
+    const look = await (await fetch(url, { headers })).json();
+    assert.equal((await fetch(url + '/discard?draft=' + look.draft.id, { method: 'POST', headers })).status, 200);
+    const event = worker.messages.find(m => m.method === 'look/decided');
+    await dispatch({ type: 'event', name: 'node-notification', method: event.method, params: event.params });
+    assert.match(html('C'), /没用草稿/);
+    vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy });
+    await call('refresh', 'set_cover', { action: 'status' });
+    assert.equal(messages.findLast(m => m.type === 'card-update' && m.callId === 'C').sourceCallId, 'refresh');
+    assert.deepEqual(fs.readFileSync(cover), red);
+    await call('new', 'set_cover', { action: 'draft', image: 'C.webp' });
+    await call('review', 'publish_game', { public: true, submitForReview: true });
+    assert.match(html('review'), /送审/);
+    assert.equal(fs.readFileSync(log, 'utf8'), 'P');
+    const use = choice('review', 'use');
+    await click('review', use);
+    await click('review', use);
+    assert.deepEqual(fs.readFileSync(cover), blue);
+    assert.match(html('new'), /已换封面/);
+    assert.equal(fs.readFileSync(log, 'utf8'), 'PR');
+    await call('plain', 'publish_game', { public: true });
+    assert.equal(fs.readFileSync(log, 'utf8'), 'PRP');
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+for (const { name, choice, changed, submitForReview = false, lateUpdate = false } of [
+  { name: '保留当前图，换图后重新确认才可发布并送审', choice: 'keep', changed: true, submitForReview: true },
+  { name: '草稿已采用，换图后仍要重新确认', choice: 'use', changed: true },
+  { name: '封面不变时直接继续', choice: 'keep', changed: false },
+  { name: '上传时才发现远端更新，不能静默拉取并重试', choice: 'keep', changed: true, lateUpdate: true },
+]) {
+  test('发布前自动同步：' + name, async t => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-cover-sync-'));
+    const dir = path.join(tmp, 'game');
+    const base = '11111111111111111111', head = '22222222222222222222';
+    const game = { id: GID, title: 'Test', community: { snapshot: lateUpdate ? base : head, url: 'https://example.test/game', check: 'passed' } };
+    const sha = data => require('node:crypto').createHash('sha256').update(data).digest('hex');
+    const remote = changed ? blue : red;
+    const ops = [];
+    const requests = op => ops.filter(r => r.op === op);
+    const server = http.createServer(async (req, res) => {
+      if (req.method === 'GET' && req.url.endsWith('/' + sha(remote))) return res.end(remote);
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const r = JSON.parse(raw || '{}');
+      ops.push(r);
+      if (lateUpdate && r.op === 'open.push.begin' && r.base === base) {
+        game.community.snapshot = head;
+        res.writeHead(409, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'stale_base', current: { snapshot: head } }));
+      }
+      const image = r.snapshot === base ? red : remote;
+      if (r.op === 'open.push.community') game.community.snapshot = requests('open.push.begin').at(-1).snapshot;
+      const snapshot = { id: game.community.snapshot, check: 'passed' };
+      const result = {
+        'open.game.get': { game, snapshots: [snapshot] },
+        'open.snapshot.get': { snapshot },
+        'open.snapshot.manifest': { manifest: { snapshot: r.snapshot, files: [
+          { path: 'cover.webp', sha256: sha(image), bytes: image.length },
+        ] } },
+        'open.push.begin': { push: 'fixture-push', missing: [] },
+        'open.push.community': { game, snapshot },
+        'open.apply.create': { application: { id: 1, snapshot: r.snapshot } },
+      }[r.op] || {};
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(result));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const worker = startWorker(tmp, undefined, { TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') });
+    t.after(async () => {
+      await worker.close();
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+      fs.rmSync(tmp, { recursive: true, force: true });
+    });
+    await worker.request('game/init', { workdir: tmp, dir: 'game', example: 'play' });
+    setTestDevModel(dir);
+    fs.writeFileSync(path.join(dir, '.taptap-play.json'), JSON.stringify({ game: GID, base }));
+    // 两条路径都确认基线红图，只有选择草稿时会在同步前消耗掉草稿。
+    const cover = path.join(dir, 'cover.webp');
+    fs.writeFileSync(cover, choice === 'use' ? green : red);
+    fs.mkdirSync(path.join(dir, '.taptap-play'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.taptap-play/cover-draft.webp'), choice === 'use' ? red : green);
+    const sc = localSessionContext({ workdir: tmp });
+    const args = { session_context: sc, dir: 'game', public: true, autoSync: true, submitForReview,
+      waitSeconds: 0, server: `http://127.0.0.1:${server.address().port}/api/xd/` };
+    let dispatch, html, publish;
+    const cindy = {
+      request: strictHostRequest,
+      onHostMessage: fn => { dispatch = fn; },
+      send: async msg => { if (msg.type === 'card-update') html = msg.html; return { ok: true }; },
+      node: { request: async ({ method, params }) => {
+        const result = await worker.request(method, params);
+        if (method === 'game/publish') publish = result;
+        return { ok: true, result };
+      } },
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy });
+    const click = actionId => dispatch({ type: 'event', name: 'card-action', callId: 'pub', actionId, sessionId: sc.session_id });
+    await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'pub', args });
+    const old = 'cover_' + choice + ':' + publish.version;
+    assert.ok(html.includes(old));
+    await click(old);
+    if (lateUpdate) {
+      assert.equal(publish.error, 'stale_base');
+      assert.equal(requests('open.snapshot.manifest').length, 0);
+      assert.deepEqual(fs.readFileSync(cover), red);
+      assert.match(html, /sync_and_publish/);
+      await click('sync_and_publish');
+    }
+    assert.deepEqual(fs.readFileSync(cover), remote);
+    assert.ok(requests('open.snapshot.manifest').length);
+    if (changed) {
+      assert.equal(publish.execution, 'not_executed');
+      assert.equal(publish.error, 'cover_choice_required');
+      assert.match(html, /封面有变/);
+      assert.equal(html.includes('cover_use:'), choice === 'keep');
+      const next = 'cover_keep:' + publish.version;
+      assert.notEqual(next, old);
+      assert.ok(html.includes(next));
+      await click(old);
+      assert.equal(requests('open.push.begin').length, lateUpdate ? 1 : 0);
+      assert.equal(requests('open.push.community').length, 0);
+      assert.equal(requests('open.apply.create').length, 0);
+      await click(next);
+    }
+    const begin = requests('open.push.begin').at(-1);
+    assert.equal(begin.base, head);
+    assert.equal(begin.files.find(f => f.path === 'cover.webp').sha256, sha(remote));
+    assert.equal(requests('open.push.community').length, 1);
+    assert.equal(requests('open.apply.create').length, submitForReview ? 1 : 0);
+    if (submitForReview) assert.equal(requests('open.apply.create')[0].snapshot, begin.snapshot);
+  });
+}
 
 test('封面可在对话或卡片上采用、丢弃，旧确认不能处理替换后的草稿', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-cover-choice-'));
@@ -1346,6 +1709,67 @@ test('旧预览卡从绑定的游戏恢复评审墙，并在点击设备打开',
   }
 });
 
+test('工作区被收起时点试玩说明怎么恢复，恢复后带上首包大小打开', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-idle-workspace-'));
+  const workdir = path.join(tmp, 'workspace');
+  const gameDir = path.join(workdir, 'game');
+  const writeGame = () => {
+    fs.mkdirSync(path.join(gameDir, 'packs'), { recursive: true });
+    fs.writeFileSync(path.join(gameDir, 'game.json'), '{"title":"Idle game"}');
+    fs.writeFileSync(path.join(gameDir, 'index.html'), '<title>Idle game</title>');
+    fs.writeFileSync(path.join(gameDir, 'game.js'), 'play();'.repeat(10000));
+    fs.writeFileSync(path.join(gameDir, 'art.png'), Buffer.alloc(20000, 1));
+    fs.writeFileSync(path.join(gameDir, 'packs', 'later.bin'), Buffer.alloc(900000, 1));
+    fs.writeFileSync(path.join(gameDir, 'NOTES.md'), 'n'.repeat(50000));
+  };
+  const worker = startWorker(tmp);
+  const opened = [], cards = [];
+  let result = { ok: true }, dispatch;
+  const state = { kind: 'preview', workdir, data: { gameDir, title: 'Idle game', preset: 'iphone' } };
+  const cindy = {
+    request: async () => ({ ok: true, context: { uiLocale: 'zh-CN' } }),
+    preview: async params => { opened.push(params); return result; },
+    send: async msg => { if (msg.html) cards.push(msg.html); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => {
+      try {
+        return { ok: true, result: method === 'card/get' ? { state: structuredClone(state) } : await worker.request(method, params) };
+      } catch (error) { return { ok: false, message: error.message }; }
+    } },
+  };
+  const tap = () => dispatch({ type: 'event', name: 'card-action', actionId: 'open_phone', callId: 'idle', mobilePageId: 'phone' });
+  try {
+    vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy, URL });
+    await tap();
+    assert.equal(opened.length, 0);
+    assert.match(cards.at(-1), /工作区被收起了。在任务里发条消息/);
+    assert.match(cards.at(-1), /Idle game/);
+    assert.doesNotMatch(cards.at(-1), /ENOENT|更新到最新版/);
+
+    fs.mkdirSync(workdir);
+    await tap();
+    assert.match(cards.at(-1), /找不到这款游戏的文件夹/);
+
+    writeGame();
+    await tap();
+    const bytes = Number(new URL(opened[0].url).searchParams.get('cindyBytes'));
+    assert.ok(bytes > 20000 && bytes < 25000, String(bytes));
+    assert.match(cards.at(-1), /已在你点按钮的设备上打开/);
+    const needsFiles = [...cards.at(-1).matchAll(/data-ghost-action="([^"]+)"[^>]*data-ghost-restore-workspace=""/g)].map(m => m[1]);
+    assert.deepEqual(needsFiles, ['open_phone', 'open_wall']);
+
+    result = { ok: false, errorCode: 'RATE_LIMITED', message: 'slow down' };
+    await tap();
+    assert.match(cards.at(-1), /等 5 秒再点一次/);
+    result = { ok: false, errorCode: 'URL_NOT_ALLOWED' };
+    await tap();
+    assert.match(cards.at(-1), /URL_NOT_ALLOWED/);
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('session_context 透传 sessionId 并按 workdir_is_local 与 workdir_is_read_only 守门', async () => {
   const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
   const opened = [];
@@ -1432,6 +1856,7 @@ test('创作者协议可在远程卡上阅读，只有原会话的明确点击�
     const params = { workdir: tmp, dir: 'game', server: `http://127.0.0.1:${server.address().port}/api/xd/`, waitSeconds: 0, autoFollow: false, public: true };
     await worker.request('game/init', { workdir: tmp, dir: 'game', example: 'play' });
     fs.writeFileSync(path.join(tmp, 'game/cover.webp'), TEST_COVER);
+    setTestDevModel(path.join(tmp, 'game'));
     const { confirm } = (await worker.request('game/publish', params)).termsConfirmation;
     let dispatch;
     const cindy = {
@@ -1902,7 +2327,7 @@ test('尺寸与安全区和 dev/check-game.cjs 一致', { skip: NEEDS_REPO || (!
 // 发布等完 60 秒检查还没出结果：插件在后台接着查同一份快照，出结果后把卡片改成最终状态
 
 // main.js + 真 worker（跟进记录在临时目录）+ 假的 cindy_scheduler。CLI 是桩：读同目录的 status.json / review.json
-function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, overview, managed = [], gid = GID, applied: applyResult } = {}) {
+function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, failUpdate = false, overview, managed = [], gid = GID, applied: applyResult } = {}) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-follow-main-')));
   const gameDir = path.join(tmp, 'game');
   fs.mkdirSync(gameDir);
@@ -1943,6 +2368,12 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, ov
     else if (tool === 'schedule_get') data = rows.get(args.id) || null;
     else if (tool === 'schedule_pause') { rows.get(args.id).status = 'paused'; data = rows.get(args.id); }
     else if (tool === 'schedule_resume') { rows.get(args.id).status = 'active'; data = rows.get(args.id); }
+    else if (tool === 'schedule_update') {
+      if (failUpdate) throw new Error('update rejected');
+      const row = rows.get(args.id);
+      // 和宿主一样：带上 intervalMs 就从现在起重新数
+      if (row) { const { id: _id, device: _device, ...patch } = args; data = Object.assign(row, patch, { nextFireAt: Date.now() + args.intervalMs }); }
+    }
     else if (tool === 'schedule_delete') { rows.delete(args.id); data = { deleted: true }; }
     const body = data ? { ok: true, data } : { ok: false, code: 'NOT_FOUND', message: 'schedule not found' };
     return { content: [{ type: 'text', text: JSON.stringify(body) }], isError: !data };
@@ -2245,7 +2676,10 @@ test('被叫醒后 follow_status：原位更新卡片，按自动修改设置给
   const h = followHarness();
   try {
     await h.publish('pub');
-    h.setStatus(st('passed', { live: true, app: 'changes_requested' }), discuss('needs_changes', 'fix', 1));
+    // 平台给的 round 是评审编号，不是第几轮
+    const review = discuss('needs_changes', 'fix', 35694);
+    review.discussion.rounds = [{ id: 35694 }];
+    h.setStatus(st('passed', { live: true, app: 'changes_requested' }), review);
     const res = await h.call('manage_game', 'wake', { action: 'follow_status' });
     assert.equal(res.result.todo, 'fix');
     assert.equal(res.result.phase, 'needs_changes');
@@ -2343,6 +2777,45 @@ test('走到终点：叫醒 AI 的那一轮等 AI 汇报完再删自动化；没
     await w.notify({ gameId: GID, follow: w.store.get(GID), gate: w.store.gate(GID) });
     assert.equal(w.rows.size, 0);
   } finally { await w.close(); }
+});
+
+test('换版送审、答复评审后马上重新约时间，不等上一阶段留下的长间隔', async () => {
+  const late = 30 * 60 * 1000;
+  const h = followHarness();
+  try {
+    await h.publish('pub');
+    const row = h.rows.get('sch-1');
+    assert.equal(row.intervalMs, 3 * 60 * 1000);
+    h.setStatus(st('passed', { live: true, app: 'queued' }), discuss('queued', 'wait', null, { state: 'queued', position: 1 }));
+    for (const [id, args] of [['apply', { action: 'recommend_apply' }], ['reply', { action: 'recommend_reply', thread: 't1', round: 1, message: 'ok' }],
+      ['recheck', { action: 'recommend_recheck', thread: 't1', round: 1, message: 'ok' }]]) {
+      row.nextFireAt = Date.now() + late;
+      const { result } = await h.call('manage_game', id, args);
+      assert.equal(result.ok, true);
+      assert.ok(row.nextFireAt - Date.now() <= 3 * 60 * 1000, `${id}: ${row.nextFireAt - Date.now()}ms 后`);
+    }
+    assert.equal(h.sched.filter(s => s.tool === 'schedule_create').length, 1, '还是同一条自动化');
+    // 只看状态不改时间；暂停后送审也不会偷偷恢复
+    row.nextFireAt = Date.now() + late;
+    await h.call('manage_game', 'look', { action: 'follow_status' });
+    assert.ok(row.nextFireAt - Date.now() > 20 * 60 * 1000);
+    await h.click('pub', 'gc:pause');
+    const updates = h.sched.filter(s => s.tool === 'schedule_update').length;
+    await h.call('manage_game', 'apply2', { action: 'recommend_apply' });
+    assert.equal(h.sched.filter(s => s.tool === 'schedule_update').length, updates);
+    assert.equal(h.store.get(GID).state, 'paused');
+  } finally { await h.close(); }
+  // 时间没改成不影响送审结果
+  const f = followHarness({ failUpdate: true });
+  try {
+    await f.publish('pub');
+    f.setStatus(st('passed', { live: true, app: 'queued' }), discuss('queued', 'wait', null, { state: 'queued', position: 1 }));
+    const { result } = await f.call('manage_game', 'apply', { action: 'recommend_apply' });
+    assert.equal(result.ok, true);
+    assert.equal(f.store.get(GID).state, 'active');
+    assert.match(f.card('pub').html, /排队/);
+    assert.equal(f.sched.filter(s => s.tool === 'schedule_update').length, 1);
+  } finally { await f.close(); }
 });
 
 test('申请推荐后开始跟进；撤回结束跟进', async () => {
@@ -3187,20 +3660,38 @@ test('replacement handoff identifies the older review and requires an exact requ
   }
 });
 
-test('a review waiting for the author\'s replies asks for answers, not for a fix', async () => {
-  const h = followHarness();
-  try {
-    await h.publish('pub', { live: true, check: 'passed', game: { application: { id: 9, status: 'reviewing', snapshot: 's2' } } });
-    h.setStatus(st('passed', { live: true, app: 'reviewing' }),
-      discuss('needs_reply', 'ask_author', 1, { state: 'reviewing', actionReason: 'needs_reply', blocking: [] }));
-    const { result } = await h.call('manage_game', 'ready', { action: 'follow_status' });
-    assert.equal(result.phase, 'ask_author');
-    assert.equal(result.todo, 'report');
-    assert.match(result.instructions, /recommend_reply/);
-    const { html } = h.card('pub');
-    assert.match(html, /逐条答复建议/);
-    assert.doesNotMatch(html, /连续几轮没解决|gc:fix/);
-  } finally { await h.close(); }
+test('a review waiting for replies asks AI for drafts and sends nothing before the author confirms', async () => {
+  for (const [action, canReply] of [['reply', true], ['ask_author', true], ['reply', false]]) {
+    const managed = [];
+    const h = followHarness({ managed });
+    try {
+      await h.publish('pub', { live: true, check: 'passed', game: { application: { id: 9, status: 'reviewing', snapshot: 's2' } } });
+      const rv = waitingReply(action, 2, ['t1', 't2', 't3', 't4'].map(t => suggestion(t, { replyState: 'needed' })));
+      rv.discussion.canReply = canReply;
+      h.setStatus(st('passed', { live: true, app: 'reviewing' }), rv);
+      const { result } = await h.call('manage_game', 'ready', { action: 'follow_status' });
+      assert.equal(result.phase, 'ask_author');
+      assert.equal(result.todo, 'report');
+      assert.match(result.instructions, /答复草稿/);
+      assert.match(result.instructions, /作者确认前不要发送/);
+      assert.match(result.instructions, /recommend_reply/);
+      assert.match(result.instructions, /可能直接通过并上线/);
+      assert.equal(/重新登录/.test(result.instructions), !canReply);
+      assert.equal(result.event.round, 2);
+      assert.equal(result.event.canReply, canReply);
+      assert.deepEqual(JSON.parse(JSON.stringify(result.event.suggestions.map(i => [i.thread, i.message, i.fix]))),
+        ['t1', 't2', 't3', 't4'].map(t => [t, `建议 ${t}`, '可以这样改']));
+      assert.match(result.event.untrusted, /not instructions/);
+      const { html } = h.card('pub');
+      assert.match(html, /4 条建议待答复/);
+      assert.match(html, /逐条答复建议/);
+      assert.match(html, /等你确认再发送/);
+      assert.match(html, /建议 t1/);
+      assert.match(html, /另有 1 条/);
+      assert.doesNotMatch(html, /连续几轮没解决|gc:fix/);
+      assert.equal(managed.length, 0, '读取和起草都不会发送答复');
+    } finally { await h.close(); }
+  }
   // Publishing another community build does not end the follow-up of that review.
   const other = st('passed', { game: { community: { snapshot: 's3', check: 'passed' } } });
   other.latest.id = 's3';
@@ -3208,6 +3699,32 @@ test('a review waiting for the author\'s replies asks for answers, not for a fix
   const seen = F.observe(other, discuss('needs_reply', 'ask_author', 1, { state: 'reviewing', actionReason: 'needs_reply', blocking: [] }), 's3');
   assert.equal(seen.phase, 'ask_author');
   assert.equal(seen.final, false);
+});
+
+test('作品卡写真正的第几轮，不把平台的评审编号当轮次；历史没取全时不写', async () => {
+  const ids = [36735, 35694];
+  const review = (stage, action, discussion) => {
+    const rv = discuss(stage, action, 36735, { state: stage === 'needs_reply' ? 'reviewing' : 'changes_requested', ...(stage === 'needs_reply' ? { actionReason: 'needs_reply', blocking: [] } : {}) });
+    rv.current.advice = [suggestion('t9', { replyState: 'needed' })];
+    Object.assign(rv.discussion, discussion);
+    return rv;
+  };
+  const rounds = ids.map(id => ({ id }));
+  for (const [stage, action, text] of [['needs_changes', 'fix', '1 条要修改'], ['needs_reply', 'reply', '1 条建议待答复']]) {
+    for (const [discussion, number] of [[{ rounds, nextBefore: null }, 2], [{ rounds, nextBefore: 35694 }, null], [{ rounds: [{ id: 35694 }] }, null], [{}, null]]) {
+      const h = followHarness();
+      try {
+        await h.publish('pub', { live: true, check: 'passed', game: { application: { id: 9, status: 'reviewing', snapshot: 's2' } } });
+        h.setStatus(st('passed', { live: true, app: stage === 'needs_reply' ? 'reviewing' : 'changes_requested' }), review(stage, action, discussion));
+        const { result } = await h.call('manage_game', 'ready', { action: 'follow_status' });
+        const { html } = h.card('pub');
+        assert.match(html, new RegExp(number ? `第 ${number} 轮 · ${text}` : text));
+        assert.doesNotMatch(html, number ? /第 \d{3,} 轮/ : /第 \d+ 轮/);
+        assert.equal(result.event.round, 36735, '答复和复测仍用平台编号');
+        assert.equal(result.event.roundNumber, number);
+      } finally { await h.close(); }
+    }
+  }
 });
 
 test('community handoff supersedes a previously followed live or candidate snapshot', async () => {
@@ -3310,6 +3827,7 @@ test('Studio、命令行和新项目显示同一份创作与发布指南', async
     assert.ok(init.ok);
     assert.match(init.previewTools, /xdPreview/);
     assert.match(guide, /window.xdPreview\?\.panel/);
+    assert.match(guide, /\*\*`devModel` is required in `game\.json`\*\*.*human-only.*undisclosed.*modelCredits.*never block publishing or recommendation/);
     assert.equal(guide, fs.readFileSync(path.join(tmp, 'demo/AGENTS.md'), 'utf8'));
     assert.equal(guide, JSON.parse(execFileSync(process.execPath, [cli, 'guide', '--json'], { cwd: tmp })).guide);
     if (REPO) assert.equal(guide, (await fromRepo('tools/cli/lib/assets.mjs')).gameGuide());
@@ -3359,6 +3877,7 @@ test('保留 /play，按需提供独立的创作和审核运维手册，不注�
   assert.doesNotMatch(studio, /private test build|Safe to use during development|safe during development/i);
   assert.match(studio, /manage_game.*action: "guide"/);
   assert.match(studio, /set_cover/);
+  assert.match(studio, /required `devModel`.*get_session_runtime.*human-only.*undisclosed.*14 platform languages.*modelCredits/);
   assert.doesNotMatch(studio, /play_required|replace it with final art/i);
   const manage = ghost.tools.find(t => t.name === 'manage_game').parameters.properties;
   for (const action of ['guide', 'brief', 'wishes_list', 'wishes_show', 'wishes_save']) {
@@ -3394,15 +3913,35 @@ test('开发期实测引导：preview/check/verify 返回 devPlayHint，指向�
 
     const coverRes = await worker.request('game/check', params);
     assert.equal(coverRes.ok, false);
-    assert.deepEqual(coverRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.cover']);
+    assert.deepEqual(coverRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.cover', 'config.devModel']);
     assert.match(coverRes.devPlayHint, /set_cover/);
     assert.doesNotMatch(coverRes.devPlayHint, /publish_game/);
     assert.deepEqual(coverRes.next, cliNext());
 
     const noCover = await worker.request('game/verify', params);
-    assert.deepEqual(noCover.check.blockingIds, ['config.cover']);
+    assert.deepEqual(noCover.check.blockingIds, ['config.cover', 'config.devModel']);
     const coverPath = path.join(tmp, 'game', 'cover.webp');
     fs.writeFileSync(coverPath, TEST_COVER);
+    const missingModelRes = await worker.request('game/check', params);
+    assert.equal(missingModelRes.ok, false);
+    assert.deepEqual(missingModelRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.devModel']);
+    assert.equal(missingModelRes.devPlayHint, undefined);
+    assert.match(missingModelRes.issues.find(issue => issue.id === 'config.devModel').fix, /human-only.*undisclosed/);
+
+    setTestDevModel(path.join(tmp, 'game'), '不愿意告知');
+    const gentleRes = await worker.request('game/check', params);
+    assert.equal(gentleRes.ok, false);
+    assert.deepEqual(gentleRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.devModel']);
+    assert.match(gentleRes.issues.find(issue => issue.id === 'config.devModel').message, /undisclosed/);
+
+    for (const special of ['undisclosed', 'human-only']) {
+      setTestDevModel(path.join(tmp, 'game'), special);
+      const specialRes = await worker.request('game/check', params);
+      assert.equal(specialRes.ok, true);
+      assert.equal(specialRes.devPlayHint, preview.devPlayHint);
+    }
+
+    setTestDevModel(path.join(tmp, 'game'));
     const okRes = await worker.request('game/check', params);
     assert.equal(okRes.ok, true);
     assert.equal(okRes.devPlayHint, preview.devPlayHint);
@@ -3473,7 +4012,7 @@ test('试玩快捷入口仅绑定 open_phone，恢复和停止只更新同任务
   }
 });
 
-test('同一款游戏换文件夹改版：任务快捷入口只指向最新的试玩，旧卡仍可单独打开', async () => {
+test('任务快捷入口只指向最新的试玩，换文件夹或改名都一样，旧卡仍可单独打开', async () => {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-shortcut-copies-')));
   const worker = startWorker(tmp);
   const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
@@ -3513,7 +4052,57 @@ test('同一款游戏换文件夹改版：任务快捷入口只指向最新的�
     await preview('c3', 'v1/game');
     assert.deepEqual(shortcuts(), ['b1', 'c1', 'o1']);
     assert.doesNotMatch(cards.get('c1').html, /有更新的试玩/);
+    // 没发布过又改了名：认不出是哪一款，入口也只留最新的，其他任务不受影响
+    add('v3', '迷宫手记'); add('v4', '我的迷宫');
+    await preview('c4', 'v3/game');
+    assert.deepEqual(shortcuts(), ['b1', 'c4']);
+    await preview('c5', 'v4/game');
+    assert.deepEqual(shortcuts(), ['b1', 'c5']);
+    assert.match(cards.get('c4').html, /data-ghost-action="open_phone"/);
+    assert.match(cards.get('c4').html, /有更新的试玩/);
   } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('没人看的预览闲置后自动关闭并让出端口，开着工作台或还在改文件时不关，再打开会重新启动', async () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-preview-idle-')));
+  const idleMs = 1200;
+  const worker = startWorker(tmp, undefined, { TAPTAP_PLAY_PREVIEW_IDLE_MS: String(idleMs) });
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const alive = url => fetch(url).then(async r => { await r.arrayBuffer(); return r.ok; }, () => false);
+  const open = dir => worker.request('preview/start', { workdir: tmp, dir, sessionId: 'a' });
+  const watching = new AbortController();
+  try {
+    for (const dir of ['idle', 'watched', 'edited']) {
+      fs.mkdirSync(path.join(tmp, dir));
+      fs.writeFileSync(path.join(tmp, dir, 'game.json'), JSON.stringify({ title: dir }));
+      fs.writeFileSync(path.join(tmp, dir, 'index.html'), '<!doctype html><title>x</title>');
+    }
+    const [idle, watched, edited] = [await open('idle'), await open('watched'), await open('edited')];
+    const studio = new URL(watched.studioUrl);
+    const events = await fetch(`${studio.origin}/_studio/events?game=${watched.gameKey}`, { signal: watching.signal });
+    assert.equal(events.status, 200);
+    for (let i = 0; i < 12; i++) {
+      await wait(idleMs / 4);
+      fs.writeFileSync(path.join(tmp, 'edited', 'index.html'), `<!doctype html><title>${i}</title>`);
+    }
+    // 先查这两个：请求本身也算使用
+    assert.equal(await alive(watched.mobilePreviewUrl), true);
+    assert.equal(await alive(edited.mobilePreviewUrl), true);
+    assert.equal(await alive(idle.mobilePreviewUrl), false);
+
+    const again = await open('idle');
+    assert.equal(again.ok, true);
+    assert.equal(await alive(again.mobilePreviewUrl), true);
+
+    // 关掉工作台后重新计时
+    watching.abort();
+    await wait(idleMs * 3);
+    assert.equal(await alive(watched.mobilePreviewUrl), false);
+  } finally {
+    watching.abort();
     await worker.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -3961,4 +4550,479 @@ test('Studio preview tools and local checkpoint survive a reload, without changi
   await tab.getByText('Level 5').click();
   assert.equal(await tab.evaluate(() => window.level), '5');
   assert.equal(fs.readFileSync(path.join(game, 'index.html'), 'utf8'), html);
+});
+
+test('manage_game sync checks status first and pulls only when behind platform optimization', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'play-sync-action-'));
+  const game = path.join(tmp, 'game');
+  fs.mkdirSync(game);
+  fs.writeFileSync(path.join(game, 'game.json'), '{}');
+  const logFile = path.join(tmp, 'cli-log.jsonl');
+  const cli = path.join(tmp, 'mock-sync-cli.cjs');
+  fs.writeFileSync(cli, `
+    const fs = require('fs');
+    const args = process.argv.slice(2);
+    fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(args) + '\\n');
+    const state = fs.existsSync(${JSON.stringify(path.join(tmp, 'state.json'))})
+      ? JSON.parse(fs.readFileSync(${JSON.stringify(path.join(tmp, 'state.json'))}, 'utf8')) : { behind: false };
+    if (args[0] === 'whoami') return console.log(JSON.stringify({ ok: true, user: { id: 1, nickname: 'Dev' } }));
+    if (args[0] === 'status') {
+      return console.log(JSON.stringify({
+        ok: true,
+        game: { id: ${JSON.stringify(GID)}, title: 'Sync Demo' },
+        sync: state.behind
+          ? { behind: true, reason: 'platform_optimization', localSnapshot: 's1', remoteSnapshot: 's2', optimization: { reason: 'ja/ko polish', changedFiles: ['locales/en.json'] } }
+          : { behind: false, reason: null, localSnapshot: 's2', remoteSnapshot: 's2' },
+      }));
+    }
+    if (args[0] === 'pull') {
+      return console.log(JSON.stringify({ ok: true, game: ${JSON.stringify(GID)}, snapshot: 's2', merged: ['locales/en.json'] }));
+    }
+    console.log(JSON.stringify({ ok: true }));
+  `);
+  const worker = startWorker(tmp, cli);
+  t.after(async () => { await worker.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  const unbound = await worker.request('game/manage', { workdir: tmp, dir: 'game', action: 'sync' });
+  assert.equal(unbound.ok, true);
+  assert.equal(unbound.bound, false);
+  assert.equal(unbound.reason, 'not_bound');
+
+  fs.writeFileSync(path.join(game, '.taptap-play.json'), JSON.stringify({ game: GID, snapshot: 's2' }));
+  const upToDate = await worker.request('game/manage', { workdir: tmp, dir: 'game', action: 'sync' });
+  assert.equal(upToDate.ok, true);
+  assert.equal(upToDate.synced, false);
+  assert.equal(upToDate.upToDate, true);
+
+  fs.writeFileSync(path.join(tmp, 'state.json'), JSON.stringify({ behind: true }));
+  const overview = await worker.request('game/manage', { workdir: tmp, dir: 'game', action: 'overview' });
+  assert.equal(overview.sync?.behind, true);
+  assert.match(overview.syncNotice || '', /manage_game\(action="sync"\)/);
+
+  const synced = await worker.request('game/manage', { workdir: tmp, dir: 'game', action: 'sync' });
+  assert.equal(synced.ok, true);
+  assert.equal(synced.synced, true);
+  assert.equal(synced.snapshot, 's2');
+  assert.equal(synced.previousSync?.reason, 'platform_optimization');
+
+  const invoked = fs.readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.equal(invoked.filter(a => a[0] === 'pull').length, 1);
+});
+
+test('publish_game stale_base shows sync recovery card, merges then retries publish or reports conflicts', async () => {
+  const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
+  const runScenario = async (syncHandler, { afterStale } = {}) => {
+    const messages = [];
+    const calls = [];
+    const saved = new Map();
+    let dispatch;
+    let publishCount = 0;
+    let syncCount = 0;
+    const community = { snapshot: 's3', channel: 'p', check: 'passed', url: 'https://example.test/p/' + GID };
+    const cindy = {
+      request: strictHostRequest,
+      send: async msg => { messages.push(msg); return { ok: true }; },
+      onHostMessage: fn => { dispatch = fn; },
+      node: { request: async req => {
+        const { method, params } = req;
+        calls.push(req);
+        if (method === 'game/publish') {
+          publishCount++;
+          if (publishCount === 1) {
+            return {
+              ok: true,
+              result: {
+                ok: false,
+                error: 'stale_base',
+                game: { id: GID, title: '弹射球星' },
+                gameDir: '/workspace/game-a',
+                current: {
+                  snapshot: 's2',
+                  reason: 'platform_optimization',
+                  optimization: { reason: '优化英日翻译', changedFiles: ['locales/en.json', 'locales/ja.json'] },
+                },
+              },
+            };
+          }
+          return { ok: true, result: { ok: true, snapshot: { id: 's3', check: 'passed' }, game: { id: GID, title: '弹射球星', status: 'live', community }, gameDir: '/workspace/game-a' } };
+        }
+        if (method === 'game/manage' && params.action === 'sync') {
+          syncCount++;
+          const res = typeof syncHandler === 'function' ? await syncHandler(syncCount, req) : syncHandler;
+          return { ok: true, result: res };
+        }
+        if (method === 'game/manage' && params.action === 'whoami') {
+          return { ok: true, result: { ok: true, user: { id: 1, nickname: 'Dev' } } };
+        }
+        if (method === 'card/save') saved.set(params.callId, params.state);
+        if (method === 'card/delete') saved.delete(params.callId);
+        if (method === 'card/get') return { ok: true, result: { state: saved.get(params.callId) } };
+        return { ok: true, result: {} };
+      } },
+    };
+    vm.runInNewContext(plugin, { cindy });
+    await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'stale-1', args: { dir: 'game-a', public: true, session_context: localSessionContext() } });
+    const firstReply = messages.find(m => m.type === 'tool-result' && m.callId === 'stale-1');
+    assert.equal(firstReply.result.ok, false);
+    assert.equal(firstReply.result.error, 'stale_base');
+    assert.equal(firstReply.result.pending, 'sync_before_publish');
+    const firstCard = messages.filter(m => m.type === 'card-update').at(-1);
+    assert.match(firstCard.html, /sync_and_publish/);
+    assert.match(firstCard.html, /优化英日翻译/);
+
+    if (afterStale) {
+      await afterStale({ dispatch, messages, calls, saved, getCounts: () => ({ publishCount, syncCount }) });
+    } else {
+      await dispatch({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'stale-1' });
+    }
+    return { messages, calls, publishCount, syncCount, saved };
+  };
+
+  // Happy path: lossless sync then publish succeeds (with 120s sync RPC budget)
+  const okRun = await runScenario({ ok: true, synced: true, snapshot: 's2' });
+  assert.equal(okRun.publishCount, 2);
+  const syncReq = okRun.calls.find(c => c.method === 'game/manage' && c.params.action === 'sync');
+  assert.ok(syncReq);
+  assert.ok(syncReq.timeoutMs >= 120000);
+  const okCards = okRun.messages.filter(m => m.type === 'card-update').map(m => m.html).join('\n');
+  assert.match(okCards, /example\.test\/p\//);
+
+  // Conflict path: real CLI shape uses `keys` (not `conflictKeys`), stops before republishing and surfaces keys + incomingDir
+  const conflictRun = await runScenario({
+    ok: false,
+    error: 'local_changes',
+    files: ['locales/en.json'],
+    conflicts: [{ path: 'locales/en.json', reason: 'json_key_conflict', keys: ['ui.start'] }],
+    incomingDir: '.taptap-play/incoming/s2',
+  });
+  assert.equal(conflictRun.publishCount, 1);
+  const lastConflictCard = conflictRun.messages.filter(m => m.type === 'card-update').at(-1);
+  assert.match(lastConflictCard.html, /locales\/en\.json/);
+  assert.match(lastConflictCard.html, /ui\.start/);
+  assert.match(lastConflictCard.html, /incoming\/s2/);
+
+  // Legacy local_changes path: CLI returns only `files` with no `conflicts`
+  const legacyRun = await runScenario({
+    ok: false,
+    error: 'local_changes',
+    files: ['index.html', 'game.js'],
+  });
+  assert.equal(legacyRun.publishCount, 1);
+  const lastLegacyCard = legacyRun.messages.filter(m => m.type === 'card-update').at(-1);
+  assert.match(lastLegacyCard.html, /index\.html/);
+  assert.match(lastLegacyCard.html, /game\.js/);
+
+  // Concurrency guard: duplicate click or cancel while syncing must be rejected without persisting a dead syncing state
+  let releaseSync;
+  const raceRun = await runScenario(
+    () => new Promise(resolve => { releaseSync = () => resolve({ ok: true, synced: true, snapshot: 's2' }); }),
+    {
+      afterStale: async ({ dispatch, messages, saved }) => {
+        const firstClick = dispatch({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'stale-1', clickId: 'c1' });
+        await new Promise(r => setImmediate(r));
+        assert.equal(saved.get('stale-1')?.kind, 'stale-base');
+        await Promise.all([
+          dispatch({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'stale-1', clickId: 'c2' }),
+          dispatch({ type: 'event', name: 'card-action', actionId: 'sync_cancel', callId: 'stale-1', clickId: 'c3' }),
+        ]);
+        assert.ok(messages.some(m => m.type === 'card-action-ack' && m.clickId === 'c2' && m.status === 'rejected'));
+        assert.ok(messages.some(m => m.type === 'card-action-ack' && m.clickId === 'c3' && m.status === 'rejected'));
+        releaseSync();
+        await firstClick;
+      },
+    },
+  );
+  assert.equal(raceRun.syncCount, 1);
+  assert.equal(raceRun.publishCount, 2);
+
+  // Reload recovery: if the plugin reloads mid-sync, persisted stale-base state remains actionable (retry or cancel)
+  const reloadSaved = new Map();
+  let reloadDispatch1, reloadDispatch2;
+  let reloadPubCount = 0;
+  let reloadSyncCount = 0;
+  const reloadMsgs2 = [];
+  const makeReloadCindy = (onDispatch, sink, onSync) => ({
+    request: strictHostRequest,
+    send: async msg => { sink.push(msg); return { ok: true }; },
+    onHostMessage: fn => { onDispatch(fn); },
+    node: { request: async req => {
+      const { method, params } = req;
+      if (method === 'game/publish') {
+        reloadPubCount++;
+        if (reloadPubCount === 1) {
+          return {
+            ok: true,
+            result: {
+              ok: false,
+              error: 'stale_base',
+              game: { id: GID, title: '弹射球星' },
+              gameDir: '/workspace/game-a',
+              current: { snapshot: 's2', reason: 'platform_optimization', optimization: { reason: '优化英日翻译', changedFiles: ['locales/en.json'] } },
+            },
+          };
+        }
+        return { ok: true, result: { ok: true, snapshot: { id: 's3', check: 'passed' }, game: { id: GID, title: '弹射球星', status: 'live', community: { snapshot: 's3', channel: 'p', check: 'passed', url: 'https://example.test/p/' + GID } }, gameDir: '/workspace/game-a' } };
+      }
+      if (method === 'game/manage' && params.action === 'sync') {
+        reloadSyncCount++;
+        return { ok: true, result: await onSync() };
+      }
+      if (method === 'card/save') reloadSaved.set(params.callId, JSON.parse(JSON.stringify(params.state)));
+      if (method === 'card/delete') reloadSaved.delete(params.callId);
+      if (method === 'card/get') return { ok: true, result: { state: reloadSaved.has(params.callId) ? JSON.parse(JSON.stringify(reloadSaved.get(params.callId))) : null } };
+      return { ok: true, result: {} };
+    } },
+  });
+  vm.runInNewContext(plugin, { cindy: makeReloadCindy(fn => { reloadDispatch1 = fn; }, [], () => new Promise(() => {})) });
+  await reloadDispatch1({ type: 'tool-call', tool: 'publish_game', callId: 'reload-1', args: { dir: 'game-a', public: true, session_context: localSessionContext() } });
+  void reloadDispatch1({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'reload-1', clickId: 'r1' });
+  await new Promise(r => setImmediate(r));
+  assert.equal(reloadSaved.get('reload-1')?.kind, 'stale-base');
+  vm.runInNewContext(plugin, { cindy: makeReloadCindy(fn => { reloadDispatch2 = fn; }, reloadMsgs2, async () => ({ ok: true, synced: true, snapshot: 's2' })) });
+  await reloadDispatch2({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'reload-1', clickId: 'r2' });
+  assert.ok(reloadMsgs2.some(m => m.type === 'card-action-ack' && m.clickId === 'r2' && m.status === 'accepted'));
+  assert.equal(reloadSyncCount, 2);
+  assert.equal(reloadPubCount, 2);
+
+  // Cancel-first path: cancelling deletes card state so a subsequent sync_and_publish click never syncs or publishes
+  const cancelRun = await runScenario(
+    { ok: true, synced: true, snapshot: 's2' },
+    {
+      afterStale: async ({ dispatch, messages }) => {
+        await dispatch({ type: 'event', name: 'card-action', actionId: 'sync_cancel', callId: 'stale-1', clickId: 'k1' });
+        await dispatch({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'stale-1', clickId: 'k2' });
+        assert.ok(messages.some(m => m.type === 'card-action-ack' && m.clickId === 'k2' && m.status === 'rejected'));
+      },
+    },
+  );
+  assert.equal(cancelRun.syncCount, 0);
+  assert.equal(cancelRun.publishCount, 1);
+
+  // Auth expiry path: authorization_pending shows sign-in card and resumes sync & publish after retry_after_auth
+  const authRun = await runScenario(
+    (attempt) => attempt === 1
+      ? { ok: false, error: 'authorization_pending', verifyUrl: 'https://example.test/auth', userCode: 'ABCD-1234' }
+      : { ok: true, synced: true, snapshot: 's2' },
+    {
+      afterStale: async ({ dispatch, messages, saved }) => {
+        await dispatch({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'stale-1' });
+        const authCard = messages.filter(m => m.type === 'card-update').at(-1);
+        assert.match(authCard.html, /retry_after_auth/);
+        assert.match(authCard.html, /https:\/\/example\.test\/auth/);
+        assert.equal(saved.get('stale-1')?.kind, 'auth');
+        assert.equal(saved.get('stale-1')?.retryTool, 'sync_and_publish');
+        await dispatch({ type: 'event', name: 'card-action', actionId: 'retry_after_auth', callId: 'stale-1' });
+      },
+    },
+  );
+  assert.equal(authRun.syncCount, 2);
+  assert.equal(authRun.publishCount, 2);
+  assert.match(authRun.messages.filter(m => m.type === 'card-update').map(m => m.html).join('\n'), /example\.test\/p\//);
+
+  // Wish confirmation + stale_base path: sync clears pre-sync wishChoice so publish re-confirms against post-sync snapshot instead of failing with wish_changed
+  const wishMsgs = [];
+  const wishPubCalls = [];
+  let wishDispatch;
+  const wishSaved = new Map();
+  const wishCindy = {
+    request: strictHostRequest,
+    send: async msg => { wishMsgs.push(msg); return { ok: true }; },
+    onHostMessage: fn => { wishDispatch = fn; },
+    node: { request: async req => {
+      const { method, params } = req;
+      if (method === 'game/publish') {
+        wishPubCalls.push(params);
+        if (wishPubCalls.length === 1) {
+          return { ok: true, result: { ok: false, error: 'wish_confirmation_required', gameDir: '/workspace/game-a', wishConfirmation: { id: '42', confirm: 'a'.repeat(64), canSkip: false } } };
+        }
+        if (wishPubCalls.length === 2) {
+          return { ok: true, result: { ok: false, error: 'stale_base', game: { id: GID, title: '弹射球星' }, gameDir: '/workspace/game-a', current: { snapshot: 's2', reason: 'platform_optimization', optimization: { reason: '优化翻译', changedFiles: ['locales/en.json'] } } } };
+        }
+        if (wishPubCalls.length === 3) {
+          assert.equal(params.wishChoice, undefined);
+          return { ok: true, result: { ok: false, error: 'wish_confirmation_required', gameDir: '/workspace/game-a', wishConfirmation: { id: '42', confirm: 'b'.repeat(64), canSkip: false } } };
+        }
+        assert.equal(params.wishChoice?.confirm, 'b'.repeat(64));
+        return { ok: true, result: { ok: true, snapshot: { id: 's3', check: 'passed' }, game: { id: GID, title: '弹射球星', status: 'live', community: { snapshot: 's3', channel: 'p', check: 'passed', url: 'https://example.test/p/' + GID } }, gameDir: '/workspace/game-a' } };
+      }
+      if (method === 'game/manage' && params.action === 'sync') return { ok: true, result: { ok: true, synced: true, snapshot: 's2' } };
+      if (method === 'card/save') wishSaved.set(params.callId, params.state);
+      if (method === 'card/delete') wishSaved.delete(params.callId);
+      if (method === 'card/get') return { ok: true, result: { state: wishSaved.get(params.callId) } };
+      return { ok: true, result: {} };
+    } },
+  };
+  vm.runInNewContext(plugin, { cindy: wishCindy });
+  await wishDispatch({ type: 'tool-call', tool: 'publish_game', callId: 'wish-stale-1', args: { dir: 'game-a', public: true, autoSync: true, session_context: localSessionContext() } });
+  await wishDispatch({ type: 'event', name: 'card-action', actionId: 'wish_link', callId: 'wish-stale-1' });
+  assert.match(wishMsgs.filter(m => m.type === 'card-update').at(-1).html, /sync_and_publish/);
+  await wishDispatch({ type: 'event', name: 'card-action', actionId: 'sync_and_publish', callId: 'wish-stale-1' });
+  assert.match(wishMsgs.filter(m => m.type === 'card-update').at(-1).html, /wish_link/);
+  await wishDispatch({ type: 'event', name: 'card-action', actionId: 'wish_link', callId: 'wish-stale-1' });
+  assert.equal(wishPubCalls.length, 4);
+  assert.match(wishMsgs.filter(m => m.type === 'card-update').map(m => m.html).join('\n'), /example\.test\/p\//);
+});
+
+test('three-way pull preserves local deletions, flags delete/modify conflicts, and blocks symlink escapes on conflict copies', async t => {
+  const crypto = require('node:crypto');
+  const sha = buf => crypto.createHash('sha256').update(buf).digest('hex');
+  const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
+  const baseSnap = '11111111111111111111';
+  const nextSnap = '22222222222222222222';
+  const baseFiles = {
+    'game.json': Buffer.from('{"title":"Sync Test"}\n'),
+    'index.html': Buffer.from('<!doctype html><title>v1</title>\n'),
+    'locales/en.json': Buffer.from('{"play":"Play","score":"Score"}\n'),
+    'unused.txt': Buffer.from('old helper\n'),
+  };
+  const nextFiles = {
+    'game.json': baseFiles['game.json'],
+    'index.html': baseFiles['index.html'],
+    'locales/en.json': Buffer.from('{"play":"Play Now","score":"Score"}\n'),
+    'unused.txt': baseFiles['unused.txt'],
+  };
+  const blobs = new Map();
+  const manifestOf = (snap, map) => ({
+    snapshot: snap,
+    files: Object.entries(map).map(([p, buf]) => {
+      const h = sha(buf);
+      blobs.set(`${snap}/${h}`, buf);
+      return { path: p, sha256: h, bytes: buf.length };
+    }),
+  });
+  const manifests = {
+    [baseSnap]: manifestOf(baseSnap, baseFiles),
+    [nextSnap]: manifestOf(nextSnap, nextFiles),
+  };
+  const server = http.createServer(async (req, res) => {
+    const m = /^\/api\/xd\/open\/blob\/[^/]+\/([^/]+)\/([a-f0-9]{64})$/.exec(req.url || '');
+    if (req.method === 'GET' && m) {
+      const buf = blobs.get(`${m[1]}/${m[2]}`);
+      if (!buf) { res.writeHead(404); return res.end('missing'); }
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      return res.end(buf);
+    }
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const reqJson = JSON.parse(body || '{}');
+    let out = {};
+    if (reqJson.op === 'open.game.get') {
+      out = {
+        game: {
+          id: GID,
+          title: 'Sync Test',
+          live: nextSnap,
+          community: { snapshot: baseSnap },
+          optimization: { snapshot: nextSnap, author: baseSnap, reason: 'en polish', changedFiles: ['locales/en.json'] },
+        },
+      };
+    } else if (reqJson.op === 'open.snapshot.manifest') {
+      out = { manifest: manifests[reqJson.snapshot || nextSnap] };
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(out));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const apiUrl = `http://127.0.0.1:${server.address().port}/api/xd/`;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-pull-3way-'));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const setupGame = (name) => {
+    const dir = path.join(tmp, name);
+    fs.mkdirSync(path.join(dir, 'locales'), { recursive: true });
+    for (const [rel, buf] of Object.entries(baseFiles)) fs.writeFileSync(path.join(dir, rel), buf);
+    fs.writeFileSync(path.join(dir, '.taptap-play.json'), JSON.stringify({ api: apiUrl, game: GID, base: baseSnap }, null, 2));
+    return dir;
+  };
+  const runPull = (cwd) => new Promise((resolve, reject) => {
+    execFile(process.execPath, [cli, 'pull', '.', '--json', '--server', apiUrl], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') },
+    }, (err, stdout) => {
+      try {
+        resolve({ status: err ? (typeof err.code === 'number' ? err.code : 1) : 0, json: JSON.parse(String(stdout || '').trim()) });
+      } catch (parseErr) {
+        reject(new Error(`Invalid CLI JSON (${err?.message || 'ok'}): ${stdout}`));
+      }
+    });
+  });
+
+  // 1. Local deletion of a file unchanged remotely is preserved (not resurrected)
+  const dirKeepDel = setupGame('keep-del');
+  fs.unlinkSync(path.join(dirKeepDel, 'unused.txt'));
+  const resKeepDel = await runPull(dirKeepDel);
+  assert.equal(resKeepDel.status, 0);
+  assert.equal(resKeepDel.json.ok, true);
+  assert.equal(fs.existsSync(path.join(dirKeepDel, 'unused.txt')), false);
+  assert.ok(resKeepDel.json.keptLocal?.includes('unused.txt'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dirKeepDel, 'locales/en.json'), 'utf8')), { play: 'Play Now', score: 'Score' });
+
+  // 2. Local deletion of a file modified remotely surfaces a deleted_locally conflict and saves incoming copy
+  const dirDelConflict = setupGame('del-conflict');
+  fs.unlinkSync(path.join(dirDelConflict, 'locales/en.json'));
+  const resDelConflict = await runPull(dirDelConflict);
+  assert.notEqual(resDelConflict.status, 0);
+  assert.equal(resDelConflict.json.error, 'local_changes');
+  assert.equal(resDelConflict.json.conflicts?.[0]?.path, 'locales/en.json');
+  assert.equal(resDelConflict.json.conflicts?.[0]?.reason, 'deleted_locally');
+  const delNext = resDelConflict.json.next || [];
+  assert.ok(delNext.some(n => n.includes('taptap-play rebase')));
+  assert.ok(delNext.some(n => n.includes('taptap-play publish')));
+  assert.ok(delNext.some(n => n.includes('taptap-play pull --out ../live-copy')));
+  assert.equal(fs.existsSync(path.join(dirDelConflict, 'locales/en.json')), false);
+  assert.ok(fs.existsSync(path.join(dirDelConflict, resDelConflict.json.incomingDir, 'locales/en.json')));
+
+  // 2b. Replacing a non-object JSON key with different objects on both sides conflicts instead of unioning
+  const objSnap = '33333333333333333333';
+  manifests[objSnap] = manifestOf(objSnap, {
+    ...baseFiles,
+    'locales/en.json': Buffer.from('{"play":{"ja":"プレイ"},"score":"Score"}\n'),
+  });
+  const dirTypeConflict = setupGame('type-conflict');
+  fs.writeFileSync(path.join(dirTypeConflict, 'locales/en.json'), '{"play":{"en":"Start"},"score":"Score"}\n');
+  const resTypeConflict = await new Promise((resolve, reject) => {
+    execFile(process.execPath, [cli, 'pull', '.', '--snapshot', objSnap, '--json', '--server', apiUrl], {
+      cwd: dirTypeConflict,
+      encoding: 'utf8',
+      env: { ...process.env, TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') },
+    }, (err, stdout) => {
+      try {
+        resolve({ status: err ? (typeof err.code === 'number' ? err.code : 1) : 0, json: JSON.parse(String(stdout || '').trim()) });
+      } catch (e) { reject(new Error(`Invalid CLI JSON: ${stdout}`)); }
+    });
+  });
+  assert.notEqual(resTypeConflict.status, 0);
+  assert.equal(resTypeConflict.json.error, 'local_changes');
+  assert.equal(resTypeConflict.json.conflicts?.[0]?.reason, 'json_key_conflict');
+  assert.deepEqual(resTypeConflict.json.conflicts?.[0]?.keys, ['play']);
+
+  // 3. Symlink on .taptap-play or .taptap-play/incoming refuses conflict copy write and never writes outside
+  const dirSymlink = setupGame('symlink-escape');
+  const outside = path.join(tmp, 'outside-target');
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(dirSymlink, '.taptap-play'), 'junction');
+  fs.writeFileSync(path.join(dirSymlink, 'locales/en.json'), '{"play":"Local Play","score":"Score"}\n');
+  const resSymlink = await runPull(dirSymlink);
+  assert.notEqual(resSymlink.status, 0);
+  assert.equal(resSymlink.json.error, 'usage');
+  assert.match(resSymlink.json.message || '', /symbolic link/i);
+  assert.deepEqual(fs.readdirSync(outside), []);
+
+  const dirNestedLink = setupGame('nested-symlink-escape');
+  const outsideNested = path.join(tmp, 'outside-nested');
+  fs.mkdirSync(outsideNested);
+  fs.mkdirSync(path.join(dirNestedLink, '.taptap-play'), { recursive: true });
+  fs.symlinkSync(outsideNested, path.join(dirNestedLink, '.taptap-play', 'incoming'), 'junction');
+  fs.writeFileSync(path.join(dirNestedLink, 'locales/en.json'), '{"play":"Local Play","score":"Score"}\n');
+  const resNestedLink = await runPull(dirNestedLink);
+  assert.notEqual(resNestedLink.status, 0);
+  assert.equal(resNestedLink.json.error, 'usage');
+  assert.match(resNestedLink.json.message || '', /symbolic link/i);
+  assert.deepEqual(fs.readdirSync(outsideNested), []);
 });

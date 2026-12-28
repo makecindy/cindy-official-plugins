@@ -61,13 +61,15 @@ call_tool(name:"app +list", args:{dev_id:"1", page_size:50})
 
 ```text
 list_tools()                                                                   # 顶层命令
+call_tool(name:"schema", args:{names:true})                                    # 只查接口目录中的名称
 call_tool(name:"app", args:{_help:true})                                       # 浏览 app 下的 method
 call_tool(name:"schema", args:{_positional:["app","get-module"]})
 ```
 
 规则：
 
-- `list_tools(category:"<service>")` 浏览该域的操作；`call_tool(name:"schema", args:{_positional:[service, method]})` 返回完整 input/output schema,它会在 metadata 缓存到期时做一次有界刷新。真实 operation 执行前若发现 catalog 已更新，CLI 会停止并要求重跑。
+- 用 `call_tool(name:"<命令>", args:{_help:true})` 查看启动时已注册的命令、快捷流程和用途。`list_tools(category:"<service>")` 浏览该域的操作；只查接口目录中的名称可用 `call_tool(name:"schema", args:{names:true})`（可再加 `_positional:[service]` 或 `[service, resource]`），其中可能包括当前环境未启用的方法。
+- `call_tool(name:"schema", args:{_positional:[service, resource, method]})` 返回方法的输入和输出定义，它会在 metadata 缓存到期时做一次有界刷新。实际执行前若发现 catalog 已更新，CLI 会停止并要求重跑。
 - metadata 标记为 write / high-risk-write 的 operation 缺 `yes:true` 时返回 `CONFIRM_REQUIRED`。`dry_run:true` 只生成最终 HTTP 请求预览。命令接受幂等键时，预览和真实写入都要传稳定 `idempotency_key`，并在同一业务意图内复用。
 - 风险确认和协议凭证只传当前 schema 声明的字段。无法满足服务端要求时，向用户说明具体未完成事项及其影响。
 - 分页 flag 只在 operation 声明分页时注册（接口定义字段 `x-pagination`，catalog 里序列化为 `pagination`）；输出字段以 output schema 为准。
@@ -137,12 +139,12 @@ call_tool(name:"upload", args:{_positional:["./image.png"], app_id:"<id>", devel
 # 视频（预告片 / 实机录屏）→ 七牛直传，返回 videoId（后台转码）
 call_tool(name:"upload-video", args:{_positional:["<path>"], scene:"trailer", app_id:"<id>", developer_id:"<id>", dry_run:true})
 # PC 包（exe / zip）→ OSS 分片直传，返回 packageId 与生效的 launch_configs（后台解析）
-# 上传前先向用户确认 launch_exe 与是否需要 launch_arg（不传会省略 args、不会自动沿用旧包）；
+# <pc_zip> 和 <apk_path> 用本次选定的包体路径。向用户确认包内的启动文件 <launch_exe> 和启动参数，不传 launch_arg 时不会沿用旧包参数。
 # 常规迭代启动配置不变时，改用 inherit_launch_configs:true 沿用同分支上一个有效包的完整 launch_configs（与 launch_exe / launch_arg 互斥）。
-call_tool(name:"upload-pc-package", args:{_positional:["./game.zip"], launch_exe:"game.exe", launch_arg:["--windowed"], version:"1.0.0", app_id:"<id>", developer_id:"<id>", dry_run:true})
+call_tool(name:"upload-pc-package", args:{_positional:["<pc_zip>"], launch_exe:"<launch_exe>", launch_arg:["--windowed"], version:"1.0.0", app_id:"<id>", developer_id:"<id>", dry_run:true})
 call_tool(name:"upload-pc-package", args:{_positional:["<pc_zip>"], inherit_launch_configs:true, version:"1.0.1", app_id:"<id>", developer_id:"<id>", dry_run:true})
 # APK → OSS 表单直传，返回 apkId（后台解析包名 / 版本）
-call_tool(name:"upload-apk", args:{_positional:["./game.apk"], app_id:"<id>", developer_id:"<id>", dry_run:true})
+call_tool(name:"upload-apk", args:{_positional:["<apk_path>"], app_id:"<id>", developer_id:"<id>", dry_run:true})
 # H5 zip → OSS 表单直传 + 解析 + 创建 H5 version，返回 h5PackageId / h5VersionId
 call_tool(name:"upload-h5-package", args:{_positional:["<h5_zip>"], app_id:"<id>", developer_id:"<id>", dry_run:true})
 # 竖屏 H5 可加 screen_orientation:1（默认 0 横屏）

@@ -1,7 +1,7 @@
 {
   "name": "X Manager",
-  "description": "搜索 X 动态，指定已授权账号预览和发布文字、图片、MP4 视频或回复。",
-  "whenToUse": "搜索 X / Twitter 的舆情、趋势和账号动态，查询开发者余额，指定账号预览或发布图文、MP4 视频和回复。先用 x_status 核对账号和可用通道。",
+  "description": "读取 X 评论和讨论串，管理已连接账号，预览并发布图文、视频和回复。",
+  "whenToUse": "查 X / Twitter 评论、提及、讨论串、原帖、账号、私信、列表、书签、趋势、数据分析、直播、媒体、流与开发者 API。先用 x_status 核对账号，x_catalog 查操作。",
   "tools": {
     "x_status": {
       "description": "列出账号与搜索通道、每月用量。默认只读本地状态。仅用户要求查余额时传 credits_for。",
@@ -56,6 +56,15 @@
           "description": "同一份预览返回的标识。"
         }
       }
+    },
+    "x_comments": {
+      "description": "按账号读取最近 7 天的直接回复，按根帖 ID 读多层讨论，或查看提及。指定已授权的 @账号。每次一页，按 X API 计费。"
+    },
+    "x_catalog": {
+      "description": "本地查 X API v2。filter 筛选，operation 返回参数与权限，schema 查询嵌套类型。"
+    },
+    "x_api": {
+      "description": "按 x_catalog 操作名调用 X API v2。account 为指定 @账号，应用授权须显式指定 app。params 是路径参数，query 为查询参数，body 为 JSON。写入先预览，用户明确确认后原样带 preview_id 和 execute=true。"
     }
   },
   "network": {
@@ -69,8 +78,16 @@
         "hint": "按量付费的兜底通道。在 xAI 控制台创建 API key 后粘贴到这里;订阅授权不可用时自动走它。"
       },
       "x_api_oauth": {
-        "label": "X 官方 API(发帖)",
-        "hint": "只有发帖需要,用你自己的 X developer app:在 console.x.com 建 Production 环境的 app,User authentication settings 里选 Native App、回调填 http://127.0.0.1:57126/callback,保存后在 Keys and tokens 底部复制 OAuth 2.0 Client ID。"
+        "label": "X 账号授权",
+        "hint": "连接要操作的 X 账号。额外权限可在设置中勾选。"
+      }
+    }
+  },
+  "node": {
+    "secretBindings": {
+      "x_app_bearer": {
+        "label": "X 应用 Bearer Token",
+        "hint": "仅应用接口需要。在 X 开发者后台生成，独立于账号授权。"
       }
     }
   }

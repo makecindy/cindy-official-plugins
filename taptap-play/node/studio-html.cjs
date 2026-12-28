@@ -580,6 +580,7 @@ function renderZh({ gameKey, studioToken, feedOrigin, mockOrigin }) {
       <div class="card">
         <div class="card-head">
           <strong>上架外观</strong>
+          <strong id="lkDraftNotice" role="status" hidden></strong>
           <div class="seg" id="lkWhich" hidden>
             <button class="mini accent" data-which="cover" type="button">当前</button>
             <button class="mini" data-which="draft" type="button">草稿</button>
@@ -1445,7 +1446,7 @@ function renderQuality(r) {
   if (!browserUsed && r.browser && r.browser.reason) html += '<div class="hint">' + esc(r.browser.reason) + '</div>';
   if (r.transfer) {
     const t = r.transfer;
-    html += '<div class="hint">首屏估算 ' + fmtB(t.estimatedBytes) + ' / ' + fmtB(t.limitBytes) + (t.over ? '，超过上限，发布会被拦下。' : '。') + '</div>';
+    html += '<div class="hint">首屏估算 ' + fmtB(t.estimatedBytes) + ' / ' + fmtB(t.limitBytes) + (t.over ? '，超过推荐上限（申请推荐会被退回，不影响直发 /p/ 链接）。' : '。') + '</div>';
   }
   if (r.check && r.check.blocking) html += '<div class="row bad"><div><strong>静态检查有 ' + r.check.blocking + ' 项会拦发布</strong><small>' + esc((r.check.blockingIds || []).join(', ')) + '</small></div></div>';
   const sp = r.sincePrevious;
@@ -1613,8 +1614,10 @@ function renderLook(issues) {
   if (!hasDraft) lookWhich = 'cover';
   el('lkWhich').hidden = !hasDraft;
   for (const b of el('lkWhich').querySelectorAll('[data-which]')) b.classList.toggle('accent', b.dataset.which === lookWhich);
-  el('lkDraftActs').hidden = !hasDraft;
   const showDraft = lookWhich === 'draft' && hasDraft;
+  el('lkDraftActs').hidden = !showDraft;
+  el('lkDraftNotice').hidden = !showDraft;
+  el('lkDraftNotice').textContent = showDraft ? '草稿预览 · 尚未采用' : '';
   const imageQuery = '?game=' + GAME_KEY + '&t=' + lookStamp;
   const img = showDraft ? '/_studio/look/draft' + imageQuery : (look.cover ? '/_studio/look/cover' + imageQuery : '');
   const poster = look.posterValid ? look.poster : '#27272a';
@@ -1641,12 +1644,15 @@ function renderLook(issues) {
   el('lkNotes').innerHTML = notes.map(([cls, id]) => '<div class="row ' + cls + '"><div><strong>' + esc(LOOK_NOTE[id]) + '</strong></div></div>').join('');
 }
 let lookIssues = [];
+let lookRequest = 0;
 async function loadLook() {
+  const request = ++lookRequest;
   try {
     const [l, chk] = await Promise.all([
       studioApi('/_studio/api/look').then(x => x.json()),
       studioApi('/_studio/api/check').then(x => x.json()).catch(() => ({})),
     ]);
+    if (request !== lookRequest) return;
     look = l; lookStamp = Date.now(); lookIssues = chk.issues || [];
     if (look.draft && (!look.cover || look.draft.mtimeMs >= look.cover.mtimeMs) && lookWhich === 'cover' && !el('lkWhich').dataset.seen) { lookWhich = 'draft'; el('lkWhich').dataset.seen = '1'; }
     if (!look.draft) delete el('lkWhich').dataset.seen;

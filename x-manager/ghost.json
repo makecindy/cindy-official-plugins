@@ -2,10 +2,10 @@
   "schemaVersion": 3,
   "id": "x-manager",
   "name": "X Manager",
-  "description": "搜索 X 动态，指定已授权账号预览和发布文字、图片、MP4 视频或回复。",
-  "whenToUse": "搜索 X / Twitter 的舆情、趋势和账号动态，查询开发者余额，指定账号预览或发布图文、MP4 视频和回复。先用 x_status 核对账号和可用通道。",
-  "version": "1.2.0",
-  "releaseNotes": "发帖和回复可按顺序附上 1–4 张图片，支持 PNG、JPEG 和 WebP 静图，每张最多 5 MB。预览会核对每张图片，换图或调整顺序后需重新确认。",
+  "description": "读取 X 评论和讨论串，管理已连接账号，预览并发布图文、视频和回复。",
+  "whenToUse": "查 X / Twitter 评论、提及、讨论串、原帖、账号、私信、列表、书签、趋势、数据分析、直播、媒体、流与开发者 API。先用 x_status 核对账号，x_catalog 查操作。",
+  "version": "1.3.0",
+  "releaseNotes": "可按账号或原帖读取评论、提及和讨论，按页查看原文。新增 X API v2 操作目录，写入前可核对目标和参数。额外账号权限在设置中选择，应用接口单独使用可选的 Bearer Token 和按需运行的本地进程。部分操作需要重新授权或相应的 X 访问级别。",
   "minCindyVersion": "0.1.193",
   "icon": "assets/icon.png",
   "entry": "main.js",
@@ -118,6 +118,110 @@
           "account"
         ]
       }
+    },
+    {
+      "name": "x_comments",
+      "description": "按账号读取最近 7 天的直接回复，按根帖 ID 读多层讨论，或查看提及。指定已授权的 @账号。每次一页，按 X API 计费。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "replies",
+              "thread",
+              "mentions"
+            ]
+          },
+          "post_id": {
+            "type": "string"
+          },
+          "since_id": {
+            "type": "string"
+          },
+          "start_time": {
+            "type": "string"
+          },
+          "end_time": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 100
+          }
+        },
+        "required": [
+          "account"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "x_catalog",
+      "description": "本地查 X API v2。filter 筛选，operation 返回参数与权限，schema 查询嵌套类型。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "x_api",
+      "description": "按 x_catalog 操作名调用 X API v2。account 为指定 @账号，应用授权须显式指定 app。params 是路径参数，query 为查询参数，body 为 JSON。写入先预览，用户明确确认后原样带 preview_id 和 execute=true。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "account": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "query": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "body": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "execute": {
+            "type": "boolean"
+          },
+          "preview_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "additionalProperties": false
+      }
     }
   ],
   "network": {
@@ -176,9 +280,9 @@
       },
       {
         "key": "x_api_oauth",
-        "label": "X 官方 API(发帖)",
+        "label": "X 账号授权",
         "source": "oauth",
-        "hint": "只有发帖需要。要用你自己的 X developer app:在 console.x.com 建 Production 环境的 app,在 User authentication settings 里选 Native App、回调填 http://127.0.0.1:57126/callback,保存后到 Keys and tokens 底部复制 OAuth 2.0 Client ID。",
+        "hint": "连接要操作的 X 账号。额外权限可在设置中勾选。",
         "url": "https://console.x.com/",
         "inject": {
           "header": "Authorization",
@@ -195,7 +299,34 @@
             "tweet.write",
             "users.read",
             "media",
-            "offline.access"
+            "offline.access",
+            "block.read",
+            "block.write",
+            "bookmark.read",
+            "bookmark.write",
+            "broadcast.read",
+            "broadcast.write",
+            "calls.calendar.write",
+            "calls.join",
+            "calls.read",
+            "calls.write",
+            "developer.read",
+            "developer.write",
+            "dm.read",
+            "dm.write",
+            "follows.read",
+            "follows.write",
+            "like.read",
+            "like.write",
+            "list.read",
+            "list.write",
+            "media.library.read",
+            "media.library.write",
+            "mute.read",
+            "mute.write",
+            "space.read",
+            "timeline.read",
+            "tweet.moderate.write"
           ],
           "pkce": true,
           "redirectPort": 57126,
@@ -214,7 +345,8 @@
         "anyOf": [
           "secret:grok_oauth",
           "secret:xai_api_key",
-          "secret:x_api_oauth"
+          "secret:x_api_oauth",
+          "secret:x_app_bearer"
         ]
       }
     ]
@@ -224,13 +356,29 @@
       {
         "dir": "skills/x-ops",
         "name": "x-ops",
-        "description": "在 X(Twitter)上做舆情搜索与发帖的操作手册——x-manager 插件的通道选择(Grok 订阅 OAuth 与 xAI API key 自动降级)、自然语言代搜技巧、成本意识、结果边界、以及发帖前的确认纪律。需要搜 X 内容、判断该走插件还是浏览器、或要以用户身份发帖时读它。"
+        "description": "查询 X 评论、提及、原帖、私信、账号与 X API v2 操作，搜索舆情，预览和发布图文、视频与回复。"
       }
     ]
   },
   "agent": {
     "hostTools": [
       "storage"
+    ]
+  },
+  "node": {
+    "entry": "node/application.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 60,
+    "secretBindings": [
+      {
+        "key": "x_app_bearer",
+        "label": "X 应用 Bearer Token",
+        "hint": "仅应用接口需要。在 X 开发者后台生成，独立于账号授权。",
+        "methods": [
+          "x/application"
+        ]
+      }
     ]
   }
 }

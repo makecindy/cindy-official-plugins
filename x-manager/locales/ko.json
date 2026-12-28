@@ -1,7 +1,7 @@
 {
   "name": "X Manager",
-  "description": "X를 검색하고 지정한 연결 계정으로 게시물, 답글, 이미지, MP4 동영상을 미리 보고 게시합니다.",
-  "whenToUse": "X / Twitter 검색, 계정 및 개발자 잔액 조회, 게시물, 답글, 이미지, MP4 동영상 게시 시 먼저 x_status를 호출하고 게시 전에 미리 보세요.",
+  "description": "X 답글과 대화 목록을 읽고 계정을 지정해 이미지와 동영상이 있는 게시물을 미리 보고 게시합니다.",
+  "whenToUse": "X 답글, 멘션, 게시물, DM, 리스트, 통계, 방송 및 개발자 API는 x_status와 x_catalog로 확인합니다.",
   "tools": {
     "x_status": {
       "description": "연결 계정, 검색 경로, 월 사용량을 확인합니다. 기본은 로컬 조회입니다. 잔액을 요청한 경우에만 credits_for를 지정하세요.",
@@ -56,6 +56,15 @@
           "description": "동일한 미리 보기의 식별자."
         }
       }
+    },
+    "x_comments": {
+      "description": "연결된 @계정으로 최근 7일 답글, 원본 ID별 대화 또는 멘션을 한 페이지씩 읽습니다. X API 요금이 적용됩니다."
+    },
+    "x_catalog": {
+      "description": "X API v2 로컬 목록입니다. filter로 검색하고 operation으로 인수와 권한을, schema로 형식을 확인합니다."
+    },
+    "x_api": {
+      "description": "x_catalog 작업을 @계정 또는 명시적인 app으로 실행합니다. params, query, body를 지정합니다. 쓰기는 미리 본 후 명시적 승인을 받고 같은 내용에 preview_id와 execute=true를 추가하세요."
     }
   },
   "network": {
@@ -69,8 +78,16 @@
         "hint": "사용량 과금 예비 경로입니다. xAI 콘솔에서 API key를 만들어 붙여 넣으세요. 구독 승인을 쓸 수 없을 때 자동으로 사용됩니다."
       },
       "x_api_oauth": {
-        "label": "공식 X API(게시)",
-        "hint": "게시할 때만 필요합니다. console.x.com에서 Production 환경 app을 만들고 User authentication settings에서 Native App과 콜백 http://127.0.0.1:57126/callback을 설정한 뒤, Keys and tokens 하단의 Client ID를 복사하세요."
+        "label": "X 계정 인증",
+        "hint": "사용할 계정을 연결하고 설정에서 추가 권한을 선택하세요."
+      }
+    }
+  },
+  "node": {
+    "secretBindings": {
+      "x_app_bearer": {
+        "label": "X 앱 Bearer 토큰",
+        "hint": "앱 인증에만 필요하며 X 개발자 콘솔에서 발급합니다."
       }
     }
   }

@@ -22,7 +22,7 @@ const {
   parseAccountDirArg,
 } = require(path.join(root, 'agy-account-dir.js'));
 const { emailFromAgyLog } = require(path.join(root, 'agy-account.js'));
-const { accountErrorRelay, classifyAccountErrorResponse } = require(path.join(root, 'agy-account-errors.js'));
+const { accountErrorRelay, classifyAccountErrorResponse, isOAuthValidationNetworkError } = require(path.join(root, 'agy-account-errors.js'));
 
 /** Where the fake agy keeps an isolated account's sign-in. The plugin itself never opens it. */
 const tokenFileOf = (accountDir) => path.join(accountDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
@@ -84,6 +84,21 @@ function afterGate(file, finish) {
   }, 10);
 }
 
+if (args.includes('--no-server') && process.env.FAKE_STATUS_LOG) {
+  const config = JSON.parse(args[args.indexOf('--settings') + 1]);
+  const tok = readToken();
+  fs.appendFileSync(process.env.FAKE_STATUS_LOG, JSON.stringify({ home: process.env.HOME, forceFile,
+    tty: process.stdin.isTTY, cwd: process.cwd(), credits: config.useG1Credits }) + '\\n');
+  const emit = frame => require('node:child_process').execFileSync('/bin/sh', ['-c', config.statusLine.command],
+    { input: JSON.stringify(frame), timeout: 1500 });
+  emit({ agent_state: 'authenticating', quota: {} });
+  emit({ agent_state: 'initializing', email: tok.id_token_email, quota: {
+    'gemini-5h': { remaining_fraction: tok.fake_remaining, reset_time: '2099-01-01T01:00:00Z' },
+    'gemini-weekly': { remaining_fraction: 0 }, '3p-5h': { remaining_fraction: 1 },
+  } });
+  process.exit(0);
+}
+
 if (args.at(-1) === '/usage') {
   // Record stdin closed check and env for assertions.
   const tok = readToken();
@@ -109,6 +124,11 @@ if (args.at(-1) === '/usage') {
     process.stdout.write(JSON.stringify({ conversation_id: '', status: 'ERROR', response: '',
       error: 'Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.\\n\\n' +
         'Please verify your account in your browser to continue:\\n' + fs.readFileSync(process.env.FAKE_USAGE_VERIFY, 'utf8') }));
+    process.exit(1);
+  }
+  if (process.env.FAKE_PRINT_ERROR && fs.existsSync(process.env.FAKE_PRINT_ERROR)) {
+    process.stdout.write(JSON.stringify({ status: 'ERROR', num_turns: 0,
+      error: fs.readFileSync(process.env.FAKE_PRINT_ERROR, 'utf8') }));
     process.exit(1);
   }
   const rem = typeof tok.fake_remaining === 'number' ? tok.fake_remaining : 0.75;
@@ -221,6 +241,11 @@ process.stdin.on('data', (chunk) => {
         },
       });
     } else if (method === 'authenticate') {
+      if (logFile && process.env.FAKE_ONBOARDING) {
+        const listener = require('node:net').createServer();
+        listener.listen(0, '127.0.0.1', () => fs.appendFileSync(logFile, 'I1217 12:00:00.123456      84 manager.go:1220] Opening browser for Google sign-in: '
+          + 'http://127.0.0.1:' + listener.address().port + '/onboarding?login=true&acpOnboarding=1\\n'));
+      }
       if (process.env.FAKE_LOGIN_HANG === '1') continue;
       const spec = saveSignIn();
       afterGate(process.env.FAKE_AUTH_GATE, () => send({ id, result: { _meta: { antigravity: { tier: { name: spec.tier } } } } }));
@@ -230,6 +255,14 @@ process.stdin.on('data', (chunk) => {
       send({ id, result: {} });
     } else if (method === 'session/list' || method === 'session/resume') {
       if (process.env.FAKE_STATUS_HANG && !geminiDir) continue;
+      if (process.env.FAKE_OAUTH_NETWORK_EOF && !geminiDir) {
+        if (logFile) {
+          fs.appendFileSync(logFile,
+            'E1226 17:26:49.888032 391 server_oauth.go:244] Validation failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\\n');
+        }
+        send({ id, error: { code: -32000, message: 'Authentication required' } });
+        continue;
+      }
       if (process.env.FAKE_DEFAULT_STATUS_ERROR && !geminiDir) {
         send({ id, error: { code: -32603, message: 'OAuth service unavailable' } });
         continue;
@@ -520,6 +553,19 @@ describe('agy-account-errors classification', () => {
     const promptErr = { jsonrpc: '2.0', id: 2, error: { code: -32001, message: 'You have exhausted your quota on this model.' } };
     assert.deepEqual(relay.response(promptErr).error.data._meta.cindy, { kind: 'usage-limit' });
   });
+
+  test('isOAuthValidationNetworkError distinguishes transport validation failures from real sign-out', () => {
+    assert.equal(isOAuthValidationNetworkError(
+      'E1226 17:26:49.888032 391 server_oauth.go:244] Validation failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\n',
+    ), true);
+    assert.equal(isOAuthValidationNetworkError(
+      'E1226 17:26:49.888032 391 server_oauth.go:244] Validation failed: proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused\n',
+    ), true);
+    assert.equal(isOAuthValidationNetworkError(
+      'E1226 17:26:49.888032 391 server_oauth.go:244] Validation failed: oauth2: token expired and refresh failed: invalid_grant\n',
+    ), false);
+    assert.equal(isOAuthValidationNetworkError(''), false);
+  });
 });
 
 describe('multi-account worker, ACP entry, remote workspace, and main.js', () => {
@@ -643,6 +689,44 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     assert.equal(await status(), 'signed-in', 'success reset the delay');
   });
 
+  test('accountStatus({ force: true }) bypasses saved default signed-out backoff and clears it on recovery', async t => {
+    const fx = makeMultiFixture(t);
+    const clock = path.join(fx.dir, 'clock');
+    const preload = path.join(fx.dir, 'clock.cjs');
+    fs.writeFileSync(preload, "Date.now = () => Number(require('node:fs').readFileSync(process.env.TEST_CLOCK, 'utf8'));");
+    let now = Date.now();
+    fs.writeFileSync(clock, String(now));
+    const worker = startWorker({ ...fx.env, TEST_CLOCK: clock, NODE_OPTIONS: '--require "' + preload.split(path.sep).join('/') + '"' });
+    t.after(() => worker.close());
+    const retryFile = path.join(fx.env.XDG_CONFIG_HOME, 'cindy-antigravity-acp', 'status-retry.json');
+    const launches = () => fs.readFileSync(fx.launchLog, 'utf8').trim().split('\n').length;
+
+    assert.deepEqual((await worker.call('accountStatus', {})).result, { state: 'signed-out' });
+    assert.equal(JSON.parse(fs.readFileSync(retryFile, 'utf8')).signedOut, true);
+    assert.equal(launches(), 1);
+
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'default@example.test' }));
+    assert.deepEqual((await worker.call('accountStatus', {})).result, { state: 'signed-out' });
+    assert.equal(launches(), 1);
+
+    const forced = await worker.call('accountStatus', { force: true });
+    assert.equal(forced.result.state, 'signed-in');
+    assert.equal(forced.result.identity.email, 'default@example.test');
+    assert.equal(launches(), 2);
+    assert.equal(fs.existsSync(retryFile), false);
+  });
+
+  test('accountStatus treats OAuth validation EOF as unknown instead of signed-out', async t => {
+    const fx = makeMultiFixture(t);
+    const worker = startWorker({ ...fx.env, FAKE_OAUTH_NETWORK_EOF: '1' });
+    t.after(() => worker.close());
+    const retryFile = path.join(fx.env.XDG_CONFIG_HOME, 'cindy-antigravity-acp', 'status-retry.json');
+
+    const reply = await worker.call('accountStatus', {});
+    assert.equal(reply.result, null);
+    assert.equal(JSON.parse(fs.readFileSync(retryFile, 'utf8')).signedOut ?? false, false);
+  });
+
   test('login clears a saved default cooldown and a late pre-login failure cannot recreate it', async t => {
     const fx = makeMultiFixture(t);
     const failure = path.join(fx.dir, 'fail-usage');
@@ -677,6 +761,73 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     fs.rmSync(usageGate);
     assert.equal((await stale).result, null);
     assert.ok((await poll()).result.windows.length, 'next refresh starts immediately');
+  });
+
+  test('statusLine reads only active, unexpired Gemini fractions and preserves a real zero', () => {
+    const { geminiGroup } = require(path.join(root, 'agy-status-line.js'));
+    const now = Date.parse('2026-02-10T00:00:00Z');
+    const quota = { 'gemini-5h': { remaining_fraction: 0, reset_in_seconds: 60 },
+      'gemini-weekly': { remaining_fraction: 1 }, '3p-5h': { remaining_fraction: 0.8 } };
+    assert.deepEqual(geminiGroup({ quota }, now).buckets, [
+      { window: '5h', remaining_fraction: 0, reset_time: '2026-02-10T00:01:00.000Z' },
+      { window: 'weekly', remaining_fraction: 1 },
+    ]);
+    for (const agent_state of ['authenticating', 'error']) assert.equal(geminiGroup({ agent_state, quota }), null);
+    for (const invalid of [
+      { remaining_fraction: 0.5, disabled: true }, { remaining_amount: 3 }, { remaining_fraction: '0.4' },
+      { remaining_fraction: -1 }, { remaining_fraction: 1.1 }, { remaining_fraction: 0.2, reset_time: 'invalid' },
+      { remaining_fraction: 0.8, reset_time: '2026-02-09T00:00:00Z' },
+    ]) assert.equal(geminiGroup({ quota: { 'gemini-5h': invalid } }, now), null);
+  });
+
+  test('statusLine skips unsupported systems and exhausted time budgets', async () => {
+    const { readStatusLine } = require(path.join(root, 'agy-status-line.js'));
+    assert.equal(await readStatusLine(process.execPath, { platform: 'win32' }, Date.now() + 5000), null);
+    assert.equal(await readStatusLine(process.execPath, { platform: 'darwin' }, Date.now() - 1), null);
+  });
+
+  test('statusLine fallback preserves account isolation and model scope when print mode cannot report quota', {
+    skip: !['linux', 'darwin'].includes(process.platform) || !fs.existsSync('/usr/bin/script') || !fs.existsSync('/usr/bin/mkfifo'),
+  }, async t => {
+    const fx = makeMultiFixture(t);
+    const log = path.join(fx.dir, 'status.log');
+    const error = path.join(fx.dir, 'print-error');
+    const verify = path.join(fx.dir, 'verify');
+    const worker = startWorker({ ...fx.env, FAKE_STATUS_LOG: log, FAKE_PRINT_ERROR: error, FAKE_USAGE_VERIFY: verify });
+    t.after(() => worker.close());
+    const accountDir = path.join(fx.dir, 'isolated account');
+    const params = { harnessId: 'agy', accountDir };
+    fs.mkdirSync(path.dirname(tokenFileOf(accountDir)), { recursive: true });
+    fs.writeFileSync(tokenFileOf(accountDir), JSON.stringify({ id_token_email: 'user@example.test', fake_remaining: 0.42 }));
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'default@example.test', fake_remaining: 0.91 }));
+    const usage = async () => (await worker.call('usage', params)).result;
+    assert.equal((await usage()).windows[0].remainingPercent, 42);
+    fs.writeFileSync(error, 'Authentication required');
+    assert.equal(await usage(), null);
+    assert.equal(fs.existsSync(log), false);
+    fs.writeFileSync(error, 'Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.');
+    const result = await usage();
+    assert.deepEqual(result.windows.map(w => [w.windowMinutes, w.remainingPercent, w.models]), [
+      [300, 42, ['gemini-4-neon']], [10080, 0, ['gemini-4-neon']],
+    ]);
+    assert.equal(result.windows[0].resetsAt, Date.parse('2099-01-01T01:00:00Z'));
+    assert.ok(!JSON.stringify(result).includes('example.test'));
+    const probe = JSON.parse(fs.readFileSync(log, 'utf8'));
+    assert.equal(probe.home, accountDir);
+    assert.equal(probe.forceFile, true);
+    assert.equal(probe.credits, false);
+    assert.equal(probe.tty, true);
+    assert.equal(fs.existsSync(probe.cwd), false);
+
+    // A later print error must not clear a pending Google verification.
+    const page = 'https://accounts.google.com/v3/signin/continue?plt=fixture&continue=' +
+      'https://developers.google.com/gemini-code-assist/auth/auth_success_gemini';
+    fs.writeFileSync(verify, page);
+    assert.equal(await usage(), null);
+    fs.unlinkSync(verify);
+    assert.equal(await usage(), null);
+    assert.equal((await worker.call('accountStatus', params)).result.verification.url, page);
+    assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').length, 1);
   });
 
   test('an account Google wants verified reports the verification page and becomes usable once verified', async (t) => {
@@ -908,6 +1059,33 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     const primary = (await worker.call('listModels', {})).result;
     assert.equal(primary.error, 'list-failed');
     assert.equal(primary.models, undefined);
+  });
+
+  test('agy 1.5.32 offers one private recovery for a pending login and invalidates it on cancel', {
+    skip: !fs.existsSync(process.platform === 'darwin' ? '/usr/sbin/lsof' : '/usr/bin/lsof'),
+  }, async t => {
+    const fx = makeMultiFixture(t, {
+      FAKE_LOGIN_HANG: '1', FAKE_AGY_VERSION: '1.5.32',
+      FAKE_ONBOARDING: '1',
+    });
+    const accountDir = path.join(fx.dir, 'added');
+    fs.mkdirSync(accountDir);
+    const worker = startWorker(fx.env);
+    t.after(() => worker.close());
+    const params = { harnessId: 'agy', methodId: 'oauth-personal', accountDir };
+    const pending = worker.call('accountLogin', params);
+    const offers = () => worker.notifications.filter(n => n.method === 'login-recovery');
+    await waitFor(() => offers().length > 0, 8_000, 'recovery offered');
+    const { id } = offers()[0].params;
+    assert.equal(typeof id, 'string');
+    assert.deepEqual(offers()[0].params, { id });
+    assert.doesNotMatch(JSON.stringify(offers()), /127\.0|onboarding/);
+    assert.equal((await worker.call('accountLogin', params)).result.error, 'busy');
+    assert.equal((await worker.call('recoverLogin', { id: 'stale' })).result.ok, false);
+    await worker.call('accountLoginCancel', { harnessId: 'agy', accountDir });
+    assert.equal((await pending).result.error, 'cancelled');
+    assert.equal((await worker.call('recoverLogin', { id })).result.ok, false);
+    assert.equal(offers().length, 1);
   });
 
   test('agy 1.6 opens Google via CLI login with the default or isolated home, then reads each account over ACP', async t => {

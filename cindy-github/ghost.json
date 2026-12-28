@@ -327,6 +327,7 @@
       }
     }
   ],
+  "subscribe": { "hooks": ["will-schedule-run"] },
   "sessionContext": true,
   "node": {
     "entry": "node/follow.cjs",

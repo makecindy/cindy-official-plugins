@@ -17,6 +17,7 @@ const argsTransfers = new Map();
 const maxPartChars = 32 * 1024;
 const maxParts = 256;
 const maxTransfers = 4;
+const hostTimeoutMs = 20000;
 let adapter;
 let runtime;
 let ownerScope;
@@ -50,7 +51,7 @@ function stageArgs({ transfer, session, index, parts, content }) {
   return true;
 }
 
-function callHost(method, params, timedOutValue, timeoutMs = 20000) {
+function callHost(method, params, timedOutValue, timeoutMs = hostTimeoutMs) {
   return new Promise(resolve => {
     const id = crypto.randomUUID();
     const timer = setTimeout(() => {
@@ -94,14 +95,20 @@ async function prepareRuntime(home, kit) {
   return folder;
 }
 
-function onWake(params) {
+async function onWake(params) {
   const { session, source, artifactId, text } = params;
   if (!session || !sessions.has(session) || source?.from?.kind !== 'owner' ||
       !['comment', 'request'].includes(source.reason) || !artifactId ||
       typeof text !== 'string' || text.length === 0 || text.length > 32768) return 'failed';
   const event = JSON.stringify([session, artifactId, source.reason, source.threads, source.requests, text]);
   const requestKey = 'open-artifact:' + crypto.createHash('sha256').update(event).digest('hex');
-  return callHost('artifact/wake', { session, text, requestKey }, 'failed');
+  const expiresAt = Date.now() + hostTimeoutMs;
+  const answer = await callHost('artifact/wake', { session, text, requestKey, expiresAt }, 'failed');
+  if (answer === 'queued') return 'queued';
+  // A late completion cannot change this attempt. A later attach can replay
+  // the same wake, so pass its session-scoped digest to the notice handler.
+  send({ method: 'artifact/wake-status', params: { requestKey, status: answer === 'not_sent' ? 'not_sent' : 'unknown' } });
+  return 'failed';
 }
 
 function onOpen({ session, viewUrl }) {

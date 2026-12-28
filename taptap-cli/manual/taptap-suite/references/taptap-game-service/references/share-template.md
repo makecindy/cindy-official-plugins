@@ -1,6 +1,6 @@
 # 分享模板资源
 
-可使用对应的 game-service 资源命令（以 `taptap-cli schema game-service share-template --names` 为准）：
+用 `taptap-cli game-service share-template --help` 查看当前环境已注册的分享模板命令。
 
 ```bash
 taptap-cli game-service share-template create --dev-id <developerId> --app-id <appId> \

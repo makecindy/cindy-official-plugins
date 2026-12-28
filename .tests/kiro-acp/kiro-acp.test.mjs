@@ -53,13 +53,13 @@ test('kiro-acp.js relays ACP JSON-RPC verbatim and flushes final stdout before e
   assert.deepEqual(response.result.argv, ['acp']);
 });
 
-test('kiro-acp.js fails closed with exit code 78 for host-tools-only workspaces', async () => {
+test('kiro-acp.js fails closed with exit code 78 when host-tools-only is missing the remote workspace flag', async () => {
   const relay = spawnRelay(['--cindy-host-tools-only'], {});
   let stderr = '';
   relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
   const code = await new Promise((resolve) => relay.once('close', resolve));
   assert.equal(code, 78);
-  assert.match(stderr, /not enabled/i);
+  assert.match(stderr, /require[s]? --cindy-remote-workspace/i);
 });
 
 test('kiro-acp.js launches remote workspace in isolated cindy-remote sandbox with v3 trusted flags', async (t) => {
@@ -267,6 +267,63 @@ test('kiro-acp.js releases session/new without waiting forever when Kiro never s
   relay.stdin.end();
 });
 
+test('kiro-acp.js synthesizes a cached fallback model option when the model catalog times out', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-merge-cache-timeout-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+  const cacheDir = path.join(home, '.local', 'share', 'cindy-kiro');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(path.join(cacheDir, 'model-catalog.json'), JSON.stringify({
+    updatedAt: Date.now(),
+    defaultModel: 'auto',
+    contextWindows: { auto: 1000000, 'claude-sonnet-4.6': 1000000 },
+  }));
+
+  const mockScript = path.join(dir, 'mock-kiro.cjs');
+  fs.writeFileSync(mockScript, `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
+    rl.on('line', (line) => {
+      const req = JSON.parse(line);
+      if (req.method === 'initialize') send({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      else if (req.method === 'session/new') {
+        send({ jsonrpc: '2.0', id: req.id, result: {
+          sessionId: 'sess-cache',
+          configOptions: [{ type: 'select', id: 'mode', category: 'mode', currentValue: 'vibe', options: [{ value: 'vibe', name: 'Default' }] }],
+        } });
+      }
+    });
+  `);
+  const kiroBin = path.join(binDir, 'kiro-cli');
+  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+
+  const relay = spawn(process.execPath, [entryPath], {
+    env: { ...process.env, HOME: home, PATH: `${binDir}:/usr/bin:/bin`, KIRO_ACP_CONFIG_WAIT_MS: '120' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  t.after(() => { try { relay.kill('SIGKILL'); } catch { /* already gone */ } });
+  const client = startLineClient(relay);
+
+  client.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } });
+  await client.waitFor((m) => m.id === 1 && m.result, 15000);
+  client.send({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: '/tmp', mcpServers: [] } });
+  const response = await client.waitFor((m) => m.id === 2);
+  assert.equal(response.error, undefined, `unexpected error: ${JSON.stringify(response.error)} stderr=${stderr}`);
+  const modelOpt = response.result.configOptions.find((o) => o.id === 'model' || o.category === 'model');
+  assert.ok(modelOpt, 'expected synthesized model config option');
+  assert.equal(modelOpt.currentValue, 'auto');
+  assert.deepEqual(modelOpt.options.map((o) => o.value), ['auto', 'claude-sonnet-4.6']);
+  assert.match(stderr, /synthesizing fallback model configOption/);
+
+  relay.stdin.end();
+});
+
 test('kiro-acp.js keeps serving stdio after the host closes its IPC channel', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-ipc-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -430,7 +487,7 @@ test('kiro-acp.js applies explicit engine modes to new local sessions and falls 
   assert.deepEqual(JSON.parse(stdout.trim()).result.argv, ['acp']);
 });
 
-test('kiro-acp.js rejects v2 mode for remote and guest workspaces before spawning kiro-cli', async (t) => {
+test('kiro-acp.js rejects v2 mode for remote workspaces before spawning kiro-cli', async (t) => {
   const resolveKiro = (await import('node:module')).createRequire(import.meta.url)('../../kiro-acp/resolve-kiro.js');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-engine-mode-remote-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -448,16 +505,412 @@ test('kiro-acp.js rejects v2 mode for remote and guest workspaces before spawnin
   };
   assert.deepEqual(resolveKiro.writeEngineMode('v2', { env }), { ok: true, mode: 'v2' });
 
-  for (const args of [
-    ['--cindy-remote-workspace'],
-    ['--cindy-remote-workspace', '--cindy-guest-workspace'],
-  ]) {
-    const relay = spawnRelay(args, env);
-    let stderr = '';
-    relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
-    const code = await new Promise((resolve) => relay.once('close', resolve));
-    assert.equal(code, 78);
-    assert.match(stderr, /v2.*remote or guest/i);
-    assert.equal(fs.existsSync(marker), false, 'kiro-cli must not be spawned when v2 is rejected');
+  const relay = spawnRelay(['--cindy-remote-workspace'], env);
+  let stderr = '';
+  relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  const code = await new Promise((resolve) => relay.once('close', resolve));
+  assert.equal(code, 78);
+  assert.match(stderr, /v2.*remote workspaces/i);
+  assert.equal(fs.existsSync(marker), false, 'kiro-cli must not be spawned when v2 is rejected');
+});
+
+test('kiro-acp.js resolves concurrent steering through a simulated v3 CLI', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-steer-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const mockScript = path.join(dir, 'mock-kiro.cjs');
+  fs.writeFileSync(mockScript, `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
+    let pendingNew = null;
+    let originalPromptId = null;
+    rl.on('line', (line) => {
+      const req = JSON.parse(line);
+      if (req.id === 900) {
+        const reply = req.result ? req.result.shellType : 'missing';
+        if (pendingNew !== null) {
+          const id = pendingNew;
+          pendingNew = null;
+          send({
+            jsonrpc: '2.0',
+            id,
+            result: {
+              sessionId: 'sess-v3',
+              configOptions: [
+                { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'auto',
+                  options: [{ value: 'auto', name: 'Auto' }] },
+              ],
+              shellTypeSeen: reply,
+            },
+          });
+        }
+        return;
+      }
+      if (req.method === 'initialize') {
+        send({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            protocolVersion: 1,
+            agentCapabilities: { _meta: { kiro: { extensionMethods: ['_kiro/session/compact'] } } },
+          },
+        });
+      } else if (req.method === 'session/new') {
+        pendingNew = req.id;
+        send({ jsonrpc: '2.0', id: 900, method: '_kiro/terminal/shell_type', params: {} });
+      } else if (req.method === 'session/prompt') {
+        const text = req.params.prompt && req.params.prompt[0] && req.params.prompt[0].text;
+        if (text === 'first') {
+          originalPromptId = req.id;
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: 'sess-v3',
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working' } },
+            },
+          });
+        } else {
+          send({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'end_turn' } });
+          const original = originalPromptId;
+          setTimeout(() => {
+            send({ jsonrpc: '2.0', id: original, result: { stopReason: 'cancelled' } });
+          }, 60);
+        }
+      }
+    });
+  `);
+  const kiroBin = path.join(binDir, 'kiro-cli');
+  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+
+  const relay = spawnRelay([], {
+    HOME: home,
+    PATH: `${binDir}:/usr/bin:/bin`,
+    SHELL: '/bin/zsh',
+  });
+  t.after(() => { try { relay.kill('SIGKILL'); } catch { /* already gone */ } });
+  const client = startLineClient(relay);
+
+  client.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } });
+  const init = await client.waitFor((m) => m.id === 1 && m.result, 15000);
+  assert.deepEqual(init.result._meta.steering, { supported: true });
+
+  client.send({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: '/tmp', mcpServers: [] } });
+  const session = await client.waitFor((m) => m.id === 2 && m.result);
+  assert.equal(session.result.sessionId, 'sess-v3');
+  assert.equal(session.result.shellTypeSeen, 'zsh');
+  assert.equal(client.messages.some((m) => m.id === 900), false, 'shell_type request must not leak to Cindy');
+
+  client.send({
+    jsonrpc: '2.0', id: 3, method: 'session/prompt',
+    params: { sessionId: 'sess-v3', prompt: [{ type: 'text', text: 'first' }] },
+  });
+  await client.waitFor((m) => m.method === 'session/update' && m.params.update.content.text === 'working');
+
+  client.send({
+    jsonrpc: '2.0', id: 4, method: '_session/steering',
+    params: { sessionId: 'sess-v3', prompt: [{ type: 'text', text: 'second' }] },
+  });
+  const steer = await client.waitFor((m) => m.id === 4, 4000);
+  assert.deepEqual(steer.result, { outcome: 'injected' });
+
+  const final = await client.waitFor((m) => m.id === 3, 4000);
+  assert.equal(final.result.stopReason, 'end_turn');
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const originalResponses = client.messages.filter((m) => m.id === 3);
+  assert.equal(originalResponses.length, 1, 'late cancelled response must not overwrite the settled turn');
+
+  relay.stdin.end();
+});
+
+test('kiro-acp.js installs remote contextSnapshot/systemPrompt once, strips private meta, and acknowledges receipt', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-remote-context-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binDir = path.join(dir, 'bin');
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(home, { recursive: true });
+
+  const mockScript = path.join(dir, 'mock-kiro.cjs');
+  fs.writeFileSync(mockScript, `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
+    const configOptions = [
+      {
+        type: 'select', id: 'mode', category: 'mode', name: 'Mode', currentValue: 'cindy-remote',
+        options: [{ value: 'vibe', name: 'Default' }, { value: 'cindy-remote', name: 'cindy-remote' }],
+      },
+      {
+        type: 'select', id: 'model', category: 'model', name: 'Model', currentValue: 'auto',
+        options: [{ value: 'auto', name: 'Auto' }],
+      },
+    ];
+    let newSeq = 0;
+    rl.on('line', (line) => {
+      const req = JSON.parse(line);
+      if (req.method === 'initialize') {
+        send({
+          jsonrpc: '2.0', id: req.id,
+          result: {
+            protocolVersion: 1,
+            agentCapabilities: { _meta: { kiro: { extensionMethods: ['_kiro/session/compact'] } } },
+          },
+        });
+      } else if (req.method === 'session/new' || req.method === 'session/load' || req.method === 'session/resume') {
+        const agent = JSON.parse(fs.readFileSync(path.join(process.cwd(), '.kiro', 'agents', 'cindy-remote.json'), 'utf8'));
+        const sessionId = req.method === 'session/new' ? 'sess-remote-' + (++newSeq) : (req.params.sessionId || 'sess-remote');
+        send({
+          jsonrpc: '2.0', id: req.id,
+          result: { sessionId, configOptions, promptSeen: agent.prompt, receivedParams: req.params },
+        });
+      } else if (req.method === 'session/set_config_option') {
+        send({ jsonrpc: '2.0', id: req.id, result: { configOptions } });
+      }
+    });
+  `);
+  const kiroBin = path.join(binDir, 'kiro-cli');
+  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+
+  const relay = spawnRelay(['--cindy-remote-workspace'], { HOME: home, PATH: `${binDir}:/usr/bin:/bin` });
+  t.after(() => { try { relay.kill('SIGKILL'); } catch { /* already gone */ } });
+  const client = startLineClient(relay);
+
+  client.send({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: { protocolVersion: 1, _meta: { cindy: { contextSnapshot: { version: 1 } } } },
+  });
+  const init = await client.waitFor((m) => m.id === 1 && m.result, 15000);
+  assert.deepEqual(init.result._meta.cindy.contextSnapshot, { version: 1, maxUtf8Bytes: 32768 });
+  assert.deepEqual(init.result.agentCapabilities.sessionCapabilities.systemPrompt, {});
+
+  const snapshot = { version: 1, snapshotId: 'snap-int', text: 'Follow @[secret/file]' };
+  client.send({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'session/new',
+    params: {
+      cwd: '/user/project',
+      mcpServers: [{ name: 'cindy_exec', type: 'http', url: 'http://127.0.0.1:9/mcp' }],
+      systemPrompt: { mode: 'replace', content: [{ type: 'text', text: 'ignored' }] },
+      _meta: { cindy: { contextSnapshot: snapshot, keep: true } },
+    },
+  });
+  const opened = await client.waitFor((m) => m.id === 2 && m.result, 8000);
+  assert.deepEqual(opened.result._meta.cindy.contextSnapshot, { snapshotId: 'snap-int' });
+  assert.equal(opened.result.receivedParams.systemPrompt, undefined);
+  assert.equal(opened.result.receivedParams._meta.cindy.contextSnapshot, undefined);
+  assert.equal(opened.result.receivedParams._meta.cindy.keep, true);
+  assert.ok(opened.result.promptSeen.includes('Follow @\\[secret/file]'));
+  assert.equal(opened.result.promptSeen.includes('Follow @[secret/file]'), false);
+  assert.equal((opened.result.promptSeen.match(/Follow @/g) || []).length, 1);
+
+  client.send({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'session/resume',
+    params: {
+      sessionId: opened.result.sessionId,
+      cwd: '/user/project',
+      mcpServers: [{ name: 'cindy_exec', type: 'http', url: 'http://127.0.0.1:9/mcp' }],
+      _meta: { cindy: { contextSnapshot: snapshot } },
+    },
+  });
+  const resumed = await client.waitFor((m) => m.id === 3 && m.result, 8000);
+  assert.equal(resumed.result.promptSeen, opened.result.promptSeen, 'resume must not append the snapshot twice');
+  assert.deepEqual(resumed.result._meta.cindy.contextSnapshot, { snapshotId: 'snap-int' });
+
+  client.send({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'session/new',
+    params: {
+      cwd: '/user/project',
+      mcpServers: [{ name: 'cindy_exec', type: 'http', url: 'http://127.0.0.1:9/mcp' }],
+      systemPrompt: { mode: 'append', content: [{ type: 'text', text: 'System @[rules]' }] },
+      _meta: { cindy: { contextSnapshot: { version: 99, snapshotId: 'ignored', text: 'ignored' } } },
+    },
+  });
+  const fallback = await client.waitFor((m) => m.id === 4 && m.result, 8000);
+  assert.equal(fallback.result._meta, undefined);
+  assert.equal(fallback.result.receivedParams._meta, undefined);
+  assert.ok(fallback.result.promptSeen.endsWith('System @\\[rules]'));
+  assert.equal((fallback.result.promptSeen.match(/System @/g) || []).length, 1);
+
+  client.send({
+    jsonrpc: '2.0',
+    id: 5,
+    method: 'session/new',
+    params: {
+      cwd: '/user/project',
+      mcpServers: [],
+      systemPrompt: { mode: 'replace', content: [{ type: 'text', text: 'invalid' }] },
+    },
+  });
+  const invalid = await client.waitFor((m) => m.id === 5 && m.error, 4000);
+  assert.equal(invalid.error.code, -32602);
+
+  relay.stdin.end();
+});
+
+function localFixture(t, script) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-local-test-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const mock = path.join(home, 'mock.cjs');
+  fs.writeFileSync(mock, "if (process.argv[2] !== 'acp') process.exit(0);\n" + script);
+  fs.writeFileSync(path.join(home, 'kiro-cli'),
+    `#!/bin/sh\nexec "${process.execPath}" "${mock}" "$@"\n`, { mode: 0o755 });
+  function start(extra = {}) {
+    const relay = spawnRelay([], { HOME: home, TMPDIR: home, PATH: `${home}:/usr/bin:/bin`, ...extra });
+    t.after(() => relay.kill());
+    relay.stderr.resume();
+    const closed = new Promise((resolve) => relay.once('close', resolve));
+    return { relay, closed };
   }
+  return { home, start };
+}
+
+test('parallel local launches start empty and preserve session project paths', { timeout: 10000 }, async (t) => {
+  const { home, start } = localFixture(t, `
+    const files = require('node:fs').readdirSync('.');
+    const paths = [];
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      paths.push(JSON.parse(line).params.cwd);
+      if (paths.length === 3) {
+        console.log(JSON.stringify({ cwd: process.cwd(), files, paths }));
+        process.exit(0);
+      }
+    });
+  `);
+  const dirs = await Promise.all([1, 2].map(async (id) => {
+    const { relay, closed } = start();
+    let output = '';
+    relay.stdout.on('data', chunk => { output += chunk; });
+    const cwd = path.join(home, String(id));
+    fs.mkdirSync(cwd);
+    for (const method of ['session/new', 'session/load', 'session/resume']) {
+      relay.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: method, method, params: { cwd, sessionId: 's' } }) + '\n');
+    }
+    assert.equal(await closed, 0);
+    const result = JSON.parse(output);
+    assert.deepEqual(result.files, []);
+    assert.deepEqual(result.paths, [cwd, cwd, cwd]);
+    assert.equal(fs.existsSync(result.cwd), false);
+    assert.ok(fs.existsSync(cwd));
+    return result.cwd;
+  }));
+  assert.notEqual(...dirs);
+});
+
+test('slow pipe stops each batch at false and preserves mixed lines through exit', { timeout: 15000 }, async (t) => {
+  function line(i) {
+    const text = i + '-' + 'x'.repeat(2048);
+    return i % 2 ? text : JSON.stringify({ jsonrpc: '2.0', id: i, result: text });
+  }
+  const { home, start } = localFixture(t, `
+    ${line}
+    process.stdout.write(Array.from({ length: 4096 }, (_, i) => line(i) + '\\n').join('') + '{"final":true}');
+  `);
+  // Observe real writes without changing return values or drain timing.
+  const probe = path.join(home, 'probe.cjs');
+  fs.writeFileSync(probe, `
+    if (process.argv[1].endsWith('kiro-acp.js')) {
+      const out = process.stdout;
+      const write = out.write;
+      let peak = 0, pauses = 0, violations = 0;
+      out.write = function (...args) {
+        if (out.writableNeedDrain) violations++;
+        const ok = write.apply(this, args);
+        if (!ok) pauses++;
+        peak = Math.max(peak, out.writableLength);
+        return ok;
+      };
+      process.on('exit', () => require('node:fs').writeFileSync(
+        ${JSON.stringify(path.join(home, 'stats'))},
+        JSON.stringify({ peak, pauses, violations, limit: out.writableHighWaterMark })));
+    }
+  `);
+  const { relay, closed } = start({ NODE_OPTIONS: `--require "${probe}"` });
+  const chunks = [];
+  for await (const chunk of relay.stdout) {
+    chunks.push(chunk);
+    await new Promise(resolve => setTimeout(resolve, 4));
+  }
+  assert.equal(await closed, 0);
+  const stats = JSON.parse(fs.readFileSync(path.join(home, 'stats')));
+  t.diagnostic(JSON.stringify(stats));
+  assert.ok(stats.pauses > 1);
+  assert.equal(stats.violations, 0);
+  assert.ok(stats.peak <= stats.limit + 2200);
+  const lines = Buffer.concat(chunks).toString().split('\n');
+  assert.equal(lines.length, 4098);
+  for (let i = 0; i < 4096; i++) assert.equal(lines[i], line(i));
+  assert.equal(lines[4096], '{"final":true}');
+});
+
+test('local launch falls back only when the temporary directory is unavailable', async (t) => {
+  const { home, start } = localFixture(t, 'console.log(process.cwd());');
+  const { relay, closed } = start({ TMPDIR: path.join(home, 'missing') });
+  let output = '';
+  relay.stdout.on('data', chunk => { output += chunk; });
+  assert.equal(await closed, 0);
+  assert.equal(output.trim(), process.cwd());
+});
+
+test('failed spawn removes its local launch directory', async (t) => {
+  const { home, start } = localFixture(t, '');
+  fs.writeFileSync(path.join(home, 'kiro-cli'), '#!/nonexistent/kiro-interpreter\n');
+  const { closed } = start();
+  assert.equal(await closed, 127);
+  assert.deepEqual(fs.readdirSync(home).filter(name => name.startsWith('cindy-kiro-local-')), []);
+});
+
+for (const action of ['EOF', 'SIGTERM', 'broken pipe']) {
+  test(`local relay reaps the child and cleans up after ${action}`, { timeout: 10000 }, async (t) => {
+    const { start } = localFixture(t, `
+      console.log(JSON.stringify({ cwd: process.cwd(), pid: process.pid }));
+      process.stdin.resume();
+      if (${action === 'broken pipe'}) setInterval(() => console.log('x'.repeat(8192)), 5);
+    `);
+    const { relay, closed } = start();
+    const first = await new Promise(resolve => relay.stdout.once('data', resolve));
+    const { cwd, pid } = JSON.parse(first.toString().split('\n')[0]);
+    assert.ok(fs.existsSync(cwd));
+    if (action === 'EOF') relay.stdin.end();
+    else if (action === 'SIGTERM') relay.kill();
+    else relay.stdout.destroy();
+    assert.equal(await closed, { EOF: 0, SIGTERM: os.constants.signals.SIGTERM, 'broken pipe': 143 }[action]);
+    assert.equal(fs.existsSync(cwd), false);
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  });
+}
+
+test('child exit while blocked waits for the last response and drain', { timeout: 10000 }, async (t) => {
+  const { start } = localFixture(t, `
+    process.stdout.write('x'.repeat(1024 * 1024) + '\\n{"id":42,"result":"last"}\\n');
+  `);
+  const { relay, closed } = start();
+  let diagnostics = '';
+  await new Promise((resolve, reject) => {
+    relay.stderr.on('data', chunk => {
+      diagnostics += chunk;
+      if (diagnostics.includes('kiro-cli exited')) resolve();
+    });
+    closed.then(() => reject(new Error(diagnostics)));
+  });
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(relay.exitCode, null);
+  let output = '';
+  relay.stdout.on('data', chunk => { output += chunk; });
+  assert.equal(await closed, 0);
+  assert.equal(output, 'x'.repeat(1024 * 1024) + '\n{"id":42,"result":"last"}\n');
 });

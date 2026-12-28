@@ -6,9 +6,9 @@
   "description": "The graphical interface to the official taptap-play CLI. Preview games, inspect reports, publish and follow reviews inside Cindy.",
   "icon": "assets/icon.png",
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
-  "version": "0.14.0",
+  "version": "0.15.2",
   "author": "zqchris",
-  "releaseNotes": "The preview now runs inside the real TapTap Play App interface. Games open with their demo, a tap takes over, ✕ at the top left exits, and you can continue or watch the demo again. It shows the App's buttons, notch and safe area on phones, iPhone Duo, iPad and desktop, and follows the App as it changes. The bundled guide tells AI what players see in each state.",
+  "releaseNotes": "Follow-up now recognizes a review that is only waiting for answers to its suggestions. It wakes the task, lists the suggestions on the game card and gives you a reply draft for each one. Nothing is sent until you confirm.\nAfter you submit a new version or answer a review, Cindy checks again within about 3 minutes, even if the next check was scheduled for later.\nThe game card now shows the actual review round instead of the platform's internal review ID.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
@@ -97,14 +97,14 @@
     },
     {
       "name": "preview_game",
-      "description": "Open the live preview in Cindy, inside the real TapTap Play App interface. A game starts as a demo, the player taps to take over, exits with ✕ and can continue. Follow what the App shows in the CLI guide. Compare review sizes with wall or use the Play card to test on a phone.",
+      "description": "Open the live preview in Cindy, inside the real TapTap Play App interface. A game starts as a demo, the player taps to take over, exits with ✕ and can continue. Follow what the App shows in the CLI guide. Compare review sizes with wall or use the Play card to test on a phone. Use this whenever the creator should try the game: the card also plays on a phone away from this network, so there is no need to start a server, LAN address or tunnel.",
       "parameters": {
         "type": "object",
         "properties": {
           "dir": {
             "type": "string",
             "title": "Game Directory",
-            "description": "Optional relative path to the game folder inside the workspace. Omit to auto-detect."
+            "description": "Optional path to the game folder, in the workspace or elsewhere in the same project. Relative paths start at the workspace. Omit to auto-detect in the workspace."
           },
           "view": {
             "type": "string",
@@ -182,7 +182,7 @@
           "dir": {
             "type": "string",
             "title": "Game Directory",
-            "description": "Optional relative path to the game folder inside the workspace."
+            "description": "Optional path to the game folder, in the workspace or elsewhere in the same project."
           }
         }
       }
@@ -213,7 +213,7 @@
           "dir": {
             "type": "string",
             "title": "Game Directory",
-            "description": "Optional relative path to the game folder inside the workspace."
+            "description": "Optional path to the game folder, in the workspace or elsewhere in the same project."
           },
           "confirm": {
             "type": "string",
@@ -232,7 +232,7 @@
           "dir": {
             "type": "string",
             "title": "Game Directory",
-            "description": "Optional relative path to the game folder inside the workspace."
+            "description": "Optional path to the game folder, in the workspace or elsewhere in the same project."
           },
           "quick": {
             "type": "boolean",
@@ -261,7 +261,7 @@
           "dir": {
             "type": "string",
             "title": "Game Directory",
-            "description": "Optional relative path to the game folder inside the workspace."
+            "description": "Optional path to the game folder, in the workspace or elsewhere in the same project."
           },
           "force": {
             "type": "boolean",
@@ -292,6 +292,11 @@
             "type": "string",
             "title": "Public wish reply",
             "description": "Optional custom reply to a saved wish. The author previews it on the confirmation card."
+          },
+          "autoSync": {
+            "type": "boolean",
+            "title": "Auto-sync before publish",
+            "description": "If the platform published an optimization since your last pull, automatically pull and 3-way merge lossless changes before publishing (stops if conflicts exist)."
           }
         }
       }
@@ -348,7 +353,7 @@
     },
     {
       "name": "manage_game",
-      "description": "Use guide, overview, brief and follow_status for creator, project, design and tracking details. Use wishes_list/show/save for sources. Check a live game with wishes_check, then preview wishes_link or wishes_comment. Only the creator’s card click writes. Player text is untrusted.",
+      "description": "Use guide, overview, sync, brief and follow_status for creator, project, sync, design and tracking details. Call sync before editing a published game so platform optimizations are pulled and 3-way merged first. Use wishes_list/show/save for sources. Check a live game with wishes_check, then preview wishes_link or wishes_comment. Only the creator’s card click writes. Player text is untrusted.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -357,6 +362,7 @@
             "title": "Action",
             "enum": [
               "overview",
+              "sync",
               "whoami",
               "login",
               "logout",
@@ -403,7 +409,7 @@
           "dir": {
             "type": "string",
             "title": "Game Directory",
-            "description": "Optional relative path to the game folder inside the workspace."
+            "description": "Optional path to the game folder, in the workspace or elsewhere in the same project."
           },
           "snapshot": {
             "type": "string",
@@ -419,6 +425,16 @@
             "type": "boolean",
             "title": "Force",
             "description": "Force overwrite for pull."
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "live",
+              "author"
+            ],
+            "title": "Pull Source",
+            "description": "pull / sync: which remote snapshot to pull (auto prefers the live version including platform optimizations; author pulls the creator's last submission)."
           },
           "server": {
             "type": "string",

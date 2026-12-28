@@ -35,8 +35,8 @@
 
 1. `list-test-plans`：按 `test_type` 分页读取计划列表，确认是否存在未结束计划、当前计划状态、平台、招募和资格发放计划。
 2. 预约量：转 `taptap-dashboard-stats` 手册的数据查询获取当前预约量，不凭历史对话估算。
-3. 版本状态：按 `app list-app-versions` 获取（app-edit 手册的版本列表查询）；不要凭游戏类型推断。
-4. 创建 CBT 时再调用 `get-test-plan-policy`，读取当前准入、人数/时长上限和季度次数。任一前置读取失败时说明缺少判断依据，不按经验推荐或写入。
+3. 版本状态：按 `app list-versions` 获取（taptap-app-edit 手册的版本列表查询），并调 `get-test-plan-environment` 确认测试环境，不从游戏类型或版本推断环境。
+4. 创建 CBT 时再调用 `get-test-plan-policy`，读取当前准入、人数/时长上限和季度次数（季度上限为 0 表示不限）。任一前置读取失败或不满足条件时停止并说明原因，不按经验推荐或写入。
 
 版本状态只用于创建前判断，不表示测试计划已经绑定某个包体。尤其不能因为资料页存在 H5 主包，就宣称新建 CBT/OBT 会使用该 H5 版本。
 
@@ -44,7 +44,7 @@
 
 | 游戏状态 | agent 行为 |
 | --- | --- |
-| 已有未结束测试计划 | 告知当前计划状态；管理现有计划转 update/recruitment/delivery-plan/lifecycle。若用户要新建，说明必须先确认并结束现有计划，再重新读取后创建 |
+| 已有未结束测试计划 | 管理现有计划走对应操作。要另建时先选定新方案，再按[另建前检查](#另建前检查)预览和确认 |
 | `get-test-plan-environment` 返回 `type=primary` | 当前是正式服 scope；说明先行服是独立应用、创建后仍需提审，用户确认后调用 `app get-or-create-ahead-server` |
 | 无计划、游戏状态正常 | 继续步骤 3 |
 
@@ -75,11 +75,15 @@
 
 **步骤 4：用户选完后执行创建**
 
-根据用户选择，确认关键参数后调 create-test-plan + create-delivery-plan 组合完成创建。
+用完整参数和稳定幂等键执行 `create-test-plan` 的 `dry_run:true` 预览。用户确认预览后，如需替换计划，先完成[另建前检查](#另建前检查)。沿用参数和幂等键，将 `dry_run:true` 换成 `yes:true` 创建，再按授权配置资格发放。
 
 - OBT：在 `create-test-plan.body.platforms` 明确选择 `android`、`windows` 或两者。
 - CBT：`create-test-plan.body` 不传平台；创建成功后的资格发放计划按当前 `create-delivery-plan` schema 执行。公开 schema 将平台声明为 `android` / `ios` / `windows` 平台名，不要自行映射数字值，也不要把缺少平台字段解释为默认 Android。
 - 两条流程都不能传 H5 包体或 H5 版本 ID。
+
+### 另建前检查
+
+新方案通过检查且用户确认预览后，说明结束不可逆、玩家将无法继续游玩，新计划仍可能创建失败。用户单独确认后，用独立幂等键结束原计划。回读确认已结束，复核环境和适用的 CBT 策略后再创建。
 
 ### 先行服 CLI 接力
 

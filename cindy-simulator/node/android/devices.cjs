@@ -32,11 +32,33 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:
     const next=own+'.'+randomUUID()+'.tmp';
     try{await fs.writeFile(next,user,{mode:0o600,flag:'wx'});await fs.rename(next,own);}finally{await fs.rm(next,{force:true});}
   }
-  // The emulator records the renderer it selected near the start of its log.
+  // Selection is near the start. Startup failures are usually at the end.
+  async function logSample(d,tail=false){
+    let handle;
+    try{
+      handle=await fs.open(path.join(d.directory,'emulator.log'),'r');
+      const size=tail?16384:256*1024,offset=tail?Math.max(0,(await handle.stat()).size-size):0;
+      const {buffer,bytesRead}=await handle.read(Buffer.alloc(size),0,size,offset);
+      return buffer.toString('utf8',0,bytesRead);
+    }catch{return '';}finally{await handle?.close();}
+  }
   async function renderer(d){
-    let handle;try{handle=await fs.open(path.join(d.directory,'emulator.log'),'r');const {buffer,bytesRead}=await handle.read(Buffer.alloc(256*1024),0,256*1024,0);
-      const mode=/gles_mode_selected:(\S+)/.exec(buffer.subarray(0,bytesRead).toString('utf8'))?.[1];return mode?(mode==='host'?'gpu':'software'):undefined;
-    }catch{return undefined;}finally{await handle?.close();}
+    const log=await logSample(d);
+    const mode=/gles_mode_selected:\s*([\w-]+)/i.exec(log)?.[1]?.toLowerCase();
+    if(/(?:OpenGL ES Renderer|GL_RENDERER)\s*[:=].*(?:SwiftShader|llvmpipe|lavapipe)/i.test(log))return 'software';
+    if(mode==='host')return 'gpu';
+    return ['software','swiftshader','swiftshader_indirect','swangle','lavapipe','llvmpipe'].includes(mode)?'software':'unknown';
+  }
+  // Only emit known categories. Raw emulator lines can include paths and arguments.
+  async function startupSummary(d){
+    const log=await logSample(d,true);
+    const diagnostic=log.split(/\r?\n/).reverse().find(line=>/\b(error|fatal|panic|failed|failure|cannot|could not)\b/i.test(line));
+    if(!diagnostic)return 'No startup error found in log';
+    if(/EGL|OpenGL|Vulkan|GPU|renderer|graphics|ANGLE\b/i.test(diagnostic))return 'Graphics initialization error';
+    if(/accel|virtualization|hypervisor|KVM|WHPX/i.test(diagnostic))return 'Hardware acceleration error';
+    if(/disk|space left/i.test(diagnostic))return 'Disk space error';
+    if(/permission denied|access denied/i.test(diagnostic))return 'Access denied';
+    return 'Unclassified emulator error';
   }
   const file=id=>{if(!UUID.test(id))throw fail('INVALID_DEVICE','Use an exact device ID returned by this plugin.');return path.join(avds,id.toUpperCase()+'.json');};
   const discovery=[path.join(os.homedir(),'Library/Caches/TemporaryItems/avd/running'),path.join(process.env.XDG_RUNTIME_DIR||path.join(os.homedir(),'.cache'),'avd/running'),path.join(process.env.LOCALAPPDATA||os.tmpdir(),'Temp/avd/running'),path.join(os.tmpdir(),'avd/running')];
@@ -69,7 +91,7 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:
       if(ep){try{const {stdout}=await run(local.adb,['-s',ep.serial,'shell','getprop','sys.boot_completed'],{timeout:2000});state=stdout==='1'?'Booted':'Booting';}catch{state='Booting';}}
       else if(processes.get(d.udid)?.exitCode===null)state='Booting';
       const drawn=state==='Shutdown'?undefined:await renderer(d);
-      out.push({udid:d.udid,name:d.name,state,platform:'android',runtime:d.runtime,deviceType:d.deviceType,isAvailable:local.images.some(i=>i.identifier===d.runtime)&&!!local.emulator&&!!local.adb,...(drawn?{renderer:drawn}:{})});
+      out.push({udid:d.udid,name:d.name,state,platform:'android',runtime:d.runtime,deviceType:d.deviceType,isAvailable:local.images.some(i=>i.identifier===d.runtime)&&!!local.emulator&&!!local.adb,...(drawn?{renderer:drawn,requestedGpuMode:processes.get(d.udid)?.requestedGpuMode||'unknown'}:{})});
     }
     return out;
   }
@@ -117,7 +139,11 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:
     const d=await target(p,false),local=await sdk.inspect();let ep=d.endpoint;
     if(ep&&p.audioEnabled!==undefined&&(await audioStatus(d)).enabled!==p.audioEnabled)throw fail('AUDIO_RESTART_REQUIRED','改变安卓电脑声音需要重启设备。确认 App 可以退出后，使用 device action=audio restart=true。');
     if(!local.ready)throw fail('ANDROID_SETUP_REQUIRED','Open simulator setup to install the Android environment.');
-    let started=false,gpu=null;
+    const requestedGpuMode=chosenGpuMode;
+    let started=false,gpu=null,termination,fallback,attempt;
+    const zh=p._locale==='zh-CN';
+    const exitLabel=()=>Number.isSafeInteger(attempt?.exitCode)?(zh?'退出码 ':'exit code ')+attempt.exitCode:'';
+    const failureText=()=>fallback?('Requested '+requestedGpuMode+'. '+fallback.reason+'. Fallback to '+fallback.mode+'. '):'';
     const launch=async mode=>{
       const configPath=path.join(d.directory,'config.ini'),config=ini(await fs.readFile(configPath,'utf8'));
       config['hw.audioInput']='no';config['hw.audioOutput']=p.audioEnabled===true?'yes':'no';
@@ -126,9 +152,25 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:
       const env={...process.env,ANDROID_AVD_HOME:avds,ANDROID_EMULATOR_HOME:root,ANDROID_HOME:path.dirname(path.dirname(local.emulator)),ANDROID_SDK_ROOT:path.dirname(path.dirname(local.emulator))};
       // `auto` can select CPU-intensive software rendering. Prefer the host
       // GPU except on Linux without a display or after a host GPU failure.
-      const child=launchProcess(local.emulator,['-avd',d.avdName,'-no-window','-gpu',mode,'-no-boot-anim','-no-snapshot',...(p.audioEnabled===true?[]:['-no-audio']),'-grpc',String(port),'-grpc-use-token','-no-metrics','-camera-back','none','-camera-front','none'],{env,stdio:['ignore',logs.fd,logs.fd],windowsHide:true});
+      let child;
+      try{child=launchProcess(local.emulator,['-avd',d.avdName,'-no-window','-gpu',mode,'-no-boot-anim','-no-snapshot',...(p.audioEnabled===true?[]:['-no-audio']),'-grpc',String(port),'-grpc-use-token','-no-metrics','-camera-back','none','-camera-front','none'],{env,stdio:['ignore',logs.fd,logs.fd],windowsHide:true});}
+      catch{
+        await logs.close();
+        throw fail('ANDROID_BOOT_FAILED','Could not launch Android Emulator.');
+      }
       children.add(child);processes.set(d.udid,child);started=true;gpu=mode;
-      child.on('error',()=>{if(processes.get(d.udid)===child)processes.delete(d.udid);children.delete(child);});child.on('exit',()=>{if(processes.get(d.udid)===child)processes.delete(d.udid);children.delete(child);});
+      child.requestedGpuMode=requestedGpuMode;
+      // A late exit belongs to the child that registered this handler, never its replacement.
+      const current={};attempt=current;
+      const stopped=reason=>{
+        if(processes.get(d.udid)===child){termination=reason;processes.delete(d.udid);}
+        children.delete(child);
+      };
+      child.once('error',()=>stopped('process error'));
+      child.once('exit',(code,signal)=>{
+        if(Number.isSafeInteger(code))current.exitCode=code;
+        stopped(signal?'signal '+signal:'exit '+code);
+      });
       try{await logs.close();}catch(e){e.execution='unknown';throw e;}
     };
     if(!ep&&!processes.has(d.udid)){
@@ -143,17 +185,35 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:
     }
     const deadline=p._deadline??Date.now()+105000;
     while(Date.now()<deadline-1000){
-      try{ep=await endpoint(d);}catch(e){if(started)e.execution='unknown';throw e;}
-      if(ep){try{const r=await adb(d,['shell','getprop','sys.boot_completed'],{deadline,timeout:3000});if(r.stdout==='1')return {udid:d.udid,state:'Booted',platform:'android',execution:started?'executed':'not_executed',renderer:await renderer(d)};}catch{}}
+      try{ep=await endpoint(d);}catch(e){
+        if(!started)throw e;
+        // Discovery may fail before the stopped-process check. Never expose the filesystem error.
+        const detail=[zh?'查找设备':'discovery',exitLabel()].filter(Boolean).join(zh?'，':', ');
+        const message=zh?'安卓启动未完成（'+detail+'）。请先刷新设备列表。'
+          :'Android startup did not complete ('+detail+'). Refresh the device list before retrying.';
+        throw Object.assign(fail(e.code||'ANDROID_BOOT_FAILED',failureText()+message,'unknown'),{bootDiscovery:true});
+      }
+      if(ep){try{const r=await adb(d,['shell','getprop','sys.boot_completed'],{deadline,timeout:3000});if(r.stdout==='1')return {udid:d.udid,state:'Booted',platform:'android',execution:started?'executed':'not_executed',requestedGpuMode:processes.get(d.udid)?.requestedGpuMode||'unknown',renderer:await renderer(d),...(fallback?{fallback}:{})};}catch{}}
       if(started&&!processes.has(d.udid)){
         // A host without a usable GPU exits during startup. Retry once with
         // the emulator's own choice and keep that choice for this worker.
-        if(gpu==='host'){hostGpuFailed=true;await launch(chosenGpuMode==='software'?'software':'auto');continue;}
-        throw fail('ANDROID_BOOT_FAILED','Android Emulator stopped during startup. Check hardware virtualization and the device emulator.log; retry after correcting the environment.','unknown');
+        const reason=gpu+' ('+termination+'): '+await startupSummary(d);
+        if(gpu==='host'){
+          hostGpuFailed=true;
+          fallback={mode:chosenGpuMode==='software'?'software':'auto',reason};
+          try{await launch(fallback.mode);}catch{throw fail('ANDROID_BOOT_FAILED',failureText()+'Could not launch emulator.','unknown');}
+          continue;
+        }
+        throw fail('ANDROID_BOOT_FAILED',failureText()+reason+'. Check hardware virtualization and graphics settings.','unknown');
       }
       await sleep(500);
     }
-    throw fail('ANDROID_BOOT_TIMEOUT','Android is still starting. Refresh devices before trying to start it again.','unknown');
+    // The last sleep can observe an exit without leaving time for another poll.
+    const exit=exitLabel();
+    const timeout=exit?(zh?'安卓启动超时（'+exit+'）。请先刷新设备列表。'
+      :'Android startup timed out ('+exit+'). Refresh devices before trying to start it again.')
+      :'Android is still starting. Refresh devices before trying to start it again.';
+    throw fail('ANDROID_BOOT_TIMEOUT',failureText()+timeout,'unknown');
   }
   async function shutdown(p){
     const d=await target(p,false);if(!d.endpoint){
@@ -187,7 +247,7 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:
     await shutdown(p);
     try {
       const result=await boot(p);
-      return {udid:d.udid,...await audioStatus(d),state:result.state,restarted:true,appTerminated:true,execution:'executed'};
+      return {...result,...await audioStatus(d),restarted:true,appTerminated:true,execution:'executed'};
     }catch(error){error.execution='unknown';error.message='设备已关闭，重新启动未完成；请先检查 devices，不要重复重启。'+error.message;throw error;}
   }
   async function manage(method,p){

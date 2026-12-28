@@ -36,7 +36,7 @@ const args = process.argv.slice(2);
 const version = process.env.FAKE_DSH_VERSION || '0.2.2';
 if (args.length === 1 && args[0] === '--version') {
   if (process.env.FAKE_DSH_BROKEN === '1') {
-    process.stderr.write('dsh requires Node.js >= 24.9.0\\n');
+    process.stderr.write('dsh requires Node.js ^24.22.3 or >=26.13.1\\n');
     process.exit(1);
   }
   process.stdout.write('dsh ' + version + '\\n');
@@ -247,7 +247,7 @@ describe('dsh location chosen in the settings page', { concurrency: true, timeou
     assert.equal((await refused(other)).error, 'not-dsh');
     const failed = await refused(broken);
     assert.equal(failed.error, 'not-runnable');
-    assert.match(failed.detail, /exit code 1: dsh requires Node\.js >= 24\.9\.0/);
+    assert.match(failed.detail, /exit code 1: dsh requires Node\.js \^24\.22\.3 or >=26\.13\.1/);
     if (!isWin) {
       const locked = addDsh(fixture, path.join(fixture.home, 'locked'), { mode: 0o644 });
       assert.equal((await refused(locked)).error, 'not-executable');

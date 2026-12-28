@@ -1,7 +1,7 @@
 {
   "name": "X Manager",
-  "description": "X を検索し、指定した連携アカウントで投稿、返信、画像、MP4 動画をプレビューして公開できます。",
-  "whenToUse": "X / Twitter 検索、アカウントや開発者残高の確認、投稿・返信・画像・MP4 動画の公開は先に x_status を実行し、公開前にプレビューしてください。",
+  "description": "X の返信やスレッドを読み、アカウントを指定して画像や動画付きの投稿を確認・公開できます。",
+  "whenToUse": "X の返信、メンション、投稿、DM、リスト、分析、配信、開発者 API には x_status と x_catalog を使用。",
   "tools": {
     "x_status": {
       "description": "連携アカウント、検索経路、月間使用量を表示。通常はローカルのみ。残高の確認を依頼された場合のみ credits_for を指定。",
@@ -56,6 +56,15 @@
           "description": "同じプレビューの識別子。"
         }
       }
+    },
+    "x_comments": {
+      "description": "接続済みの @ユーザー名で直近7日間の返信、元投稿 ID のスレッド、メンションを1ページずつ取得。X API の課金対象。"
+    },
+    "x_catalog": {
+      "description": "X API v2 のローカル一覧。filter で検索、operation で引数と権限、schema で型を確認。"
+    },
+    "x_api": {
+      "description": "x_catalog の操作を @ユーザー名または明示的な app で実行。params、query、body を指定。書き込みはプレビュー後、明示的な同意を得て同じ内容に preview_id と execute=true を追加。"
     }
   },
   "network": {
@@ -69,8 +78,16 @@
         "hint": "従量課金のフォールバック経路です。xAI コンソールで API key を作成して貼り付けてください。サブスクリプション認可が使えないとき自動的に使われます。"
       },
       "x_api_oauth": {
-        "label": "公式 X API(投稿)",
-        "hint": "投稿のときだけ必要です。console.x.com で Production 環境の app を作り、User authentication settings で Native App とコールバック http://127.0.0.1:57126/callback を設定し、保存後 Keys and tokens 下部の Client ID をコピーします。"
+        "label": "X アカウント認証",
+        "hint": "使用するアカウントを接続し、追加の権限は設定で選択します。"
+      }
+    }
+  },
+  "node": {
+    "secretBindings": {
+      "x_app_bearer": {
+        "label": "X アプリの Bearer Token",
+        "hint": "アプリ専用の認証にのみ必要です。X 開発者コンソールで取得します。"
       }
     }
   }

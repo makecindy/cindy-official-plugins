@@ -47,7 +47,7 @@ description: 升级或审查 Cindy 官方 tap制造插件随包 Maker MCP Runtim
 ```text
 node .github/scripts/sync-maker-runtime.mjs 0.0.37 --check
 node --test .tests/taptap-maker.test.mjs .tests/taptap-maker-upgrade.test.mjs
-node --test .tests/plugin-contract.test.mjs .tests/localization.test.mjs .tests/provisioning.test.mjs .tests/publish-workflows.test.mjs
+node --test .tests/plugin-contract.test.mjs .tests/localization.test.mjs .tests/publish-workflows.test.mjs
 git diff --check
 ```
 

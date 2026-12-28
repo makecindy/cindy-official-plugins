@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { configFilePath, createIsolatedCwd, resolveAgy, spawnAgy, SESSION_SETTINGS, killTree } = require('./resolve-agy.js');
 const { accountDirProblem, hasVerifiedIsolatedSignIn } = require('./agy-account-dir.js');
+const { readStatusLine } = require('./agy-status-line.js');
 
 const { listModels, readModelSession, rememberModelSession } = require('./agy-models.js');
 
@@ -41,9 +42,16 @@ function familyForGroup(name) {
 }
 
 /** agy's /usage command is answered by the CLI itself, outside a model turn. */
-function usageFromReport(report, catalog) {
+function groupsFromReport(report) {
   if (report?.status !== 'SUCCESS' || report.command?.name !== 'usage' || report.num_turns !== 0) return null;
-  const groups = report.command.data?.groups;
+  return report.command.data?.groups;
+}
+
+function usageFromReport(report, catalog) {
+  return usageFromGroups(groupsFromReport(report), catalog);
+}
+
+function usageFromGroups(groups, catalog) {
   if (!Array.isArray(groups)) return null;
   const windows = [];
   for (const group of groups) {
@@ -161,15 +169,25 @@ async function readUsageReport(options) {
     clearTimeout(timer);
     if (timedOut) return { usage: null, timedOut: true };
     if (length > 128 * 1024) return { usage: null };
-    if (code !== 0) {
-      let failure = null;
-      try { failure = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* not agy's report */ }
-      const verificationUrl = verificationUrlFromReport(failure);
-      return verificationUrl ? { usage: null, verificationUrl } : { usage: null };
+    let report;
+    try { report = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return { usage: null }; }
+    let groups;
+    if (code === 0) {
+      groups = groupsFromReport(report);
+    } else {
+      const verificationUrl = verificationUrlFromReport(report);
+      if (verificationUrl) return { usage: null, verificationUrl };
+      // On agy 1.6 the print command can fail its eligibility check even when
+      // the signed-in CLI reports quota. Don't retry sign-in, verification or network failures.
+      if (code !== 1 || !options?.allowStatusLine || report?.status !== 'ERROR' || report.num_turns !== 0 ||
+          typeof report.error !== 'string' || report.error.length > 8192 || /verify your account/i.test(report.error) ||
+          !/^Eligibility check failed: [^\r\n]*not currently available in your location\.?$/i.test(report.error)) return { usage: null };
+      const group = await readStatusLine(executable, launchOptions, deadline);
+      if (!group && Date.now() >= deadline) return { usage: null, timedOut: true };
+      groups = group ? [group] : [];
     }
-    const report = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    const usage = usageFromReport(report);
-    if (!usage || !report.command.data.groups.some(group => typeof group?.name === 'string' && familyForGroup(group.name.trim()))) return { usage };
+    const usage = usageFromGroups(groups);
+    if (!usage || !groups.some(group => typeof group?.name === 'string' && familyForGroup(group.name.trim()))) return { usage };
 
     // Reuse the account's dedicated model-list session without switching models to probe efforts.
     options?.onUsage?.(usage);
@@ -184,7 +202,7 @@ async function readUsageReport(options) {
         onSpawn: probe => { catalogTimer = setTimeout(() => killTree(probe, 'SIGKILL'), remaining); },
       });
       if (catalog.sessionId) rememberModelSession(catalog.sessionId, options);
-      return { usage: { ...usageFromReport(report, catalog.models), updatedAt: usage.updatedAt } };
+      return { usage: { ...usageFromGroups(groups, catalog.models), updatedAt: usage.updatedAt } };
     } catch {
       return { usage };
     } finally {

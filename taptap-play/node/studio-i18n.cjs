@@ -101,7 +101,7 @@ const PAIRS = [
   ["' 秒'", "' s'"],
   ["' · 只是建议，不拦发布'", "' · advice only, never blocks publishing'"],
   ["'<div class=\"hint\">首屏估算 '", "'<div class=\"hint\">First-load estimate '"],
-  ["(t.over ? '，超过上限，发布会被拦下。' : '。')", "(t.over ? ', over the limit; publishing will be blocked.' : '.')"],
+  ["(t.over ? '，超过推荐上限（申请推荐会被退回，不影响直发 /p/ 链接）。' : '。')", "(t.over ? ', over the recommendation limit (recommendation review will send it back; direct /p/ publishing is unaffected).' : '.')"],
   ["'<div class=\"row bad\"><div><strong>静态检查有 ' + r.check.blocking + ' 项会拦发布</strong>", "'<div class=\"row bad\"><div><strong>' + r.check.blocking + ' static check(s) will block publishing</strong>"],
   ["'<div class=\"hint\">已修好：' + sp.resolved.map(esc).join('、')", "'<div class=\"hint\">Fixed: ' + sp.resolved.map(esc).join(', ')"],
   ['和上一次比', 'Since last time'],
@@ -157,6 +157,7 @@ const PAIRS = [
 
   // 外观
   ['生成后直接替换本地封面，不会发布。也可以在对话里发图或要求先看草稿。', 'Replaces the local cover without publishing. You can also send an image or ask for a draft in chat.'],
+  ['草稿预览 · 尚未采用', 'Draft preview · not applied'],
   ['草稿已变更，请查看当前封面和草稿。', 'The draft changed. Check the current cover and draft.'],
   ['未能确认操作结果，请查看当前封面和草稿。', 'Could not confirm the result. Check the current cover and draft.'],
   ['正在生成，完成后会更新上方的封面', 'Generating a cover. The preview above will update when ready.'],
