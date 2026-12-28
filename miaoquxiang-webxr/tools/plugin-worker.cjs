@@ -39,6 +39,16 @@ async function call(method, params) {
   if (method === 'card/remember') return { ok: true, result: cards.remember(params) };
   if (method === 'card/forget') return { ok: true, result: cards.forget(params) };
   if (method === 'card/stopped') return { ok: true, result: cards.setStopped(params, true) };
+  if (method === 'card/reopened') {
+    const card = cards.resolveCard(params);
+    // A stop or a replacement Studio can intervene while Cindy opens the tab.
+    const session = studio.sessions.get(card.dir);
+    if (!card.stopped || !session?.server.listening || session.origin !== new URL(params.studioUrl).origin) {
+      return { ok: false, code: 'CARD_ACTION_STALE', message: '预览状态已变化，请使用作品卡上当前显示的按钮。' };
+    }
+    const [updated] = cards.setStopped(card, false);
+    return { ok: true, result: updated };
+  }
   if (method === 'card/action') {
     const card = cards.resolveCard(params);
     const { sessionId, workdir, dir } = card;
@@ -55,8 +65,8 @@ async function call(method, params) {
     const mode = params.actionId === 'open_sim' ? 'sim-xr' : 'desktop';
     const opened = await studio.open({ sessionId, workdir, dir, mode, reuseBuild: true });
     if (!opened.ok) return opened;
-    const active = card.stopped ? cards.setStopped(card, false)[0] : card;
-    return { ok: true, result: { card: active, ...opened.result } };
+    // Preparing a local URL does not mean Cindy accepted the preview.
+    return opened;
   }
   if (method === 'verify/screenshot') {
     const { id, offset } = params;
