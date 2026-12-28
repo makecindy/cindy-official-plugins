@@ -49,6 +49,8 @@ const ALLOW_RESPONSE = `${ALLOW_TOKEN}\r\n`;
 const ALLOW_HOOK_JSON = JSON.stringify({ decision: 'allow' });
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_PATH_LENGTH = 4096;
+const MAX_REDACT_DEPTH = 8;
+const BINARY_CONTENT_TYPES = new Set(['image', 'audio', 'video', 'resource_link']);
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const STEP_INDEX_RE = /^\d{1,10}$/;
 /** Files agy writes when offloading MCP media blobs or oversized step outputs. */
@@ -545,6 +547,121 @@ function createReadFileGate({ getAppDataDir, getActiveSessionId, getServerNames 
   return { ready, close };
 }
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Builds a fast redactor that replaces host-side `agy` step offload paths under `roots`
+ * (both `file://` URIs and filesystem paths) with `<offloaded: <filename>>` in ACP tool
+ * updates forwarded to Cindy, without altering `agy`'s own model context or unrelated project paths.
+ */
+function createOffloadPathRedactor({ roots = [], platform = process.platform } = {}) {
+  const isWin = platform === 'win32';
+  const flags = isWin ? 'gi' : 'g';
+  const fileNamePattern = '((?:output\\.txt|media_\\d{1,10}(?:_[0-9a-fA-F]{8})?\\.[A-Za-z0-9]{1,10}))(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9])';
+  const uriSuffix = `/brain/[A-Za-z0-9_-]{1,128}/\\.system_generated/steps/\\d{1,10}/${fileNamePattern}`;
+  const pathSep = isWin ? '(?:\\\\\\\\|[\\\\/])' : '/';
+  const pathSuffix = `${pathSep}brain${pathSep}[A-Za-z0-9_-]{1,128}${pathSep}\\.system_generated${pathSep}steps${pathSep}\\d{1,10}${pathSep}${fileNamePattern}`;
+
+  const seen = new Set();
+  const uriPrefixes = [];
+  const pathPrefixes = [];
+
+  for (const rawRoot of roots) {
+    if (typeof rawRoot !== 'string' || !rawRoot) continue;
+    const trimmed = rawRoot.replace(isWin ? /[\\/]+$/ : /\/+$/, '');
+    if (!trimmed) continue;
+    const key = isWin ? trimmed.toLowerCase() : trimmed;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    if (isWin) {
+      const driveMatch = /^([A-Za-z]):[\\/](.*)$/.exec(trimmed);
+      if (!driveMatch) continue;
+      const drive = escapeRegExp(driveMatch[1]);
+      const segments = driveMatch[2].split(/[\\/]+/).filter(Boolean);
+      const uriSegments = segments.map((seg) => {
+        const raw = escapeRegExp(seg);
+        const enc = encodeURIComponent(seg);
+        return enc !== seg ? `(?:${raw}|${escapeRegExp(enc)})` : raw;
+      });
+      uriPrefixes.push(`file://(?:localhost)?/${drive}(?::|%3[aA])${uriSegments.length ? `/${uriSegments.join('/')}` : ''}`);
+      const pathSegments = segments.map(escapeRegExp);
+      pathPrefixes.push(`${drive}:${pathSegments.length ? `${pathSep}${pathSegments.join(pathSep)}` : ''}`);
+    } else {
+      if (!trimmed.startsWith('/')) continue;
+      const segments = trimmed.split('/').filter(Boolean);
+      if (segments.length === 0) continue;
+      const uriSegments = segments.map((seg) => {
+        const raw = escapeRegExp(seg);
+        const enc = encodeURIComponent(seg);
+        return enc !== seg ? `(?:${raw}|${escapeRegExp(enc)})` : raw;
+      });
+      uriPrefixes.push(`file://(?:localhost)?/${uriSegments.join('/')}`);
+      pathPrefixes.push(`/${segments.map(escapeRegExp).join('/')}`);
+    }
+  }
+
+  const uriRegex = uriPrefixes.length ? new RegExp(`(?:${uriPrefixes.join('|')})${uriSuffix}`, flags) : null;
+  const pathBoundary = isWin ? '(?<![A-Za-z0-9_\\\\/.:-])' : '(?<![A-Za-z0-9_/.:-])';
+  const pathRegex = pathPrefixes.length ? new RegExp(`${pathBoundary}(?:${pathPrefixes.join('|')})${pathSuffix}`, flags) : null;
+
+  const redactText = (text) => {
+    if (typeof text !== 'string' || (!uriRegex && !pathRegex)) return text;
+    const hasNeedle = isWin ? text.toLowerCase().includes('.system_generated') : text.includes('.system_generated');
+    if (!hasNeedle) return text;
+    let out = text;
+    if (uriRegex && (isWin ? out.toLowerCase().includes('file://') : out.includes('file://'))) {
+      out = out.replace(uriRegex, '<offloaded: $1>');
+    }
+    if (pathRegex && (isWin ? out.toLowerCase().includes('.system_generated') : out.includes('.system_generated'))) {
+      out = out.replace(pathRegex, '<offloaded: $1>');
+    }
+    return out;
+  };
+
+  const redactValue = (value, depth = 0) => {
+    if (typeof value === 'string') return redactText(value);
+    if (depth >= MAX_REDACT_DEPTH || value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) {
+      let changed = false;
+      const next = new Array(value.length);
+      for (let i = 0; i < value.length; i += 1) {
+        const item = redactValue(value[i], depth + 1);
+        if (item !== value[i]) changed = true;
+        next[i] = item;
+      }
+      return changed ? next : value;
+    }
+    const skipData = typeof value.mimeType === 'string' || BINARY_CONTENT_TYPES.has(value.type);
+    let changed = false;
+    const next = {};
+    for (const [k, v] of Object.entries(value)) {
+      const updated = (skipData && k === 'data') ? v : redactValue(v, depth + 1);
+      if (updated !== v) changed = true;
+      next[k] = updated;
+    }
+    return changed ? next : value;
+  };
+
+  const redactToolUpdate = (update) => {
+    if (!isObject(update) || (!uriRegex && !pathRegex)) return update;
+    let next = update;
+    if (update.rawOutput !== undefined) {
+      const rawOutput = redactValue(update.rawOutput, 0);
+      if (rawOutput !== update.rawOutput) next = { ...next, rawOutput };
+    }
+    if (update.content !== undefined) {
+      const content = redactValue(update.content, 0);
+      if (content !== update.content) next = { ...next, content };
+    }
+    return next;
+  };
+
+  return { redactText, redactToolUpdate };
+}
+
 module.exports = {
   GATE_PATH,
   OFFLOAD_FILE_RE,
@@ -554,6 +671,7 @@ module.exports = {
   READ_GATE_SCRIPT_FILE,
   SESSION_ID_RE,
   STEP_INDEX_RE,
+  createOffloadPathRedactor,
   createReadFileGate,
   detectReadGateRunner,
   evaluateReadFileHookPayload,

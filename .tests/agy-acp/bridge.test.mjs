@@ -214,6 +214,27 @@ if (JSON.stringify(args) === REMOTE_ARGS || HOOKED) {
         send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk',
           content: { type: 'text', text: 'Saw the offloaded image.' } } } });
         send({ id: message.id, result: { stopReason: 'end_turn', allowed: allowAnswer.decision, deniedHost: denyAnswer.decision } });
+      } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'offload-redact') {
+        const stepDir = path.join(process.cwd(), '.gemini', 'antigravity-cli', 'brain', 'sub-7', '.system_generated', 'steps', '4');
+        fs.mkdirSync(stepDir, { recursive: true });
+        const outPath = path.join(stepDir, 'output.txt');
+        const mediaPath = path.join(stepDir, 'media_0.png');
+        fs.writeFileSync(outPath, 'truncated diff');
+        fs.writeFileSync(mediaPath, 'fake-png');
+        const outUri = require('node:url').pathToFileURL(outPath).href;
+        const mediaUri = require('node:url').pathToFileURL(fs.realpathSync(mediaPath)).href;
+        const unrelated = 'project path: file:///example-other/.gemini/antigravity-cli/brain/x/.system_generated/steps/1/output.txt';
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: Object.assign({ sessionUpdate: 'tool_call', status: 'in_progress' }, call) } });
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: Object.assign({
+          sessionUpdate: 'tool_call_update',
+          status: 'completed',
+          rawOutput: "The tool's output was truncated. You can find the full output in a file at " + outUri + '.\\n' + unrelated,
+          content: [{
+            type: 'content',
+            content: { type: 'text', text: '[Resource offloaded to ' + mediaUri + '] (' + outPath + ')' },
+          }],
+        }, call) } });
+        send({ id: message.id, result: { stopReason: 'end_turn' } });
       } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'generate-image') {
         // agy's image-generator subagent: edits an image the user attached and saves the result in the
         // conversation directory; the main agent then saves it into the project with cindy_exec Write.
@@ -1571,6 +1592,26 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     assert.deepEqual(updates.map((u) => u.sessionUpdate), ['agent_message_chunk'],
       'internal offloaded read_file updates are suppressed so host temp paths do not leak to Cindy');
     assert.equal(updates[0].content.text, 'Saw the offloaded image.');
+    session.bridge.child.stdin.end();
+    assert.equal((await session.bridge.closed).code, 0);
+  });
+
+  if (official) test('remote-workspace mode redacts host offload file URIs and temp paths from forwarded tool_call_update text', async (t) => {
+    const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'offload-redact' });
+    await openHooked(session);
+    const answer = await session.reply(2, 'prompt answer');
+    assert.deepEqual(answer.result, { stopReason: 'end_turn' });
+    const completed = session.messages()
+      .filter((m) => m.method === 'session/update' && m.params.update.sessionUpdate === 'tool_call_update')
+      .map((m) => m.params.update);
+    assert.equal(completed.length, 1);
+    assert.equal(
+      completed[0].rawOutput,
+      'The tool\'s output was truncated. You can find the full output in a file at <offloaded: output.txt>.\n'
+      + 'project path: file:///example-other/.gemini/antigravity-cli/brain/x/.system_generated/steps/1/output.txt',
+    );
+    assert.equal(completed[0].content[0].content.text, '[Resource offloaded to <offloaded: media_0.png>] (<offloaded: output.txt>)');
+    assert.doesNotMatch(JSON.stringify(completed[0]), /cindy-agy-remote-/);
     session.bridge.child.stdin.end();
     assert.equal((await session.bridge.closed).code, 0);
   });
