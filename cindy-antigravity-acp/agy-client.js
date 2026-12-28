@@ -89,11 +89,37 @@ function connect(child) {
   });
 }
 
+const activeExitCleanups = new Set();
+let exitCleanupRegistered = false;
+
+function registerExitCleanup(fn) {
+  if (!exitCleanupRegistered) {
+    exitCleanupRegistered = true;
+    process.once('exit', () => {
+      for (const cleanup of [...activeExitCleanups]) {
+        try { cleanup(); } catch { /* best effort */ }
+      }
+      activeExitCleanups.clear();
+    });
+  }
+  activeExitCleanups.add(fn);
+  return () => activeExitCleanups.delete(fn);
+}
+
+function abortError() {
+  const error = new Error('agy request aborted');
+  error.code = 'ABORT_ERR';
+  return error;
+}
+
 /**
  * Starts agy and initializes ACP. Returns null when agy is not installed; otherwise
- * { agyPath, child, call, init, close }. Always call close() (it ends stdin, then force-stops a lingering agy).
+ * { agyPath, child, call, init, close }. Always call close() (it ends stdin, then force-stops a lingering agy,
+ * and returns a promise that resolves once the child exits).
  */
 async function openAgy(options) {
+  const signal = options && options.signal;
+  if (signal && signal.aborted) throw abortError();
   const agyPath = resolveAgy(options);
   if (!agyPath) return null;
   const isolatedCwd = options && typeof options.cwd === 'string' && options.cwd
@@ -107,28 +133,57 @@ async function openAgy(options) {
     isolatedCwd?.dispose();
     throw error;
   }
+  let unregisterExit = null;
   const cleanupCwd = () => {
-    process.removeListener('exit', cleanupCwd);
+    if (unregisterExit) {
+      unregisterExit();
+      unregisterExit = null;
+    }
     isolatedCwd?.dispose();
   };
   if (isolatedCwd) {
-    process.once('exit', cleanupCwd);
+    unregisterExit = registerExitCleanup(cleanupCwd);
     child.once('close', cleanupCwd);
     child.once('error', () => {
       if (child.pid === undefined) cleanupCwd();
     });
   }
+  const closed = new Promise((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      resolve();
+      return;
+    }
+    child.once('close', () => resolve());
+    child.once('error', () => {
+      if (child.pid === undefined) resolve();
+    });
+  });
+  const onAbort = () => killTree(child, 'SIGKILL');
+  if (signal) {
+    signal.addEventListener('abort', onAbort, { once: true });
+    closed.then(() => signal.removeEventListener('abort', onAbort));
+  }
   if (options && typeof options.onSpawn === 'function') options.onSpawn(child);
   child.stderr.resume();
   const call = connect(child);
+  let closeStarted = false;
   const close = () => {
-    try { child.stdin.end(); } catch { /* already closed */ }
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    const timer = setTimeout(() => killTree(child, 'SIGKILL'), STOP_GRACE_MS);
-    if (typeof timer.unref === 'function') timer.unref();
-    child.once('exit', () => clearTimeout(timer));
+    if (!closeStarted) {
+      closeStarted = true;
+      try { child.stdin.end(); } catch { /* already closed */ }
+      if (child.exitCode === null && child.signalCode === null) {
+        const timer = setTimeout(() => killTree(child, 'SIGKILL'), STOP_GRACE_MS);
+        if (typeof timer.unref === 'function') timer.unref();
+        child.once('exit', () => clearTimeout(timer));
+      }
+    }
+    return closed;
   };
   try {
+    if (signal && signal.aborted) {
+      onAbort();
+      throw abortError();
+    }
     const init = await call('initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
@@ -136,7 +191,7 @@ async function openAgy(options) {
     });
     return { agyPath, child, call, init, close };
   } catch (error) {
-    close();
+    await close();
     throw error;
   }
 }

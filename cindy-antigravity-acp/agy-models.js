@@ -245,7 +245,7 @@ async function probeModels(params, options) {
     if (sessionId && sessionCaps.close) await call('session/close', { sessionId }).catch(() => {});
     return { supported: true, models, ...modes, ...(tier ? { tier } : {}), ...(sessionId ? { sessionId } : {}) };
   } finally {
-    agy.close();
+    await agy.close();
   }
 }
 

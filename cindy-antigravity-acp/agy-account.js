@@ -210,7 +210,7 @@ async function status(params, options) {
       throw error;
     }
   } finally {
-    agy.close();
+    await agy.close();
     if (log) log.remove();
   }
 }
