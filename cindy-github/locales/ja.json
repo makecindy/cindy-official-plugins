@@ -1,10 +1,10 @@
 {
   "name": "GitHub",
   "description": "Cindy で GitHub のリポジトリ、Issue、PR、Actions を管理します。PR を作成するときはインタラクティブなカードで提出を手伝い、マージまで CI とレビューを自動でフォローします。この端末の GitHub ログインを使用。github.com に対応。",
-  "whenToUse": "github.com のリポジトリとリンクに使用します。Issue、PR、レビュー、ブランチ、コミット、ファイル、Actions、Release を確認・管理できます。PR の作成・フォローは PR カード、リリース・公開・デプロイの GitHub Actions 実行は Actions カードで確認・状態通知をオンにできます。GitLab には GitLab を使用してください。",
+  "whenToUse": "github.com のリポジトリとリンクに使用します。Issue、PR、レビュー、ブランチ、コミット、ファイル、Actions、Release を確認・管理できます。複数リポジトリの貢献概要は search の読み取り専用 get_contribution_brief を使用します。PR の作成・フォローは PR カード、リリース・公開・デプロイの GitHub Actions 実行は Actions カードで確認・状態通知をオンにできます。GitLab には GitLab を使用してください。",
   "tools": {
     "list_tools": {
-      "description": "issues、pulls、repo、commits、actions、releases、search、users、orgs、events、notifications、gists、git_data、reactions、meta を含む 117 個の GitHub 操作を一覧表示します。category なしではカテゴリ名・件数・説明を返し、category を指定するとそのカテゴリの全操作と説明・パラメータを返します。"
+      "description": "issues、pulls、repo、commits、actions、releases、search、users、orgs、events、notifications、gists、git_data、reactions、meta を含む 118 個の GitHub 操作を一覧表示します。category なしではカテゴリ名・件数・説明を返し、category を指定するとそのカテゴリの全操作と説明・パラメータを返します。"
     },
     "call_tool": {
       "description": "list_tools が返した GitHub 操作を、パラメータ schema に従う args で実行します。リポジトリ操作には owner と repo の明示指定が必要です。Git リポジトリ内では git remote get-url origin から推定できます。既定では html_url を除く API リンク項目を削除し、raw=true で元の JSON を返します。50KB を超える結果は既定で切り詰めてプレビューを返し、セッション作業ディレクトリへ自動書き込みしません。完全な JSON を保存したい場合は out_file を明示指定してください。Actions の成果物やログ ZIP のダウンロードでは、ghost_call 最上位の save_dir に保存先を指定します。"

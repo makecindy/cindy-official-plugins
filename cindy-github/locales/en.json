@@ -1,10 +1,10 @@
 {
   "name": "GitHub",
   "description": "Manage GitHub repositories, issues, pull requests, and Actions in Cindy. When you open a PR, an interactive card helps you submit it and automatically follows CI and reviews until merge. Uses the local GitHub login. Supports github.com.",
-  "whenToUse": "For github.com repos and links: view or manage issues, PRs, reviews, branches, commits, files, Actions and releases. Open or follow PRs with the PR card. View or enable status notifications for GitHub Actions releases, publishing, and deployments with the Actions card. Use GitLab for GitLab.",
+  "whenToUse": "For github.com repos, issues, PRs, reviews, branches, commits, files, Actions and releases. For read-only cross-repo summaries use get_contribution_brief in search. Use PR cards to open or follow PRs and Actions cards for release or deployment status and alerts. Use GitLab for GitLab.",
   "tools": {
     "list_tools": {
-      "description": "List this plugin's 117 GitHub operations across issues, pulls, repo, commits, actions, releases, search, users, orgs, events, notifications, gists, git_data, reactions, and meta. With no category, return category names, counts, and descriptions; with a category, return every operation in that category with its description and parameters."
+      "description": "List this plugin's 118 GitHub operations across issues, pulls, repo, commits, actions, releases, search, users, orgs, events, notifications, gists, git_data, reactions, and meta. With no category, return category names, counts, and descriptions; with a category, return every operation in that category with its description and parameters."
     },
     "call_tool": {
       "description": "Run a GitHub operation returned by list_tools, passing args according to its parameter schema. Repository operations require explicit owner and repo values, which may be derived from git remote get-url origin when working in a repository. API-link fields are removed by default except html_url; set raw=true for the original JSON. Results over 50KB are truncated inline rather than written to the session work directory automatically; pass out_file explicitly to save the full JSON. Downloads such as Actions artifacts or log ZIPs require a destination directory in the top-level save_dir field of ghost_call."
