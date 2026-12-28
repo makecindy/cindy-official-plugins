@@ -1155,6 +1155,11 @@ test('Studio 仅监听回环，手机试玩和两种工作台预览可用', asyn
       assert.equal(await tab.locator('#phoneModal').isVisible(), false);
       await tab.goto(preview.studioUrl + '&tab=look', { waitUntil: 'domcontentloaded' });
       assert.match(await tab.locator('#lkAskBtn').innerText(), /Generate and set cover|让 AI 生成并设置封面/);
+      await tab.locator('#lkDraftNotice').waitFor({ state: 'visible' });
+      await tab.locator('[data-which="cover"]').click();
+      assert.equal(await tab.locator('#lkDraftNotice').isVisible(), false);
+      assert.equal(await tab.locator('#lkApplyBtn').isVisible(), false);
+      await tab.locator('[data-which="draft"]').click();
       const applied = tab.waitForResponse(r => new URL(r.url()).pathname === '/_studio/api/look/apply');
       await tab.locator('#lkApplyBtn').click();
       assert.equal((await applied).status(), 200);
@@ -1303,6 +1308,210 @@ const strictHostRequest = async req => {
   if (req && typeof req === 'object' && req.kind === 'app-context') return { ok: true, context: { locale: 'zh-CN' } };
   throw new Error('[INVALID_PARAMS] 未知的宿主请求类型');
 };
+
+// 600×800 纯色 WebP，可直接走插件的无损草稿路径。
+const [red, green, blue] = ['AChA/wvQ', 'AOh/AQrQ', 'AChAAfrf'].map(part =>
+  Buffer.from('UklGRhoAAABXRUJQVlA4TA4AAAAvV8LH' + part + '/wIAAA==', 'base64'));
+
+test('替换草稿、Studio 决定和发布选择绑定同一份封面', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-cover-publish-'));
+  const game = path.join(tmp, 'game');
+  const log = path.join(tmp, 'calls');
+  const stub = path.join(tmp, 'stub.mjs');
+  fs.writeFileSync(stub, `import fs from 'node:fs';
+    fs.appendFileSync(${JSON.stringify(log)}, process.argv.includes('--submit-review') ? 'R' : 'P');
+    console.log(JSON.stringify({ok:false,error:'local_stop'}));`);
+  const worker = startWorker(tmp, stub);
+  const messages = [];
+  let dispatch;
+  const cindy = {
+    request: strictHostRequest,
+    send: async msg => { messages.push(msg); return { ok: true }; },
+    onHostMessage: fn => { dispatch = fn; },
+    node: { request: async ({ method, params }) => ({ ok: true, result: await worker.request(method, params) }) },
+  };
+  const sc = localSessionContext({ workdir: tmp });
+  const call = (callId, tool, args) => dispatch({ type: 'tool-call', tool, callId, args: { session_context: sc, dir: 'game', ...args } });
+  const click = (callId, actionId) => dispatch({ type: 'event', name: 'card-action', callId, actionId, sessionId: sc.session_id });
+  const html = id => messages.findLast(m => m.type === 'card-update' && m.callId === id).html;
+  const choice = (id, op) => html(id).match(new RegExp('cover_' + op + ':[a-f0-9]+'))[0];
+  const cover = path.join(game, 'cover.webp');
+  const draft = id => call(id, 'set_cover', { action: 'draft', image: id + '.webp' });
+  try {
+    fs.mkdirSync(game);
+    fs.writeFileSync(path.join(game, 'game.json'), '{"cover":"cover.webp","title":"Test"}');
+    fs.writeFileSync(path.join(game, 'index.html'), '<p>Test</p>');
+    fs.writeFileSync(cover, red);
+    fs.writeFileSync(path.join(game, 'B.webp'), green);
+    fs.writeFileSync(path.join(game, 'C.webp'), blue);
+    vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy });
+    await draft('B');
+    await call('old', 'publish_game', { public: true });
+    const old = choice('old', 'use');
+    await draft('C');
+    assert.doesNotMatch(html('B'), /apply_cover/);
+    assert.match(html('C'), /apply_cover/);
+    await click('B', 'apply_cover');
+    await click('old', old);
+    assert.deepEqual(fs.readFileSync(cover), red);
+    await call('changed', 'publish_game', { public: true });
+    const stale = choice('changed', 'use');
+    fs.writeFileSync(cover, green);
+    await click('changed', stale);
+    assert.deepEqual(fs.readFileSync(cover), green);
+    assert.match(html('changed'), /封面有变/);
+    fs.writeFileSync(cover, red);
+    await call('cancel', 'publish_game', { public: true });
+    await click('cancel', 'cover_cancel');
+    assert.equal(fs.existsSync(log), false);
+    const pending = await worker.request('game/publish', { workdir: game, public: true });
+    await call('keep', 'publish_game', { public: true, coverChoice: pending.version });
+    assert.match(html('keep'), /cover\.webp/);
+    assert.equal(fs.existsSync(log), false);
+    await click('keep', choice('keep', 'keep'));
+    assert.deepEqual(fs.readFileSync(cover), red);
+    assert.equal(fs.readFileSync(log, 'utf8'), 'P');
+    const preview = await worker.request('preview/start', { workdir: game });
+    const page = await (await fetch(preview.studioUrl)).text();
+    const headers = { 'X-TapTap-Studio': page.match(/const STUDIO_TOKEN = "([a-f0-9]+)"/)[1] };
+    const url = new URL(preview.studioUrl).origin + '/_studio/api/look';
+    const look = await (await fetch(url, { headers })).json();
+    assert.equal((await fetch(url + '/discard?draft=' + look.draft.id, { method: 'POST', headers })).status, 200);
+    const event = worker.messages.find(m => m.method === 'look/decided');
+    await dispatch({ type: 'event', name: 'node-notification', method: event.method, params: event.params });
+    assert.match(html('C'), /没用草稿/);
+    vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy });
+    await call('refresh', 'set_cover', { action: 'status' });
+    assert.equal(messages.findLast(m => m.type === 'card-update' && m.callId === 'C').sourceCallId, 'refresh');
+    assert.deepEqual(fs.readFileSync(cover), red);
+    await call('new', 'set_cover', { action: 'draft', image: 'C.webp' });
+    await call('review', 'publish_game', { public: true, submitForReview: true });
+    assert.match(html('review'), /送审/);
+    assert.equal(fs.readFileSync(log, 'utf8'), 'P');
+    const use = choice('review', 'use');
+    await click('review', use);
+    await click('review', use);
+    assert.deepEqual(fs.readFileSync(cover), blue);
+    assert.match(html('new'), /已换封面/);
+    assert.equal(fs.readFileSync(log, 'utf8'), 'PR');
+    await call('plain', 'publish_game', { public: true });
+    assert.equal(fs.readFileSync(log, 'utf8'), 'PRP');
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+for (const { name, choice, changed, submitForReview = false, lateUpdate = false } of [
+  { name: '保留当前图，换图后重新确认才可发布并送审', choice: 'keep', changed: true, submitForReview: true },
+  { name: '草稿已采用，换图后仍要重新确认', choice: 'use', changed: true },
+  { name: '封面不变时直接继续', choice: 'keep', changed: false },
+  { name: '上传时才发现远端更新，不能静默拉取并重试', choice: 'keep', changed: true, lateUpdate: true },
+]) {
+  test('发布前自动同步：' + name, async t => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-cover-sync-'));
+    const dir = path.join(tmp, 'game');
+    const base = '11111111111111111111', head = '22222222222222222222';
+    const game = { id: GID, title: 'Test', community: { snapshot: lateUpdate ? base : head, url: 'https://example.test/game', check: 'passed' } };
+    const sha = data => require('node:crypto').createHash('sha256').update(data).digest('hex');
+    const remote = changed ? blue : red;
+    const ops = [];
+    const requests = op => ops.filter(r => r.op === op);
+    const server = http.createServer(async (req, res) => {
+      if (req.method === 'GET' && req.url.endsWith('/' + sha(remote))) return res.end(remote);
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const r = JSON.parse(raw || '{}');
+      ops.push(r);
+      if (lateUpdate && r.op === 'open.push.begin' && r.base === base) {
+        game.community.snapshot = head;
+        res.writeHead(409, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'stale_base', current: { snapshot: head } }));
+      }
+      const image = r.snapshot === base ? red : remote;
+      if (r.op === 'open.push.community') game.community.snapshot = requests('open.push.begin').at(-1).snapshot;
+      const snapshot = { id: game.community.snapshot, check: 'passed' };
+      const result = {
+        'open.game.get': { game, snapshots: [snapshot] },
+        'open.snapshot.get': { snapshot },
+        'open.snapshot.manifest': { manifest: { snapshot: r.snapshot, files: [
+          { path: 'cover.webp', sha256: sha(image), bytes: image.length },
+        ] } },
+        'open.push.begin': { push: 'fixture-push', missing: [] },
+        'open.push.community': { game, snapshot },
+        'open.apply.create': { application: { id: 1, snapshot: r.snapshot } },
+      }[r.op] || {};
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(result));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const worker = startWorker(tmp, undefined, { TAPTAP_PLAY_TOKEN: 'fixture-token', TAPTAP_PLAY_CONFIG: path.join(tmp, 'auth.json') });
+    t.after(async () => {
+      await worker.close();
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+      fs.rmSync(tmp, { recursive: true, force: true });
+    });
+    await worker.request('game/init', { workdir: tmp, dir: 'game', example: 'play' });
+    setTestDevModel(dir);
+    fs.writeFileSync(path.join(dir, '.taptap-play.json'), JSON.stringify({ game: GID, base }));
+    // 两条路径都确认基线红图，只有选择草稿时会在同步前消耗掉草稿。
+    const cover = path.join(dir, 'cover.webp');
+    fs.writeFileSync(cover, choice === 'use' ? green : red);
+    fs.mkdirSync(path.join(dir, '.taptap-play'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.taptap-play/cover-draft.webp'), choice === 'use' ? red : green);
+    const sc = localSessionContext({ workdir: tmp });
+    const args = { session_context: sc, dir: 'game', public: true, autoSync: true, submitForReview,
+      waitSeconds: 0, server: `http://127.0.0.1:${server.address().port}/api/xd/` };
+    let dispatch, html, publish;
+    const cindy = {
+      request: strictHostRequest,
+      onHostMessage: fn => { dispatch = fn; },
+      send: async msg => { if (msg.type === 'card-update') html = msg.html; return { ok: true }; },
+      node: { request: async ({ method, params }) => {
+        const result = await worker.request(method, params);
+        if (method === 'game/publish') publish = result;
+        return { ok: true, result };
+      } },
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy });
+    const click = actionId => dispatch({ type: 'event', name: 'card-action', callId: 'pub', actionId, sessionId: sc.session_id });
+    await dispatch({ type: 'tool-call', tool: 'publish_game', callId: 'pub', args });
+    const old = 'cover_' + choice + ':' + publish.version;
+    assert.ok(html.includes(old));
+    await click(old);
+    if (lateUpdate) {
+      assert.equal(publish.error, 'stale_base');
+      assert.equal(requests('open.snapshot.manifest').length, 0);
+      assert.deepEqual(fs.readFileSync(cover), red);
+      assert.match(html, /sync_and_publish/);
+      await click('sync_and_publish');
+    }
+    assert.deepEqual(fs.readFileSync(cover), remote);
+    assert.ok(requests('open.snapshot.manifest').length);
+    if (changed) {
+      assert.equal(publish.execution, 'not_executed');
+      assert.equal(publish.error, 'cover_choice_required');
+      assert.match(html, /封面有变/);
+      assert.equal(html.includes('cover_use:'), choice === 'keep');
+      const next = 'cover_keep:' + publish.version;
+      assert.notEqual(next, old);
+      assert.ok(html.includes(next));
+      await click(old);
+      assert.equal(requests('open.push.begin').length, lateUpdate ? 1 : 0);
+      assert.equal(requests('open.push.community').length, 0);
+      assert.equal(requests('open.apply.create').length, 0);
+      await click(next);
+    }
+    const begin = requests('open.push.begin').at(-1);
+    assert.equal(begin.base, head);
+    assert.equal(begin.files.find(f => f.path === 'cover.webp').sha256, sha(remote));
+    assert.equal(requests('open.push.community').length, 1);
+    assert.equal(requests('open.apply.create').length, submitForReview ? 1 : 0);
+    if (submitForReview) assert.equal(requests('open.apply.create')[0].snapshot, begin.snapshot);
+  });
+}
 
 test('封面可在对话或卡片上采用、丢弃，旧确认不能处理替换后的草稿', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-cover-choice-'));
