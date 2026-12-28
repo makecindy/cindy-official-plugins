@@ -1,4 +1,4 @@
-Local modification to @taptap/maker 0.0.48:
+Local modification to @taptap/maker-mcp 1.0.1:
 PAT input uses the stdin stream for Cindy IPC compatibility instead of reading
 OS file descriptor 0. No additional third-party dependencies are introduced.
 
@@ -2035,8 +2035,8 @@ SOFTWARE.
 Third-Party Notices for the Cindy TapTap Maker plugin
 =====================================================
 
-This plugin ships a vendored copy of the official @taptap/maker npm package
-(version 0.0.41, MIT, https://github.com/taptap/instant-games-open-mcp). Its
+This plugin ships a vendored copy of the official @taptap/maker-mcp npm package
+(version 1.0.1, MIT, https://github.com/taptap/maker-mcp). Its
 MIT license text is reproduced in vendor/taptap-maker/LICENSE, which covers
 TapTap's own code only.
 The bundle retains ten compatibility patch groups: preserve the remote

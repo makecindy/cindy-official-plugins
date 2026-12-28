@@ -94,7 +94,8 @@ async function main() {
     throw new Error('Usage: node .github/scripts/sync-maker-runtime.mjs <reviewed-version> [--check]');
   }
   const recipe = JSON.parse(readFileSync(path.join(root, '.github/maker-runtime', version + '.json'), 'utf8'));
-  if (recipe.version !== version || recipe.package !== '@taptap/maker') throw new Error('Invalid recipe identity');
+  const packageName = version.startsWith('0.') ? 'maker' : 'maker-mcp';
+  if (recipe.version !== version || recipe.package !== '@taptap/' + packageName) throw new Error('Invalid recipe identity');
   const vendor = path.join(root, 'taptap-maker/vendor/taptap-maker');
   if (mode === '--check') {
     verifyVendor(vendor, recipe);
@@ -105,7 +106,7 @@ async function main() {
   const backup = path.join(staging, 'previous');
   let installed = false;
   try {
-    const response = await fetch('https://registry.npmjs.org/@taptap/maker/-/maker-' + version + '.tgz', {
+    const response = await fetch(`https://registry.npmjs.org/@taptap/${packageName}/-/${packageName}-${version}.tgz`, {
       redirect: 'error', signal: AbortSignal.timeout(60000),
     });
     if (!response.ok) throw new Error('Package download failed: ' + response.status);

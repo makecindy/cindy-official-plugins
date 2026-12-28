@@ -442,7 +442,7 @@ to obtain a test package from CI; automated tests and CI packaging are the merge
 gates, while manual Cindy client testing is recommended for brand-new plugins or
 major host-capability integrations rather than a hard merge gate.
 
-`taptap-maker/vendor/taptap-maker/` ships the official `@taptap/maker@0.0.48`
+`taptap-maker/vendor/taptap-maker/` ships the official `@taptap/maker-mcp@1.0.1`
 with the plugin. When upgrading, replace the published npm package content
 wholesale and bump the plugin version accordingly. Preserve these reviewed Cindy
 compatibility patches until the official package includes equivalent fixes:
@@ -526,7 +526,7 @@ attributed in the corresponding plugin directories:
 - `163-mail/THIRD-PARTY-LICENSES.txt` — same, for the 163 Mail plugin
 - `icloud-mail/THIRD-PARTY-LICENSES.txt` — same, for the iCloud Mail plugin
 - `yahoo-mail/THIRD-PARTY-LICENSES.txt` — same, for the Yahoo Mail plugin
-- `taptap-maker/vendor/taptap-maker/LICENSE` — vendored `@taptap/maker` (MIT)
+- `taptap-maker/vendor/taptap-maker/LICENSE` — vendored `@taptap/maker-mcp` (MIT)
 
 Apache-2.0 grants no trademark rights. These plugins are unofficial integrations
 with the services they connect to; third-party names and logos belong to their
