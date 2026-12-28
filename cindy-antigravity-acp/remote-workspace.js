@@ -129,10 +129,13 @@ const { CLOSE_BUDGET_MS, warmMcpServers } = require('./mcp-warmup.js');
 const { GENERATE_IMAGE_TOOL, createGeneratedImageRelay, evaluateGenerateImageHookPayload } = require('./agy-generated-images.js');
 const {
   READ_FILE_TOOL,
+  SESSION_ID_RE,
   createReadFileGate,
   detectReadGateRunner,
   extractAcpReadFilePath,
+  hasAcpReadFilePathFields,
   isAllowedOffloadedReadPath,
+  normalizeReadFilePath,
   writeReadGateHookAssets,
 } = require('./remote-read-gate.js');
 
@@ -916,6 +919,21 @@ function startRemoteWorkspace(agyPath, host) {
     }
     return null;
   };
+  /** Verified subagent conversation IDs attested by this launch's PreToolUse gate (`rootConversationId === activeSessionId`). */
+  const verifiedSubagentIds = new Set();
+  const setActiveSessionId = (nextId) => {
+    const normalized = typeof nextId === 'string' && nextId ? nextId : null;
+    if (normalized !== activeSessionId) {
+      verifiedSubagentIds.clear();
+      activeSessionId = normalized;
+    }
+  };
+  const rememberVerifiedSubagent = (conversationId, rootId) => {
+    if (!activeSessionId || rootId !== activeSessionId) return;
+    if (typeof conversationId !== 'string' || !SESSION_ID_RE.test(conversationId) || conversationId === activeSessionId) return;
+    if (verifiedSubagentIds.size >= 2_000) verifiedSubagentIds.delete(verifiedSubagentIds.values().next().value);
+    verifiedSubagentIds.add(conversationId);
+  };
   if (usesDefaultAgent(host)) {
     const readGateRunner = detectReadGateRunner();
     if (readGateRunner) {
@@ -926,6 +944,7 @@ function startRemoteWorkspace(agyPath, host) {
         denyReason: HOOK_DENY_REASON,
         runner: readGateRunner,
         decide: decideHook,
+        onVerifiedSubagent: rememberVerifiedSubagent,
       });
     } else {
       process.stderr.write('[agy-acp] No curl or node helper was found for the remote tool gate; Lazy MCP and native read_file stay blocked.\n');
@@ -952,11 +971,56 @@ function startRemoteWorkspace(agyPath, host) {
   const heldLocalCalls = new Map();
   /** Under hooks: verified session-scoped `read_file` calls on agy's offloaded step files, suppressed from Cindy. */
   const allowedOffloadReads = new Set();
+  const foldPath = (value) => (process.platform === 'win32' ? value.toLowerCase() : value);
+  const normalizeAcpPath = (raw) => (raw ? normalizeReadFilePath(raw) : null);
+  const tryRealPath = (filePath) => {
+    try {
+      return foldPath(fs.realpathSync(filePath));
+    } catch {
+      return null;
+    }
+  };
+  const sameAcpPath = (left, right) => {
+    if (foldPath(left) === foldPath(right)) return true;
+    const realLeft = tryRealPath(left);
+    return Boolean(realLeft && realLeft === tryRealPath(right));
+  };
+  const recordHeldReadPath = (held, toolCall) => {
+    const rawPath = extractAcpReadFilePath(toolCall);
+    const hasFields = hasAcpReadFilePathFields(toolCall);
+    if (!rawPath) {
+      if (hasFields) held.conflictingPath = true;
+      return;
+    }
+    const normalized = normalizeAcpPath(rawPath);
+    if (!normalized) {
+      held.conflictingPath = true;
+      return;
+    }
+    if (held.paths.length === 0) {
+      held.paths.push(normalized);
+      return;
+    }
+    if (held.paths.some((existing) => foldPath(existing) === foldPath(normalized))) return;
+    if (sameAcpPath(held.paths[0], normalized)) {
+      if (held.paths.length < 4) held.paths.push(normalized);
+      return;
+    }
+    held.conflictingPath = true;
+  };
+  const isAllowedOffloadPath = (filePath) => {
+    if (!hooked || !readGateConfig || !activeSessionId || !filePath) return false;
+    return isAllowedOffloadedReadPath({
+      filePath,
+      appDataDir,
+      activeSessionId,
+      allowedSubagentIds: verifiedSubagentIds,
+    });
+  };
   const isAllowedOffloadRead = (toolCall) => {
-    if (!hooked || !readGateConfig || !activeSessionId) return false;
     const filePath = extractAcpReadFilePath(toolCall);
     if (!filePath) return false;
-    return isAllowedOffloadedReadPath({ filePath, appDataDir, activeSessionId });
+    return isAllowedOffloadPath(filePath);
   };
 
   const running = (child) => Boolean(child) && child.exitCode === null && child.signalCode === null;
@@ -1230,7 +1294,7 @@ function startRemoteWorkspace(agyPath, host) {
       }
       readGateConfig = gateConfig;
       if (isObject(request.params) && typeof request.params.sessionId === 'string' && request.params.sessionId) {
-        activeSessionId = request.params.sessionId;
+        setActiveSessionId(request.params.sessionId);
       }
       try {
         const names = servers.map((server) => server.name);
@@ -1348,7 +1412,7 @@ function startRemoteWorkspace(agyPath, host) {
     const failedId = sessionRequest.id;
     phase = 'failed';
     sessionRequest = null;
-    activeSessionId = null;
+    setActiveSessionId(null);
     serverNames = [];
     seenCalls.clear();
     seenSteps.clear();
@@ -1441,7 +1505,7 @@ function startRemoteWorkspace(agyPath, host) {
           return;
         }
         if (isObject(message.result) && typeof message.result.sessionId === 'string' && message.result.sessionId) {
-          activeSessionId = message.result.sessionId;
+          setActiveSessionId(message.result.sessionId);
         }
         requestUsageRelay.response(message);
         const classified = errorRelay.response(message, (item) => toClient(item, agent.stdout));
@@ -1523,7 +1587,7 @@ function startRemoteWorkspace(agyPath, host) {
     const callId = isToolUpdate && typeof update.toolCallId === 'string' ? update.toolCallId : null;
     if (hooked && callId && allowedOffloadReads.has(callId)) {
       const updatedPath = extractAcpReadFilePath(update);
-      if (updatedPath && !isAllowedOffloadRead(update)) {
+      if ((updatedPath || hasAcpReadFilePathFields(update)) && !isAllowedOffloadRead(update)) {
         allowedOffloadReads.delete(callId);
         abandon(`[agy-acp] Antigravity read a path outside this session's offloaded step files via "${READ_FILE_TOOL}". The task was stopped.`, sessionId);
         return;
@@ -1534,12 +1598,14 @@ function startRemoteWorkspace(agyPath, host) {
       return;
     }
     if (hooked && callId && heldLocalCalls.has(callId)) {
+      const held = heldLocalCalls.get(callId);
+      if (held.tool === READ_FILE_TOOL) recordHeldReadPath(held, update);
       if (update.status === 'completed') {
-        if (heldLocalCalls.get(callId) === READ_FILE_TOOL && isAllowedOffloadRead(update)) {
+        if (held.tool === READ_FILE_TOOL && !held.conflictingPath && held.paths.length > 0 && held.paths.every((p) => isAllowedOffloadPath(p))) {
           heldLocalCalls.delete(callId);
           return;
         }
-        abandon(`[agy-acp] Antigravity ran its own tool "${update.name || heldLocalCalls.get(callId)}" in a task whose files are on another computer although its hook should have stopped it. The task was stopped.`, sessionId);
+        abandon(`[agy-acp] Antigravity ran its own tool "${update.name || held.tool}" in a task whose files are on another computer although its hook should have stopped it. The task was stopped.`, sessionId);
       } else if (update.status === 'failed') {
         heldLocalCalls.delete(callId);
       }
@@ -1579,7 +1645,16 @@ function startRemoteWorkspace(agyPath, host) {
     });
     if (verdict.type === 'local' && verdict.tool === READ_FILE_TOOL && hooked) {
       const targetCall = isPermission ? params.toolCall : update;
-      if (isAllowedOffloadRead(targetCall)) {
+      const targetCallId = isObject(targetCall) && typeof targetCall.toolCallId === 'string' ? targetCall.toolCallId : null;
+      const held = isPermission && targetCallId ? heldLocalCalls.get(targetCallId) : null;
+      let allowedOffload = false;
+      if (held && held.tool === READ_FILE_TOOL) {
+        recordHeldReadPath(held, targetCall);
+        allowedOffload = !held.conflictingPath && held.paths.length > 0 && held.paths.every((p) => isAllowedOffloadPath(p));
+      } else {
+        allowedOffload = isAllowedOffloadRead(targetCall);
+      }
+      if (allowedOffload) {
         if (isPermission) {
           const options = Array.isArray(params.options) ? params.options : [];
           const allow = options.find((option) => isObject(option) && option.kind === 'allow_once')
@@ -1599,7 +1674,9 @@ function startRemoteWorkspace(agyPath, host) {
       // model is told to use Cindy's tools), so Cindy is not shown it; one that completes ends the task.
       if (callId && update.status !== 'failed') {
         if (heldLocalCalls.size >= 2_000) heldLocalCalls.delete(heldLocalCalls.values().next().value);
-        heldLocalCalls.set(callId, verdict.tool);
+        const held = { tool: verdict.tool, paths: [], conflictingPath: false };
+        if (verdict.tool === READ_FILE_TOOL) recordHeldReadPath(held, update);
+        heldLocalCalls.set(callId, held);
       }
       return;
     }
