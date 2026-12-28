@@ -338,11 +338,21 @@ function readPrRuleIssue(params, stateDir = defaultPrStateDir()) {
   } catch (_) { return null; }
 }
 
-async function prRuleViewer() {
-  const { stdout } = await promisify(execFile)('gh', ['api', '--hostname', 'github.com', 'user', '--jq', '.login'], {
+async function prRuleViewer(target, execute = promisify(execFile)) {
+  const { stdout } = await execute('gh', ['api', '--hostname', 'github.com', 'user', '--jq', '.login'], {
     encoding: 'utf8', timeout: 5000, maxBuffer: 16384, windowsHide: true,
   }).catch(() => ({ stdout: '' }));
-  return { login: ACTOR_RE.test(stdout.trim()) ? stdout.trim() : null };
+  if (!ACTOR_RE.test(stdout.trim())) return { login: null };
+  if (target) {
+    const repo = normalizeRepo(target.repo);
+    const number = target.number;
+    if (!Number.isSafeInteger(number) || number <= 0 || repo.split('/').some(s => /^\.{1,2}$/.test(s))) return { login: null };
+    const pr = await execute('gh', ['api', '--hostname', 'github.com', 'repos/' + repo + '/pulls/' + number, '--jq', '.html_url'], {
+      encoding: 'utf8', timeout: 5000, maxBuffer: 16384, windowsHide: true,
+    }).catch(() => null);
+    if (pr?.stdout.trim().toLowerCase() !== 'https://github.com/' + repo + '/pull/' + number) return { login: null };
+  }
+  return { login: stdout.trim() };
 }
 
 function resolveBundledPrGateScript() {
@@ -903,9 +913,17 @@ if (require.main === module || globalThis.__CINDY_NODE__) {
     const reply = { jsonrpc: '2.0', id: req.id };
     try {
       if (req.method === 'followSkillDir') {
-        reply.result = { dir: followSkillDir(path.resolve(__dirname, '..')), platform: process.platform };
+        const dir = followSkillDir(path.resolve(__dirname, '..'));
+        reply.result = { dir, platform: process.platform,
+          ...(typeof globalThis.cindy?.fetch === 'function' && { pluginId: path.basename(dir).slice(0, -4) }) };
+      } else if (req.method === 'readFollowSnapshot') {
+        try {
+          reply.result = await require('./pr-read.cjs').readFollowSnapshot(req.params, defaultPrStateDir(), globalThis.cindy.fetch);
+        } catch {
+          throw new Error('GitHub PR read failed');
+        }
       } else if (req.method === 'prRuleViewer') {
-        reply.result = await prRuleViewer();
+        reply.result = await prRuleViewer(req.params);
       } else if (req.method === 'readPrRuleIssue') {
         reply.result = readPrRuleIssue(req.params);
       } else if (req.method === 'syncAutoMergePolicy') {
@@ -940,6 +958,7 @@ if (require.main === module || globalThis.__CINDY_NODE__) {
 }
 
 module.exports = {
+  prRuleViewer,
   followSkillDir,
   defaultPrStateDir,
   autoMergePolicyPath,

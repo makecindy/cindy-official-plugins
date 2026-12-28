@@ -8,6 +8,7 @@
 import { ensureBinary, execGh, ghGraphQL, ghJson, ghJsonConditional } from './lib/gh.mjs';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { resolvePullRequestTarget } from './lib/repo-target.mjs';
 import { applyRequiredChecks, requiredChecksOf } from './lib/required-checks.mjs';
@@ -733,20 +734,20 @@ function probeFingerprint(pr) {
 }
 
 // Piggyback a single confirmed same-repository dependency on either existing read.
-async function readPull(query, args) {
-  const fix = Number(process.env.CINDY_PR_FIX_NUMBER);
+async function readPull(query, args, graphql = ghGraphQL) {
+  const fix = Number(args.fixPr ?? process.env.CINDY_PR_FIX_NUMBER);
   const variables = { owner: args.owner, name: args.name, number: args.number };
   if (Number.isInteger(fix) && fix > 0 && fix <= 2147483647 && fix !== args.number) {
     const extended = query.replace('pullRequest(number: $number)',
       'fix: pullRequest(number: ' + fix + ') { number merged baseRefName } pullRequest(number: $number)');
     try {
-      const result = await ghGraphQL(extended, variables, { includeHeaders: true });
+      const result = await graphql(extended, variables, { includeHeaders: true });
       if (!result.errors?.some(e => e.path?.[1] === 'fix')) return result;
     } catch (error) {
       if (!/Could not resolve to a PullRequest/i.test(error.message)) throw error;
     }
   }
-  return ghGraphQL(query, variables, { includeHeaders: true });
+  return graphql(query, variables, { includeHeaders: true });
 }
 
 async function probe(args) {
@@ -764,9 +765,17 @@ async function main() {
   await ensureBinary();
   if (args.probe) return probe(args);
 
-  const prView = await fetchPrView(args.repo, args.number, args.stateDir);
+  const out = await buildSnapshot(args);
+  process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+  if (args.strictExit) process.exit(out.gate.strictExitCode);
+}
+
+export async function buildSnapshot(args, transport) {
+  const rest = transport?.rest ?? ghJson;
+  const prView = transport ? await rest('repos/' + args.repo + '/pulls/' + args.number)
+    : await fetchPrView(args.repo, args.number, args.stateDir);
   const ghView = prView;
-  const gql = await readPull(THREAD_QUERY, args);
+  const gql = await readPull(THREAD_QUERY, args, transport?.graphql);
   if (gql.errors?.length) throw new Error('Incomplete GraphQL snapshot: ' + gql.errors.map(e => e.message).join('; '));
   const pr = gql.data?.repository?.pullRequest;
   if (!pr) throw new Error(`Pull request not found: ${args.repo}#${args.number}`);
@@ -809,6 +818,7 @@ async function main() {
     checkRollup = latestChecks(rawCheckRollup.map(normalizeCheckRun).filter(Boolean));
   } else {
     try {
+      if (transport) throw new Error('Incomplete check rollup');
       const stdoutShape = await ghPrViewJson(args.number, args.repo);
       checksHeadOid = stdoutShape.headRefOid || null;
       rawCheckRollup = Array.isArray(stdoutShape.statusCheckRollup)
@@ -852,7 +862,7 @@ async function main() {
   if (!terminal && !entry && event?.__typename === 'RemovedFromMergeQueueEvent' && event.beforeCommit?.oid && pr.headRefOid) {
     // beforeCommit is the synthetic merge-group commit, NOT the PR head.
     // Ancestry also covers batched groups where this PR is not a direct parent.
-    const comparison = await ghJson(`repos/${args.repo}/compare/${pr.headRefOid}...${event.beforeCommit.oid}`, { includeHeaders: true });
+    const comparison = await rest(`repos/${args.repo}/compare/${pr.headRefOid}...${event.beforeCommit.oid}`, { includeHeaders: true });
     if (['ahead', 'identical', 'behind', 'diverged'].includes(comparison.status)) {
       containsHead = ['ahead', 'identical'].includes(comparison.status);
     }
@@ -887,7 +897,9 @@ async function main() {
   if (!terminal) {
     try {
       if (!pr.baseRefName) throw new Error('Missing PR base branch');
-      const rules = await fetchBranchRules(args.repo, pr.baseRefName, gql.data?.viewer?.login ?? null, args.stateDir);
+      const rules = transport ? await rest('repos/' + args.repo + '/rules/branches/' + encodeURIComponent(pr.baseRefName) + '?per_page=100')
+        : await fetchBranchRules(args.repo, pr.baseRefName, gql.data?.viewer?.login ?? null, args.stateDir);
+      if (!Array.isArray(rules) || rules.length >= 100) throw new Error('Incomplete branch rules');
       requiredChecks = requiredChecksOf(pr.baseRef, rules);
       checkRollup = applyRequiredChecks(checkRollup, requiredChecks);
     } catch (error) {
@@ -1031,11 +1043,12 @@ async function main() {
     probe: probeCountsMatch ? probeFingerprint(pr) : null,
   };
 
-  process.stdout.write(JSON.stringify(out, null, 2) + '\n');
-  if (args.strictExit) process.exit(strictExitCode);
+  return out;
 }
 
-main().catch(e => {
-  process.stderr.write(`[pr-snapshot] ${e.message}\n`);
-  process.exit(2);
-});
+if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+  main().catch(e => {
+    process.stderr.write('[pr-snapshot] ' + e.message + '\n');
+    process.exit(2);
+  });
+}
