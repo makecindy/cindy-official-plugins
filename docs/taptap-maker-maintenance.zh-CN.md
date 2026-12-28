@@ -4,6 +4,10 @@
 
 ## 先读结论
 
+### 2.1.38：Runtime 1.0.1
+
+迁至 @taptap/maker-mcp@1.0.1（maker-v1.0.1，ad529c461d41e0b9528e07cfc5046ac08733f629）。0.x 仍使用原包名。保留 59 文件清单、V1–V13 和三份工作流补丁。粒子库与项目文件管理属于控制台手动操作，不是新增 Agent 工具。同时合入 Phase 1 本地控制台双向桥接客户端（`node/console-bridge.cjs`、`agent.tasks`/`agent.targets`、`agent_host=Cindy`），保留 1.0.1 的 `ConsoleAgentBridge` IPC 监听。
+
 ### 2.1.37：Runtime 0.0.48
 
 独立配方固定官方 `@taptap/maker@0.0.48` npm 包（提交 `8756acc81811d4f05d07aa0a17de45de94f9dcb7`）及完整 59 文件 vendor 清单。配方保留 V1–V13 和三份工作流文件补丁；V12 跟随上游模块编号更新，同时保留虚拟 stdin PAT 读取。0.0.48 新增切片项目判型保护、制造工作台冬景开关和 `maker_local_preview(action="screenshot", tab=...)`。Cindy 继续把 `screenshot` 置于可写会话门禁下，不将其误归为付费生图；22 个动态工具仍由既有媒体开关、账号限制和执行态保护治理。Cindy 自有的 `docs/MAKER_SVG_EDITOR.md` 通过显式配方白名单和哈希校验保留。

@@ -110,12 +110,54 @@ async function openMakerConsole(context) {
     var url = new URL(result.url);
     if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port
       || url.username || url.password || url.pathname !== '/' || url.hash
-      || Array.from(url.searchParams.keys()).some(function (key) { return key !== 'projectid' && key !== 'checkout'; })) {
+      || Array.from(url.searchParams.keys()).some(function (key) {
+        return key !== 'projectid' && key !== 'checkout' && key !== 'agent_host';
+      })) {
       throw new Error('Invalid Maker console URL');
     }
   } catch (error) {
     if (!error.execution_state) error.execution_state = 'unknown';
     throw error;
+  }
+  var registerPromise = null;
+  if (
+    result
+    && typeof result.bridge_ipc_path === 'string'
+    && result.bridge_ipc_path
+  ) {
+    if (!url.searchParams.has('agent_host')) {
+      url.searchParams.set('agent_host', 'Cindy');
+    }
+    if (
+      typeof result.projectKey === 'string'
+      && result.projectKey
+      && context
+      && typeof context.session_id === 'string'
+      && context.session_id
+    ) {
+      var workspaceLabel = typeof context.workdir === 'string'
+        ? context.workdir.replace(/[\\/]+$/, '').split(/[\\/]/).pop()
+        : '';
+      registerPromise = (function registerBridgeBestEffort() {
+        var timer = null;
+        var timeout = new Promise(function (resolve) {
+          timer = setTimeout(resolve, 1500);
+          if (timer && typeof timer.unref === 'function') timer.unref();
+        });
+        var req = accountRequest('console_bridge_register', {
+          ipcPath: result.bridge_ipc_path,
+          projectKey: result.projectKey,
+          sessionId: context.session_id,
+          label: workspaceLabel || '当前对话',
+          hostName: 'Cindy',
+        }, false).catch(function () {
+          // Optional bridge registration must never fail opening the console.
+        }).finally(function () {
+          if (timer) clearTimeout(timer);
+        });
+        return Promise.race([req, timeout]);
+      })();
+    }
   }
   var preview;
   try {
@@ -123,6 +165,9 @@ async function openMakerConsole(context) {
       ...(context && typeof context.session_id === 'string' ? { sessionId: context.session_id } : {}) });
   } catch (_error) {
     preview = { ok: false };
+  }
+  if (registerPromise) {
+    await registerPromise;
   }
   return { ok: true, url: url.href, execution_state: 'executed', automatic_retry: false,
     opened: Boolean(preview && preview.ok === true),
@@ -1024,7 +1069,122 @@ if (settingsChannel) {
   };
 }
 
+var inflightBridgeDispatches = new Set();
+
+async function sendConsoleBridgeAck(requestKey, status, message, code) {
+  try {
+    await accountRequest('console_bridge_ack', {
+      requestKey: requestKey,
+      status: status,
+      ...(message ? { message: message } : {}),
+      ...(code ? { code: code } : {}),
+    }, false);
+  } catch (_ackError) {
+    // Best-effort ACK; console side handles timeouts as uncertain.
+  }
+}
+
+async function handleConsoleBridgeDispatch(params) {
+  if (!isObject(params)) return;
+  var requestKey = typeof params.requestKey === 'string' ? params.requestKey : '';
+  var sessionId = typeof params.sessionId === 'string' ? params.sessionId : '';
+  var text = typeof params.text === 'string' ? params.text : '';
+  var context = typeof params.context === 'string' ? params.context : '';
+  if (!requestKey || !sessionId || !text) return;
+  if (inflightBridgeDispatches.has(requestKey)) return;
+  inflightBridgeDispatches.add(requestKey);
+  try {
+    if (
+      !cindy.targets
+      || typeof cindy.targets.resolve !== 'function'
+      || typeof cindy.targets.send !== 'function'
+    ) {
+      await sendConsoleBridgeAck(
+        requestKey,
+        'rejected',
+        '当前 Cindy 客户端不支持控制台消息投递，请使用复制按钮。',
+        'TARGETS_UNAVAILABLE',
+      );
+      return;
+    }
+    var target;
+    try {
+      target = await cindy.targets.resolve({ session: sessionId });
+    } catch (_resolveError) {
+      await sendConsoleBridgeAck(
+        requestKey,
+        'rejected',
+        '无法定位对应的 Cindy 对话，请使用复制按钮。',
+        'TARGET_RESOLVE_FAILED',
+      );
+      return;
+    }
+    if (!target || target.kind !== 'task' || target.id !== sessionId) {
+      await sendConsoleBridgeAck(
+        requestKey,
+        'rejected',
+        '未找到对应的 Cindy 对话，可能已关闭。',
+        'TARGET_NOT_FOUND',
+      );
+      return;
+    }
+    var sendResult;
+    try {
+      sendResult = await cindy.targets.send({
+        target: { kind: 'task', id: sessionId },
+        requestKey: requestKey,
+        text: text,
+        ...(context ? { context: context } : {}),
+        delivery: 'queue',
+      });
+    } catch (_sendError) {
+      await sendConsoleBridgeAck(
+        requestKey,
+        'uncertain',
+        '发送到 Cindy 对话时结果未确认，请先在 Cindy 对话核对，避免重复发送。',
+        'SEND_UNCERTAIN',
+      );
+      return;
+    }
+    if (sendResult && sendResult.accepted === true) {
+      await sendConsoleBridgeAck(
+        requestKey,
+        'accepted',
+        '已发送到 Cindy 对话，请返回对话查看修复进度。',
+      );
+    } else if (sendResult && sendResult.accepted === false) {
+      await sendConsoleBridgeAck(
+        requestKey,
+        'rejected',
+        typeof sendResult.message === 'string' && sendResult.message
+          ? sendResult.message
+          : 'Cindy 拒绝了该消息投递，请使用复制按钮。',
+        typeof sendResult.code === 'string' ? sendResult.code : 'SEND_REJECTED',
+      );
+    } else {
+      await sendConsoleBridgeAck(
+        requestKey,
+        'uncertain',
+        '发送到 Cindy 对话的回执不明确，请先在 Cindy 对话核对。',
+        'SEND_UNCERTAIN',
+      );
+    }
+  } finally {
+    inflightBridgeDispatches.delete(requestKey);
+  }
+}
+
 cindy.onHostMessage(function onHostMessage(message) {
-  if (!message || message.type !== 'tool-call') return;
+  if (!message) return;
+  if (
+    message.type === 'event'
+    && message.name === 'node-notification'
+    && message.method === 'console_bridge/dispatch'
+    && (!message.entry || message.entry === 'node/account.cjs')
+  ) {
+    void handleConsoleBridgeDispatch(message.params);
+    return;
+  }
+  if (message.type !== 'tool-call') return;
   void sendToolResult(message);
 });

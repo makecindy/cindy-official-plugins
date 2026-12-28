@@ -5,8 +5,17 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { isValidIpcPath } = require('./console-bridge.cjs');
+
 function failure(state, message) {
   return { ok: false, execution_state: state, automatic_retry: false, message };
+}
+
+function optionalString(value, maxLength) {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLength || /[\0\r\n]/.test(trimmed)) return undefined;
+  return trimmed;
 }
 
 function openConsole(workdir) {
@@ -21,7 +30,7 @@ function openConsole(workdir) {
   return new Promise((resolve) => {
     childProcess.execFile('node', args, {
       cwd: os.homedir(), shell: false, windowsHide: true,
-      env: { ...process.env, TAPTAP_MAKER_DISTRIBUTION: 'cindy_plugin' },
+      env: { ...process.env, TAPTAP_MAKER_DISTRIBUTION: 'cindy_plugin', TAPTAP_MAKER_AGENT_HOST: 'Cindy' },
       timeout: 45000, maxBuffer: 256 * 1024,
     }, (error, stdout) => {
       if (error) {
@@ -36,10 +45,23 @@ function openConsole(workdir) {
         const url = new URL(result.url);
         if (result.ok !== true || url.protocol !== 'http:' || url.hostname !== '127.0.0.1'
           || !url.port || url.username || url.password || url.pathname !== '/' || url.hash
-          || [...url.searchParams.keys()].some((key) => !['projectid', 'checkout'].includes(key))) {
+          || [...url.searchParams.keys()].some((key) => !['projectid', 'checkout', 'agent_host'].includes(key))) {
           throw new Error('Invalid console URL');
         }
-        resolve({ ok: true, url: url.href, execution_state: 'executed', automatic_retry: false });
+        const bridgeIpcPath = isValidIpcPath(result.bridge_ipc_path)
+          ? result.bridge_ipc_path
+          : undefined;
+        const projectKey = optionalString(result.projectKey, 128);
+        const instanceId = optionalString(result.instance_id, 64);
+        resolve({
+          ok: true,
+          url: url.href,
+          execution_state: 'executed',
+          automatic_retry: false,
+          ...(bridgeIpcPath ? { bridge_ipc_path: bridgeIpcPath } : {}),
+          ...(projectKey ? { projectKey } : {}),
+          ...(instanceId ? { instance_id: instanceId } : {}),
+        });
       } catch (_error) {
         resolve(failure('unknown', 'Console startup returned an invalid result. It may still be running; do not automatically retry.'));
       }

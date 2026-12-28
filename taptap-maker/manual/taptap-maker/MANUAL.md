@@ -26,5 +26,6 @@
 - `missing_taptap_identity` 仅在 Runtime 返回可安全恢复结果（`execution_state` 未提供或明确为 `not_executed`）时由插件自动初始化并重试一次；`executed` 或 `unknown` 时不自动重试。仍失败时把插件返回的可操作提示交给用户。
 - 云端工作区自动提交失败时，按 Runtime 返回的阶段和原因处理，保留本地提交；不再额外构建云端版本来修复。提交超时且无法核实结果时返回 unknown：先核对 Maker 云端提交记录与工作区状态，确认结果前不要重试提交或构建。
 - 只有完整错误 `MCP error -32600: INSUFFICIENT_BALANCE` 表示 Maker 积分不足。此时提示用户，并在获得确认后再建议使用 Art 插件替代；其它错误不要按积分不足处理。
+- 独立版包名已从 `@taptap/maker` 更名为 `@taptap/maker-mcp`：在 Cindy 内始终优先使用本插件工具，向用户提供外部独立 CLI 命令指引时统一使用 `@taptap/maker-mcp`，不要再推荐或执行旧包名 `npx @taptap/maker`。
 - 不回显 PAT、令牌、本地凭证路径或插件已脱敏掉的内部信息。
 - 生成或修改 UrhoX Lua 代码时，避开沙箱中不可用的标准库（如 `os.clock()`、`io.*`）：这类调用会让预览静默卡死且无错误提示。计时逻辑默认用 Update 事件的 `eventData["TimeStep"]:GetFloat()` 累积；预览「卡住」而无报错时，优先用 Maker 运行日志排查是否命中了沙箱不可用函数。

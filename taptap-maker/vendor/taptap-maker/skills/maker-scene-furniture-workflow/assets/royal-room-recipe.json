@@ -559,43 +559,43 @@
       "resourceId": "73f68c27813a42dc8a14e815556fb0af2a86a8b3903b8a7b9598f675eb8c433b",
       "sha256": "73f68c27813a42dc8a14e815556fb0af2a86a8b3903b8a7b9598f675eb8c433b",
       "cdn": "https://app-res.tapimg.com/img/2026-11-06/fb44f702f7fcf751551bbbd6d94ab5f8.png",
-      "github": "https://raw.githubusercontent.com/taptap/instant-games-open-mcp/main/resources/maker-demo/73f68c27813a42dc8a14e815556fb0af2a86a8b3903b8a7b9598f675eb8c433b.png"
+      "github": "https://raw.githubusercontent.com/taptap/maker-mcp/main/resources/maker-demo/73f68c27813a42dc8a14e815556fb0af2a86a8b3903b8a7b9598f675eb8c433b.png"
     },
     "source/full.png": {
       "resourceId": "b9131c763719336e70120aedb793b43784f855205003c0047e4f318e0abd59ba",
       "sha256": "b9131c763719336e70120aedb793b43784f855205003c0047e4f318e0abd59ba",
       "cdn": "https://app-res.tapimg.com/img/2026-11-06/dbc33465441f6efa42c2105becdcf443.png",
-      "github": "https://raw.githubusercontent.com/taptap/instant-games-open-mcp/main/resources/maker-demo/b9131c763719336e70120aedb793b43784f855205003c0047e4f318e0abd59ba.png"
+      "github": "https://raw.githubusercontent.com/taptap/maker-mcp/main/resources/maker-demo/b9131c763719336e70120aedb793b43784f855205003c0047e4f318e0abd59ba.png"
     },
     "source/room-arrival-separated-v1_20261106062202.png": {
       "resourceId": "2aa94cee022e6ec2bbe88672f8884318e2ac89c8e37751f7fe557d8ebf702d0a",
       "sha256": "2aa94cee022e6ec2bbe88672f8884318e2ac89c8e37751f7fe557d8ebf702d0a",
       "cdn": "https://app-res.tapimg.com/img/2026-11-06/4bdba689d169d8e906769e91b99cd40c.png",
-      "github": "https://raw.githubusercontent.com/taptap/instant-games-open-mcp/main/resources/maker-demo/2aa94cee022e6ec2bbe88672f8884318e2ac89c8e37751f7fe557d8ebf702d0a.png"
+      "github": "https://raw.githubusercontent.com/taptap/maker-mcp/main/resources/maker-demo/2aa94cee022e6ec2bbe88672f8884318e2ac89c8e37751f7fe557d8ebf702d0a.png"
     },
     "source/room-decor-v2_20261106072802.png": {
       "resourceId": "8676a2056426d68503cb9ad545e2370621887718a307ad0bf01f3f876a3303b1",
       "sha256": "8676a2056426d68503cb9ad545e2370621887718a307ad0bf01f3f876a3303b1",
       "cdn": "https://app-res.tapimg.com/img/2026-11-06/d6b99ae070fc8703a97a62fbf00e7d73.png",
-      "github": "https://raw.githubusercontent.com/taptap/instant-games-open-mcp/main/resources/maker-demo/8676a2056426d68503cb9ad545e2370621887718a307ad0bf01f3f876a3303b1.png"
+      "github": "https://raw.githubusercontent.com/taptap/maker-mcp/main/resources/maker-demo/8676a2056426d68503cb9ad545e2370621887718a307ad0bf01f3f876a3303b1.png"
     },
     "source/room-furniture-v2_20261106072404.png": {
       "resourceId": "20117a9eb8829c41bf86fd88b9c7a6acd140537c8f54ead7b510b575068341f6",
       "sha256": "20117a9eb8829c41bf86fd88b9c7a6acd140537c8f54ead7b510b575068341f6",
       "cdn": "https://app-res.tapimg.com/img/2026-11-06/4b14663a4d17171f6cf862f2ab1af0e2.png",
-      "github": "https://raw.githubusercontent.com/taptap/instant-games-open-mcp/main/resources/maker-demo/20117a9eb8829c41bf86fd88b9c7a6acd140537c8f54ead7b510b575068341f6.png"
+      "github": "https://raw.githubusercontent.com/taptap/maker-mcp/main/resources/maker-demo/20117a9eb8829c41bf86fd88b9c7a6acd140537c8f54ead7b510b575068341f6.png"
     },
     "source/room-props-v2_20261106072526.png": {
       "resourceId": "806904094734c855b151fbe7cd8af7d480e65ce730f43e5b267d53d941135b23",
       "sha256": "806904094734c855b151fbe7cd8af7d480e65ce730f43e5b267d53d941135b23",
       "cdn": "https://app-res.tapimg.com/img/2026-11-06/9e0c627785454fde7d161f2a8cb3704d.png",
-      "github": "https://raw.githubusercontent.com/taptap/instant-games-open-mcp/main/resources/maker-demo/806904094734c855b151fbe7cd8af7d480e65ce730f43e5b267d53d941135b23.png"
+      "github": "https://raw.githubusercontent.com/taptap/maker-mcp/main/resources/maker-demo/806904094734c855b151fbe7cd8af7d480e65ce730f43e5b267d53d941135b23.png"
     },
     "source/rug-unroll.png": {
       "resourceId": "d5aee21197404c7b80cfd0b3692349dd833dbf014db1000914dcf6accec1af8c",
       "sha256": "d5aee21197404c7b80cfd0b3692349dd833dbf014db1000914dcf6accec1af8c",
       "cdn": "https://app-res.tapimg.com/img/2026-11-06/2d722935443ead8dbb61c00d3a346ec1.png",
-      "github": "https://raw.githubusercontent.com/taptap/instant-games-open-mcp/main/resources/maker-demo/d5aee21197404c7b80cfd0b3692349dd833dbf014db1000914dcf6accec1af8c.png"
+      "github": "https://raw.githubusercontent.com/taptap/maker-mcp/main/resources/maker-demo/d5aee21197404c7b80cfd0b3692349dd833dbf014db1000914dcf6accec1af8c.png"
     }
   }
 }

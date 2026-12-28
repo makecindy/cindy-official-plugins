@@ -4,6 +4,10 @@
 
 ## Read first
 
+### 2.1.38: Runtime 1.0.1
+
+Moved to @taptap/maker-mcp@1.0.1 (maker-v1.0.1, ad529c461d41e0b9528e07cfc5046ac08733f629). Recipes for 0.x retain the old package name. The 59-file inventory, V1–V13 and three workflow patches remain. Particle library and project file management are manual console features, not new Agent tools. Phase 1 local console bidirectional bridge client (`node/console-bridge.cjs` + `agent.tasks`/`agent.targets` + `agent_host=Cindy`) is enabled alongside the 1.0.1 `ConsoleAgentBridge` IPC listener.
+
 ### 2.1.37: Runtime 0.0.48
 
 The independent recipe pins the official `@taptap/maker@0.0.48` npm archive (commit `8756acc81811d4f05d07aa0a17de45de94f9dcb7`) and the complete 59-file vendor inventory. It retains V1–V13 and the three workflow-file patches; V12 follows the upstream module renumbering while preserving the virtual stdin PAT stream. The 0.0.48 bundle adds slice-project guards before irreversible actions, the workbench winter preference, and `maker_local_preview(action="screenshot", tab=...)`. Cindy keeps `screenshot` under the existing writable-session gate and does not classify it as paid image generation; all 22 dynamic tools remain governed by the existing media switches and account/execution-state protections. The vendor-only `docs/MAKER_SVG_EDITOR.md` guide is retained through an explicit recipe allowlist and hash check.
