@@ -1991,14 +1991,15 @@ async function showCoverChoice(callId, r, base) {
     status: 'waiting', statusLabel: L('尚未发布', 'Not published'),
     meta: base.args.submitForReview ? L('公开社区版并送审', 'Publish and submit for review') : L('公开社区版', 'Publish to the community'),
     callout: [
+      r.changed && L('封面有变，请重新确认后再发布。', 'The cover changed. Confirm it again before publishing.'),
       L(`当前封面：${current}`, `Current cover: ${current}`),
-      L(`未采用草稿：${r.draft.source || 'cover-draft.webp'}。采用会替换本地封面。`, `Pending draft: ${r.draft.source || 'cover-draft.webp'}. Applying replaces the local cover.`),
+      r.draft && L(`未采用草稿：${r.draft.source || 'cover-draft.webp'}。采用会替换本地封面。`, `Pending draft: ${r.draft.source || 'cover-draft.webp'}. Applying replaces the local cover.`),
     ],
     actions: [
       btn('cover_cancel', L('取消', 'Cancel')),
-      btn('cover_preview', L('查看对比', 'Compare in Studio'), { needsFiles: true }),
+      btn('cover_preview', r.draft ? L('查看对比', 'Compare in Studio') : L('查看封面', 'View cover'), { needsFiles: true }),
       r.current && btn('cover_keep:' + r.version, L('用当前封面发布', 'Publish current')),
-      btn('cover_use:' + r.version, L('采用草稿并发布', 'Apply and publish')),
+      r.draft && btn('cover_use:' + r.version, L('采用草稿并发布', 'Apply and publish')),
     ],
   }));
 }
@@ -2246,7 +2247,7 @@ async function handleCardAction(msg) {
         url.searchParams.set('tab', 'look');
         return await openSidebar(url.href, sessionId);
       }
-      const use = actionId === 'cover_use:' + st.data.version;
+      const use = st.data.draft && actionId === 'cover_use:' + st.data.version;
       const keep = st.data.current && actionId === 'cover_keep:' + st.data.version;
       if (!use && !keep && actionId !== 'cover_cancel') return;
       st.kind = 'publishing';

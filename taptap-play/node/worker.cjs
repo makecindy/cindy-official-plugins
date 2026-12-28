@@ -1568,25 +1568,32 @@ async function runProjectCli(args, options, budgetMs = options.timeoutMs, minimu
   });
 }
 
+const SYNC_BUDGET_MS = 105000;
+const MIN_SYNC_MS = 35000;
+
 function coverVersion(key, look) {
   const hash = crypto.createHash('sha256').update(JSON.stringify([look.coverPath, look.cover, look.draft?.id]));
   if (look.cover && look.cover.bytes <= look.limits.bytes) hash.update(fs.readFileSync(cover.coverFile(key, 'cover')));
   return hash.digest('hex').slice(0, 24);
 }
 
+function pendingCoverChoice(key, choice) {
+  const look = cover.storeLook(key);
+  if (!look.draft && !choice) return null;
+  const version = coverVersion(key, look);
+  if (choice === version) return null;
+  if (choice) studios.get(key)?.sse('look', {});
+  if (!look.cover && !look.draft) return { ok: false, error: 'cover_changed', execution: 'not_executed', message: '封面有变，请检查后重新发起发布。' };
+  return { ok: false, error: 'cover_choice_required', execution: 'not_executed', gameDir: key,
+    changed: !!choice, version, draft: look.draft, current: look.cover ? look.coverPath : null };
+}
+
 async function handlePublish(params) {
   if (params.public !== true) return { ok: false, error: 'public_required', execution: 'not_executed' };
   const gameDir = resolveGameDir(params.workdir, params.dir);
   const key = fs.realpathSync(gameDir);
-  const look = cover.storeLook(key);
-  if (look.draft || params.coverChoice) {
-    const version = coverVersion(key, look);
-    if (params.coverChoice !== version) {
-      if (!look.draft) return { ok: false, error: 'cover_changed', execution: 'not_executed', message: '封面有变，请检查后重新发起发布。' };
-      return { ok: false, error: 'cover_choice_required', execution: 'not_executed', gameDir: key,
-        version, draft: look.draft, current: look.cover ? look.coverPath : null };
-    }
-  }
+  const pending = pendingCoverChoice(key, params.coverChoice);
+  if (pending) return pending;
   const waitSec = params.waitSeconds == null ? null : Math.min(180, Math.max(0, Number(params.waitSeconds)));
   const { readProject } = await loadPlayHost();
   if ((readProject(key)?.wishId || params.wishReply != null || params.wishChoice) && !wishes.capabilities(await wishHelp()).publish) {
@@ -1602,10 +1609,27 @@ async function handlePublish(params) {
   // 公开授权必须由调用方明确给出：旧调用、旧项目说明和升级前保存的授权卡都没有它，CLI 会在上传前拒绝。
   args.push('--public');
   if (params.submitForReview === true) args.push('--submit-review');
-  if (params.autoSync === true) args.push('--auto-sync');
+  // 确认过封面时把同步提前，避免 CLI 在核对后又拉取并重建上传清单。
+  if (params.autoSync === true && !params.coverChoice) args.push('--auto-sync');
   if (params.force) args.push('--force');
   const timeoutMs = ((waitSec ?? 180) + 45) * 1000;
-  const res = await runProjectCli(args, { cwd: key, server: params.server, timeoutMs, creatorApproval: params.creatorApproval }, 325000, timeoutMs);
+  // 与 CLI 保持一致，强制发布、愿望或协议已确认时不自动合并。
+  const syncFirst = params.autoSync === true && params.coverChoice && !params.force && !params.wishChoice && params.creatorApproval === undefined;
+  const res = await runProjectLocked(key, 325000, timeoutMs + (syncFirst ? MIN_SYNC_MS : 0), async remainingMs => {
+    if (syncFirst && readProject(key)?.game) {
+      const deadline = Date.now() + Math.min(SYNC_BUDGET_MS, remainingMs() - timeoutMs);
+      try {
+        const synced = await syncProject(key, { server: params.server }, () => deadline - Date.now());
+        if (synced.ok === false || synced.error) return { ...synced, execution: 'not_executed' };
+      } catch (err) {
+        return { ok: false, error: 'sync_failed', execution: 'not_executed', message: err.message };
+      }
+    }
+    // 等待目录锁或同步期间，草稿和正式封面都可能变化。
+    const changed = pendingCoverChoice(key, params.coverChoice);
+    if (changed) return changed;
+    return runCli(args, { cwd: key, server: params.server, timeoutMs: Math.min(timeoutMs, remainingMs()), creatorApproval: params.creatorApproval });
+  });
   if (res.error === 'authorization_pending' && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
   }
@@ -1704,6 +1728,47 @@ const wishFlow = wishes.createWishFlow({
   },
 });
 
+async function syncProject(cwd, params, remainingMs) {
+  const minPullMs = 15000;
+  const statusTimeout = Math.min(45000, Math.max(15000, remainingMs() - minPullMs));
+  const st = await runCli(['status', '.'], { cwd, server: params.server, timeoutMs: statusTimeout });
+  if (st.ok === false || st.error) {
+    if ((st.error === 'authorization_pending' || st.status === 'pending') && st.verifyUrl) {
+      st.qrAuthPngBase64 = makeQrBase64(st.verifyUrl);
+    }
+    return { ...st, request: 'sync', dir: cwd };
+  }
+  if (!st.sync?.behind) {
+    return { ok: true, request: 'sync', dir: cwd, bound: true, game: st.game, sync: st.sync, synced: false, upToDate: true };
+  }
+  const pullTimeout = remainingMs();
+  if (pullTimeout < minPullMs) {
+    return {
+      ok: false,
+      error: 'sync_timeout',
+      execution: 'not_executed',
+      request: 'sync',
+      dir: cwd,
+      message: '同步超时：检查线上状态耗时过长，未开始写入本地文件，请重试。',
+    };
+  }
+  const pullArgs = ['pull', '.'];
+  if (params.source && ['auto', 'live', 'author'].includes(params.source)) pullArgs.push('--source', params.source);
+  if (params.force) pullArgs.push('--force');
+  const pulled = await runCli(pullArgs, { cwd, server: params.server, timeoutMs: pullTimeout });
+  if ((pulled.error === 'authorization_pending' || pulled.status === 'pending') && pulled.verifyUrl) {
+    pulled.qrAuthPngBase64 = makeQrBase64(pulled.verifyUrl);
+  }
+  return {
+    ...pulled,
+    request: 'sync',
+    dir: cwd,
+    bound: true,
+    synced: pulled.ok !== false && !pulled.error,
+    previousSync: st.sync,
+  };
+}
+
 async function handleManage(params) {
   const action = String(params.action || '');
   if (wishes.ACTIONS.has(action)) return wishFlow.preview(params);
@@ -1716,47 +1781,7 @@ async function handleManage(params) {
     if (!project?.game) {
       return { ok: true, request: 'sync', dir: cwd, bound: false, synced: false, behind: false, reason: 'not_bound' };
     }
-    const totalBudgetMs = 105000;
-    const minPullMs = 15000;
-    return await runProjectLocked(cwd, totalBudgetMs, 35000, async remainingMs => {
-      const statusTimeout = Math.min(45000, Math.max(15000, remainingMs() - minPullMs));
-      const st = await runCli(['status', '.'], { cwd, server: params.server, timeoutMs: statusTimeout });
-      if (st.ok === false || st.error) {
-        if ((st.error === 'authorization_pending' || st.status === 'pending') && st.verifyUrl) {
-          st.qrAuthPngBase64 = makeQrBase64(st.verifyUrl);
-        }
-        return { ...st, request: 'sync', dir: cwd };
-      }
-      if (!st.sync?.behind) {
-        return { ok: true, request: 'sync', dir: cwd, bound: true, game: st.game, sync: st.sync, synced: false, upToDate: true };
-      }
-      const pullTimeout = remainingMs();
-      if (pullTimeout < minPullMs) {
-        return {
-          ok: false,
-          error: 'sync_timeout',
-          execution: 'not_executed',
-          request: 'sync',
-          dir: cwd,
-          message: '同步超时：检查线上状态耗时过长，未开始写入本地文件，请重试。',
-        };
-      }
-      const pullArgs = ['pull', '.'];
-      if (params.source && ['auto', 'live', 'author'].includes(params.source)) pullArgs.push('--source', params.source);
-      if (params.force) pullArgs.push('--force');
-      const pulled = await runCli(pullArgs, { cwd, server: params.server, timeoutMs: pullTimeout });
-      if ((pulled.error === 'authorization_pending' || pulled.status === 'pending') && pulled.verifyUrl) {
-        pulled.qrAuthPngBase64 = makeQrBase64(pulled.verifyUrl);
-      }
-      return {
-        ...pulled,
-        request: 'sync',
-        dir: cwd,
-        bound: true,
-        synced: pulled.ok !== false && !pulled.error,
-        previousSync: st.sync,
-      };
-    });
+    return runProjectLocked(cwd, SYNC_BUDGET_MS, MIN_SYNC_MS, remainingMs => syncProject(cwd, params, remainingMs));
   }
   let args;
   let timeoutMs = 60000;
