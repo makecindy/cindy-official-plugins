@@ -912,14 +912,24 @@
   }
   // A page Browser Use opened says so until the user acts on it with real input (agent events are not trusted).
   let openedMark,openedTitleObserver,originalTitle,markedTitle,openedByCindy=false,userClaimed=false;
+  let titleBurstStart=0,titleWrites=0,titlePaused=false;
   // The tab strip must identify Cindy's pages even without optional tabGroups permission.
   // Observe the head only: page content changes must not turn this into a full-page observer.
   function updateOpenedTitle(){
-    if(!openedByCindy||!runtimeReady()||document.title===markedTitle)return;
+    if(!openedByCindy||titlePaused||!runtimeReady()||document.title===markedTitle)return;
+    // A page observer can undo each prefix in the same microtask checkpoint.
+    // Yield the title for this document, keeping the badge and takeover listeners.
+    const now=performance.now();
+    if(now-titleBurstStart>=100){titleBurstStart=now;titleWrites=0;}
+    if(++titleWrites>8){
+      titlePaused=true;openedTitleObserver?.disconnect();
+      originalTitle=markedTitle=undefined;
+      return;
+    }
     originalTitle=document.title;document.title='[Cindy] '+originalTitle;markedTitle=document.title;
   }
   function clearOpenedTitle(){
-    openedByCindy=false;openedTitleObserver?.disconnect();openedTitleObserver=null;
+    openedByCindy=false;titlePaused=false;titleWrites=0;openedTitleObserver?.disconnect();openedTitleObserver=null;
     if(markedTitle!==undefined&&document.title===markedTitle)document.title=originalTitle;
     originalTitle=markedTitle=undefined;
   }
@@ -932,7 +942,7 @@
   async function showOpenedMark(){
     if(disposed||userClaimed)return;
     openedByCindy=true;updateOpenedTitle();
-    if(!openedTitleObserver&&document.head){openedTitleObserver=new MutationObserver(updateOpenedTitle);openedTitleObserver.observe(document.head,{subtree:true,childList:true,characterData:true});}
+    if(!titlePaused&&!openedTitleObserver&&document.head){openedTitleObserver=new MutationObserver(updateOpenedTitle);openedTitleObserver.observe(document.head,{subtree:true,childList:true,characterData:true});}
     for(const type of ['pointerdown','keydown'])document.addEventListener(type,tookOver,{capture:true,signal:lifecycle.signal});
     const copy=await agentStrings();
     if(disposed||userClaimed||openedMark?.isConnected)return;
