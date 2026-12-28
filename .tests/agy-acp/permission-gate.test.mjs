@@ -327,7 +327,7 @@ describe('Antigravity permission gate', { skip: process.platform === 'win32' }, 
   });
 
   test('a task that starts in its project offers the gate and leaves the project alone', async (t) => {
-    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-gate-entry-')));
+    const home = fs.realpathSync(fs.mkdtempSync('/tmp/agy-entry-'));
     const project = path.join(home, 'project');
     const bin = path.join(home, 'bin');
     for (const dir of [project, bin]) fs.mkdirSync(dir);
@@ -341,8 +341,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
 }).on('close', () => process.exit(0));
 `, { mode: 0o755 });
+    const previous = ['darwin', 'linux'].includes(process.platform) ? await crashedGate(home) : null;
     const entry = spawn(process.execPath, [path.join(pluginRoot, 'agy-acp.js')], {
-      cwd: project, env: { HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH}`, TMPDIR: os.tmpdir() },
+      cwd: project, env: { HOME: home, PATH: `${bin}${path.delimiter}${process.env.PATH}`, TMPDIR: home },
     });
     t.after(() => { entry.kill(); fs.rmSync(home, { recursive: true, force: true }); });
     const messages = collect(entry.stdout);
@@ -356,6 +357,11 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     assert.equal(session.cwd, project, 'agy still starts in the project');
     const [hookDir] = session.params.additionalDirectories;
     assert.ok(fs.existsSync(path.join(hookDir, '.agents', 'hooks.json')));
+    if (previous) {
+      assert.ok(fs.readdirSync(hookDir).some(name => name.startsWith(`.owner-${entry.pid}-`)));
+      assert.equal(fs.existsSync(previous.file), false);
+      assert.ok(fs.existsSync(previous.backup));
+    }
     assert.deepEqual(fs.readdirSync(project), []);
     entry.stdin.end();
     await new Promise((resolve) => entry.once('exit', resolve));
@@ -443,93 +449,84 @@ describe('Antigravity permission gate turn tracking', () => {
   });
 });
 
-// The maintenance command uses macOS renamex_np(RENAME_EXCL).
-describe('offline gate recovery', { skip: process.platform !== 'darwin' }, () => {
-  const script = path.resolve(pluginRoot, '../scripts/recover-agy-gate.mjs');
-  const confirm = '--verified-owner-and-stopped';
-  function fixture(t, runner) {
-    const root = fs.realpathSync(fs.mkdtempSync('/tmp/agy-recovery-'));
-    const dir = fs.mkdtempSync(path.join(root, 'cindy-agy-gate-'));
-    const gate = createPermissionGate(dir, { runner });
-    assert.ok(gate);
+function crashedGate(root, mode = 'stale') {
+  const dir = fs.mkdtempSync(path.join(root, 'cindy-agy-gate-'));
+  const child = spawn(process.execPath, ['-e', `
+    const [dir, mode, parent] = process.argv.slice(1);
+    const gate = require('./permission-gate.js').createPermissionGate(dir);
+    if (!gate) process.exit(1);
+    if (mode !== 'legacy') require('./gate-recovery.js').recordGateOwners(dir,
+      mode === 'survivor' ? Number(parent) : process.pid);
+    if (mode === 'missing') gate.close();
+    process.kill(process.pid, 'SIGKILL');
+  `, dir, mode, String(process.pid)], { cwd: pluginRoot });
+  return new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('exit', (code, signal) => {
+      if (signal !== 'SIGKILL') reject(new Error('fixture did not reach crash: ' + code));
+      else resolve({ dir, file: path.join(dir, '.agents/hooks.json'), backup: path.join(dir, '.retired/hooks.json') });
+    });
+  });
+}
+
+describe('automatic permission gate recovery', { skip: !['darwin', 'linux'].includes(process.platform) }, () => {
+  const { recoverGates } = require(path.join(pluginRoot, 'gate-recovery.js'));
+
+  function sandbox(t) {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gate-')));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    const file = path.join(dir, '.agents/hooks.json');
-    const run = (action, ...args) => execFileSync(process.execPath, [script, action, dir, ...args],
-      { env: { TMPDIR: root }, encoding: 'utf8', stdio: 'pipe', timeout: 6000 });
-    const inspect = () => run('inspect').match(/Candidate ID: ([a-f0-9]{64})/)[1];
-    return { dir, gate, file, held: file + '.cindy-disabled', run, inspect, root };
+    return root;
   }
 
-  for (const runner of [detectReadGateRunner(), { kind: 'node', bin: process.execPath }]) {
-    test(`rejects live gates and restores the original ${runner.kind} hook without overwriting`, t => {
-      const { gate, file, held, run, inspect } = fixture(t, runner);
-      try {
-        assert.throws(inspect, /live or its state is uncertain/);
-      } finally {
-        gate.close();
-      }
-      const before = fs.statSync(file);
-      const id = inspect();
-      assert.throws(() => run('isolate'), /verified-owner/);
-      assert.throws(() => run('isolate', confirm, 'other'), /identity changed/);
-      run('isolate', confirm, id);
-      assert.equal(fs.existsSync(file), false);
-      assert.equal(fs.statSync(held).ino, before.ino);
-      fs.writeFileSync(file, 'sentinel');
-      assert.throws(() => run('restore', confirm, id), /conflicting/);
-      assert.equal(fs.readFileSync(file, 'utf8'), 'sentinel');
-      fs.unlinkSync(file);
-      run('restore', confirm, id);
-      assert.equal(fs.statSync(file).ino, before.ino);
-      assert.equal(inspect(), id);
-    });
-  }
-
-  test('only one recovery wins after a crash with a stale socket', async t => {
-    const { gate, dir, root, inspect, run, held } = fixture(t);
-    gate.close();
-    const socket = path.join(dir, 'gate.sock');
-    const child = spawn(process.execPath, ['-e',
-      "require('node:net').createServer().listen(process.argv[1], () => console.log('ready'))", socket]);
-    t.after(() => child.kill());
-    await new Promise((resolve, reject) => {
-      child.stdout.once('data', resolve);
-      child.once('exit', () => reject(new Error('listener exited before ready')));
-    });
-    child.kill('SIGKILL');
-    await new Promise(resolve => child.once('exit', resolve));
-    assert.ok(fs.statSync(socket).isSocket());
-    const id = inspect();
-    const compete = () => new Promise((resolve, reject) => {
-      const proc = spawn(process.execPath, [script, 'isolate', dir, confirm, id], { env: { TMPDIR: root } });
-      proc.on('error', reject);
-      proc.on('exit', resolve);
-    });
-    assert.deepEqual((await Promise.all([compete(), compete()])).sort(), [0, 1]);
-    assert.ok(fs.statSync(held).isFile());
-    run('restore', confirm, id);
-    assert.equal(inspect(), id);
+  test('recovers dead owners once and preserves both live and unverified launches', async t => {
+    const root = sandbox(t);
+    const live = fs.mkdtempSync(path.join(root, 'cindy-agy-gate-'));
+    const gate = createPermissionGate(live);
+    t.after(() => gate.close());
+    require(path.join(pluginRoot, 'gate-recovery.js')).recordGateOwners(live, process.pid);
+    const [stale, missing, legacy, orphan] = await Promise.all(
+      ['stale', 'missing', 'legacy', 'survivor'].map(mode => crashedGate(root, mode)));
+    const before = fs.readFileSync(stale.file);
+    assert.equal((await runHook(stale.dir, toolUse('stale'))).answer.decision, 'deny');
+    await Promise.all([recoverGates(root), recoverGates(root)]);
+    await recoverGates(root);
+    for (const old of [stale, missing]) {
+      assert.equal(fs.existsSync(old.file), false);
+      assert.deepEqual(fs.readFileSync(old.backup), before);
+    }
+    for (const old of [legacy, orphan]) assert.deepEqual(fs.readFileSync(old.file), before);
+    assert.deepEqual(await runHook(live, toolUse('live')), { code: 0, answer: null });
   });
 
-  test('refuses unexpected content, hard links, symlinks and changed permissions', t => {
-    const { gate, file, root, inspect, run } = fixture(t);
-    gate.close();
-    const id = inspect();
+  test('does not infer death from a missing socket or reuse a marker for a new hook inode', async t => {
+    const root = sandbox(t);
+    const pending = await crashedGate(root, 'legacy');
+    fs.renameSync(path.join(pending.dir, 'gate.sock'), path.join(root, 'parked'));
+    const replaced = await crashedGate(root);
+    const original = path.join(root, 'original');
+    fs.renameSync(replaced.file, original);
+    fs.copyFileSync(original, replaced.file);
+    await recoverGates(root);
+    assert.deepEqual(fs.readFileSync(pending.file), fs.readFileSync(original));
+    assert.deepEqual(fs.readFileSync(replaced.file), fs.readFileSync(original));
+  });
+
+  test('preserves foreign files, replaced hooks, links and unexpected directory entries', async t => {
+    const root = sandbox(t);
+    const [link, changed, extra, hard] = await Promise.all(Array.from({ length: 4 }, () => crashedGate(root)));
     const outside = path.join(root, 'sentinel');
-    fs.linkSync(file, outside);
-    assert.throws(inspect, /Linked/);
-    fs.unlinkSync(file);
-    fs.symlinkSync(outside, file);
-    assert.throws(() => run('isolate', confirm, id), /type or permissions/);
-    assert.ok(fs.lstatSync(file).isSymbolicLink());
-    fs.unlinkSync(file);
-    fs.copyFileSync(outside, file);
-    assert.throws(() => run('isolate', confirm, id), /identity changed/);
-    fs.chmodSync(file, 0o644);
-    assert.throws(inspect, /permissions/);
-    fs.chmodSync(file, 0o600);
-    fs.appendFileSync(file, 'unexpected');
-    assert.throws(inspect, /template/);
-    assert.ok(!fs.readFileSync(outside, 'utf8').includes('unexpected'));
+    fs.renameSync(link.file, outside);
+    fs.symlinkSync(outside, link.file);
+    const before = fs.readFileSync(outside);
+    fs.writeFileSync(changed.file, Buffer.alloc(before.length, 32));
+    fs.mkdirSync(path.join(extra.dir, '.retired'));
+    fs.writeFileSync(extra.backup, 'keep');
+    fs.linkSync(hard.file, path.join(root, 'alias'));
+    await recoverGates(root);
+    assert.ok(fs.lstatSync(link.file).isSymbolicLink());
+    assert.deepEqual(fs.readFileSync(outside), before);
+    assert.deepEqual(fs.readFileSync(changed.file), Buffer.alloc(before.length, 32));
+    assert.equal(fs.readFileSync(extra.backup, 'utf8'), 'keep');
+    assert.deepEqual(fs.readFileSync(hard.file), before);
   });
 });

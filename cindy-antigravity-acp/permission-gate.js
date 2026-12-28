@@ -279,11 +279,12 @@ function createPermissionGate(hookDir, { platform = process.platform, runner = d
   try {
     made.set(hookDir, identity(hookDir));
     fs.mkdirSync(agentsDir, { mode: 0o700 });
-    fs.writeFileSync(hooksFile, hooks, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     // Listening on a path takes effect at once; only the event comes later.
     server.listen(socketFile);
     if (!server.listening) throw new Error('Cannot listen on the hook socket');
-    for (const file of [agentsDir, hooksFile, socketFile]) made.set(file, identity(file));
+    made.set(socketFile, identity(socketFile));
+    fs.writeFileSync(hooksFile, hooks, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    for (const file of [agentsDir, hooksFile]) made.set(file, identity(file));
   } catch {
     closeServer();
     return null;
