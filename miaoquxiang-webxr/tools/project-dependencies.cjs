@@ -11590,4 +11590,7 @@ async function parseHtml(html, options) {
   const { parse: parse2 } = await Promise.resolve().then(() => (init_dist(), dist_exports));
   return parse2(html, options);
 }
-module.exports = { buildAsset, parseHtml };
+function stopBuildService() {
+  return require_main().stop();
+}
+module.exports = { buildAsset, parseHtml, stopBuildService };

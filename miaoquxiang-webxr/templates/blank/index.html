@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>WebXR 空白场景</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; background: #0d1720; color: #edf5fa; font: 15px/1.5 system-ui, sans-serif; }
+    canvas#world { display: block; width: 100%; height: 100%; }
+    #xr {
+      position: fixed; top: 14px; right: 14px; z-index: 2;
+      font: inherit; font-weight: 600; color: #09131a; background: #7fd8dd;
+      border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer;
+    }
+    #xr:disabled { opacity: .5; cursor: default; background: #364d5c; color: #dbe9f2; }
+    #error { position: fixed; left: 14px; bottom: 14px; margin: 0; color: #ffbc9e; }
+    #error:empty { display: none; }
+  </style>
+</head>
+<body>
+  <button id="xr" disabled>检测 XR</button>
+  <canvas id="world" aria-label="WebXR 三维画布"></canvas>
+  <p id="error" role="alert"></p>
+  <script type="module">
+    import('./main.js').catch(error => {
+      document.querySelector('#error').textContent = '场景加载失败 · ' + error.message;
+      console.error(error);
+    });
+  </script>
+</body>
+</html>

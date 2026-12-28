@@ -1,21 +1,31 @@
 {
-  "name": "Miaoquxiang WebXR 스튜디오",
-  "description": "자연어로 VR/AR 기기용 WebXR 장면을 만드세요. Cindy에서 미리 보거나, HTTPS로 배포한 작품을 Quest나 PICO 등 호환 기기의 브라우저에서 열 수 있습니다. Windows에 호환 RayNeo 안경을 연결해 Miaoquxiang XR 브라우저에서 체험할 수도 있습니다.",
-  "whenToUse": "로컬 WebXR 수업과 인터랙티브 장면을 만들거나 편집하고, 변경 사항을 저장하거나 되돌리고, 빌드와 실행 문제를 확인하고, PC에서 미리 보거나 Quest 및 PICO용 HTTPS 배포를 준비할 때 사용합니다. 공개된 작품을 먀오취샹 WebXR 커뮤니티 카탈로그에 제출할 때도 사용합니다.",
-  "mainView": {
-    "title": "Miaoquxiang WebXR 스튜디오"
-  },
-  "taskView": {
-    "title": "작품 미리보기"
-  },
+  "name": "Miaoquxiang WebXR Studio",
+  "description": "채팅에서 $XR创作 명령으로 WebXR 장면을 만드세요. 미리보기 카드나 폴더 메뉴에서 XR Studio를 다시 열 수 있습니다. 자동 검증, HTTPS 내보내기, Windows RayNeo 글래스 테스트를 지원합니다.",
+  "whenToUse": "로컬 WebXR 학습 장면과 3D 인터랙티브 작품을 생성·수정하거나, 빌드·자동 시각 검증, 사이드바 미리보기, 스냅샷 저장·되돌리기, Quest/PICO용 HTTPS 내보내기, Windows 글래스 테스트, 커뮤니티 카탈로그 제출을 준비할 때 사용합니다.",
   "tools": {
-    "project_action": {
-      "description": "Cindy가 지정한 로컬 WebXR 프로젝트를 관리합니다. checkpoint는 편집 전 상태를 저장하고, seal은 이번 변경 사항을 확정합니다. build_preview는 빌드한 뒤 Cindy 사이드바의 PC 미리보기를 엽니다. 사용자가 Windows에 연결된 호환 XR 안경에서 체험을 요청하면 glasses_preview로 Miaoquxiang XR 브라우저에 전달합니다. XR에 들어가려면 사용자가 웹페이지에서 직접 선택합니다. diagnostics는 빌드 및 실행 오류를 확인하고, undo는 최근 변경 사항을 복원하며, status는 프로젝트 상태를 확인합니다. .webxr에 기록하며, 되돌릴 때 관련 소스 파일을 복원하거나 삭제합니다.",
-      "parameters": {
-        "/properties/checkpointId": {
-          "description": "seal과 undo에는 이번 checkpoint가 반환한 ID를 사용합니다."
-        }
-      }
+    "init_scene": {
+      "description": "현재 폴더 또는 상대 경로로 지정한 하위 폴더에 WebXR 작품을 만듭니다. 기본으로 대화형 샌드박스를 사용하고 AGENTS.md를 생성합니다. 제작 후 check_scene과 verify_scene을 실행하고 같은 dir로 preview_scene을 호출해 작품과 미리보기 카드를 표시합니다. 초기화만 할 때는 미리보기를 생략합니다."
+    },
+    "preview_scene": {
+      "description": "작품을 미리 보거나 전달할 때 오른쪽 사이드바에서 XR Studio를 엽니다. 채팅 카드에서 다시 열기, XR 시뮬레이션, 미리보기 중지를 할 수 있습니다. 같은 작업의 같은 작품은 카드를 재사용하며 표시 중인 작품은 빌드 후 자동으로 새로 고칩니다."
+    },
+    "open_studio": {
+      "description": "현재 작업 폴더의 XR Studio를 오른쪽 사이드바에 엽니다. 입력창 아래의 폴더 메뉴에서만 사용합니다."
+    },
+    "stop_preview": {
+      "description": "이 작품 또는 관리 중인 모든 작업 공간의 로컬 미리보기, Studio 및 LAN 공유를 중지합니다."
+    },
+    "check_scene": {
+      "description": "작품 구조를 검사하고 esbuild로 빌드한 다음 HTTPS 호환성과 혼합 콘텐츠를 확인합니다. 빌드 ID, 공개 파일 목록, 오류 및 경고를 반환합니다."
+    },
+    "verify_scene": {
+      "description": "포함된 playwright-core로 로컬 Chrome 또는 Edge에서 최신 빌드를 검증합니다. 데스크톱 및 정사각형 화면을 캡처하고 브라우저 오류, 요청 실패, 보이는 캔버스의 픽셀 차이를 확인합니다. 상호작용 프로브가 있으면 선택 시 반응도 테스트합니다. 결과는 passed로 확인합니다."
+    },
+    "deliver_scene": {
+      "description": "glasses로 Windows의 Miaoquxiang XR 브라우저에서 RayNeo 글래스로 체험합니다. lan_state, lan_start, lan_stop으로 LAN 공유를 관리합니다. export로 Quest/PICO용 자체 호스팅 HTTPS 사이트를 내보냅니다. 대상 폴더를 지정할 때는 빈 폴더나 새 폴더를 사용하세요. community_check는 빌드와 URL 형식만 오프라인으로 검사합니다. 외부 접속 여부는 확인하지 않습니다."
+    },
+    "manage_scene": {
+      "description": "편집 전 스냅샷 저장(checkpoint), 변경 확정(seal), 복원(undo), 상태 확인(status), 빌드 및 실행 오류 진단(diagnostics), 주제별 WebXR 제작 가이드 조회(guide)를 수행합니다."
     }
   }
 }

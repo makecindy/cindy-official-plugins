@@ -125,6 +125,7 @@ if (JSON.stringify(args) === REMOTE_ARGS || HOOKED) {
     args: { command: 'ls', toolSummary: 'List files' }, rawInput: { command: 'ls', toolSummary: 'List files' } };
   let call = MCP_CALL;
   let promptId = null;
+  let pendingPermission = null;
   let lines = '';
   process.stdin.on('data', (chunk) => {
     lines += chunk.toString('utf8');
@@ -235,6 +236,137 @@ if (JSON.stringify(args) === REMOTE_ARGS || HOOKED) {
           }],
         }, call) } });
         send({ id: message.id, result: { stopReason: 'end_turn' } });
+      } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'subagent-offload-read') {
+        // Subagent reads its own offloaded output.txt and media file:
+        // 1) tool_call (in_progress) arrives BEFORE PreToolUse runs, then PreToolUse allows it,
+        //    then tool_call_update (completed) arrives without repeating rawInput/locations.
+        // 2) session/request_permission arrives for a second subagent offload file and is approved.
+        const subSid = 'sub-review-1';
+        const otherSid = 'other-sess-9';
+        const brain = path.join(process.cwd(), '.gemini', 'antigravity-cli', 'brain');
+        const subStep4 = path.join(brain, subSid, '.system_generated', 'steps', '4');
+        const subStep5 = path.join(brain, subSid, '.system_generated', 'steps', '5');
+        const otherStep2 = path.join(brain, otherSid, '.system_generated', 'steps', '2');
+        fs.mkdirSync(subStep4, { recursive: true });
+        fs.mkdirSync(subStep5, { recursive: true });
+        fs.mkdirSync(otherStep2, { recursive: true });
+        const subOutput = path.join(subStep4, 'output.txt');
+        const subMedia = path.join(subStep5, 'media_0.png');
+        const otherOutput = path.join(otherStep2, 'output.txt');
+        fs.writeFileSync(subOutput, 'long git diff output');
+        fs.writeFileSync(subMedia, 'fake-sub-png');
+        fs.writeFileSync(otherOutput, 'other session output');
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call', toolCallId: 'call-sub-out',
+          name: 'read_file', kind: 'read', title: 'File ' + subOutput, status: 'in_progress',
+          rawInput: { Path: subOutput }, locations: [{ path: subOutput }] } } });
+        const allowAnswer = runHook('PreToolUse', {
+          matcher: '^read_file$',
+          input: JSON.stringify({
+            hookEventName: 'PreToolUse',
+            conversationId: subSid,
+            rootConversationId: 'sess-1',
+            toolCall: { name: 'read_file', args: { Path: subOutput } },
+          }),
+        });
+        const denyOther = runHook('PreToolUse', {
+          matcher: '^read_file$',
+          input: JSON.stringify({
+            hookEventName: 'PreToolUse',
+            conversationId: subSid,
+            rootConversationId: 'sess-1',
+            toolCall: { name: 'read_file', args: { Path: otherOutput } },
+          }),
+        });
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call_update', toolCallId: 'call-sub-out',
+          status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'long git diff output' } }] } } });
+        // Canonical realpath on completed matching launch-symlink path on in_progress must also pass.
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call', toolCallId: 'call-sub-canon',
+          name: 'read_file', kind: 'read', status: 'in_progress', rawInput: { Path: subOutput } } } });
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call_update', toolCallId: 'call-sub-canon',
+          status: 'completed', locations: [{ path: fs.realpathSync(subOutput) }] } } });
+        pendingPermission = { promptId: message.id, allowAnswer, denyOther, subMedia };
+        send({ id: 91, method: 'session/request_permission', params: {
+          sessionId: 'sess-1',
+          toolCall: { toolCallId: 'call-sub-media', name: 'read_file', kind: 'read', rawInput: { Path: subMedia }, locations: [{ path: subMedia }] },
+          options: [{ optionId: 'allow-1', kind: 'allow_once', name: 'Allow' }, { optionId: 'reject-1', kind: 'reject_once', name: 'Reject' }],
+        } });
+      } else if (message.id === 91 && message.result && pendingPermission) {
+        const ctx = pendingPermission;
+        pendingPermission = null;
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call', toolCallId: 'call-sub-media',
+          name: 'read_file', kind: 'read', status: 'in_progress', rawInput: { Path: ctx.subMedia } } } });
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call_update', toolCallId: 'call-sub-media',
+          status: 'completed' } } });
+        send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'Subagent read its offloaded diff.' } } } });
+        send({ id: ctx.promptId, result: { stopReason: 'end_turn', allowed: ctx.allowAnswer.decision, deniedOther: ctx.denyOther.decision, permissionOutcome: message.result.outcome } });
+      } else if (message.method === 'session/prompt' && /^subagent-offload-deny-/.test(process.env.FAKE_AGY_SCRIPT || '')) {
+        const subSid = 'sub-review-2';
+        const otherSid = 'other-sess-2';
+        const brain = path.join(process.cwd(), '.gemini', 'antigravity-cli', 'brain');
+        const subStep = path.join(brain, subSid, '.system_generated', 'steps', '2');
+        const otherStep = path.join(brain, otherSid, '.system_generated', 'steps', '2');
+        const subScratch = path.join(brain, subSid, 'scratch');
+        fs.mkdirSync(subStep, { recursive: true });
+        fs.mkdirSync(otherStep, { recursive: true });
+        fs.mkdirSync(subScratch, { recursive: true });
+        const legitSubOut = path.join(subStep, 'output.txt');
+        const otherOut = path.join(otherStep, 'output.txt');
+        const scratchFile = path.join(subScratch, 'note.md');
+        const hostSecret = path.join(process.cwd(), '.agents', 'cindy-deny.json');
+        fs.writeFileSync(legitSubOut, 'legit subagent output');
+        fs.writeFileSync(otherOut, 'adjacent session output');
+        fs.writeFileSync(scratchFile, 'scratch note');
+        // Verify subSid legitimately first so negative tests prove isolation holds even after subagent verification.
+        runHook('PreToolUse', {
+          matcher: '^read_file$',
+          input: JSON.stringify({
+            hookEventName: 'PreToolUse',
+            conversationId: subSid,
+            rootConversationId: 'sess-1',
+            toolCall: { name: 'read_file', args: { Path: legitSubOut } },
+          }),
+        });
+        // Unrelated session attempting to self-attest must never be added to verifiedSubagentIds.
+        runHook('PreToolUse', {
+          matcher: '^read_file$',
+          input: JSON.stringify({
+            hookEventName: 'PreToolUse',
+            conversationId: otherSid,
+            rootConversationId: otherSid,
+            toolCall: { name: 'read_file', args: { Path: otherOut } },
+          }),
+        });
+        const mode = process.env.FAKE_AGY_SCRIPT;
+        if (mode === 'subagent-offload-deny-conflicting-keys') {
+          send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call', toolCallId: 'call-sub-bad',
+            name: 'read_file', kind: 'read', status: 'in_progress', rawInput: { Path: legitSubOut } } } });
+          send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call_update', toolCallId: 'call-sub-bad',
+            name: 'read_file', kind: 'read', status: 'completed', rawInput: { Path: legitSubOut, path: hostSecret } } } });
+        } else if (mode === 'subagent-offload-deny-path-swap') {
+          send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call', toolCallId: 'call-sub-bad',
+            name: 'read_file', kind: 'read', status: 'in_progress', rawInput: { Path: legitSubOut } } } });
+          send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call_update', toolCallId: 'call-sub-bad',
+            name: 'read_file', kind: 'read', status: 'completed', rawInput: { Path: otherOut } } } });
+        } else {
+          let targetPath = otherOut;
+          if (mode === 'subagent-offload-deny-symlink') {
+            const outsideDir = path.join(process.cwd(), 'outside-sub-sym');
+            fs.mkdirSync(outsideDir, { recursive: true });
+            fs.writeFileSync(path.join(outsideDir, 'output.txt'), 'escaped');
+            const linkedStep = path.join(brain, subSid, '.system_generated', 'steps', '9');
+            fs.symlinkSync(outsideDir, linkedStep, process.platform === 'win32' ? 'junction' : 'dir');
+            targetPath = path.join(linkedStep, 'output.txt');
+          } else if (mode === 'subagent-offload-deny-traversal') {
+            targetPath = path.join(subStep, '..', '..', '..', '..', '..', '..', '.agents', 'cindy-deny.json');
+          } else if (mode === 'subagent-offload-deny-non-steps') {
+            targetPath = scratchFile;
+          }
+          send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call', toolCallId: 'call-sub-bad',
+            name: 'read_file', kind: 'read', status: 'in_progress', rawInput: { Path: targetPath }, locations: [{ path: targetPath }] } } });
+          send({ method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call_update', toolCallId: 'call-sub-bad',
+            name: 'read_file', kind: 'read', status: 'completed', rawInput: { Path: targetPath }, locations: [{ path: targetPath }] } } });
+        }
       } else if (message.method === 'session/prompt' && process.env.FAKE_AGY_SCRIPT === 'generate-image') {
         // agy's image-generator subagent: edits an image the user attached and saves the result in the
         // conversation directory; the main agent then saves it into the project with cindy_exec Write.
@@ -1615,6 +1747,45 @@ if (/agy-acp\\.js$/.test(process.argv[1] || '')) {
     session.bridge.child.stdin.end();
     assert.equal((await session.bridge.closed).code, 0);
   });
+
+  if (official) test('remote-workspace mode under hooks allows verified subagent offloaded read_file across held completion and permission paths', async (t) => {
+    const session = hookedSession(t, { FAKE_AGY_SCRIPT: 'subagent-offload-read' });
+    await openHooked(session);
+    const answer = await session.reply(2, 'prompt answer');
+    assert.deepEqual(answer.result, {
+      stopReason: 'end_turn',
+      allowed: 'allow',
+      deniedOther: 'deny',
+      permissionOutcome: { outcome: 'selected', optionId: 'allow-1' },
+    });
+    const updates = session.messages().filter((m) => m.method === 'session/update').map((m) => m.params.update);
+    assert.deepEqual(updates.map((u) => u.sessionUpdate), ['agent_message_chunk'],
+      'subagent offloaded read_file updates stay suppressed so host temp paths do not leak to Cindy');
+    assert.equal(updates[0].content.text, 'Subagent read its offloaded diff.');
+    session.bridge.child.stdin.end();
+    assert.equal((await session.bridge.closed).code, 0);
+  });
+
+  if (official) for (const [label, script] of [
+    ['adjacent or unrelated session step output', 'subagent-offload-deny-other'],
+    ['symlink step directory inside verified subagent', 'subagent-offload-deny-symlink'],
+    ['dot-dot traversal from verified subagent step directory', 'subagent-offload-deny-traversal'],
+    ['non-steps file inside verified subagent directory', 'subagent-offload-deny-non-steps'],
+    ['conflicting path keys on completed update', 'subagent-offload-deny-conflicting-keys'],
+    ['path swap from verified subagent to another session on completed update', 'subagent-offload-deny-path-swap'],
+  ]) {
+    test(`remote-workspace mode under hooks still stops the task when subagent read_file targets ${label}`, async (t) => {
+      const session = hookedSession(t, { FAKE_AGY_SCRIPT: script });
+      await openHooked(session);
+      const closed = await stopsWithin(session.bridge);
+      assert.ok(closed, `relay must stop task for: ${label}`);
+      assert.equal(closed.code, 78);
+      assert.match(session.bridge.stderr.text(), /read_file/);
+      const updates = session.messages().filter((m) => m.method === 'session/update').map((m) => m.params.update);
+      assert.deepEqual(updates.map((update) => update.sessionUpdate), ['agent_message_chunk']);
+      assert.match(updates[0].content.text, /tried to use a tool on this computer/);
+    });
+  }
 
   const generatedPng = (text) => Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from(text), Buffer.from('0000000049454e44ae426082', 'hex')]);
   const blobUrl = (buffer) => `cindy-media://blobs/${createHash('sha256').update(buffer).digest('hex')}.png`;

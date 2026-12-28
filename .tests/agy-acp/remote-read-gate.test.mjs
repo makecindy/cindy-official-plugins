@@ -355,6 +355,7 @@ test('createOffloadPathRedactor redacts host POSIX and Windows offload paths whi
     roots: [
       '/var/folders/17/tmp-dir/cindy-agy-remote-abc/.gemini/antigravity-cli',
       '/Users/alice/Library/Application Support/Cindy/.gemini/antigravity-cli',
+      '/Users/Alice & Bob/.gemini/antigravity-cli',
     ],
   });
 
@@ -373,6 +374,10 @@ test('createOffloadPathRedactor redacts host POSIX and Windows offload paths whi
     '[Resource offloaded to <offloaded: media_0_deadbeef.png>]',
   );
 
+  const ampersandUri = pathToFileURL('/Users/Alice & Bob/.gemini/antigravity-cli/brain/sub-1/.system_generated/steps/4/output.txt').href;
+  assert.match(ampersandUri, /Alice%20&%20Bob/);
+  assert.equal(posixRedactor.redactText(`Output at ${ampersandUri}`), 'Output at <offloaded: output.txt>');
+
   assert.equal(
     posixRedactor.redactText(
       'Bare path: /var/folders/17/tmp-dir/cindy-agy-remote-abc/.gemini/antigravity-cli/brain/sess-1/.system_generated/steps/3/output.txt',
@@ -390,6 +395,7 @@ test('createOffloadPathRedactor redacts host POSIX and Windows offload paths whi
     roots: [
       'C:\\Users\\Alice Smith\\AppData\\Local\\Temp\\cindy-agy-remote-1\\.gemini\\antigravity-cli',
       'C:\\Users\\Alice Smith\\.gemini\\antigravity-cli',
+      'C:\\Users\\Alice & Bob\\.gemini\\antigravity-cli',
     ],
   });
 
@@ -404,6 +410,18 @@ test('createOffloadPathRedactor redacts host POSIX and Windows offload paths whi
       'Encoded drive: file:///C%3A/Users/Alice%20Smith/.gemini/antigravity-cli/brain/sub-1/.system_generated/steps/7/media_0.png',
     ),
     'Encoded drive: <offloaded: media_0.png>',
+  );
+  assert.equal(
+    winRedactor.redactText(
+      'Windows URL: file:///C:/Users/Alice%20&%20Bob/.gemini/antigravity-cli/brain/sub-1/.system_generated/steps/8/output.txt',
+    ),
+    'Windows URL: <offloaded: output.txt>',
+  );
+  assert.equal(
+    winRedactor.redactText(
+      'Encoded ampersand: file:///C:/Users/Alice%20%26%20Bob/.gemini/antigravity-cli/brain/sub-1/.system_generated/steps/8/output.txt',
+    ),
+    'Encoded ampersand: <offloaded: output.txt>',
   );
   assert.equal(
     winRedactor.redactText(
@@ -435,4 +453,144 @@ test('createOffloadPathRedactor redacts host POSIX and Windows offload paths whi
   assert.equal(redacted.rawOutput, 'Full output: <offloaded: output.txt>.');
   assert.equal(redacted.content[0].content.text, '[Resource offloaded to <offloaded: output.txt>]');
   assert.equal(redacted.content[1].content.data, binaryText, 'binary image data field is never mutated');
+});
+
+test('isAllowedOffloadedReadPath honors allowedSubagentIds only on the relay path and preserves isolation', (t) => {
+  const fx = createBrainFixture(t);
+  const sid = 'sess-parent-1';
+  const subSid = 'sess-subagent-1';
+  const otherSid = 'sess-other-1';
+
+  const parentOut = fx.writeFile(`brain/${sid}/.system_generated/steps/1/output.txt`, 'parent out');
+  const subOut = fx.writeFile(`brain/${subSid}/.system_generated/steps/4/output.txt`, 'sub out');
+  const subMedia = fx.writeFile(`brain/${subSid}/.system_generated/steps/5/media_0.png`, 'sub png');
+  const subScratch = fx.writeFile(`brain/${subSid}/scratch/note.md`, 'sub scratch');
+  const subTranscript = fx.writeFile(`brain/${subSid}/.system_generated/logs/transcript_full.jsonl`, '{}');
+  const otherOut = fx.writeFile(`brain/${otherSid}/.system_generated/steps/2/output.txt`, 'other out');
+  const hostSecret = path.join(fx.base, 'host-secret.txt');
+  fs.writeFileSync(hostSecret, 'TOP_SECRET');
+  const outsideStep = path.join(fx.base, 'outside-sub-step');
+  fs.mkdirSync(outsideStep);
+  fs.writeFileSync(path.join(outsideStep, 'output.txt'), 'outside');
+  const linkedSubStep = path.join(fx.realAppData, 'brain', subSid, '.system_generated', 'steps', '9');
+  fs.symlinkSync(outsideStep, linkedSubStep, process.platform === 'win32' ? 'junction' : 'dir');
+
+  const allowedSubagentIds = new Set([subSid, '../escape']);
+
+  assert.equal(gate.isAllowedOffloadedReadPath({
+    filePath: parentOut.linked,
+    appDataDir: fx.realAppData,
+    activeSessionId: sid,
+    allowedSubagentIds,
+  }), true, 'parent step output stays allowed');
+
+  assert.equal(gate.isAllowedOffloadedReadPath({
+    filePath: subOut.linked,
+    appDataDir: fx.realAppData,
+    activeSessionId: sid,
+    allowedSubagentIds,
+  }), true, 'verified subagent step output.txt is allowed');
+
+  assert.equal(gate.isAllowedOffloadedReadPath({
+    filePath: subMedia.real,
+    appDataDir: fx.realAppData,
+    activeSessionId: sid,
+    allowedSubagentIds,
+  }), true, 'verified subagent step media is allowed');
+
+  assert.equal(gate.isAllowedOffloadedReadPath({
+    filePath: subOut.linked,
+    appDataDir: fx.realAppData,
+    activeSessionId: sid,
+  }), false, 'unverified subagent is denied when allowedSubagentIds is absent');
+
+  assert.equal(gate.isAllowedOffloadedReadPath({
+    filePath: subOut.linked,
+    appDataDir: fx.realAppData,
+    activeSessionId: sid,
+    conversationId: sid,
+    rootConversationId: sid,
+    allowedSubagentIds,
+    requireHookConversation: true,
+  }), false, 'hook validation ignores allowedSubagentIds and stays bound to payload conversationId');
+
+  const deniedCases = [
+    ['other unverified session', otherOut.linked],
+    ['subagent scratch file', subScratch.linked],
+    ['subagent transcript log', subTranscript.linked],
+    ['symlink step dir inside subagent', path.join(linkedSubStep, 'output.txt')],
+    ['dot-dot traversal from subagent step dir', path.join(path.dirname(subOut.linked), '../../../../../../host-secret.txt')],
+    ['host file outside brain', hostSecret],
+  ];
+  if (process.platform !== 'win32') {
+    const linkedLeaf = path.join(path.dirname(subOut.real), 'media_7.png');
+    fs.symlinkSync(hostSecret, linkedLeaf);
+    deniedCases.push(['symlink leaf inside subagent step dir', linkedLeaf]);
+  }
+  for (const [label, filePath] of deniedCases) {
+    assert.equal(gate.isAllowedOffloadedReadPath({
+      filePath,
+      appDataDir: fx.realAppData,
+      activeSessionId: sid,
+      allowedSubagentIds,
+    }), false, `must deny: ${label}`);
+  }
+});
+
+test('createReadFileGate reports only authenticated same-root subagents via onVerifiedSubagent', async (t) => {
+  const fx = createBrainFixture(t);
+  const sid = 'sess-root-1';
+  const subSid = 'sess-child-1';
+  const otherSid = 'sess-other-2';
+  const subOut = fx.writeFile(`brain/${subSid}/.system_generated/steps/2/output.txt`, 'sub output');
+  const agentsDir = path.join(fx.launchDir, '.agents');
+  fs.mkdirSync(agentsDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(agentsDir, 'cindy-deny.json'), `${JSON.stringify({ decision: 'deny', reason: DENY_REASON })}\n`);
+
+  let activeSessionId = null;
+  const observed = [];
+  const serverGate = gate.createReadFileGate({
+    getAppDataDir: () => fx.realAppData,
+    getActiveSessionId: () => activeSessionId,
+    getServerNames: () => ['cindy_exec'],
+    denyReason: DENY_REASON,
+    runner: { kind: 'node', bin: process.execPath },
+    onVerifiedSubagent: (convId, rootId) => observed.push([convId, rootId]),
+  });
+  t.after(() => serverGate.close());
+  const cfg = await serverGate.ready;
+  const { readFile: cmd } = gate.writeReadGateHookAssets(agentsDir, { ...cfg, denyFile: 'cindy-deny.json' });
+
+  const subPayload = JSON.stringify({
+    hookEventName: 'PreToolUse',
+    conversationId: subSid,
+    rootConversationId: sid,
+    toolCall: { name: 'read_file', args: { Path: subOut.linked } },
+  });
+
+  // Before activeSessionId is set, nothing is recorded and the read is denied.
+  const beforeOpen = await runShellCommand(cmd, agentsDir, subPayload);
+  assert.deepEqual(JSON.parse(beforeOpen.stdout), { decision: 'deny', reason: DENY_REASON });
+  assert.deepEqual(observed, []);
+
+  activeSessionId = sid;
+
+  // Different root or missing root must never be recorded.
+  await runShellCommand(cmd, agentsDir, JSON.stringify({
+    hookEventName: 'PreToolUse',
+    conversationId: otherSid,
+    rootConversationId: otherSid,
+    toolCall: { name: 'read_file', args: { Path: subOut.linked } },
+  }));
+  await runShellCommand(cmd, agentsDir, JSON.stringify({
+    hookEventName: 'PreToolUse',
+    conversationId: otherSid,
+    toolCall: { name: 'read_file', args: { Path: subOut.linked } },
+  }));
+  assert.deepEqual(observed, []);
+
+  // Same-root subagent is recorded and allowed.
+  const allowed = await runShellCommand(cmd, agentsDir, subPayload);
+  assert.deepEqual(JSON.parse(allowed.stdout), { decision: 'allow' });
+  assert.deepEqual(observed, [[subSid, sid]]);
 });
