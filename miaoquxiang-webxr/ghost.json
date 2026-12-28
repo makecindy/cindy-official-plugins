@@ -1,63 +1,271 @@
 {
   "schemaVersion": 3,
+  "minCindyVersion": "0.1.188",
   "id": "miaoquxiang-webxr",
   "name": "妙趣象 WebXR 创作",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "author": "Meng Jiao",
-  "releaseNotes": "新增妙趣象 WebXR 社区目录投稿 Skill，支持在创作对话中生成、校验并提交已部署 HTTPS 作品的收录清单与查询审核进度。",
-  "minCindyVersion": "0.1.146",
-  "description": "用自然语言创作面向 VR/AR 设备的 WebXR 场景。可在 Cindy 中预览，也可用 Quest、PICO 等兼容设备的 WebXR 浏览器打开已部署的 HTTPS 作品。连接兼容雷鸟眼镜的 Windows 电脑可通过妙趣象 XR 浏览器试玩。",
-  "whenToUse": "创建或修改本机 WebXR 教学场景和三维互动作品，保存、撤销或检查构建与运行错误，打开电脑预览，为 Quest、PICO 等设备准备 HTTPS 部署，或将已上线的作品投稿到妙趣象 WebXR 社区目录。",
+  "releaseNotes": "升级为 CLI-First 架构：移除重型全屏工作台，改为目录菜单一键唤起右侧栏 WebXR Studio；拆分语义化工具集；内置 Playwright 自动视觉与交互复验（verify_scene）；用通用互动沙盘基座（sandbox/blank）替代过渡样板，并将创作规范收敛为按需检索的 manual + guide。",
+  "description": "在对话里创作 WebXR 互动场景。输入「$XR创作 帮我做一个互动沙盘」，在右侧栏预览，从对话里的作品卡或工作目录菜单重新打开 XR Studio。支持自动复验、HTTPS 导出和 Windows 雷鸟眼镜试玩。",
+  "whenToUse": "创建或修改本机 WebXR 教学场景与三维互动作品，执行构建检查与自动视觉复验，在右侧栏预览，保存或撤销改动，导出自管 HTTPS 站点供 Quest/PICO 试玩，在 Windows 雷鸟眼镜试玩，或准备妙趣象社区目录投稿。",
   "entry": "main.js",
   "icon": "assets/icon.png",
   "command": "XR创作",
-  "locales": { "zh-CN": "locales/zh-CN.json", "en": "locales/en.json", "ja": "locales/ja.json", "ko": "locales/ko.json" },
-  "readme": { "zh-CN": "details.zh-CN.md", "en": "details.md" },
-  "mainView": { "title": "妙趣象 WebXR 创作", "icon": "globe", "html": "workbench.html" },
-  "taskView": { "title": "作品试玩", "html": "task.html" },
-  "agent": { "tasks": true, "hostTools": ["history"] },
-  "showTaskPreferences": false,
-  "pick": true,
-  "workspace": true,
   "sessionContext": true,
-  "preview": { "hosts": ["127.0.0.1"] },
-  "node": { "entry": "node/worker.cjs", "protocol": "json-rpc-stdio", "lifecycle": "resident" },
-  "tools": [{
-    "name": "project_action",
-    "description": "操作宿主指定的当前本机 WebXR 工程。checkpoint 保存修改前快照，seal 封存本轮改动，build_preview 构建并打开 Cindy 侧栏预览。用户明确要求在 Windows 上连接的兼容眼镜中试玩时，可用 glasses_preview 把构建交给妙趣象 XR 浏览器，用户仍需在网页点击「进入 XR」。diagnostics 读取构建及网页运行错误，undo 恢复最近一轮修改，status 查询状态。工具会写入 .webxr，撤销会恢复或移除本轮涉及的源码文件。",
-    "exposure": "startup",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "operation": { "type": "string", "enum": ["checkpoint", "seal", "build_preview", "glasses_preview", "diagnostics", "undo", "status"] },
-        "checkpointId": { "type": "string", "description": "seal 和 undo 使用本轮 checkpoint 返回的 ID。" }
-      },
-      "required": ["operation"],
-      "additionalProperties": false
-    }
-  }],
-  "skill": {
+  "card": {},
+  "notify": true,
+  "cindy": {
+    "media": [
+      "deposit"
+    ]
+  },
+  "preview": {
+    "hosts": [
+      "127.0.0.1",
+      "localhost"
+    ]
+  },
+  "locales": {
+    "zh-CN": "locales/zh-CN.json",
+    "en": "locales/en.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "readme": {
+    "zh-CN": "details.zh-CN.md",
+    "en": "details.md"
+  },
+  "manual": {
     "items": [
       {
-        "dir": "skills/webxr-author",
-        "name": "webxr-author",
-        "description": "用自然语言新建或修改 WebXR 教学场景、游戏及已有作品。负责选择起点、组合专业 Skill、保存或撤销源码修改、交付预览，以及将已上线作品投稿到妙趣象 WebXR 社区目录。"
-      },
-      {
-        "dir": "skills/webxr-layout",
-        "name": "webxr-layout",
-        "description": "设计、调整或排查 WebXR 场景的入场摆位、沙盘尺度、参考空间、局部坐标、地面对齐、视场、背景与可读性。"
-      },
-      {
-        "dir": "skills/webxr-interaction",
-        "name": "webxr-interaction",
-        "description": "设计或修复 WebXR 作品的导航、返回、退出、鼠标和 XR 射线点选、悬停、遮挡、物件摆放及交互状态恢复。"
-      },
-      {
-        "dir": "skills/webxr-verify",
-        "name": "webxr-verify",
-        "description": "复验 WebXR 作品的构建、网页、模拟 XR 与眼镜体验。适用于检查可见性、射线命中、进入和退出路径，或排查运行异常并记录验证范围。"
+        "name": "studio",
+        "description": "WebXR Studio 工具与 CLI 映射、创作验收流程及多端交付指引。详细规范通过 manage_scene(action=\"guide\") 按主题获取。",
+        "dir": "manual/studio"
       }
     ]
+  },
+  "node": {
+    "entry": "node/worker.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "resident",
+    "childSpawn": true
+  },
+  "tools": [
+    {
+      "name": "init_scene",
+      "description": "在当前目录或相对子目录新建 WebXR 作品，默认使用互动沙盘模板并生成 AGENTS.md。完成创作后运行 check_scene 和 verify_scene，再用同一 dir 调用 preview_scene 展示作品并留下预览卡。仅初始化时无需打开预览。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "dir": {
+            "type": "string",
+            "title": "Scene Directory",
+            "description": "当前工作区内的相对子目录（例如 solar-lab）。省略则初始化当前工作区根目录。"
+          },
+          "template": {
+            "type": "string",
+            "enum": ["sandbox", "blank"],
+            "title": "Template",
+            "description": "sandbox（默认）：通用互动沙盘基座；blank：最小 WebXR 空白骨架。"
+          },
+          "title": {
+            "type": "string",
+            "title": "Scene Title",
+            "description": "写入页面与场景配置的作品标题。"
+          },
+          "force": {
+            "type": "boolean",
+            "title": "Fill Missing Files",
+            "description": "目标目录非空时仅补齐缺失文件，不覆盖已有源码（默认 false）。"
+          }
+        }
+      }
+    },
+    {
+      "name": "preview_scene",
+      "description": "用户要打开 XR Studio、预览作品或完成新作品交付时调用。在 Cindy 右侧栏打开 Studio，并在对话中保留可再次打开、模拟 XR 和停止预览的作品卡。同一任务的同一作品复用原卡。已显示作品时，后续构建自动刷新，无需重复调用。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "dir": {
+            "type": "string",
+            "title": "Scene Directory",
+            "description": "当前工作区内的相对子目录；省略则使用当前工作区根目录。"
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["desktop", "sim-xr"],
+            "title": "Preview Mode",
+            "description": "desktop（默认）为桌面全画布。sim-xr 对支持的作品模拟垂直视野 45°，其他作品只显示方形视口。"
+          },
+          "openSidebar": {
+            "type": "boolean",
+            "title": "Open Right Sidebar",
+            "description": "是否在 Cindy 右侧栏打开或聚焦 Studio（默认 true）。"
+          }
+        }
+      }
+    },
+    {
+      "name": "open_studio",
+      "description": "在右侧栏打开当前任务目录的 WebXR Studio。仅供输入框下方目录菜单点击使用，不暴露给 AI。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
+    },
+    {
+      "name": "stop_preview",
+      "description": "停止当前工作区（或全部工作区）托管的本地预览、Studio 与同网分享服务。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "dir": {
+            "type": "string",
+            "title": "Scene Directory",
+            "description": "当前工作区内的相对子目录。"
+          },
+          "all": {
+            "type": "boolean",
+            "title": "Stop All",
+            "description": "是否停止所有工作区的托管服务（默认 false）。"
+          }
+        }
+      }
+    },
+    {
+      "name": "check_scene",
+      "description": "对 WebXR 作品执行静态结构校验、esbuild 构建与 HTTPS/混合内容兼容性检查，返回构建版本、公开文件清单、错误和告警。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "dir": {
+            "type": "string",
+            "title": "Scene Directory",
+            "description": "当前工作区内的相对子目录；省略则使用当前工作区根目录。"
+          }
+        }
+      }
+    },
+    {
+      "name": "verify_scene",
+      "description": "使用随包 playwright-core 驱动本机 Chrome/Edge 复验最新构建。截取桌面与方形视口画面，检查浏览器报错、请求失败、可见画布区域的像素差异。有交互探针时检查目标点选反馈。用 passed 判断检查结果。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "dir": {
+            "type": "string",
+            "title": "Scene Directory",
+            "description": "当前工作区内的相对子目录；省略则使用当前工作区根目录。"
+          },
+          "quick": {
+            "type": "boolean",
+            "title": "Quick Mode",
+            "description": "仅验证桌面首屏与点选，跳过额外模拟视口截图（默认 false）。"
+          }
+        }
+      }
+    },
+    {
+      "name": "deliver_scene",
+      "description": "glasses 在 Windows 上通过妙趣象 XR 浏览器连接雷鸟眼镜试玩。lan_state、lan_start、lan_stop 管理同网分享。export 导出 Quest/PICO 自管 HTTPS 静态站点，自定义目标须为空目录或新目录。community_check 离线检查构建和网址格式，未验证公网可达性。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["action"],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["glasses", "lan_state", "lan_start", "lan_stop", "export", "community_check"],
+            "title": "Delivery Action"
+          },
+          "dir": {
+            "type": "string",
+            "title": "Scene Directory",
+            "description": "当前工作区内的相对子目录；省略则使用当前工作区根目录。"
+          },
+          "outDir": {
+            "type": "string",
+            "title": "Export Directory",
+            "description": "仅 export 使用：指定空目录或新目录的相对路径。省略时写入 .webxr/export/<buildId>。"
+          },
+          "url": {
+            "type": "string",
+            "title": "Published HTTPS URL",
+            "description": "仅 community_check 使用：作者已部署的公开 https:// 作品入口网址。"
+          },
+          "address": {
+            "type": "string",
+            "title": "LAN IPv4 Address",
+            "description": "lan_start 必填。用 lan_state 查询，由用户选择本机的局域网 IPv4 地址。"
+          },
+          "shareId": {
+            "type": "string",
+            "title": "LAN Share ID",
+            "description": "lan_stop 必填。填写 lan_start 返回的 shareId，并指定相同作品目录。"
+          }
+        }
+      }
+    },
+    {
+      "name": "manage_scene",
+      "description": "工程状态与规范管理：checkpoint 保存修改前快照，seal 封存本轮改动，undo 恢复快照，status 查询状态，diagnostics 读取构建及运行错误，guide 按主题获取单一真相 WebXR 创作规范。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["action"],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["status", "diagnostics", "checkpoint", "seal", "undo", "guide"],
+            "title": "Action"
+          },
+          "dir": {
+            "type": "string",
+            "title": "Scene Directory",
+            "description": "当前工作区内的相对子目录；省略则使用当前工作区根目录。"
+          },
+          "checkpointId": {
+            "type": "string",
+            "title": "Checkpoint ID",
+            "description": "seal 和 undo 使用本轮 checkpoint 返回的 ID。"
+          },
+          "topic": {
+            "type": "string",
+            "enum": ["core", "layout", "interaction", "art", "verify", "https", "community", "all"],
+            "title": "Guide Topic",
+            "description": "仅 action=guide 使用，按主题获取规范（默认 core）。"
+          }
+        }
+      }
+    }
+  ],
+  "mcpApps": {
+    "ui": {
+      "resources": [],
+      "tools": {
+        "open_studio": {
+          "visibility": [
+            "app"
+          ]
+        }
+      }
+    },
+    "host": {
+      "contributions": [
+        {
+          "id": "studio",
+          "title": "XR Studio",
+          "position": "workdir.menu",
+          "tool": "open_studio"
+        }
+      ]
+    }
   }
 }

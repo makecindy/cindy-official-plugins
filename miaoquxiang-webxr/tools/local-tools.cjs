@@ -3,6 +3,7 @@ const { Previews } = require('./preview.cjs');
 const { LanPreview } = require('./lan.cjs');
 const { writeClipboard } = require('./clipboard.cjs');
 const { workspaceMethods } = require('./workspace.cjs');
+const { getGuide, listTopics } = require('./guide.cjs');
 
 class LocalTools {
   constructor(options = {}) {
@@ -26,11 +27,26 @@ class LocalTools {
     });
     this.methods = {
       'template/list': () => project.listTemplates(),
+      'guide/list': () => ({ topics: listTopics() }),
+      'guide/get': input => getGuide(input.topic),
       'project/create': project.createProject,
+      'project/init': project.initProject,
       'project/checkpoint': project.checkpoint,
       'project/seal': project.seal,
       'project/undo': project.undo,
       'project/build': input => project.build(input, {
+        maxBuilds: options.maxBuilds,
+        keepBuildIds: dir => this.protectedBuildIds(dir),
+      }),
+      'project/check': input => project.checkProject(input, {
+        maxBuilds: options.maxBuilds,
+        keepBuildIds: dir => this.protectedBuildIds(dir),
+      }),
+      'project/export': input => project.exportSite(input, {
+        maxBuilds: options.maxBuilds,
+        keepBuildIds: dir => this.protectedBuildIds(dir),
+      }),
+      'project/community-check': input => project.communityCheck(input, {
         maxBuilds: options.maxBuilds,
         keepBuildIds: dir => this.protectedBuildIds(dir),
       }),
@@ -46,6 +62,16 @@ class LocalTools {
         await prune(project.projectDir(input.dir));
         return result;
       },
+      'preview/stop-all': async () => {
+        const dirs = new Set([...this.previews.sessions.values()].map(s => s.dir));
+        await this.previews.close();
+        if (this.lan.current) {
+          dirs.add(this.lan.current.dir);
+          await this.lan.stop({ shareId: this.lan.current.shareId });
+        }
+        for (const dir of dirs) await prune(dir);
+        return { stoppedDirs: [...dirs] };
+      },
       'lan/state': () => this.lan.state(),
       'lan/start': async input => {
         const previous = this.lan.current;
@@ -59,6 +85,9 @@ class LocalTools {
       'lan/copy': input => this.lan.copy(input),
       'lan/stop': async input => {
         const previous = this.lan.current;
+        if (previous && input.dir && project.projectDir(input.dir) !== previous.dir) {
+          project.fail('LAN_SHARE_NOT_CURRENT', '当前分享属于其他作品，请核对作品目录。');
+        }
         const stopped = await this.lan.stop(input);
         if (previous) {
           await this.previews.trim();
