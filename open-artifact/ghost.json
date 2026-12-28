@@ -13,6 +13,7 @@
   "launch": "resident",
   "sessionContext": true,
   "confirm": true,
+  "notify": true,
   "preview": {
     "hosts": [
       "127.0.0.1"
@@ -339,5 +340,5 @@
     "en": "README.md",
     "zh-CN": "README.zh-CN.md"
   },
-  "releaseNotes": "随包升级至 Open Artifacts 0.26.3，修复评论卡片「⋯」菜单中编辑和删除线程无法点击的问题。\n白板导出 PNG 时会显示进度，由运行时保存时会提示文件路径。"
+  "releaseNotes": "作品留言未能自动唤醒原对话或入队结果不明时，Cindy 会提示你回原对话核对。本次新增应用内轻提示权限。"
 }
