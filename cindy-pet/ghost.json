@@ -3,13 +3,13 @@
   "id": "cindy-pet",
   "name": "Cindy Pet",
   "icon": "assets/icon.png",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "minCindyVersion": "0.1.184",
-  "description": "Customize and name a cat in the plugin details, then show it beside supported chat composers.",
+  "description": "Customize and name a cat or a dog in the plugin details, then show it beside supported chat composers.",
   "entry": "main.js",
   "settingsHtml": "settings.html",
-  "whenToUse": "Use when a user wants to customize the chat cat or name it.",
-  "releaseNotes": "瞥一眼小猫就知道任务怎么样了：干活时竖起尾巴，等你确认时低头拍拍下面的卡片，出错时趴低垂耳陪着你，做完了按花的时间点个头或庆祝。\n出错或还在等你确认时，不会再误当成完成来庆祝。庆祝有八种样子，每次随机。\n打字停下来想的时候，它会趴低陪你一起想。按住它会翻身露肚皮，快速点三下尾巴它会追着转圈。\n早上第一次见面会伸个懒腰，深夜困得更快。侧面的身形、耳朵和表情也更自然了。\n名字、装扮和小猫待的位置都会保留。",
+  "whenToUse": "Use when a user wants to switch the chat pet between cat and dog, customize it or name it.",
+  "releaseNotes": "现在可以养小狗了。在装扮页切换猫和狗，各自记住名字和装扮，来回换不会丢。\n小狗由你自己搭：八种耳朵、五种尾巴、八种花纹，还能选卷毛或呆毛，毛色随便调。\n摸头会吐舌摇尾巴，长按翻肚皮，点三下尾巴会转圈追，拎起来四条腿还在跑。干活、等你确认、出错和完成，它都有自己的样子。\n聊天里的宠物加载更快，也更省显卡。小猫的样子和动作不变。",
   "mcpApps": {
     "ui": {
       "resources": [
@@ -104,7 +104,7 @@
   "tools": [
     {
       "name": "pet_profile",
-      "description": "Read or save this instance’s cat appearance, name, perch position, and the date of its last morning stretch for the pet and wardrobe pages.",
+      "description": "Read or save this instance’s pet (cat or dog), its appearance and name, perch position, and the date of its last morning stretch for the pet and wardrobe pages.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -145,6 +145,68 @@
                 "maxLength": 24
               },
               "pattern": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "pet": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "dogName": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "dogEars": {
+                "enum": [
+                  "hanging",
+                  "long",
+                  "short",
+                  "woolly",
+                  "button",
+                  "small",
+                  "tall",
+                  "round"
+                ]
+              },
+              "dogTail": {
+                "enum": [
+                  "short",
+                  "thin",
+                  "curl",
+                  "pompon",
+                  "plume"
+                ]
+              },
+              "dogHair": {
+                "enum": [
+                  "none",
+                  "curls",
+                  "tuft"
+                ]
+              },
+              "dogPattern": {
+                "enum": [
+                  "solid",
+                  "patch",
+                  "mask",
+                  "blaze",
+                  "muzzle",
+                  "saddle",
+                  "spots",
+                  "patches"
+                ]
+              },
+              "dogFur": {
+                "type": "string",
+                "description": "Colour as #rrggbb.",
+                "maxLength": 24
+              },
+              "dogAccent": {
+                "type": "string",
+                "description": "Colour of ears, hair and markings as #rrggbb.",
+                "maxLength": 24
+              },
+              "dogCollar": {
                 "type": "string",
                 "maxLength": 24
               }
