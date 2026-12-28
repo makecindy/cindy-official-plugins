@@ -54,10 +54,11 @@
  *        with -32602, and keeps guest/local/host-tools-only workspaces disabled.
  *  10. Same-account host-tools-only workspace isolation:
  *      - Requires a single HTTP MCP server plus a host-bound storageDirectory,
- *        rejects history continuation methods, rewrites cwd into the bound
- *        workspace, normalizes tool identities to `mcp:<server>:<tool>`, and
- *        acknowledges `_meta.cindy.hostToolsOnly` only after the restricted
- *        agent locks.
+ *        allows load/resume only for verified sessions inside that directory
+ *        with fresh explicit single-MCP authorization, keeps list/fork/delete
+ *        disabled, rewrites cwd into the bound workspace, normalizes tool
+ *        identities to `mcp:<server>:<tool>`, and acknowledges
+ *        `_meta.cindy.hostToolsOnly` only after the restricted agent locks.
  */
 
 const fs = require('node:fs');
@@ -606,8 +607,6 @@ function sanitizeGuestMcpServers(rawServers) {
 
 const HOST_TOOLS_BLOCKED_HISTORY_METHODS = new Set([
   'session/list',
-  'session/load',
-  'session/resume',
   'session/fork',
   'session/delete',
   '_kiro/session/delete',
@@ -2478,16 +2477,13 @@ function createBridgeState(emitCallback, options = {}) {
 
     if (hostToolsOnly && typeof method === 'string' && HOST_TOOLS_BLOCKED_HISTORY_METHODS.has(method)) {
       if (hasId) {
-        const historyContinuation = method === 'session/load' || method === 'session/resume';
         return {
           respond: [{
             jsonrpc: '2.0',
             id: msg.id,
             error: {
-              code: historyContinuation ? -32602 : -32601,
-              message: historyContinuation
-                ? 'Host-tools-only workspaces only support new sessions; history resume and load are not supported yet.'
-                : 'Host-tools-only workspaces only support new sessions; listing, forking, or deleting sessions is disabled.',
+              code: -32601,
+              message: 'Host-tools-only workspaces disable session listing, forking, and deleting.',
             },
           }],
         };
@@ -2671,6 +2667,16 @@ function createBridgeState(emitCallback, options = {}) {
           });
           return { forward: null };
         }
+        const historyContinuation = method === 'session/load' || method === 'session/resume';
+        const requestedSessionId = asNonEmptyString(params.sessionId);
+        if (historyContinuation && !requestedSessionId) {
+          emit({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32602, message: 'Host-tools-only session/load and session/resume require a valid sessionId.' },
+          });
+          return { forward: null };
+        }
         if (cindyMeta.hostToolsOnly !== true) {
           emit({
             jsonrpc: '2.0',
@@ -2757,6 +2763,24 @@ function createBridgeState(emitCallback, options = {}) {
           });
           return { forward: null };
         }
+        if (historyContinuation) {
+          if (typeof remoteWorkspace.hasStoredSession !== 'function') {
+            emit({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: { code: -32603, message: 'Host-tools-only session validation handler is unavailable.' },
+            });
+            return { forward: null };
+          }
+          if (!remoteWorkspace.hasStoredSession(requestedSessionId)) {
+            emit({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: { code: -32602, message: 'Refusing to resume a session outside the host-tools-only storageDirectory.' },
+            });
+            return { forward: null };
+          }
+        }
         boundHostStorageDirectory = resolvedStorageDir;
         if (typeof remoteWorkspace.writeAgentConfig !== 'function') {
           emit({
@@ -2784,7 +2808,7 @@ function createBridgeState(emitCallback, options = {}) {
         allowedRemoteMcpServers.add(serverName);
         pendingSessionOpens.set(idKey(msg.id), {
           method,
-          requestedSessionId: null,
+          requestedSessionId: historyContinuation ? requestedSessionId : null,
           contextSnapshotId: null,
           hostToolsOnlyAck: true,
         });
@@ -2794,6 +2818,7 @@ function createBridgeState(emitCallback, options = {}) {
         });
         const cleanParams = {
           ...stripped,
+          ...(historyContinuation ? { sessionId: requestedSessionId } : {}),
           cwd: bound.workspaceDir,
           mcpServers: checked.servers,
         };
@@ -3504,7 +3529,24 @@ function createBridgeState(emitCallback, options = {}) {
         return { toClient: [enrichAndNotify(msg, { method: reqInfo.method })], toAgent: [] };
       }
 
-      const result = asRecord(msg.result);
+      let result = asRecord(msg.result);
+      const returnedSessionId = asNonEmptyString(result.sessionId);
+      const hostToolsResume = Boolean(reqInfo.hostToolsOnlyAck) &&
+        (reqInfo.method === 'session/load' || reqInfo.method === 'session/resume') &&
+        Boolean(reqInfo.requestedSessionId);
+      if (hostToolsResume && returnedSessionId && returnedSessionId !== reqInfo.requestedSessionId) {
+        return {
+          toClient: [enrichAndNotify({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32603, message: 'Host-tools-only session response did not match the requested sessionId.' },
+          }, { method: reqInfo.method })],
+          toAgent: [],
+        };
+      }
+      if (hostToolsResume && !returnedSessionId) {
+        result = { ...result, sessionId: reqInfo.requestedSessionId };
+      }
       const sessionId = asNonEmptyString(result.sessionId) || reqInfo.requestedSessionId;
       const early = sessionId ? earlyConfigOptions.get(sessionId) : undefined;
       if (sessionId) earlyConfigOptions.delete(sessionId);

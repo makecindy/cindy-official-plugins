@@ -613,3 +613,57 @@ test('an account observation through a parent alias retires the old binding', as
   assert.equal((await list('A')).reason,'account-unverified');
   assert.equal((await list('A',{accountDir,catalogOnly:true})).supported,true);
 });
+
+test('worker discards delayed detect results after account and path switches', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-detect-'));
+  const bin = path.join(dir, 'kiro-cli');
+  const other = path.join(dir, 'other', 'kiro-cli');
+  fs.mkdirSync(path.dirname(other));
+  fs.writeFileSync(bin, [
+    '#!/bin/sh',
+    'if [ "$1" = "--version" ]; then echo 1.2.3; exit 0; fi',
+    'account=$(cat "$HOME/account")',
+    'echo "$account" >> "$HOME/calls"',
+    'if [ "$account" != B ]; then',
+    '  touch "$HOME/start-$account"',
+    '  while [ ! -f "$HOME/end-$account" ]; do sleep 0.02; done',
+    'fi',
+    'echo "$account@example.test"',
+  ].join('\n'), { mode: 0o755 });
+  fs.writeFileSync(other, '#!/bin/sh\necho 2.3.4\n', { mode: 0o755 });
+  const worker = startWorker({ HOME: dir, PATH: dir + ':/usr/bin:/bin' });
+  const write = (name, value = '') => fs.writeFileSync(path.join(dir, name), value);
+  t.after(async () => {
+    write('end-A');
+    write('end-C');
+    write('end-D');
+    await worker.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  write('account', 'A');
+  const first = worker.call(1, 'detect', {});
+  await waitForFile(path.join(dir, 'start-A'));
+  write('account', 'B');
+  const fresh = await worker.call(2, 'detect', { force: true });
+  assert.equal(fresh.result.auth.identity, 'B@example.test');
+  write('end-A');
+  assert.equal((await first).result.auth.identity, 'B@example.test');
+
+  write('account', 'C');
+  const pending = worker.call(3, 'detect', {});
+  await waitForFile(path.join(dir, 'start-C'));
+  assert.ok((await worker.call(4, 'setKiroPath', { path: other })).result.ok);
+  write('end-C');
+  assert.equal((await pending).result.path, other);
+  assert.ok((await worker.call(5, 'clearKiroPath', {})).result.ok);
+  assert.equal((await worker.call(6, 'detect', {})).result.path, bin);
+
+  write('account', 'D');
+  const statuses = [7, 8].map(id => worker.call(id, 'accountStatus', {}));
+  await waitForFile(path.join(dir, 'start-D'));
+  write('end-D');
+  for (const response of await Promise.all(statuses)) {
+    assert.equal(response.result.identity.email, 'D@example.test');
+  }
+  assert.equal(fs.readFileSync(path.join(dir, 'calls'), 'utf8').split('\n').filter(x => x === 'D').length, 1);
+});

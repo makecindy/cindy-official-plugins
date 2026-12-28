@@ -175,6 +175,53 @@ describe('CLI install progress', () => {
     assert.match(reopened.element('cli-log-title').textContent, /^安装日志（\d+ 行）$/);
   });
 
+  if (official) test('a retained partial offers another request for the same version', async t => {
+    let version = '1.0.0';
+    let attempts = 0;
+    const maintain = createMaintenance({
+      latest: async () => ({ version: '1.2.3' }),
+      installed: async () => ({ present: true, runnable: true, version }),
+      install: async release => {
+        if (!attempts++) throw Object.assign(new Error('disconnect'),
+          { maintenanceCode: 'download-interrupted', resumeVersion: release.version });
+        version = release.version;
+      },
+    });
+    startMain(t, maintain);
+    const { element, render } = openSettings(t);
+    render({ available: true, version }, 'zh-CN', false);
+    const action = element('cli-action');
+    await waitFor(() => action.dataset.action === 'update' && !action.hidden, 3000, 'update button');
+    action.click();
+    await waitFor(() => action.textContent === '继续下载' && !action.hidden, 3000, 'resume button');
+    action.click();
+    await waitFor(() => version === '1.2.3', 3000, 'resumed update');
+    assert.equal(attempts, 2);
+  });
+
+  if (official) test('the settings action cancels only the active managed download', async t => {
+    const maintain = createMaintenance({
+      latest: async () => ({ version: '1.2.3' }),
+      installed: async () => ({ present: false }),
+      plan: () => ['download'],
+      install: async (release, current, report, signal) => {
+        report.step('download', true);
+        await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+        throw Object.assign(new Error('cancelled'), { maintenanceCode: 'cancelled' });
+      },
+    });
+    startMain(t, maintain);
+    const { element } = openSettings(t);
+    const action = element('cli-action');
+    await waitFor(() => !action.disabled && !action.hidden, 3000, 'install button');
+    action.click();
+    await waitFor(() => action.textContent === '取消下载' && !action.disabled && !action.hidden, 3000, 'cancel button');
+    action.click();
+    await waitFor(() => element('cli-status').textContent === '已取消下载。', 3000, 'cancel result');
+    assert.equal(element('cli-progress').hidden, true);
+    assert.equal(action.textContent, '从官方安装');
+  });
+
   test('a failed install shows what the installer printed', async (t) => {
     const maintain = createMaintenance({
       latest: async () => ({ version: '1.2.3' }),

@@ -8,7 +8,7 @@
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
   "version": "0.15.2",
   "author": "zqchris",
-  "releaseNotes": "Synced bundled taptap-play CLI (1.0.0+90dc99c4df) for the updated open-publishing devModel requirement: devModel is now required in game.json when publishing or updating, accepting a concrete lead AI model release name, \"human-only\" for hand-coded games, or \"undisclosed\" (with gentle guidance and a note that \"undisclosed\" may affect recommendation and discovery exposure). Updated Studio manual and check guidance to match.",
+  "releaseNotes": "Follow-up now recognizes a review that is only waiting for answers to its suggestions. It wakes the task, lists the suggestions on the game card and gives you a reply draft for each one. Nothing is sent until you confirm.\nAfter you submit a new version or answer a review, Cindy checks again within about 3 minutes, even if the next check was scheduled for later.\nThe game card now shows the actual review round instead of the platform's internal review ID.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",

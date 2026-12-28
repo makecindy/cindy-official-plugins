@@ -141,6 +141,7 @@ function pushSides() {
   } catch {}
 }
 function errorText(r) {
+  if (!far() && (r?.bootDiscovery===true || ['ANDROID_BOOT_FAILED','ANDROID_BOOT_TIMEOUT'].includes(r?.errorCode)) && r.message) return r.message;
   const code = r?.errorCode || r?.code;
   const known = ({ BUSY: T.busy, RUNTIME_DISABLED: T.pausedTitle, TIMEOUT: T.timeout, PLUGIN_OFF: T.pluginOff,
     HOST_UPDATE_REQUIRED: T.remoteHostUpdate, REMOTE_PLUGIN_UPDATE_REQUIRED: T.remotePluginUpdate })[code];
@@ -293,6 +294,7 @@ async function act(action, params, marker) {
   busy = marker; note = null; render();
   try {
     const device = state?.devices?.find(d=>d.udid===params.udid)||state?.device;
+    if (action==='task_boot' && !far() && device?.platform==='android') M.clearRendererNotice(params.udid);
     const memory = action==='task_boot' ? globalThis.CindySimPages.memoryArgs(device,memoryContext()) : {};
     const r = await call(action, { sessionId: session, ...params, ...memory }, T.timeout);
     if (pending !== request) return;

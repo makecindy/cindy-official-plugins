@@ -194,6 +194,113 @@ function ensureStorageSubdir(dir) {
   }
 }
 
+const SAFE_STORED_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const MAX_STORED_SESSION_BYTES = 4 * 1024 * 1024;
+const MAX_STORED_INDEX_BYTES = 16 * 1024 * 1024;
+
+function isCanonicalInside(rootReal, targetReal) {
+  if (typeof rootReal !== 'string' || typeof targetReal !== 'string') return false;
+  const relative = path.relative(rootReal, targetReal);
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+function realDirectoryWithoutLink(candidate, parentReal) {
+  try {
+    const stat = fs.lstatSync(candidate);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return null;
+    const real = fs.realpathSync(candidate);
+    if (!isCanonicalInside(parentReal, real)) return null;
+    return real;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Prove that a Kiro ACP session belongs to the bound host-tools storage directory.
+ * Accepts only Kiro's canonical sessions/<bucket>/<sessionId>/session.json plus a
+ * matching session-index/<bucket>.jsonl whose latest record for the session is add.
+ */
+function hasStoredSessionInStorageDir(storageDir, sessionId) {
+  if (typeof storageDir !== 'string' || !storageDir || typeof sessionId !== 'string') return false;
+  if (!SAFE_STORED_ID_RE.test(sessionId)) return false;
+  try {
+    const storageReal = fs.realpathSync(storageDir);
+    const sessionsRoot = path.join(storageReal, 'sessions');
+    const indexRoot = path.join(storageReal, 'session-index');
+    const sessionsReal = realDirectoryWithoutLink(sessionsRoot, storageReal);
+    const indexReal = realDirectoryWithoutLink(indexRoot, storageReal);
+    if (!sessionsReal || !indexReal) return false;
+
+    const matches = [];
+    for (const entry of fs.readdirSync(sessionsReal, { withFileTypes: true })) {
+      const bucket = entry.name;
+      if (!SAFE_STORED_ID_RE.test(bucket)) continue;
+      const bucketReal = realDirectoryWithoutLink(path.join(sessionsReal, bucket), sessionsReal);
+      if (!bucketReal) continue;
+      const sessionReal = realDirectoryWithoutLink(path.join(bucketReal, sessionId), bucketReal);
+      if (!sessionReal) continue;
+      const sessionFile = path.join(sessionReal, 'session.json');
+      let fileStat;
+      try {
+        fileStat = fs.lstatSync(sessionFile);
+      } catch {
+        continue;
+      }
+      if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size > MAX_STORED_SESSION_BYTES) continue;
+      let fileReal;
+      try {
+        fileReal = fs.realpathSync(sessionFile);
+      } catch {
+        continue;
+      }
+      if (!isCanonicalInside(sessionReal, fileReal)) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(fs.readFileSync(fileReal, 'utf8'));
+      } catch {
+        continue;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.id !== sessionId) continue;
+      matches.push(bucket);
+    }
+    if (matches.length !== 1) return false;
+    const bucket = matches[0];
+
+    const indexFile = path.join(indexReal, `${bucket}.jsonl`);
+    let indexStat;
+    try {
+      indexStat = fs.lstatSync(indexFile);
+    } catch {
+      return false;
+    }
+    if (indexStat.isSymbolicLink() || !indexStat.isFile() || indexStat.size > MAX_STORED_INDEX_BYTES) return false;
+    const indexFileReal = fs.realpathSync(indexFile);
+    if (!isCanonicalInside(indexReal, indexFileReal)) return false;
+    const wanted = `${bucket}/${sessionId}`;
+    let latest = null;
+    for (const line of fs.readFileSync(indexFileReal, 'utf8').split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let record;
+      try {
+        record = JSON.parse(trimmed);
+      } catch {
+        return false;
+      }
+      if (!record || typeof record !== 'object' || Array.isArray(record)) return false;
+      if (record.op !== 'add' && record.op !== 'remove') return false;
+      if (typeof record.sessionPath !== 'string') return false;
+      const parts = record.sessionPath.split('/');
+      if (parts.length !== 2 || parts[0] !== bucket || !SAFE_STORED_ID_RE.test(parts[1])) return false;
+      if (record.sessionPath === wanted) latest = record.op;
+    }
+    return latest === 'add';
+  } catch {
+    return false;
+  }
+}
+
 function writeFileAtomically(targetPath, content) {
   const dir = path.dirname(targetPath);
   const fileName = path.basename(targetPath);
@@ -358,6 +465,11 @@ function createWorkspaceSandbox(guest, hostToolsOnly = false) {
     }
   };
 
+  const hasStoredSession = (sessionId) => {
+    if (!hostToolsOnly || !boundStorageDir) return false;
+    return hasStoredSessionInStorageDir(boundStorageDir, sessionId);
+  };
+
   // Seed empty tools before first session/new so initial agent discovery loads cleanly.
   writeAgentConfig([]);
 
@@ -377,6 +489,7 @@ function createWorkspaceSandbox(guest, hostToolsOnly = false) {
     daemonDir,
     writeAgentConfig,
     bindStorageDirectory: hostToolsOnly ? bindStorageDirectory : undefined,
+    hasStoredSession: hostToolsOnly ? hasStoredSession : undefined,
     cleanup,
   };
 }
@@ -628,7 +741,10 @@ function run(kiroPath, account) {
       ? {
         dir: remoteSandbox.dir,
         writeAgentConfig: remoteSandbox.writeAgentConfig,
-        ...(isHostToolsOnly ? { bindStorageDirectory: remoteSandbox.bindStorageDirectory } : {}),
+        ...(isHostToolsOnly ? {
+          bindStorageDirectory: remoteSandbox.bindStorageDirectory,
+          hasStoredSession: remoteSandbox.hasStoredSession,
+        } : {}),
       }
       : null,
     restoreTitle: mcpProxy ? (title) => mcpProxy.restoreTitle(title) : null,

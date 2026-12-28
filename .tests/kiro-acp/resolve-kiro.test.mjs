@@ -20,15 +20,19 @@ function makeMockKiro(t, scriptBody) {
   return { dir, binDir, home, kiroPath, env: { HOME: home, PATH: `${binDir}:/usr/bin:/bin` } };
 }
 
-test('clearUsageCache removes the cached usage file', (t) => {
+test('clearUsageCache removes cached usage and retry state files', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-usage-clear-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const options = { cacheRoot: dir };
   const file = resolveKiro.usageCacheFile(options);
+  const retry = resolveKiro.usageRetryFile(options);
   resolveKiro.writeUsageCache({ updatedAt: 1 }, options);
+  resolveKiro.writeUsageRetryState({ failures: 1 }, options);
   assert.equal(fs.existsSync(file), true);
+  assert.equal(fs.existsSync(retry), true);
   resolveKiro.clearUsageCache(options);
   assert.equal(fs.existsSync(file), false);
+  assert.equal(fs.existsSync(retry), false);
 });
 
 test('parseKiroVersion extracts SemVer from CLI output', () => {
@@ -74,6 +78,14 @@ test('parseWhoamiOutput distinguishes signed-in, signed-out, and unknown', () =>
   assert.deepEqual(
     resolveKiro.parseWhoamiOutput('{"provider":"BuilderId","profile":"default"}', '', 0),
     { state: 'signed-in', method: 'cli' },
+  );
+  assert.deepEqual(
+    resolveKiro.parseWhoamiOutput('{"email":"g@example.test","provider":"Google","accountType":"SocialGoogle"}', '', 0),
+    { state: 'signed-in', method: 'cli', identity: 'g@example.test', provider: 'google' },
+  );
+  assert.deepEqual(
+    resolveKiro.parseWhoamiOutput('{"email":"h@example.test","provider":"GitHub","accountType":"SocialGithub"}', '', 0),
+    { state: 'signed-in', method: 'cli', identity: 'h@example.test', provider: 'github' },
   );
   assert.deepEqual(
     resolveKiro.parseWhoamiOutput('Logged in with AWS Builder ID', '', 0),
@@ -234,4 +246,57 @@ test('engine mode defaults to auto, persists valid modes, and falls back safely 
   assert.equal(resolveKiro.readEngineMode(options), 'auto');
   fs.writeFileSync(file, 'x'.repeat(5000));
   assert.equal(resolveKiro.readEngineMode(options), 'auto');
+});
+
+test('detect shares only equivalent pending probes and localizes each response', async t => {
+  const { env, home } = makeMockKiro(t, [
+    'echo "$1" >> "$HOME/log"',
+    'sleep 0.05',
+    'if [ "$1" = "--version" ]; then echo "kiro-cli 1.2.3"; else echo "Not logged in"; exit 1; fi',
+  ].join('\n'));
+  const detect = opts => resolveKiro.detectKiro({ env, ...opts });
+  const log = () => fs.readFileSync(path.join(home, 'log'), 'utf8').trim().split('\n');
+  const [en, zh] = await Promise.all([detect({ locale: 'en' }), detect({ locale: 'zh-CN' })]);
+  assert.deepEqual(log(), ['--version', 'whoami']);
+  assert.equal(en.reason, 'not-signed-in');
+  assert.equal(zh.message, en.messages['zh-CN']);
+  assert.notEqual(en.message, zh.message);
+  const [, , skipped] = await Promise.all([
+    detect(), detect({ force: true }), detect({ skipAuth: true }), detect({ accountKey: 'other' }),
+  ]);
+  assert.equal(skipped.auth.state, 'unknown');
+  assert.equal(log().filter(x => x === '--version').length, 5);
+  assert.equal(log().filter(x => x === 'whoami').length, 4);
+  assert.equal((await detect({ authTimeoutMs: 10 })).auth.state, 'unknown');
+  assert.equal((await detect({ timeoutMs: 10 })).reason, 'not-runnable');
+});
+
+test('extra scan expires, respects environment and rechecks executability', t => {
+  const { env, home, kiroPath } = makeMockKiro(t, 'exit 0');
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const extra = path.join(home, '.kiro', 'bin', 'kiro-cli');
+  const find = () => resolveKiro.findKiroCandidates({ env });
+  assert.equal(find()[0], kiroPath);
+  fs.mkdirSync(path.dirname(extra), { recursive: true });
+  fs.copyFileSync(kiroPath, extra);
+  now += 29_999;
+  assert.ok(!find().includes(extra));
+  now++;
+  assert.ok(find().includes(extra));
+  fs.chmodSync(extra, 0o644);
+  assert.ok(!find().includes(extra));
+  fs.chmodSync(extra, 0o755);
+  env.PATH = '/usr/bin:/bin';
+  assert.equal(resolveKiro.resolveKiroLaunchChoice({ env }).path, extra);
+  fs.unlinkSync(extra);
+  assert.notEqual(resolveKiro.resolveKiroLaunchChoice({ env }).path, extra);
+});
+
+test('replacement binaries must pass version validation before whoami', async t => {
+  const { env, kiroPath, home } = makeMockKiro(t, 'echo "kiro-cli 1.2.3"');
+  await resolveKiro.detectKiro({ env });
+  fs.writeFileSync(kiroPath, '#!/bin/sh\necho "$1" >> "$HOME/log"\necho invalid\n');
+  await resolveKiro.detectKiro({ env });
+  assert.equal(fs.readFileSync(path.join(home, 'log'), 'utf8'), '--version\n');
 });

@@ -210,7 +210,9 @@ test('main.js keeps account pool available when default login is signed out, wit
   const published = driver.publishes.at(-1).harnesses[0];
   assert.equal(published.available, true);
   assert.equal(published.reason, undefined);
-  assert.deepEqual(published.accounts.methods.map((m) => m.id), ['kiro-cli']);
+  assert.deepEqual(published.accounts.methods.map((m) => m.id), ['kiro-google', 'kiro-github']);
+  assert.deepEqual(published.accounts.methods.map((m) => m.kind), ['browser', 'browser']);
+  assert.deepEqual(published.accounts.methods.map((m) => m.label), ['Google sign-in', 'GitHub sign-in']);
   assert.equal(published.models, undefined);
 });
 
@@ -555,6 +557,40 @@ test('settings.js clears displayed quota on transport timeout, not showing the p
   await driver.respondUsage(timedOut, aQuota, quotaSnapshot(AVAILABLE, aQuota));
   assert.equal(elements.usageBars.children.length, 0);
   assert.match(elements.usageNote.textContent, /Timed out/);
+});
+
+test('settings.js shows stale cached balance with a warning and clears it on a fresh result', async () => {
+  const driver = await loadSettings({ manualUsage: true });
+  const { elements } = driver;
+  const stale = quota('KIRO PRO', 75, 100);
+  stale.cached = true;
+  stale.stale = true;
+  await driver.respondUsage(driver.usageRequests()[0], stale, quotaSnapshot(AVAILABLE, stale));
+  assert.equal(elements.usageSection.hidden, false);
+  assert.equal(elements.usageBars.children.length, 1);
+  assert.equal(elements.usageNote.hidden, false);
+  assert.equal(elements.usageNote.attrs['data-tone'], 'warning');
+  assert.match(elements.usageNote.textContent, /cached balance/i);
+
+  const failedStale = { ...stale, ok: false, error: 'exec-failed', message: 'probe failed' };
+  driver.channel.deliver({
+    type: 'snapshot-updated',
+    snapshot: quotaSnapshot(AVAILABLE, failedStale),
+  });
+  assert.equal(elements.usageBars.children.length, 1);
+  assert.equal(elements.usageNote.hidden, false);
+  assert.match(elements.usageNote.textContent, /KIRO PRO|cached balance/i);
+
+  const fresh = quota('KIRO PRO', 60, 100);
+  elements.usageRefresh.click();
+  await tick(5);
+  await driver.respondUsage(
+    driver.usageRequests().at(-1),
+    fresh,
+    quotaSnapshot(AVAILABLE, fresh),
+  );
+  assert.equal(elements.usageBars.children.length, 1);
+  assert.equal(elements.usageNote.hidden, true);
 });
 
 test('main.js runs sanitized diagnostics through the worker and returns the report', async () => {

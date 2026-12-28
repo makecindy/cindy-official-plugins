@@ -451,6 +451,11 @@ async function runCli(args, { cwd, server, timeoutMs = 180000, onProgress, creat
 // =========================================================================
 const studios = new Map();
 const studioStarts = new Map();
+// 每个预览占一对端口，最多 40 对，占满后新游戏就打不开。没人看、文件也没改动的预览闲置够久就关掉，再点「试玩」会重新启动。
+const PREVIEW_IDLE_MS = Number(process.env.TAPTAP_PLAY_PREVIEW_IDLE_MS) || 2 * 60 * 60 * 1000;
+setInterval(() => {
+  for (const s of [...studios.values()]) if (s.idleMs() >= PREVIEW_IDLE_MS) s.close();
+}, Math.min(5 * 60 * 1000, PREVIEW_IDLE_MS)).unref();
 const GAME_KEY_RE = /^[a-f0-9]{12}$/;
 const DEV_PLAY_HINT = '点预览卡片上的「试玩」，在手机上私下体验。';
 
@@ -569,7 +574,10 @@ async function listenPair(shellSrv, contentSrv, startPort = 8792) {
 
 async function ensureStudioServer(gameDir) {
   const key = fs.realpathSync(gameDir);
-  if (studios.has(key)) return studios.get(key);
+  if (studios.has(key)) {
+    studios.get(key).touch();
+    return studios.get(key);
+  }
   if (studioStarts.has(key)) return studioStarts.get(key);
   const starting = startStudioServer(key);
   studioStarts.set(key, starting);
@@ -898,8 +906,11 @@ async function startStudioServer(key) {
       try {
         if (!op) { json(200, { ok: true, ...studioLook(key) }); return; }
         if (op === '/apply' || op === '/discard') {
-          const r = decideCover(key, op.slice(1), { confirm: url.searchParams.get('draft') });
-          if (r.ok) sse('look', {});
+          const { cardId, ...r } = decideCover(key, op.slice(1), { confirm: url.searchParams.get('draft') });
+          if (r.ok) {
+            sse('look', {});
+            if (cardId) reply({ jsonrpc: '2.0', method: 'look/decided', params: { cardId, action: op.slice(1), applied: r.applied } });
+          }
           json(r.ok ? 200 : 409, r);
           return;
         }
@@ -1000,6 +1011,18 @@ async function startStudioServer(key) {
     res.end(req.method === 'HEAD' ? undefined : body);
   });
 
+  // 打开着的工作台一直连着 /_studio/events，所以没传完的响应也算有人在看
+  let openResponses = 0;
+  let lastActive = Date.now();
+  const touch = () => { lastActive = Date.now(); };
+  for (const server of [shellSrv, contentSrv]) {
+    server.on('request', (_req, res) => {
+      openResponses += 1;
+      touch();
+      res.once('close', () => { openResponses -= 1; touch(); });
+    });
+  }
+
   [shellPort, contentPort] = await listenPair(shellSrv, contentSrv, 8792);
 
   let watcher = null;
@@ -1007,6 +1030,7 @@ async function startStudioServer(key) {
   try {
     watcher = fs.watch(key, { recursive: true }, (_ev, file) => {
       if (!file || String(file).startsWith('.')) return;
+      touch();
       clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         for (const c of sseClients) {
@@ -1027,6 +1051,8 @@ async function startStudioServer(key) {
     mobileCoverPath: () => previewCoverPath(readGameMeta().raw),
     mobileBytes,
     sse,
+    touch,
+    idleMs: () => openResponses > 0 ? 0 : Date.now() - lastActive,
     onContentTraffic(fn) {
       trafficListeners.add(fn);
       return () => trafficListeners.delete(fn);
@@ -1136,10 +1162,10 @@ async function handlePreviewStart(params) {
   };
 }
 
-// 绑定过作品的按作品编号认；有一边还没发布过就按标题认（预览里的 gameId 可能只是文件夹名，不能用）
-function samePreviewGame(a, b) {
+// 改版时文件夹和名字都会换，没发布过的认不准是不是同一款。只有两边都绑定了作品、编号又不同，才算两款（预览里的 gameId 可能只是文件夹名，不能用）
+function differentPublishedGames(a, b) {
   const [x, y] = [a, b].map(d => ['.taptap-play.json', '.xd-games.json'].map(f => readJsonSafe(path.join(d.gameDir, f))?.game).find(Boolean));
-  return x && y ? x === y : !!a.title && a.title === b.title;
+  return !!x && !!y && x !== y;
 }
 
 function handlePreviewStop(params) {
@@ -1204,8 +1230,19 @@ function decideCover(key, action, { confirm, legacyDraft, sessionId }) {
   if (confirm !== draft.id && !matches(legacyDraft)) return { ok: false, error: 'draft_changed' };
   const look = action === 'apply' ? cover.applyDraft(key) : cover.discardDraft(key);
   // 对话确认后原地更新同一任务的草稿卡，重启后也能找到。
-  const cardId = sessionId && Object.entries(readPluginState().cards || {}).find(([, st]) =>
-    st.kind === 'cover' && st.sessionId === sessionId && st.data?.gameDir === key && matches(st.data.draft))?.[0];
+  const cards = readPluginState().cards || {};
+  const cardId = Object.keys(cards).find(id => {
+    const st = cards[id];
+    return st.kind === 'cover' && (!sessionId || st.sessionId === sessionId) && st.data?.gameDir === key && matches(st.data.draft);
+  });
+  // Studio 决定可能发生在插件界面休眠时，先保存结果，供原会话恢复。
+  if (cardId && !sessionId) {
+    const st = cards[cardId];
+    st.done = action === 'apply' ? 'applied' : 'discarded';
+    st.data = { ...st.data, draft: null, applied: look.applied };
+    st.refreshCover = true;
+    writePluginState({ cards });
+  }
   return { ok: true, ...look, ...(cardId ? { cardId } : {}) };
 }
 
@@ -1220,10 +1257,17 @@ async function handleCover(params) {
     look = await (action === 'set' ? cover.setCover : cover.makeDraft)(key, image, { loadBrowser: () => require(VENDOR_PLAYWRIGHT) });
   }
   else if (action === 'apply' || action === 'discard') {
+    if (params.coverChoice && params.coverChoice !== coverVersion(key, cover.storeLook(key))) return { ok: false, error: 'cover_changed' };
     look = decideCover(key, action, params);
     if (!look.ok) return look;
+    if (params.coverChoice) look.coverChoice = coverVersion(key, look);
   }
   else throw new Error(`unknown cover action: ${action}`);
+  if (action === 'draft' && params.sessionId) {
+    look.expiredCards = Object.entries(readPluginState().cards || {}).filter(([, st]) =>
+      st.kind === 'cover' && st.sessionId === params.sessionId && st.data?.gameDir === key &&
+      st.data.draft && st.data.draft.id !== look.draft.id).map(([id]) => id);
+  }
   const srv = studios.get(key);
   if (srv && action !== 'status') srv.sse('look', {});
   return { ok: true, action, gameDir: key, ...look, studioUrl: srv ? `${srv.shellOrigin}/_studio/?game=${encodeURIComponent(srv.gameKey)}&tab=look` : null };
@@ -1547,10 +1591,32 @@ async function runProjectCli(args, options, budgetMs = options.timeoutMs, minimu
   });
 }
 
+const SYNC_BUDGET_MS = 105000;
+const MIN_SYNC_MS = 35000;
+
+function coverVersion(key, look) {
+  const hash = crypto.createHash('sha256').update(JSON.stringify([look.coverPath, look.cover, look.draft?.id]));
+  if (look.cover && look.cover.bytes <= look.limits.bytes) hash.update(fs.readFileSync(cover.coverFile(key, 'cover')));
+  return hash.digest('hex').slice(0, 24);
+}
+
+function pendingCoverChoice(key, choice) {
+  const look = cover.storeLook(key);
+  if (!look.draft && !choice) return null;
+  const version = coverVersion(key, look);
+  if (choice === version) return null;
+  if (choice) studios.get(key)?.sse('look', {});
+  if (!look.cover && !look.draft) return { ok: false, error: 'cover_changed', execution: 'not_executed', message: '封面有变，请检查后重新发起发布。' };
+  return { ok: false, error: 'cover_choice_required', execution: 'not_executed', gameDir: key,
+    changed: !!choice, version, draft: look.draft, current: look.cover ? look.coverPath : null };
+}
+
 async function handlePublish(params) {
   if (params.public !== true) return { ok: false, error: 'public_required', execution: 'not_executed' };
   const gameDir = resolveGameDir(params.workdir, params.dir);
   const key = fs.realpathSync(gameDir);
+  const pending = pendingCoverChoice(key, params.coverChoice);
+  if (pending) return pending;
   const waitSec = params.waitSeconds == null ? null : Math.min(180, Math.max(0, Number(params.waitSeconds)));
   const { readProject } = await loadPlayHost();
   if ((readProject(key)?.wishId || params.wishReply != null || params.wishChoice) && !wishes.capabilities(await wishHelp()).publish) {
@@ -1566,10 +1632,27 @@ async function handlePublish(params) {
   // 公开授权必须由调用方明确给出：旧调用、旧项目说明和升级前保存的授权卡都没有它，CLI 会在上传前拒绝。
   args.push('--public');
   if (params.submitForReview === true) args.push('--submit-review');
-  if (params.autoSync === true) args.push('--auto-sync');
+  // 确认过封面时把同步提前，避免 CLI 在核对后又拉取并重建上传清单。
+  if (params.autoSync === true && !params.coverChoice) args.push('--auto-sync');
   if (params.force) args.push('--force');
   const timeoutMs = ((waitSec ?? 180) + 45) * 1000;
-  const res = await runProjectCli(args, { cwd: key, server: params.server, timeoutMs, creatorApproval: params.creatorApproval }, 325000, timeoutMs);
+  // 与 CLI 保持一致，强制发布、愿望或协议已确认时不自动合并。
+  const syncFirst = params.autoSync === true && params.coverChoice && !params.force && !params.wishChoice && params.creatorApproval === undefined;
+  const res = await runProjectLocked(key, 325000, timeoutMs + (syncFirst ? MIN_SYNC_MS : 0), async remainingMs => {
+    if (syncFirst && readProject(key)?.game) {
+      const deadline = Date.now() + Math.min(SYNC_BUDGET_MS, remainingMs() - timeoutMs);
+      try {
+        const synced = await syncProject(key, { server: params.server }, () => deadline - Date.now());
+        if (synced.ok === false || synced.error) return { ...synced, execution: 'not_executed' };
+      } catch (err) {
+        return { ok: false, error: 'sync_failed', execution: 'not_executed', message: err.message };
+      }
+    }
+    // 等待目录锁或同步期间，草稿和正式封面都可能变化。
+    const changed = pendingCoverChoice(key, params.coverChoice);
+    if (changed) return changed;
+    return runCli(args, { cwd: key, server: params.server, timeoutMs: Math.min(timeoutMs, remainingMs()), creatorApproval: params.creatorApproval });
+  });
   if (res.error === 'authorization_pending' && res.verifyUrl) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
   }
@@ -1668,6 +1751,47 @@ const wishFlow = wishes.createWishFlow({
   },
 });
 
+async function syncProject(cwd, params, remainingMs) {
+  const minPullMs = 15000;
+  const statusTimeout = Math.min(45000, Math.max(15000, remainingMs() - minPullMs));
+  const st = await runCli(['status', '.'], { cwd, server: params.server, timeoutMs: statusTimeout });
+  if (st.ok === false || st.error) {
+    if ((st.error === 'authorization_pending' || st.status === 'pending') && st.verifyUrl) {
+      st.qrAuthPngBase64 = makeQrBase64(st.verifyUrl);
+    }
+    return { ...st, request: 'sync', dir: cwd };
+  }
+  if (!st.sync?.behind) {
+    return { ok: true, request: 'sync', dir: cwd, bound: true, game: st.game, sync: st.sync, synced: false, upToDate: true };
+  }
+  const pullTimeout = remainingMs();
+  if (pullTimeout < minPullMs) {
+    return {
+      ok: false,
+      error: 'sync_timeout',
+      execution: 'not_executed',
+      request: 'sync',
+      dir: cwd,
+      message: '同步超时：检查线上状态耗时过长，未开始写入本地文件，请重试。',
+    };
+  }
+  const pullArgs = ['pull', '.'];
+  if (params.source && ['auto', 'live', 'author'].includes(params.source)) pullArgs.push('--source', params.source);
+  if (params.force) pullArgs.push('--force');
+  const pulled = await runCli(pullArgs, { cwd, server: params.server, timeoutMs: pullTimeout });
+  if ((pulled.error === 'authorization_pending' || pulled.status === 'pending') && pulled.verifyUrl) {
+    pulled.qrAuthPngBase64 = makeQrBase64(pulled.verifyUrl);
+  }
+  return {
+    ...pulled,
+    request: 'sync',
+    dir: cwd,
+    bound: true,
+    synced: pulled.ok !== false && !pulled.error,
+    previousSync: st.sync,
+  };
+}
+
 async function handleManage(params) {
   const action = String(params.action || '');
   if (wishes.ACTIONS.has(action)) return wishFlow.preview(params);
@@ -1680,47 +1804,7 @@ async function handleManage(params) {
     if (!project?.game) {
       return { ok: true, request: 'sync', dir: cwd, bound: false, synced: false, behind: false, reason: 'not_bound' };
     }
-    const totalBudgetMs = 105000;
-    const minPullMs = 15000;
-    return await runProjectLocked(cwd, totalBudgetMs, 35000, async remainingMs => {
-      const statusTimeout = Math.min(45000, Math.max(15000, remainingMs() - minPullMs));
-      const st = await runCli(['status', '.'], { cwd, server: params.server, timeoutMs: statusTimeout });
-      if (st.ok === false || st.error) {
-        if ((st.error === 'authorization_pending' || st.status === 'pending') && st.verifyUrl) {
-          st.qrAuthPngBase64 = makeQrBase64(st.verifyUrl);
-        }
-        return { ...st, request: 'sync', dir: cwd };
-      }
-      if (!st.sync?.behind) {
-        return { ok: true, request: 'sync', dir: cwd, bound: true, game: st.game, sync: st.sync, synced: false, upToDate: true };
-      }
-      const pullTimeout = remainingMs();
-      if (pullTimeout < minPullMs) {
-        return {
-          ok: false,
-          error: 'sync_timeout',
-          execution: 'not_executed',
-          request: 'sync',
-          dir: cwd,
-          message: '同步超时：检查线上状态耗时过长，未开始写入本地文件，请重试。',
-        };
-      }
-      const pullArgs = ['pull', '.'];
-      if (params.source && ['auto', 'live', 'author'].includes(params.source)) pullArgs.push('--source', params.source);
-      if (params.force) pullArgs.push('--force');
-      const pulled = await runCli(pullArgs, { cwd, server: params.server, timeoutMs: pullTimeout });
-      if ((pulled.error === 'authorization_pending' || pulled.status === 'pending') && pulled.verifyUrl) {
-        pulled.qrAuthPngBase64 = makeQrBase64(pulled.verifyUrl);
-      }
-      return {
-        ...pulled,
-        request: 'sync',
-        dir: cwd,
-        bound: true,
-        synced: pulled.ok !== false && !pulled.error,
-        previousSync: st.sync,
-      };
-    });
+    return runProjectLocked(cwd, SYNC_BUDGET_MS, MIN_SYNC_MS, remainingMs => syncProject(cwd, params, remainingMs));
   }
   let args;
   let timeoutMs = 60000;
@@ -1973,9 +2057,9 @@ rl.on('line', async line => {
           .filter(([, st]) => st.kind === 'preview' && st.sessionId === p.sessionId && st.data?.gameDir);
         result.previewCards = cards.filter(([, st]) => st.data.gameDir === result.gameDir || (req.method === 'preview/stop' && p.all))
           .map(([id]) => id);
-        // 同一款游戏常换文件夹改下一版。旧文件夹的卡留在对话里，任务的快捷入口只指向最新一张。
+        // 任务的快捷入口只指向最新打开的试玩，之前的卡留在对话里。确定是另一款已发布的作品才保留它的入口。
         if (req.method === 'preview/start' && result.gameDir) {
-          result.olderCards = cards.filter(([, st]) => st.data.gameDir !== result.gameDir && !st.data.hasNewer && samePreviewGame(st.data, result))
+          result.olderCards = cards.filter(([, st]) => st.data.gameDir !== result.gameDir && !st.data.hasNewer && !differentPublishedGames(st.data, result))
             .map(([id]) => id);
         }
       }
@@ -1990,6 +2074,13 @@ rl.on('line', async line => {
     else {
       reply({ jsonrpc: '2.0', id: req.id, error: { code: -32601, message: `Unknown method: ${req.method}` } });
       return;
+    }
+    if (p.sessionId && ['preview/start', 'game/cover', 'game/publish'].includes(req.method)) {
+      const updates = Object.entries(readPluginState().cards || {})
+        .filter(([, st]) => st.kind === 'cover' && st.sessionId === p.sessionId && st.refreshCover)
+        .map(([id, st]) => ({ id, action: st.done === 'applied' ? 'apply' : 'discard', applied: st.data.applied }));
+      if (updates.length) result.coverUpdates = updates;
+      else delete result.coverUpdates;
     }
     reply({ jsonrpc: '2.0', id: req.id, result });
   } catch (err) {
