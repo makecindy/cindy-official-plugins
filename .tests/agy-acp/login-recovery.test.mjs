@@ -110,3 +110,108 @@ test('only a positive Cindy confirmation requests recovery, without passing the 
   assert.equal(calls[0].method, 'recoverLogin');
   assert.deepEqual({ ...calls[0].params }, { id: 'current' });
 });
+
+test('main.js shows localized upgrade guidance for valid legacy-login-hint notifications only', async () => {
+  const confirms = [];
+  const nodeCalls = [];
+  let receive;
+  let currentLocale = 'zh-CN';
+  const cindy = {
+    onHostMessage: listener => { receive = listener; },
+    request: async () => ({ ok: true, context: { uiLocale: currentLocale } }),
+    confirm: async spec => { confirms.push(spec); return { ok: true, confirmed: true }; },
+    node: { request: async req => { nodeCalls.push(req); return { ok: true }; } },
+  };
+  vm.runInNewContext(fs.readFileSync(new URL('../../cindy-antigravity-acp/main.js', import.meta.url), 'utf8'), {
+    cindy, setTimeout, clearTimeout, fetch: async () => ({ ok: true, json: async () => ({}) }),
+  });
+  await flush();
+  nodeCalls.length = 0;
+
+  for (const bad of ['', 'not-a-version', '1.5.32; rm -rf /', null]) {
+    receive({ type: 'event', name: 'node-notification', method: 'legacy-login-hint', params: { version: bad, error: 'cancelled' } });
+  }
+  await flush();
+  assert.equal(confirms.length, 0);
+
+  receive({ type: 'event', name: 'node-notification', method: 'legacy-login-hint', params: { version: '1.5.32', error: 'cancelled' } });
+  await flush();
+  assert.equal(confirms.length, 1);
+  assert.match(confirms[0].body, /1\.5\.32/);
+  assert.match(confirms[0].body, /1\.6\.0/);
+  assert.equal(nodeCalls.length, 0, 'guidance dialog does not trigger worker calls');
+
+  receive({ type: 'host-context-changed', context: { uiLocale: 'en' } });
+  receive({ type: 'event', name: 'node-notification', method: 'legacy-login-hint', params: { version: '1.5.31', error: 'timeout' } });
+  await flush();
+  assert.equal(confirms.length, 2);
+  assert.match(confirms[1].body, /1\.5\.31/);
+  assert.match(confirms[1].body, /1\.6\.0 or newer/);
+});
+
+test('settings page warns about legacy <1.6.0 Google sign-in and clears warning for 1.6.0+', async t => {
+  const elements = new Map();
+  const get = id => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        id, textContent: '', hidden: false, disabled: false, value: '', checked: false,
+        dataset: {}, attributes: {}, style: {},
+        setAttribute(name, value) { this.attributes[name] = value; },
+        addEventListener() {},
+      });
+    }
+    return elements.get(id);
+  };
+  let channelHandler;
+  let lastReqId;
+  class FakeChannel {
+    constructor() { this.onmessage = null; }
+    postMessage(msg) {
+      if (msg.type === 'detect-request') {
+        channelHandler = this.onmessage;
+        lastReqId = msg.reqId;
+      }
+    }
+    addEventListener() {}
+  }
+  const timers = new Set();
+  const intervals = new Set();
+  t.after(() => {
+    timers.forEach(id => clearTimeout(id));
+    intervals.forEach(id => clearInterval(id));
+  });
+  const context = vm.createContext({
+    BroadcastChannel: FakeChannel,
+    setTimeout: (...args) => { const id = setTimeout(...args); timers.add(id); return id; },
+    clearTimeout: id => { timers.delete(id); clearTimeout(id); },
+    setInterval: (...args) => { const id = setInterval(...args); intervals.add(id); return id; },
+    clearInterval: id => { intervals.delete(id); clearInterval(id); },
+    document: {
+      documentElement: { lang: 'en' },
+      getElementById: get,
+      addEventListener() {},
+      visibilityState: 'visible',
+    },
+    fetch: async url => {
+      if (url === '/context') return { ok: true, json: async () => ({ context: { uiLocale: 'zh-CN' } }) };
+      if (url === '/wake') return { ok: true, json: async () => ({ state: 'running' }) };
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+    createCliMaintenance: () => () => {},
+  });
+  context.window = context;
+  vm.runInContext(fs.readFileSync(new URL('../../cindy-antigravity-acp/settings.js', import.meta.url), 'utf8'), context, { filename: 'settings.js' });
+  await flush();
+  await flush();
+  assert.equal(typeof channelHandler, 'function');
+  assert.equal(typeof lastReqId, 'string');
+
+  channelHandler({ data: { type: 'detect-result', reqId: lastReqId, snapshot: { ok: true, result: { available: true, version: '1.5.32', path: '/bin/agy' }, signInRequired: true } } });
+  assert.equal(get('accounts-legacy-note').hidden, false);
+  assert.match(get('accounts-legacy-note').textContent, /1\.5\.32/);
+  assert.match(get('accounts-legacy-note').textContent, /1\.6\.0/);
+
+  channelHandler({ data: { type: 'detect-result', reqId: lastReqId, snapshot: { ok: true, result: { available: true, version: '1.6.0', path: '/bin/agy' }, signInRequired: false } } });
+  assert.equal(get('accounts-legacy-note').hidden, true);
+  assert.equal(get('accounts-legacy-note').textContent, '');
+});

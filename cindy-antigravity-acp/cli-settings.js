@@ -20,7 +20,9 @@ window.createCliMaintenance = function (channel, refresh, refreshId) {
     'zh-CN': {
       install: '从官方安装', check: '检测 CLI 版本和更新', update: '更新到 {version}', installing: '正在安装…',
       updating: '正在更新…', checking: '正在检查更新…', installed: '已安装 {version}',
-      current: '已是最新版本', newer: '官方版本 {version} 可用', unknown: '官方版本 {version}，无法比较本机版本。',
+      current: '已是最新版本', newer: '官方最新 {version} 可用（旧版本可能导致模型暂不可用，建议更新）',
+      newerWithCurrent: '当前 {current}，官方最新 {version}（旧版本可能导致模型暂不可用，建议更新）',
+      unknown: '官方版本 {version}，无法比较本机版本。',
       missing: '本机尚未安装。', source: '无法连接官方发布源，请稍后重试。',
       'package-too-large': '安装包超过 512 MiB 的下载上限。',
       integrity: '下载文件校验失败，请重试。', unsupported: '官方源不提供适用于这台电脑的安装包。',
@@ -29,7 +31,7 @@ window.createCliMaintenance = function (channel, refresh, refreshId) {
       cancel: '取消下载', cancelled: '已取消下载。', resume: '继续下载',
       'download-interrupted': '下载中断，已保留进度。',
       'download-timeout': '下载超时，请重试。若官方文件未变且支持续传，将从上次进度继续。',
-      'close-agy': '请关闭正在运行的 Antigravity CLI，再重试。', timeout: '未收到操作结果，请先重新检测。',
+      'close-agy': '文件暂时被占用（可能是运行中的 Antigravity CLI 或安全软件），请关闭正在运行的 CLI 或稍后重试。', timeout: '未收到操作结果，请先重新检测。',
       'custom-path': '已配置自定义路径，请先修改路径或点「恢复自动」，再从官方安装。',
       steps: {
         resolve: '获取官方最新版本', node: '检查 Node.js 和 npm', npm: '从 npm 下载并安装', download: '下载安装包',
@@ -48,7 +50,9 @@ window.createCliMaintenance = function (channel, refresh, refreshId) {
     en: {
       install: 'Install from official source', check: 'Check CLI version and updates', update: 'Update to {version}', installing: 'Installing…',
       updating: 'Updating…', checking: 'Checking for updates…', installed: 'Installed {version}',
-      current: 'Up to date', newer: 'Official version {version} is available', unknown: 'Official version: {version}. Could not compare the installed version.',
+      current: 'Up to date', newer: 'Latest official version {version} is available (older versions may make models unavailable; update recommended)',
+      newerWithCurrent: 'Installed {current}, latest {version} (older versions may make models unavailable; update recommended)',
+      unknown: 'Official version: {version}. Could not compare the installed version.',
       missing: 'Not installed on this computer.', source: 'Could not reach the official release source. Try again.',
       'package-too-large': 'The package exceeds the 512 MiB download limit.',
       integrity: 'The download failed verification. Try again.', unsupported: 'The official source has no installer for this computer.',
@@ -57,7 +61,7 @@ window.createCliMaintenance = function (channel, refresh, refreshId) {
       cancel: 'Cancel download', cancelled: 'Download cancelled.', resume: 'Resume download',
       'download-interrupted': 'Download interrupted. Your progress has been saved.',
       'download-timeout': 'Download timed out. Retry to resume if the source supports it and the file is unchanged.',
-      'close-agy': 'Close running Antigravity CLI sessions and try again.', timeout: 'No result was received. Check the local CLI again.',
+      'close-agy': 'The file is currently in use (by a running Antigravity CLI session or security software). Close running sessions or try again shortly.', timeout: 'No result was received. Check the local CLI again.',
       'custom-path': 'A custom path is configured. Update it or switch back to auto-detect before installing from the official source.',
       steps: {
         resolve: 'Getting the latest official version', node: 'Checking Node.js and npm', npm: 'Downloading and installing from npm',
@@ -176,7 +180,20 @@ window.createCliMaintenance = function (channel, refresh, refreshId) {
     const key = pending ? { install: 'installing', check: 'checking', update: 'updating' }[pending.action] :
       result?.error || result?.state;
     const offer = !detecting && !pending && next !== 'check';
-    const message = (pending ? text[key] : key === 'missing' || key === 'newer' || (missing && !result?.error) ? '' : text[key] || '').replace('{version}', result?.version || '');
+    const showNewer = !pending && key === 'newer' && !missing && !customUnavailable;
+    const messageTemplate = pending
+      ? text[key]
+      : key === 'missing' || (missing && !result?.error)
+        ? ''
+        : showNewer
+          ? (local?.version ? text.newerWithCurrent : text.newer)
+          : key === 'newer'
+            ? ''
+            : text[key] || '';
+    const message = fill(messageTemplate || '', {
+      version: result?.version || '',
+      current: local?.version || '',
+    });
     const canCancel = pending?.active && progress?.reqId === pending.reqId && progress.cancellable;
     action.dataset.action = canCancel ? 'cancel' : next;
     action.textContent = canCancel ? text.cancel : resume ? text.resume : text[next].replace('{version}', result?.version || '');
@@ -186,6 +203,9 @@ window.createCliMaintenance = function (channel, refresh, refreshId) {
     refreshButton.setAttribute('aria-label', text.check);
     refreshButton.disabled = detecting || !!pending || !synchronized || !channel;
     status.textContent = message;
+    if (typeof status.setAttribute === 'function') {
+      status.setAttribute('data-tone', showNewer ? 'warning' : 'neutral');
+    }
     root.hidden = !offer && !message;
     renderProgress();
   }

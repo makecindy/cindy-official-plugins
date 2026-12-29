@@ -263,6 +263,7 @@ process.stdin.on('data', (chunk) => {
         },
       });
     } else if (method === 'authenticate') {
+      if (process.env.FAKE_AUTH_STARTED_FILE) fs.writeFileSync(process.env.FAKE_AUTH_STARTED_FILE, '1');
       if (logFile && process.env.FAKE_ONBOARDING) {
         const listener = require('node:net').createServer();
         listener.listen(0, '127.0.0.1', () => fs.appendFileSync(logFile, 'I1217 12:00:00.123456      84 manager.go:1220] Opening browser for Google sign-in: '
@@ -1114,6 +1115,28 @@ describe('multi-account worker, ACP entry, remote workspace, and main.js', () =>
     assert.equal((await pending).result.error, 'cancelled');
     assert.equal((await worker.call('recoverLogin', { id })).result.ok, false);
     assert.equal(offers().length, 1);
+    assert.equal(worker.notifications.filter(n => n.method === 'legacy-login-hint').length, 0);
+  });
+
+  test('unsuccessful <1.6.0 login without recovery emits legacy-login-hint, while 1.6+ does not', async t => {
+    const legacyFx = makeMultiFixture(t, { FAKE_AGY_VERSION: '1.5.31', FAKE_LOGIN_HANG: '1' });
+    const authStartedFile = path.join(legacyFx.dir, 'auth-started');
+    const legacyWorker = startWorker({ ...legacyFx.env, FAKE_AUTH_STARTED_FILE: authStartedFile });
+    t.after(() => legacyWorker.close());
+    const acct = path.join(legacyFx.dir, 'acct-legacy');
+    fs.mkdirSync(acct, { recursive: true });
+    const pending = legacyWorker.call('accountLogin', { harnessId: 'agy', accountDir: acct, methodId: 'oauth-personal' });
+    await waitFor(() => fs.existsSync(authStartedFile), 4_000, 'legacy authenticate started');
+    await legacyWorker.call('accountLoginCancel', { harnessId: 'agy', accountDir: acct });
+    assert.deepEqual((await pending).result, { ok: false, error: 'cancelled' });
+    const hints = legacyWorker.notifications.filter(n => n.method === 'legacy-login-hint');
+    assert.deepEqual(hints.map(n => n.params), [{ version: '1.5.31', error: 'cancelled' }]);
+
+    const modernFx = makeMultiFixture(t, { FAKE_AGY_VERSION: '1.6.1', FAKE_LOGIN_FAIL: '1' });
+    const modernWorker = startWorker(modernFx.env);
+    t.after(() => modernWorker.close());
+    assert.equal((await modernWorker.call('accountLogin', { harnessId: 'agy', methodId: 'oauth-personal' })).result.error, 'failed');
+    assert.equal(modernWorker.notifications.filter(n => n.method === 'legacy-login-hint').length, 0);
   });
 
   test('agy 1.6 opens Google via CLI login with the default or isolated home, then reads each account over ACP', async t => {
