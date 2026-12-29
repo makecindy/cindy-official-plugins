@@ -170,7 +170,7 @@
         },
         "/properties/platform": {
           "title": "プラットフォーム",
-          "description": "モバイルだけ、またはデスクトップだけ。省略すると両方。"
+          "description": "特定の環境のプレイデータだけを表示。web は全ブラウザ、client は全アプリ、mobile / desktop は端末別、web-mobile / web-desktop はその端末のブラウザ、app はモバイルアプリ、ios / android / macos は各アプリ。省略するとすべて。合計と作品ごとの byPlace で 4 つの環境を比較できます。"
         },
         "/properties/limit": {
           "title": "コメント数",

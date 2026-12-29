@@ -8,7 +8,7 @@
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
   "version": "0.15.2",
   "author": "zqchris",
-  "releaseNotes": "When you start updating a game in a new task, the card from the last finished review no longer shows up before anything is published. The game card now appears once you publish or apply, and shows the new version.",
+  "releaseNotes": "Play data can now be narrowed to browsers or apps, phones or computers, or a single app (iOS, Android, Mac). Results also compare mobile web, desktop web, mobile apps and the Mac app side by side.\nSynced the bundled taptap-play CLI. `devModel` no longer accepts `\"undisclosed\"` on new releases and updates: use the model name, or `\"human-only\"` for hand-coded games.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
@@ -330,11 +330,20 @@
           "platform": {
             "type": "string",
             "enum": [
+              "all",
+              "client",
+              "app",
+              "ios",
+              "android",
+              "macos",
+              "web",
+              "web-mobile",
+              "web-desktop",
               "mobile",
               "desktop"
             ],
             "title": "Platform",
-            "description": "Only mobile or only desktop players. Omit for both."
+            "description": "Narrow the play data to one platform. web = browsers, client = all apps, mobile / desktop = by device, web-mobile / web-desktop = browsers on that device, app = mobile apps, ios / android / macos = that app. Omit for everyone. Totals and games always include byPlace, comparing web-mobile, web-desktop, app and macos."
           },
           "limit": {
             "type": "integer",

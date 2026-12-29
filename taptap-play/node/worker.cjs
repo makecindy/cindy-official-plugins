@@ -1293,6 +1293,9 @@ async function handleCheck(params) {
   return { ...res, gameDir, ...(devPlayHint ? { devPlayHint } : {}) };
 }
 
+// 和 ghost.json 里 game_stats.platform 的取值一致。
+const STATS_SCOPES = ['all', 'client', 'app', 'ios', 'android', 'macos', 'web', 'web-mobile', 'web-desktop', 'mobile', 'desktop'];
+
 // 作者自己作品的最新评论和游玩数据（taptap-play stats）。只读：不改文件，也不向平台写入。
 async function handleStats(params) {
   const args = ['stats'];
@@ -1310,7 +1313,7 @@ async function handleStats(params) {
     args.push('--days', String(Number(params.days)));
   }
   if (params.platform != null) {
-    if (!['mobile', 'desktop'].includes(params.platform)) throw new Error('platform 只能是 mobile 或 desktop');
+    if (!STATS_SCOPES.includes(params.platform)) throw new Error('platform 只能是 ' + STATS_SCOPES.join('、'));
     args.push('--platform', params.platform);
   }
   if (params.limit != null) args.push('--limit', posIntArg(params.limit, 'limit'));
@@ -1322,6 +1325,9 @@ async function handleStats(params) {
   }
   if (res.error === 'work_lookup_unavailable' && res.dashboardUrl) {
     return { ...res, message: '当前服务尚不支持按作品查找，请打开作者看板：' + res.dashboardUrl };
+  }
+  if (res.error === 'bad_platform') {
+    return { ...res, message: '平台服务还不支持单看这个端。可以改用 mobile 或 desktop，或去掉 platform 看全部。' };
   }
   if (res.error === 'token_op_forbidden' || res.error === 'unknown_op') {
     return { ...res, message: '平台还没开放作者数据接口，过一阵再试。' };

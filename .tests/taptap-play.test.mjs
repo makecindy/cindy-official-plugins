@@ -915,16 +915,19 @@ test('game_stats：随包 CLI 读作者自己作品的数据和最新评论；�
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-stats-'));
   const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
   const bodies = [];
-  let oldServer = false;
+  let oldServer = false, onlyDevices = false;
+  const byPlace = { 'web-mobile': { impressions: 6, players: 2 }, app: { impressions: 3, players: 1 } };
   const server = http.createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
     bodies.push(body);
-    res.writeHead(oldServer ? 400 : 200, { 'Content-Type': 'application/json' });
+    const refused = onlyDevices && body.platform && !['mobile', 'desktop'].includes(body.platform);
+    res.writeHead(oldServer || refused ? 400 : 200, { 'Content-Type': 'application/json' });
+    if (refused) return res.end(JSON.stringify({ error: 'bad_platform' }));
     if (oldServer) return res.end(JSON.stringify({ error: 'unknown_op' }));
-    res.end(JSON.stringify({ days: body.days, platform: 'all', totals: { impressions: 9, takeovers: 4, players: 3, play: 300, likes: 1, comments: 2 },
-      games: { 'u-abcdefghjk': { title: '海风打砖块', status: 'live', impressions: 9, takeovers: 4, players: 3, playSec: 300, likes: 1, comments: 2 } },
+    res.end(JSON.stringify({ days: body.days, platform: body.platform || 'all', totals: { impressions: 9, takeovers: 4, players: 3, play: 300, likes: 1, comments: 2, byPlace },
+      games: { 'u-abcdefghjk': { title: '海风打砖块', status: 'live', impressions: 9, takeovers: 4, players: 3, playSec: 300, likes: 1, comments: 2, byPlace } },
       comments: [{ id: '12', game: 'u-abcdefghjk', body: '第二关太难了', createdAt: '2026-12-17T01:00:00.000Z', likes: 0, user: { nickname: '小明' } }],
       commentsBefore: '12' }));
   });
@@ -940,6 +943,23 @@ test('game_stats：随包 CLI 读作者自己作品的数据和最新评论；�
     assert.equal(r.games[0].takeovers, 4);
     assert.deepEqual(r.comments.map(c => [c.nickname, c.body, c.title]), [['小明', '第二关太难了', '海风打砖块']]);
     assert.equal(r.before, '12');
+    // 参数表里的每个端，插件和随包命令行都认，并原样传给平台。
+    const scopes = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'ghost.json'), 'utf8')).tools.find(t => t.name === 'game_stats').parameters.properties.platform.enum;
+    assert.equal(scopes.length, 11);
+    for (const platform of scopes) {
+      const one = await worker.request('game/stats', { workdir: tmp, server: api, game: 'u-abcdefghjk', platform });
+      assert.equal(one.ok, true, JSON.stringify(one));
+      assert.equal(bodies.at(-1).platform, platform === 'all' ? undefined : platform);
+      assert.equal(one.platform, platform);
+      assert.deepEqual([one.totals.byPlace, one.games[0].byPlace], [byPlace, byPlace]);
+    }
+    await assert.rejects(worker.request('game/stats', { workdir: tmp, server: api, platform: 'tablet' }), /platform 只能是.*web-mobile/);
+    // 平台服务还没更新时说清楚，不把全部玩家的数据当成某个端的。
+    onlyDevices = true;
+    const early = await worker.request('game/stats', { workdir: tmp, server: api, game: 'u-abcdefghjk', platform: 'web' });
+    assert.equal(early.ok, false);
+    assert.match(early.message, /还不支持单看这个端.*mobile 或 desktop/);
+    assert.equal((await worker.request('game/stats', { workdir: tmp, server: api, game: 'u-abcdefghjk', platform: 'mobile' })).ok, true);
     await assert.rejects(worker.request('game/stats', { workdir: tmp, server: api, days: 3 }), /days/);
     await assert.rejects(worker.request('game/stats', { workdir: tmp, server: api, game: '../x' }), /作品 ID/);
     oldServer = true;
@@ -4145,7 +4165,7 @@ test('保留 /play，按需提供独立的创作和审核运维手册，不注�
   assert.doesNotMatch(studio, /private test build|Safe to use during development|safe during development/i);
   assert.match(studio, /manage_game.*action: "guide"/);
   assert.match(studio, /set_cover/);
-  assert.match(studio, /required `devModel`.*get_session_runtime.*human-only.*undisclosed.*14 platform languages.*modelCredits/);
+  assert.match(studio, /required `devModel`.*get_session_runtime.*human-only.*undisclosed.*no longer accepted.*14 platform languages.*modelCredits/);
   assert.doesNotMatch(studio, /play_required|replace it with final art/i);
   const manage = ghost.tools.find(t => t.name === 'manage_game').parameters.properties;
   for (const action of ['guide', 'brief', 'wishes_list', 'wishes_show', 'wishes_save']) {
@@ -4194,20 +4214,22 @@ test('开发期实测引导：preview/check/verify 返回 devPlayHint，指向�
     assert.equal(missingModelRes.ok, false);
     assert.deepEqual(missingModelRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.devModel']);
     assert.equal(missingModelRes.devPlayHint, undefined);
-    assert.match(missingModelRes.issues.find(issue => issue.id === 'config.devModel').fix, /human-only.*undisclosed/);
+    const { fix } = missingModelRes.issues.find(issue => issue.id === 'config.devModel');
+    assert.match(fix, /human-only/);
+    assert.doesNotMatch(fix, /undisclosed/);
 
-    setTestDevModel(path.join(tmp, 'game'), '不愿意告知');
-    const gentleRes = await worker.request('game/check', params);
-    assert.equal(gentleRes.ok, false);
-    assert.deepEqual(gentleRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.devModel']);
-    assert.match(gentleRes.issues.find(issue => issue.id === 'config.devModel').message, /undisclosed/);
-
-    for (const special of ['undisclosed', 'human-only']) {
-      setTestDevModel(path.join(tmp, 'game'), special);
-      const specialRes = await worker.request('game/check', params);
-      assert.equal(specialRes.ok, true);
-      assert.equal(specialRes.devPlayHint, preview.devPlayHint);
+    for (const refused of ['不愿意告知', 'undisclosed']) {
+      setTestDevModel(path.join(tmp, 'game'), refused);
+      const refusedRes = await worker.request('game/check', params);
+      assert.equal(refusedRes.ok, false);
+      assert.deepEqual(refusedRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.devModel']);
+      assert.match(refusedRes.issues.find(issue => issue.id === 'config.devModel').message, /undisclosed/);
     }
+
+    setTestDevModel(path.join(tmp, 'game'), 'human-only');
+    const handmadeRes = await worker.request('game/check', params);
+    assert.equal(handmadeRes.ok, true);
+    assert.equal(handmadeRes.devPlayHint, preview.devPlayHint);
 
     setTestDevModel(path.join(tmp, 'game'));
     const okRes = await worker.request('game/check', params);

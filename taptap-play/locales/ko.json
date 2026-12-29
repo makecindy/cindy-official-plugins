@@ -170,7 +170,7 @@
         },
         "/properties/platform": {
           "title": "플랫폼",
-          "description": "모바일만 또는 데스크톱만. 생략하면 둘 다."
+          "description": "한 플랫폼의 플레이 데이터만 봅니다. web은 모든 브라우저, client는 모든 앱, mobile / desktop은 기기별, web-mobile / web-desktop은 해당 기기의 브라우저, app은 모바일 앱, ios / android / macos는 각 앱입니다. 생략하면 전체. 합계와 작품별 byPlace에서 네 플랫폼을 비교할 수 있습니다."
         },
         "/properties/limit": {
           "title": "댓글 수",
