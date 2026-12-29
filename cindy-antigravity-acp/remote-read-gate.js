@@ -592,6 +592,12 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function whatwgPathSegment(segment) {
+  // Match Node's pathToFileURL / WHATWG file URL path-segment encoding across platforms.
+  const preEscaped = segment.replace(/[%#?\\[\]^|]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+  return new URL(`file:///_/${preEscaped}`).pathname.slice(3);
+}
+
 /**
  * Builds a fast redactor that replaces host-side `agy` step offload paths under `roots`
  * (both `file://` URIs and filesystem paths) with `<offloaded: <filename>>` in ACP tool
@@ -608,12 +614,11 @@ function createOffloadPathRedactor({ roots = [], platform = process.platform } =
   const seen = new Set();
   const uriPrefixes = [];
   const pathPrefixes = [];
-  // WHATWG file URLs leave '&' unescaped in path segments, unlike encodeURIComponent.
   const uriSegmentPattern = (segment) => {
     const variants = [...new Set([
       segment,
+      whatwgPathSegment(segment),
       encodeURIComponent(segment),
-      encodeURIComponent(segment).replace(/%26/gi, '&'),
     ])].map(escapeRegExp);
     return variants.length === 1 ? variants[0] : `(?:${variants.join('|')})`;
   };

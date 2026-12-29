@@ -350,12 +350,13 @@ test('loopback read_file gate only allows explicit approvals and ignores user cu
 });
 
 test('createOffloadPathRedactor redacts host POSIX and Windows offload paths while preserving unrelated text and binary data', () => {
+  const posixSpecialSegments = ['Alice & Bob', 'Alice + Bob', 'alice@corp work', 'team=1 test', 'a, b', 'dir [1]'];
   const posixRedactor = gate.createOffloadPathRedactor({
     platform: 'darwin',
     roots: [
       '/var/folders/17/tmp-dir/cindy-agy-remote-abc/.gemini/antigravity-cli',
       '/Users/alice/Library/Application Support/Cindy/.gemini/antigravity-cli',
-      '/Users/Alice & Bob/.gemini/antigravity-cli',
+      ...posixSpecialSegments.map((seg) => `/Users/${seg}/.gemini/antigravity-cli`),
     ],
   });
 
@@ -374,9 +375,10 @@ test('createOffloadPathRedactor redacts host POSIX and Windows offload paths whi
     '[Resource offloaded to <offloaded: media_0_deadbeef.png>]',
   );
 
-  const ampersandUri = pathToFileURL('/Users/Alice & Bob/.gemini/antigravity-cli/brain/sub-1/.system_generated/steps/4/output.txt').href;
-  assert.match(ampersandUri, /Alice%20&%20Bob/);
-  assert.equal(posixRedactor.redactText(`Output at ${ampersandUri}`), 'Output at <offloaded: output.txt>');
+  for (const seg of posixSpecialSegments) {
+    const uri = pathToFileURL(`/Users/${seg}/.gemini/antigravity-cli/brain/sub-1/.system_generated/steps/4/output.txt`, { windows: false }).href;
+    assert.equal(posixRedactor.redactText(`Output at ${uri}`), 'Output at <offloaded: output.txt>', `failed to redact POSIX URI for ${seg}`);
+  }
 
   assert.equal(
     posixRedactor.redactText(
@@ -390,12 +392,13 @@ test('createOffloadPathRedactor redacts host POSIX and Windows offload paths whi
     + '/var/folders/17/tmp-dir/cindy-agy-remote-abc/.gemini/antigravity-cli/brain/sess-1/.system_generated/steps/4/output.txt.bak';
   assert.equal(posixRedactor.redactText(unrelated), unrelated);
 
+  const winSpecialSegments = ['Alice & Bob', 'Alice + Bob', 'alice@corp work', 'team=1 test', 'a, b'];
   const winRedactor = gate.createOffloadPathRedactor({
     platform: 'win32',
     roots: [
       'C:\\Users\\Alice Smith\\AppData\\Local\\Temp\\cindy-agy-remote-1\\.gemini\\antigravity-cli',
       'C:\\Users\\Alice Smith\\.gemini\\antigravity-cli',
-      'C:\\Users\\Alice & Bob\\.gemini\\antigravity-cli',
+      ...winSpecialSegments.map((seg) => `C:\\Users\\${seg}\\.gemini\\antigravity-cli`),
     ],
   });
 
@@ -411,12 +414,10 @@ test('createOffloadPathRedactor redacts host POSIX and Windows offload paths whi
     ),
     'Encoded drive: <offloaded: media_0.png>',
   );
-  assert.equal(
-    winRedactor.redactText(
-      'Windows URL: file:///C:/Users/Alice%20&%20Bob/.gemini/antigravity-cli/brain/sub-1/.system_generated/steps/8/output.txt',
-    ),
-    'Windows URL: <offloaded: output.txt>',
-  );
+  for (const seg of winSpecialSegments) {
+    const uri = pathToFileURL(`C:\\Users\\${seg}\\.gemini\\antigravity-cli\\brain\\sub-1\\.system_generated\\steps\\8\\output.txt`, { windows: true }).href;
+    assert.equal(winRedactor.redactText(`Windows URL: ${uri}`), 'Windows URL: <offloaded: output.txt>', `failed to redact Windows URI for ${seg}`);
+  }
   assert.equal(
     winRedactor.redactText(
       'Encoded ampersand: file:///C:/Users/Alice%20%26%20Bob/.gemini/antigravity-cli/brain/sub-1/.system_generated/steps/8/output.txt',

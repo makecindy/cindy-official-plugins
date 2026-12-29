@@ -119,6 +119,8 @@ function verificationUrlFromReport(report) {
 }
 
 const PREFLIGHT_TIMEOUT_MS = 8_000;
+const USAGE_BACKGROUND_TIMEOUT_MS = 20_000;
+const USAGE_PREVIEW_TIMEOUT_MS = 30_000;
 const PREFLIGHT_MAX_BYTES = 8 * 1024;
 const PREFLIGHT_UNSUPPORTED_RE = /\b(?:unknown|unrecognized)\s+(?:command|subcommand|flag|option)\b|\bflag provided but not defined\b|\binvalid (?:flag|option)\b|\bunexpected\s+argument\s+["']?(?:login|--status)["']?/i;
 const PREFLIGHT_AUTH_OR_NETWORK_RE = /\b(?:not signed in|could not verify saved credentials|oauth|authentication|unauthorized|token)\b/i;
@@ -213,7 +215,7 @@ async function readUsageReport(options) {
     ...(accountDir ? { accountDir, accountHome: true } : {}),
     stdio: ['pipe', 'pipe', 'pipe'],
   };
-  const usageTimeoutMs = options?.onUsage ? 30_000 : 12_000;
+  const usageTimeoutMs = options?.onUsage ? USAGE_PREVIEW_TIMEOUT_MS : USAGE_BACKGROUND_TIMEOUT_MS;
   const deadline = Date.now() + usageTimeoutMs;
   let timedOut = false;
   let child = null;
