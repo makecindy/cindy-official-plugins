@@ -917,6 +917,8 @@ test('game_stats：随包 CLI 读作者自己作品的数据和最新评论；�
   const bodies = [];
   let oldServer = false, onlyDevices = false;
   const byPlace = { 'web-mobile': { impressions: 6, players: 2 }, app: { impressions: 3, players: 1 } };
+  const byClient = { web: { d1Base: 40, d1Returned: 1, rates: { nextDayRate: 0.025 } }, app: { d1Base: 10, d1Returned: 1, rates: { nextDayRate: 0.1 } } };
+  let nextDay = { d1Base: 50, d1Returned: 2, rates: { nextDayRate: 0.04 }, byClient };
   const server = http.createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -927,7 +929,7 @@ test('game_stats：随包 CLI 读作者自己作品的数据和最新评论；�
     if (refused) return res.end(JSON.stringify({ error: 'bad_platform' }));
     if (oldServer) return res.end(JSON.stringify({ error: 'unknown_op' }));
     res.end(JSON.stringify({ days: body.days, platform: body.platform || 'all', totals: { impressions: 9, takeovers: 4, players: 3, play: 300, likes: 1, comments: 2, byPlace },
-      games: { 'u-abcdefghjk': { title: '海风打砖块', status: 'live', impressions: 9, takeovers: 4, players: 3, playSec: 300, likes: 1, comments: 2, byPlace } },
+      games: { 'u-abcdefghjk': { title: '海风打砖块', status: 'live', impressions: 9, takeovers: 4, players: 3, playSec: 300, likes: 1, comments: 2, byPlace, ...nextDay } },
       comments: [{ id: '12', game: 'u-abcdefghjk', body: '第二关太难了', createdAt: '2026-12-17T01:00:00.000Z', likes: 0, user: { nickname: '小明' } }],
       commentsBefore: '12' }));
   });
@@ -954,6 +956,12 @@ test('game_stats：随包 CLI 读作者自己作品的数据和最新评论；�
       assert.deepEqual([one.totals.byPlace, one.games[0].byPlace], [byPlace, byPlace]);
     }
     await assert.rejects(worker.request('game/stats', { workdir: tmp, server: api, platform: 'tablet' }), /platform 只能是.*web-mobile/);
+    // 首玩次日的合计和各端数字原样给出。平台服务还没更新时人数是 0、没有比例，不当成 0%。
+    assert.deepEqual([r.games[0].rates.nextDayRate, r.games[0].byClient], [0.04, byClient]);
+    nextDay = {};
+    const before = await worker.request('game/stats', { workdir: tmp, server: api, game: 'u-abcdefghjk' });
+    const { d1Base, rates, byClient: sides } = before.games[0];
+    assert.deepEqual([before.ok, d1Base, rates?.nextDayRate ?? null, sides ?? null], [true, 0, null, null]);
     // 平台服务还没更新时说清楚，不把全部玩家的数据当成某个端的。
     onlyDevices = true;
     const early = await worker.request('game/stats', { workdir: tmp, server: api, game: 'u-abcdefghjk', platform: 'web' });

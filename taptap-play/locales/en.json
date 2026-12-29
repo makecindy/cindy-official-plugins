@@ -170,7 +170,7 @@
         },
         "/properties/platform": {
           "title": "Platform",
-          "description": "Narrow the play data to one platform. web = browsers, client = all apps, mobile / desktop = by device, web-mobile / web-desktop = browsers on that device, app = mobile apps, ios / android / macos = that app. Omit for everyone. Totals and games always include byPlace, comparing web-mobile, web-desktop, app and macos."
+          "description": "Narrow the play data to one platform. web = browsers, client = all apps, mobile / desktop = by device, web-mobile / web-desktop = browsers on that device, app = mobile apps, ios / android / macos = that app. Omit for everyone. Totals and games always include byPlace, comparing web-mobile, web-desktop, app and macos. Each game's byClient has take rate, play time and next-day replay for web, app and macos."
         },
         "/properties/limit": {
           "title": "Comments",

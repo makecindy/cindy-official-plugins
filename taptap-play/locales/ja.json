@@ -170,7 +170,7 @@
         },
         "/properties/platform": {
           "title": "プラットフォーム",
-          "description": "特定の環境のプレイデータだけを表示。web は全ブラウザ、client は全アプリ、mobile / desktop は端末別、web-mobile / web-desktop はその端末のブラウザ、app はモバイルアプリ、ios / android / macos は各アプリ。省略するとすべて。合計と作品ごとの byPlace で 4 つの環境を比較できます。"
+          "description": "特定の環境のプレイデータだけを表示。web は全ブラウザ、client は全アプリ、mobile / desktop は端末別、web-mobile / web-desktop はその端末のブラウザ、app はモバイルアプリ、ios / android / macos は各アプリ。省略するとすべて。合計と作品ごとの byPlace で 4 つの環境を比較できます。作品ごとの byClient には、web、app、macos それぞれのプレイ率、プレイ時間、翌日の再プレイ率が入ります。"
         },
         "/properties/limit": {
           "title": "コメント数",

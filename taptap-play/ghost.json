@@ -8,7 +8,7 @@
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
   "version": "0.15.2",
   "author": "zqchris",
-  "releaseNotes": "The game card now shows the cover of the version on the card even after you have changed the game locally. Before, the cover area could stay blank for versions published earlier or from another computer.",
+  "releaseNotes": "Play data now shows next-day replay instead of return rate: of the players who first played a game for at least 8 seconds in one visit, how many played it again the next day. Browsers, mobile apps and the Mac app each have their own numbers and their own platform benchmark. Expect lower figures than the old return rate, which also counted people who only saw the game again. Next-day replay appears once the TapTap Play service is updated.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
@@ -343,7 +343,7 @@
               "desktop"
             ],
             "title": "Platform",
-            "description": "Narrow the play data to one platform. web = browsers, client = all apps, mobile / desktop = by device, web-mobile / web-desktop = browsers on that device, app = mobile apps, ios / android / macos = that app. Omit for everyone. Totals and games always include byPlace, comparing web-mobile, web-desktop, app and macos."
+            "description": "Narrow the play data to one platform. web = browsers, client = all apps, mobile / desktop = by device, web-mobile / web-desktop = browsers on that device, app = mobile apps, ios / android / macos = that app. Omit for everyone. Totals and games always include byPlace, comparing web-mobile, web-desktop, app and macos. Each game's byClient has take rate, play time and next-day replay for web, app and macos."
           },
           "limit": {
             "type": "integer",
