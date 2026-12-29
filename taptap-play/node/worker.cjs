@@ -1395,6 +1395,31 @@ function followOf(gameId) {
   return { follow: followStore.get(gameId), gate: followStore.gate(gameId) };
 }
 
+// 作品卡左侧的海报。卡片说的是某个快照，所以每个快照只读一次本地封面并存下来：之后作者在本地换了封面还没发布，
+// 或任务工作区被收起，卡片仍是那一版的样子。have：main.js 已入库的封面指纹，相同就不再传字节。
+function localPoster(gameDir) {
+  try {
+    if (typeof gameDir !== 'string' || !fs.existsSync(path.join(gameDir, 'game.json'))) return null;
+    const look = cover.storeLook(gameDir);
+    const bytes = look.cover?.type && look.cover.bytes <= look.limits.bytes ? fs.readFileSync(cover.coverFile(gameDir, 'cover')) : null;
+    return {
+      color: look.posterValid ? look.poster : null, mark: look.markValid ? look.mark : null,
+      key: bytes ? crypto.createHash('sha256').update(bytes).digest('hex') : null, data: bytes ? bytes.toString('base64') : null,
+    };
+  } catch { return null; }
+}
+function handlePoster({ gameId, gameDir, snapshot, have }) {
+  if (!follow.isWorkId(gameId)) return { ok: true, poster: null };
+  let saved = followStore.poster(gameId);
+  if (!saved || (snapshot && saved.snapshot !== snapshot)) {
+    const local = localPoster(gameDir);
+    if (local) saved = followStore.putPoster(gameId, { snapshot: snapshot || null, ...local });
+  }
+  if (!saved) return { ok: true, poster: null };
+  const { data, ...poster } = saved;
+  return { ok: true, poster: { ...poster, ...(data && poster.key !== have ? { data } : {}) } };
+}
+
 function followMeta(gameDir) {
   const cfg = readJsonSafe(path.join(gameDir, 'game.json')) || {};
   const proj = readJsonSafe(path.join(gameDir, '.taptap-play.json')) || readJsonSafe(path.join(gameDir, '.xd-games.json')) || {};
@@ -2066,6 +2091,7 @@ rl.on('line', async line => {
     } else if (req.method === 'game/check') result = await handleCheck(p);
     else if (req.method === 'game/stats') result = await handleStats(p);
     else if (req.method === 'game/cover') result = await handleCover(p);
+    else if (req.method === 'game/poster') result = handlePoster(p);
     else if (req.method === 'upload/chunk') result = handleUploadChunk(p);
     else if (req.method === 'game/verify') result = await handleVerify(p);
     else if (req.method === 'game/publish') result = await handlePublish(p);

@@ -112,7 +112,7 @@ function readSessionContext(rawArgs) {
   return { workdir, sessionId, readOnly };
 }
 
-async function depositPng(base64, label, callId) {
+async function depositImage(base64, label, callId) {
   if (!base64) return null;
   try {
     const res = await cindy.send({
@@ -427,12 +427,16 @@ async function showConsent(callId, r, base) {
 }
 
 // ── 作品卡 ───────────────────────────────────────────────────────────────
-// 每款游戏一张，和 GitHub 插件的 PR 卡同一套样式：头部（状态图标、作品名链接、复制链接、齿轮），
-// 状态行（发布检查、推荐评审各到哪一步），底栏左边是跟进状态（● 跟进中），右边是按钮。
+// 每款游戏一张。左边是海报，和发现页一样按 3:4 铺满。右边从上到下：作品名（链接、复制、齿轮）、
+// 一句话进度（标签说明在走哪条流程：社区版、申请推荐、更新评审）、三段流程条、要留意的事，
+// 底栏左边是跟进状态（● 跟进中），右边是按钮。
 // 发布结果、推荐评审、更新评审都在这一张上；跟进是一条 Cindy 自动化，有进展时 AI 被叫醒，更新原卡。
 const GC_GREEN = 'light-dark(#2ea043,#3fb950)';
 const GC_BLUE = '#417cdd';
 const GC_RED = 'var(--error-fg,#d93025)';
+const GC_AMBER = 'light-dark(#c2700a,#e3a23c)';
+// 标签和流程条同一套颜色：蓝色在走，绿色完成，橙色在等人，红色没通过，灰色没开始
+const GC_TONE = { success: GC_GREEN, failure: GC_RED, waiting: GC_AMBER, running: GC_BLUE, queued: GC_BLUE, cancelled: 'var(--text-tertiary)' };
 const GC_HOVER = 'color-mix(in srgb,transparent,var(--text-primary) 7%)';
 const GC_FONT = 'font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif';
 const GC_PILL = 'display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:9999px;font-size:13px;font-weight:500;white-space:nowrap;';
@@ -463,13 +467,46 @@ function gcItem(tone, label) {
   const dot = tone === 'good' ? `background:${GC_GREEN}` : tone === 'bad' ? `background:${GC_RED}` : 'border:1.5px solid var(--text-tertiary)';
   return `<div style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow-wrap:anywhere${tone === 'good' ? ';color:var(--text-primary)' : ''}"><span style="flex:none;width:7px;height:7px;border-radius:50%;${dot}"></span>${esc(label)}</div>`;
 }
-// 头部状态图标：播放三角。上线 / 通过为绿色，没通过为红色，其余次级色
-function gcTile(status) {
-  const color = status === 'success' ? GC_GREEN : status === 'failure' ? GC_RED : 'var(--text-secondary)';
-  return `<div data-ghost-status="${status}" style="display:grid;flex:none;place-items:center;width:20px;height:20px;margin-top:1px;color:${color}"><span style="position:relative;display:block;width:16px;height:16px">` +
-    '<span style="position:absolute;inset:0;border:1.6px solid currentColor;border-radius:50%"></span>' +
-    '<span style="position:absolute;left:6.4px;top:4.6px;width:0;height:0;border-left:5px solid currentColor;border-top:3.4px solid transparent;border-bottom:3.4px solid transparent"></span></span></div>';
+// 一句话进度。状态位留空，手机在那里画原生图标，电脑上由标签的颜色表示
+function gcHeadline(j) {
+  const color = GC_TONE[j.status];
+  return `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-top:8px"><span data-ghost-status="${j.status}" style="position:absolute"></span>` +
+    `<span style="flex:none;padding:1px 8px;border-radius:6px;font-size:12px;line-height:20px;font-weight:600;background:color-mix(in srgb,${color} 15%,transparent);color:color-mix(in srgb,${color} 72%,var(--text-primary))">${esc(j.tag)}</span> ` +
+    `<span style="min-width:0;overflow-wrap:anywhere;font-size:14px;line-height:22px;font-weight:600">${esc(j.text)}</span></div>`;
 }
+// 三段流程条。手机按 data-ghost-progress 画原生分段进度，视觉隐藏的「 · 」让三个名字在手机上连成一行
+function gcTrack(steps) {
+  const current = steps.findIndex(x => x.status !== 'success');
+  const cells = steps.map((x, i) => {
+    const color = x.status === 'queued' ? 'color-mix(in srgb,var(--text-tertiary) 28%,transparent)' : GC_TONE[x.status];
+    const text = i === current && x.status !== 'queued' ? 'var(--text-primary);font-weight:600' : x.status === 'success' ? 'var(--text-secondary)' : 'var(--text-tertiary)';
+    const check = x.status === 'success' ? `<b style="width:4px;height:8px;margin:0 6px 1px 2px;border-right:1.6px solid ${GC_GREEN};border-bottom:1.6px solid ${GC_GREEN};transform:rotate(45deg)"></b>` : '';
+    return `<span style="flex:1;min-width:0;overflow-wrap:anywhere;color:${text}"><span style="display:block;height:4px;margin-bottom:5px;border-radius:9999px;background:${color}"></span>` +
+      (i ? '<span style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)"> · </span>' : '') + `${check}${esc(x.label)}</span>`;
+  }).join('');
+  return `<div data-ghost-progress="${steps.map(x => x.status).join(',')}" style="position:relative;display:flex;gap:4px;max-width:420px;margin-top:10px;line-height:16px">${cells}</div>`;
+}
+// 海报：和发现页的作品卡一样 3:4、居中裁切，没有封面时用作品的底色和表情。点开看大图由宿主处理。
+// 放在正文之后、用网格排到左边：手机按第一行文字认标题
+function gcPoster(poster) {
+  const url = /^cindy-media:\/\/blobs\//.test(poster?.url || '') ? poster.url : '';
+  const color = /^#[0-9a-f]{6}$/i.test(poster?.color || '') ? poster.color : 'var(--surface-chip)';
+  const inner = url ? `<img src="${esc(url)}" alt="" style="display:block;width:100%;height:100%;object-fit:cover">`
+    : poster?.mark ? `<span style="font-size:34px;line-height:1">${esc(poster.mark)}</span>`
+    : '<span style="width:0;height:0;margin-left:5px;border-left:18px solid var(--text-tertiary);border-top:11px solid transparent;border-bottom:11px solid transparent;opacity:.6"></span>';
+  return `<div data-ghost-poster style="background:${color}">${inner}</div>`;
+}
+// 宿主会去掉 class，所以样式按结构选：卡片根 [data-ghost-width] 里第一个 div 是网格，依次放正文、底栏（可能没有）、海报
+const GC_CSS = (() => {
+  const grid = '[data-ghost-width]>div:first-child';
+  const foot = `${grid}>div:not(:first-child):not(:last-child)`;
+  const poster = `${grid}>div:last-child`;
+  return `<style>${grid}{display:grid;grid-template-columns:108px minmax(0,1fr);grid-template-rows:1fr auto;column-gap:16px;padding:14px}` +
+    `${grid}>div:first-child{grid-column:2;grid-row:1;min-width:0}${foot}{grid-column:2;grid-row:2;min-width:0}` +
+    `${poster}{grid-column:1;grid-row:1/3;align-self:start;display:grid;place-items:center;width:100%;aspect-ratio:3/4;overflow:hidden;border-radius:10px;box-shadow:0 0 0 1px color-mix(in srgb,var(--text-primary) 10%,transparent)}` +
+    '[data-ghost-progress]{font-size:12px}[data-ghost-progress] b{display:inline-block}' +
+    `@media (max-width:480px){${grid}{grid-template-columns:76px minmax(0,1fr);column-gap:12px;padding:12px}${poster}{grid-row:1}${foot}{grid-column:1/3}[data-ghost-progress]{font-size:11px}[data-ghost-progress] b{display:none}}</style>`;
+})();
 function gcGear(open) {
   let teeth = '';
   for (let i = 0; i < 8; i++) teeth += `<span style="position:absolute;left:6.8px;top:0.6px;width:2.4px;height:2.8px;border-radius:0.6px;background:currentColor;transform-origin:1.2px 7.4px;transform:rotate(${i * 45}deg)"></span>`;
@@ -556,7 +593,7 @@ function gameView(v) {
     title: v.pub.game?.title,
     url: v.pub.game?.url,
     live: true,
-    review: { stage: v.pub.state || v.pub.application.status || 'queued', position: v.pub.application.position },
+    review: { stage: v.pub.state || v.pub.application.status || 'queued', kind: v.pub.application.kind, position: v.pub.application.position },
   } : null;
   // 以较新的为准：前置检查看过同一份或更新的快照就用它
   const newerGate = gateObs && (!pubObs || (v.gate.checkedAt || '') > (v.pubAt || '') ||
@@ -567,19 +604,58 @@ function gameView(v) {
   return { ...v, o };
 }
 
-// 当前评审状态优先于已上线的旧版本。手机用这个状态位把设置放回标题栏。
-function gcStatus(o) {
-  if (o.reviewHandoff || (o.phase === 'community' && o.replace)) return 'waiting';
-  const stage = o.review?.stage;
-  if (isFix(o) || o.phase === 'rejected' || stage === 'rejected' || stage === 'needs_changes') return 'failure';
-  if (o.phase === 'removed' || o.phase === 'hidden') return 'waiting';
-  if (stage === 'queued') return 'queued';
-  if (stage === 'reviewing' || o.phase === 'checking') return 'running';
-  if (stage === 'awaiting_decision' || stage === 'review_failed') return 'waiting';
-  return o.live || o.phase === 'community' || o.phase === 'approved' || o.phase === 'test_ready' ? 'success' : 'waiting';
+// 现在走到哪一步：{ status, tag 哪条流程, text 当前进度, steps 三段流程 }。当前评审优先于已上线的旧版本。
+// 标签只说流程（发布、社区版、申请推荐、更新评审），进度放在后面，一排卡片里才分得出谁在更新、谁在申请推荐
+function gcJourney(o) {
+  const r = o.review && o.review.stage !== 'none' ? o.review : null;
+  const update = r?.kind ? r.kind === 'update' : !!(o.recommended || o.recommendationPaused);
+  const flow = update ? L('更新评审', 'Update review') : L('申请推荐', 'Recommendation');
+  const publish = L('发布', 'Publish');
+  const community = L('社区版', 'Community');
+  const at = (status, tag, text, marks) => ({ status, tag, text, steps: marks && [
+    { label: o.community ? community : publish, status: marks[0] },
+    { label: update ? L('更新评审', 'Update review') : L('推荐评审', 'Review'), status: marks[1] },
+    { label: update ? L('更新推荐版', 'Update live') : L('上推荐', 'Featured'), status: marks[2] },
+  ] });
+  const first = status => [status, 'queued', 'queued'];
+  const second = status => ['success', status, 'queued'];
+  const done = ['success', 'success', 'success'];
+
+  if (o.phase === 'removed') return at('waiting', L('作品', 'Game'), L('已下架', 'Removed'));
+  if (o.phase === 'hidden') return at('waiting', L('作品', 'Game'), L('已隐藏', 'Hidden'));
+  if (o.reviewHandoff === 'refresh') return at('waiting', flow, L('请刷新评审状态', 'Refresh review status'), second('waiting'));
+  if (o.community && o.replace) return at('waiting', community, L('已公开，还没替换送审版', 'Published, submission not replaced'), second('waiting'));
+  if (o.phase === 'check_failed') return at('failure', publish, L('检查没通过', 'Failed the check'), first('failure'));
+  if (o.phase === 'manual') return at('waiting', publish, L('人工审核中', 'In manual review'), first('waiting'));
+  if (o.phase === 'superseded') return at('cancelled', publish, L('已被新版本替换', 'Replaced by a newer version'));
+  if (o.phase === 'test_ready') return at('success', L('测试版', 'Test build'), o.testUrl && o.testNoExpiry ? L('已就绪，链接不设到期时间', 'Ready, no expiry') : L('已就绪', 'Ready'), first('waiting'));
+  if (o.phase === 'checking' && (!r || r.actionReason === 'new_version_checking' || o.check !== 'passed')) {
+    return o.check === 'passed' ? at('running', publish, L('检查已通过', 'Check passed'), second('running')) : at('running', publish, L('检查中', 'Check running'), first('running'));
+  }
+  if (r) {
+    const round = r.roundNumber ? L(`第 ${r.roundNumber} 轮 · `, `Round ${r.roundNumber} · `) : '';
+    const review = {
+      queued: ['queued', r.position != null ? L(`排队第 ${r.position} 位`, `#${r.position} in queue`) : L('排队中', 'Queued')],
+      reviewing: ['running', L('评审中', 'In progress')],
+      needs_changes: ['failure', round + (r.blockingTotal || r.rulesTotal ? L(`${r.blockingTotal || r.rulesTotal} 条要修改`, `${r.blockingTotal || r.rulesTotal} to fix`) : L('要求修改', 'Changes requested'))],
+      needs_reply: ['waiting', round + (r.toAnswerTotal ? L(`${r.toAnswerTotal} 条建议待答复`, `${r.toAnswerTotal} suggestion${r.toAnswerTotal === 1 ? '' : 's'} to answer`) : L('建议待答复', 'Suggestions to answer'))],
+      awaiting_decision: ['waiting', L('等工作人员决定', 'Awaiting a staff decision')],
+      review_failed: ['waiting', L('评审没跑完', 'Review did not finish')],
+      rejected: ['failure', L('没通过', 'Rejected')],
+      withdrawn: ['cancelled', L('已撤回', 'Withdrawn')],
+    }[r.stage];
+    // 排队也是正在走的这一步，流程条上和没开始的灰色区分开
+    if (review) return at(review[0], flow, review[1], second({ queued: 'running', cancelled: 'queued' }[review[0]] || review[0]));
+  }
+  if (o.recommendationPaused) return at('waiting', L('推荐版', 'Recommended'), L('推荐已暂停', 'Recommendation paused'), second('waiting'));
+  if (r?.stage === 'approved') return at('success', flow, update ? L('已通过，推荐版已更新', 'Approved, update is live') : L('已通过，在推荐里', 'Approved, now recommended'), done);
+  if (o.recommended && o.live) return at('success', L('推荐版', 'Recommended'), L('已上线，在推荐里', 'Live and recommended'), done);
+  if (o.community) return at('success', community, update ? L('已公开，更新还没送审', 'Published, update not submitted') : L('已公开，还没申请推荐', 'Published, not submitted yet'), second('queued'));
+  if (o.live) return at('success', L('已上线', 'Live'), L('还没申请推荐', 'Not submitted for recommendation'), second('queued'));
+  return null;
 }
 
-// 本地自检与平台发布检查相互独立，未完成的自检不能显示为通过。
+// 进度之外要留意的事。本地自检与平台发布检查相互独立，未完成的自检不能显示为通过。
 function gcStatusItems(o, gate, pub) {
   const items = [];
   const r = o.review;
@@ -591,40 +667,9 @@ function gcStatusItems(o, gate, pub) {
     else if (!q.fix?.length) items.push(gcItem('good', q.quick ? L('快速自检完成', 'Quick check complete') : L('本地自检完成', 'Local check complete')));
     if (q.fix?.length) items.push(gcItem('bad', L('自检发现问题', 'Local issues found')));
   }
-  if (o.phase === 'removed' || o.phase === 'hidden') {
-    items.push(gcItem('wait', o.phase === 'removed' ? L('作品已下架', 'Game removed') : L('作品已隐藏', 'Game hidden')));
-    return items;
-  }
-  if (o.community && o.phase !== 'approved' && !(o.recommended && o.live)) items.push(gcItem('good', L('社区版已公开', 'Community version published')));
-  else if (o.live) items.push(gcItem('good', L('已上线', 'Live')));
-  else if (o.phase === 'test_ready') items.push(gcItem('good', o.testUrl && o.testNoExpiry ? L('测试版已就绪，链接不设到期时间', 'Test build ready, no expiry') : L('测试版已就绪', 'Test build ready')));
-  else if (o.phase === 'check_failed') items.push(gcItem('bad', L('发布检查没通过', 'Failed the publish check')));
-  else if (o.phase === 'manual') items.push(gcItem('wait', L('人工审核中', 'In manual review')));
-  else if (o.phase === 'superseded') items.push(gcItem('wait', L('已被新版本替换', 'Replaced by a newer version')));
-  else if (o.phase === 'checking' && (!r || r.actionReason === 'new_version_checking' || o.check !== 'passed')) items.push(gcItem('wait', L('发布检查中', 'Publish check running')));
-  else if (o.check === 'passed') items.push(gcItem('good', L('检查已通过', 'Check passed')));
-  if (!o.live && o.liveSnapshot && o.phase !== 'check_failed') items.push(gcItem('wait', o.community ? L('推荐版保持不变', 'Recommended version unchanged') : L('线上仍是上一版', 'Previous version still live')));
-  if (o.reviewHandoff === 'refresh') items.push(gcItem('wait', L('请刷新评审状态', 'Refresh review status')));
-  else if (o.community && o.replace) items.push(gcItem('wait', L('社区版尚未替换送审版', 'Community build not submitted')));
-  else if (r && r.stage !== 'none') {
-    const kind = r.kind === 'update' ? L('更新评审', 'Update review') : L('推荐评审', 'Review');
-    const s = r.stage;
-    if (s === 'queued') items.push(gcItem('wait', r.position != null ? L(`${kind}排队第 ${r.position} 位`, `${kind}: #${r.position} in queue`) : L(`${kind}排队中`, `${kind} queued`)));
-    else if (s === 'reviewing') items.push(gcItem('wait', L(`${kind}中`, `${kind} in progress`)));
-    else if (s === 'needs_changes') {
-      const n = r.blockingTotal || r.rulesTotal || 0;
-      items.push(gcItem('bad', [r.roundNumber ? L(`第 ${r.roundNumber} 轮`, `Round ${r.roundNumber}`) : '', n ? L(`${n} 条要修改`, `${n} to fix`) : L('要求修改', 'Changes requested')].filter(Boolean).join(' · ')));
-      if (r.adviceTotal) items.push(gcItem('wait', L(`${r.adviceTotal} 条建议`, `${r.adviceTotal} suggestion${r.adviceTotal === 1 ? '' : 's'}`)));
-    } else if (s === 'needs_reply') {
-      const n = r.toAnswerTotal || 0;
-      items.push(gcItem('wait', [r.roundNumber ? L(`第 ${r.roundNumber} 轮`, `Round ${r.roundNumber}`) : '', n ? L(`${n} 条建议待答复`, `${n} suggestion${n === 1 ? '' : 's'} to answer`) : L('建议待答复', 'Suggestions to answer')].filter(Boolean).join(' · ')));
-    } else if (s === 'awaiting_decision') items.push(gcItem('wait', L('等工作人员决定', 'Awaiting a staff decision')));
-    else if (s === 'review_failed') items.push(gcItem('wait', L('评审没跑完', 'Review did not finish')));
-    else if (s === 'approved') items.push(gcItem('good', r.kind === 'update' ? L('更新评审已通过', 'Update approved') : L('推荐已通过', 'Recommendation approved')));
-    else if (s === 'rejected') items.push(gcItem('bad', L(`${kind}没通过`, `${kind} rejected`)));
-    else if (s === 'withdrawn') items.push(gcItem('wait', L('申请已撤回', 'Application withdrawn')));
-  } else if (o.recommended && o.live && !o.recommendationPaused) items.push(gcItem('good', L('在推荐里', 'Recommended')));
-  if (o.recommendationPaused) items.push(gcItem('wait', L('推荐已暂停', 'Recommendation paused')));
+  if (o.phase === 'removed' || o.phase === 'hidden') return items;
+  if (!o.live && o.liveSnapshot && !o.community && o.phase !== 'check_failed') items.push(gcItem('wait', L('线上仍是上一版', 'Previous version still live')));
+  if (o.review?.stage === 'needs_changes' && !o.reviewHandoff && o.review.adviceTotal) items.push(gcItem('wait', L(`${o.review.adviceTotal} 条建议`, `${o.review.adviceTotal} suggestion${o.review.adviceTotal === 1 ? '' : 's'}`)));
   if (gate?.wakeCount) items.push(gcItem('wait', L(`已自动修改 ${gate.wakeCount} 轮`, `Auto-fixed ${gate.wakeCount} round${gate.wakeCount === 1 ? '' : 's'}`)));
   if (gate?.authLost) items.push(gcItem('bad', L('TapTap Play 授权失效', 'TapTap Play sign-in expired')));
   else if (gate?.errors) items.push(gcItem('wait', L(`查询失败 ${gate.errors} 次`, `${gate.errors} failed check${gate.errors === 1 ? '' : 's'}`)));
@@ -688,17 +733,18 @@ function renderGameCard(input) {
     : esc(title);
   const snapId = String(o.snapshot || '').slice(0, 8);
   const files = Number(v.pub?.files) > 0 ? Number(v.pub.files) : 0;
-  const meta = ['TapTap Play', snapId ? L(`快照 ${snapId}`, `Snapshot ${snapId}`) : '', files ? L(`${files} 个文件`, `${files} file${files === 1 ? '' : 's'}`) : '',
+  const meta = [snapId ? L(`快照 ${snapId}`, `Snapshot ${snapId}`) : '', files ? L(`${files} 个文件`, `${files} file${files === 1 ? '' : 's'}`) : '',
     gate?.checkedAt && following ? L(`${shortTime(gate.checkedAt)} 看过`, `checked ${shortTime(gate.checkedAt)}`) : ''].filter(Boolean).map(esc);
-  const header = `<div style="display:flex;align-items:flex-start;gap:10px;padding:14px 12px 0 16px">${gcTile(gcStatus(o))}` +
+  const header = '<div style="display:flex;align-items:flex-start;gap:10px">' +
     '<div style="flex:1;min-width:0"><div style="display:flex;align-items:center;gap:2px;min-width:0">' +
-    `<span style="min-width:0;overflow-wrap:anywhere;font-size:15px;line-height:22px;font-weight:600">${titleHtml}</span>` +
+    `<span style="min-width:0;overflow-wrap:anywhere;font-size:16px;line-height:22px;font-weight:600">${titleHtml}</span>` +
     // 标题必须与链接文字一致。箭头由宿主填充，额外的 ↗ 文本会让手机把标题链接再画成按钮。
     (linkedTitle ? '<span data-ghost-icon="external-link" aria-hidden="true" style="display:inline-flex;flex:none;margin:0 2px 0 4px;width:13px;height:13px;font-size:12px;line-height:13px;color:var(--text-tertiary)"></span>' : '') +
     gcCopy(url) + '</div>' +
     `<div style="overflow-wrap:anywhere;font-size:12px;line-height:18px;color:var(--text-secondary)">${meta.join(GC_SEP)}</div></div>` +
     (v.gameId ? gcGear(!!ui.settingsOpen) : '') + '</div>';
 
+  const journey = gcJourney(o);
   const items = gcStatusItems(o, following || fs0 === 'paused' ? gate : null, v.pub);
   const confirmNow = ui.confirmPublishNow && !unavailable && o.canPublishNow && o.snapshot && o.snapshot === o.candidate && !o.live;
   const lines = confirmNow
@@ -708,7 +754,8 @@ function renderGameCard(input) {
   const status = (items.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px 14px">${items.join('')}</div>` : '') +
     lines.map(l => `<div style="margin-top:4px;overflow-wrap:anywhere">${esc(l)}</div>`).join('') +
     (note ? `<div style="margin-top:4px;color:var(--text-secondary);overflow-wrap:anywhere">${esc(note)}</div>` : '');
-  const statusArea = status ? `<div style="padding:8px 16px 0;font-size:12px;line-height:18px;color:var(--text-secondary)">${status}</div>` : '';
+  const statusArea = (journey ? gcHeadline(journey) + (journey.steps ? gcTrack(journey.steps) : '') : '') +
+    (status ? `<div style="margin-top:8px;font-size:12px;line-height:18px;color:var(--text-secondary)">${status}</div>` : '');
 
   let left = '';
   const acts = [];
@@ -756,15 +803,16 @@ function renderGameCard(input) {
     ? `<div${acts.length > 2 ? ' data-ghost-details' : ''} style="display:flex;min-width:0;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-left:auto">${acts.join('')}</div>`
     : '';
   const footer = left || buttons
-    ? `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 16px 14px">${left}${buttons}</div>`
-    : '<div style="height:14px"></div>';
-  const body = header + statusArea + footer + (ui.settingsOpen && v.gameId ? gcSettingsPanel(v) : '');
-  // 声明高度宁低勿高：宿主按实际内容量高只会往上调
+    ? `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding-top:12px">${left}${buttons}</div>` : '';
+  const body = `<div><div>${header}${statusArea}</div>${footer}${gcPoster(v.poster)}</div>` +
+    (ui.settingsOpen && v.gameId ? gcSettingsPanel(v) : '');
+  // 声明高度宁低勿高：宿主按实际内容量高只会往上调。最矮也要放得下海报
   const rows = (items.length ? 1 : 0) + lines.length + (note ? 1 : 0);
-  const height = 54 + (rows ? 8 + rows * 18 : 0) + (left || acts.length ? 58 : 14) + (ui.settingsOpen && v.gameId ? 170 : 0);
+  const text = 40 + (journey ? 30 + (journey.steps ? 35 : 0) : 0) + (rows ? 8 + rows * 18 : 0) + (footer ? 44 : 0);
+  const height = 30 + Math.max(144, text) + (ui.settingsOpen && v.gameId ? 170 : 0);
   return {
     height,
-    html: CARD_CSS + `<div data-ghost-placement="turn-end" data-ghost-width="full" style="overflow:hidden;border:1px solid var(--border-default);border-radius:12px;background:var(--surface-elevated);color:var(--text-primary);${GC_FONT};font-size:14px;line-height:1.5">${body}</div>`,
+    html: CARD_CSS + GC_CSS + `<div data-ghost-placement="turn-end" data-ghost-width="full" style="overflow:hidden;border:1px solid var(--border-default);border-radius:12px;background:var(--surface-elevated);color:var(--text-primary);${GC_FONT};font-size:14px;line-height:1.5">${body}</div>`,
   };
 }
 
@@ -1083,6 +1131,22 @@ async function loadGameView(gameId, st) {
   return { gameId, pub: st?.data || null, pubAt: st?.pubAt || '', follow: cur.follow, gate: cur.gate, settings: cur.settings, ui: st?.ui || {} };
 }
 
+// 海报：卡片只能引用本插件名下的图片，所以先把封面入库。同一张封面每次启动只入库一次；没成功就先用底色和表情，下次刷新再试
+const posters = new Map(); // gameId → { key, url }
+async function gamePoster(gameId, gameDir, snapshot) {
+  if (!gameId) return null;
+  try {
+    const have = posters.get(gameId);
+    const { poster } = await nodeCall('game/poster', { gameId, gameDir, snapshot, have: have?.key }, undefined, 10000);
+    if (!poster?.key) return poster || null;
+    if (poster.key === have?.key) return { ...poster, url: have.url };
+    const { data, ...rest } = poster;
+    const url = data ? await depositImage(data, 'game cover') : null;
+    if (url) posters.set(gameId, { key: poster.key, url });
+    return { ...rest, url };
+  } catch { return null; }
+}
+
 // 同一张卡可能同时有几次刷新（AI 的 follow_status、前置检查写了新状态）：先开始的晚读完时不能盖掉后开始的
 const cardRenders = new Map();
 const cardSends = new Map();
@@ -1090,6 +1154,7 @@ async function showGameCard(callId, st, extra = {}) {
   const gen = (cardRenders.get(callId) || 0) + 1;
   cardRenders.set(callId, gen);
   const v = await loadGameView(st.gameId, st);
+  v.poster = await gamePoster(st.gameId, st.gameDir || st.data?.gameDir || v.follow?.gameDir, gameView(v).o.snapshot);
   await serial(cardSends, callId, async () => {
     if (cardRenders.get(callId) !== gen) return;
     cardState.set(callId, st);

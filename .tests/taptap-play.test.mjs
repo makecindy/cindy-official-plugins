@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
@@ -2327,6 +2328,10 @@ test('尺寸与安全区和 dev/check-game.cjs 一致', { skip: NEEDS_REPO || (!
 // 发布等完 60 秒检查还没出结果：插件在后台接着查同一份快照，出结果后把卡片改成最终状态
 
 // main.js + 真 worker（跟进记录在临时目录）+ 假的 cindy_scheduler。CLI 是桩：读同目录的 status.json / review.json
+// 卡片上读得到的文字：去掉样式和标签，连续空白并成一个
+const cardText = html => html.replace(/<style>.*?<\/style>/gs, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
+const cardProgress = html => /data-ghost-progress="([^"]*)"/.exec(html)?.[1];
+
 function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, failUpdate = false, overview, managed = [], gid = GID, applied: applyResult } = {}) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-follow-main-')));
   const gameDir = path.join(tmp, 'game');
@@ -2378,9 +2383,15 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, fa
     const body = data ? { ok: true, data } : { ok: false, code: 'NOT_FOUND', message: 'schedule not found' };
     return { content: [{ type: 'text', text: JSON.stringify(body) }], isError: !data };
   } };
+  const deposits = [];
   const cindy = {
     request: strictHostRequest,
     send: async msg => {
+      if (msg.kind === 'deposit_media') {
+        const hash = createHash('sha256').update(Buffer.from(msg.data, 'base64')).digest('hex');
+        deposits.push(hash);
+        return { ok: true, url: `cindy-media://blobs/${hash}.webp` };
+      }
       if (msg.type === 'card-update') {
         const now = Date.now() + skew;
         // 带 sourceCallId 的（新调用收起旧卡）宿主会重新打开这张卡、重新计间隔
@@ -2434,7 +2445,7 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, fa
     return messages.filter(m => m.type === 'tool-result' && m.callId === callId).at(-1);
   };
   return {
-    tmp, gameDir, messages, sched, agentRuns, rows, setStatus,
+    tmp, gameDir, messages, sched, agentRuns, rows, setStatus, deposits,
     holdNextGet: () => { let release; holdGet = new Promise(r => { release = r; }); return release; },
     holdNextCardSend() {
       let release;
@@ -2493,7 +2504,7 @@ test('发布后检查还在进行：建一条绑定本任务的跟进自动化�
     assert.match(html, /data-ghost-live-label="跟进中"/);
     assert.match(html, /gc:pause/);
     assert.match(html, /打开测试版/);
-    assert.match(html, /发布检查中/);
+    assert.match(cardText(html), /发布 检查中/);
 
     // 同任务同目录再次发布，继续用同一张作品卡和自动化。
     await h.publish('pub2');
@@ -2501,7 +2512,7 @@ test('发布后检查还在进行：建一条绑定本任务的跟进自动化�
     const updated = h.card('pub');
     assert.equal(updated.sourceCallId, 'pub2');
     assert.equal(updated.supersededBy, undefined);
-    assert.match(updated.html, /发布检查中/);
+    assert.match(cardText(updated.html), /发布 检查中/);
     assert.equal(h.store.get(GID).cardId, 'pub');
     assert.equal(h.card('pub2'), undefined);
     assert.equal(h.rejected('pub').length, 0);
@@ -2531,13 +2542,14 @@ test('项目概览只刷新当前任务同目录已有的卡，展示本地变�
     assert.equal(h.card('other-task'), undefined);
     await inspect('status');
     assert.equal(h.card('pub').sourceCallId, 'status');
-    assert.match(h.card('pub').html, /本地有未发布改动.*本地自检未完成.*社区版已公开/);
+    assert.match(cardText(h.card('pub').html), /社区版 已公开，还没申请推荐.*本地有未发布改动.*本地自检未完成/);
     assert.doesNotMatch(h.card('pub').html, /should-not-be-rendered|自检完成/);
     overview.localChanges = false;
     overview.quality = { ran: true, quick: true, fix: [] };
     overview.application = { snapshot: 's3', status: 'reviewing' };
     await inspect('review');
-    assert.match(h.card('pub').html, /快速自检完成.*社区版已公开.*推荐评审中/);
+    assert.match(cardText(h.card('pub').html), /申请推荐 评审中.*快速自检完成/);
+    assert.equal(cardProgress(h.card('pub').html), 'success,running,queued');
     assert.doesNotMatch(h.card('pub').html, /本地有未发布改动|apply_recommend/);
     assert.equal(h.sched.length, 0);
     await h.publish('different', { autoFollow: false, sessionId: 'elsewhere' });
@@ -2603,6 +2615,87 @@ test('暂停跟进时保留不同版本的测试链接，标题只指向正式�
   assert.match(html, /data-ghost-details/);
   obs.url = testUrl;
   assert.doesNotMatch(ctx.renderGameCard(input).html, /data-ghost-link=/);
+});
+
+test('作品卡一句话说清在走哪条流程、走到哪一步，更新、申请推荐和社区版互不混淆', () => {
+  const ctx = { cindy: { onHostMessage() {} } };
+  vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), ctx);
+  const community = { snapshot: 's2', url: 'https://play.example.test/p/a' };
+  const base = { title: '星际', url: community.url, snapshot: 's2', check: 'passed', community };
+  const review = (kind, stage, extra) => ({ phase: stage, review: { kind, stage, ...extra } });
+  const cases = [
+    [{ phase: 'checking', check: 'running', community: null }, '发布 检查中', 'running', 'running,queued,queued'],
+    [{ phase: 'check_failed', check: 'rejected', community: null }, '发布 检查没通过', 'failure', 'failure,queued,queued'],
+    [{ phase: 'community' }, '社区版 已公开，还没申请推荐', 'success', 'success,queued,queued'],
+    [{ phase: 'community', recommended: true }, '社区版 已公开，更新还没送审', 'success', 'success,queued,queued'],
+    [{ phase: 'community', replace: 's1' }, '社区版 已公开，还没替换送审版', 'waiting', 'success,waiting,queued'],
+    [review('recommend', 'queued', { position: 3 }), '申请推荐 排队第 3 位', 'queued', 'success,running,queued'],
+    [review('update', 'queued', { position: 19 }), '更新评审 排队第 19 位', 'queued', 'success,running,queued'],
+    [review('update', 'needs_changes', { roundNumber: 2, blockingTotal: 3 }), '更新评审 第 2 轮 · 3 条要修改', 'failure', 'success,failure,queued'],
+    [review('recommend', 'needs_reply', { toAnswerTotal: 1 }), '申请推荐 1 条建议待答复', 'waiting', 'success,waiting,queued'],
+    [review('recommend', 'withdrawn'), '申请推荐 已撤回', 'cancelled', 'success,queued,queued'],
+    [{ ...review('update', 'approved'), live: true, recommended: true }, '更新评审 已通过，推荐版已更新', 'success', 'success,success,success'],
+    [{ phase: 'approved', live: true, recommended: true }, '推荐版 已上线，在推荐里', 'success', 'success,success,success'],
+    [{ phase: 'community', recommendationPaused: true }, '推荐版 推荐已暂停', 'waiting', 'success,waiting,queued'],
+    [{ phase: 'removed' }, '作品 已下架', 'waiting', undefined],
+  ];
+  for (const [obs, headline, status, progress] of cases) {
+    const { html } = ctx.renderGameCard({ gameId: GID, gate: { obs: { ...base, ...obs } }, follow: { state: 'active' } });
+    assert.ok(cardText(html).includes(headline), `${headline} ← ${cardText(html)}`);
+    assert.equal(/data-ghost-status="(\w+)"/.exec(html)?.[1], status, headline);
+    assert.equal(cardProgress(html), progress, headline);
+  }
+});
+
+test('作品卡的海报固定在卡片所说的那一版，同一张封面只入库一次', async () => {
+  const h = followHarness();
+  try {
+    // 只改宽度，得到两张合法但不同的封面
+    const cover = v => { const b = Buffer.from(TEST_COVER); b.writeUInt16LE(v === 'v1' ? 3 : 4, 26); return b; };
+    const img = data => `<img src="cindy-media://blobs/${createHash('sha256').update(data).digest('hex')}.webp" alt=""`;
+    const setCover = data => fs.writeFileSync(path.join(h.gameDir, 'cover.webp'), data);
+    const poster = () => /<div data-ghost-poster.*?<\/div>/.exec(h.card('pub').html)[0];
+    fs.writeFileSync(path.join(h.gameDir, 'game.json'), JSON.stringify({ title: '弹射球星', cover: 'cover.webp', poster: '#24476b', mark: '⚽' }));
+    setCover(cover('v1'));
+    await h.publish('pub');
+    assert.ok(poster().includes(img(cover('v1'))));
+    // 手机按第一行文字认标题，海报要排在正文后面
+    assert.ok(h.card('pub').html.indexOf('gc-title') < h.card('pub').html.indexOf('data-ghost-poster'));
+
+    // 本地换了封面还没发布：卡片说的还是原来那一版
+    setCover(cover('v2'));
+    await h.click('pub', 'gc:settings');
+    assert.ok(poster().includes(img(cover('v1'))));
+    // 工作区被收起也不丢
+    fs.renameSync(h.gameDir, h.gameDir + '-away');
+    await h.click('pub', 'gc:settings');
+    assert.ok(poster().includes(img(cover('v1'))));
+    fs.renameSync(h.gameDir + '-away', h.gameDir);
+    assert.equal(h.deposits.length, 1);
+    assert.equal(h.store.list().length, 1, '海报文件不当成跟进记录');
+
+    const worker = startWorker(h.tmp, 'unused');
+    try {
+      const next = await worker.request('game/poster', { gameId: GID, gameDir: h.gameDir, snapshot: 's3' });
+      assert.equal(next.poster.data, cover('v2').toString('base64'), '新版本换成新封面');
+      const again = await worker.request('game/poster', { gameId: GID, gameDir: h.gameDir, snapshot: 's3', have: next.poster.key });
+      assert.equal(again.poster.data, undefined);
+    } finally { await worker.close(); }
+  } finally { await h.close(); }
+});
+
+test('没有封面时用作品的底色和表情，读不到或不合法时留空底', () => {
+  const ctx = { cindy: { onHostMessage() {} } };
+  vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), ctx);
+  const poster = p => /<div data-ghost-poster.*$/s.exec(ctx.renderGameCard({ gameId: GID, gate: { obs: { phase: 'community', title: 'A' } }, poster: p }).html)[0];
+  assert.match(poster({ color: '#24476b', mark: '🚀' }), /background:#24476b".*🚀/);
+  const bad = poster({ color: 'red;position:fixed', mark: '<b>', url: 'https://example.test/a.png' });
+  assert.doesNotMatch(bad, /position:fixed|<b>|<img/);
+  assert.match(poster(null), /background:var\(--surface-chip\)/);
+  // 宿主会去掉 class，卡片样式不能按类名选
+  const { html } = ctx.renderGameCard({ gameId: GID, gate: { obs: { phase: 'community', title: 'A' } } });
+  assert.doesNotMatch(html.match(/<style>.*?<\/style>/gs).join(''), /[},>\s]\.[a-z]/i);
+  assert.match(html, /<div data-ghost-placement="turn-end" data-ghost-width="full"[^>]*><div><div>/);
 });
 
 test('手机作品卡把标题和设置留在头部，试玩链接只生成一个底栏按钮', async () => {
@@ -2908,7 +3001,7 @@ test('用户在设置里关掉自动跟进时，不建自动化，社区版送�
   try {
     await h.publish('pub');
     assert.equal(h.sched.length, 0);
-    assert.match(h.card('pub').html, /发布检查中/);
+    assert.match(cardText(h.card('pub').html), /发布 检查中/);
     assert.match(h.card('pub').html, /gc:follow/);
     const communityUrl = 'https://play.example/p/u-abcdefghjk';
     const community = { snapshot: 's2', channel: 'p', check: 'passed', url: communityUrl, played: false };
@@ -2918,13 +3011,13 @@ test('用户在设置里关掉自动跟进时，不建自动化，社区版送�
       application: app, game: { url: communityUrl, community, application: app },
     });
     assert.equal(h.sched.length, 0);
-    assert.match(h.card('pub').html, /社区版已公开/);
-    assert.match(h.card('pub').html, /推荐评审排队第 1 位/);
+    assert.equal(cardProgress(h.card('pub').html), 'success,running,queued', '社区版已公开，正在评审');
+    assert.match(cardText(h.card('pub').html), /申请推荐 排队第 1 位/);
     assert.match(h.card('pub').html, /gc:follow/);
     h.setStatus(st('passed', { live: true, app: 'queued' }), discuss('queued', 'wait', null, { state: 'queued', position: 2 }));
     await h.call('manage_game', 'apply', { action: 'recommend_apply' });
     assert.equal(h.sched.length, 0);
-    assert.match(h.card('pub').html, /推荐评审排队第 2 位/);
+    assert.match(cardText(h.card('pub').html), /申请推荐 排队第 2 位/);
     assert.match(h.card('pub').html, /gc:follow/);
     await h.click('pub', 'gc:follow');
     assert.equal(h.rows.size, 1);
@@ -2951,7 +3044,7 @@ test('AI 传 autoFollow: false 不能关掉用户的自动跟进；社区版发�
     assert.equal(h.store.get(GID).applicationId, 909);
     assert.equal(pubRes.result.follow?.state, 'active');
     assert.match(h.card('pub').html, /data-ghost-live/);
-    assert.match(h.card('pub').html, /推荐评审中/);
+    assert.match(cardText(h.card('pub').html), /申请推荐 评审中/);
 
     // 上游返回 changes_requested，前置检查叫醒任务，follow_status 返回完整阻断项和修复说明
     h.setStatus(
@@ -3009,7 +3102,8 @@ test('作品卡：发布检查没通过列出原因并去掉测试链接；转�
     const report = { rules: [{ id: 'r1', level: 'block', path: 'index.html', message: '不能加载外部脚本' }] };
     await h.publish('pub', { check: 'rejected', report });
     const html = h.card('pub').html;
-    assert.match(html, /发布检查没通过/);
+    assert.match(cardText(html), /发布 检查没通过/);
+    assert.equal(cardProgress(html), 'failure,queued,queued');
     assert.match(html, /index\.html/);
     assert.match(html, /不能加载外部脚本/);
     assert.doesNotMatch(html, /打开测试版|playtest\.html/);
@@ -3486,7 +3580,7 @@ test('explicit release does not wait for another click and treats a lost reply a
   assert.equal(result().released, snapshot);
   assert.equal(result().pending, undefined);
   const html = messages.filter(m => m.type === 'card-update').at(-1).html;
-  assert.match(html, /更新评审排队中|Update review queued/);
+  assert.match(cardText(html), /更新评审 排队中|Update review Queued/);
   assert.doesNotMatch(html, /confirm_submit:|confirm_release/);
   await call('lost');
   assert.equal(result().execution, 'unknown');
@@ -3533,7 +3627,7 @@ test('trial card takes one click, binds the displayed state, rejects stale or re
   assert.equal(writes.length, 1);
   assert.equal(writes[0].submitForReview, true);
   assert.deepEqual(JSON.parse(writes[0].expected), effect);
-  assert.match(card(), /推荐评审排队中|Review queued/);
+  assert.match(cardText(card()), /申请推荐 排队中|Recommendation Queued/);
   await publish(true);
   assert.equal(writes.length, 1);
   const result = messages.filter(m => m.type === 'tool-result').at(-1);
