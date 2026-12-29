@@ -3255,6 +3255,55 @@ test('暂停、停止或查询失败后，follow_status 只展示缓存，不按
   }
 });
 
+test('跟进结束后换个任务更新同一款游戏：发布前不拿上一版的结果出卡，发布后只出新版本的卡', async () => {
+  const h = followHarness();
+  try {
+    await h.publish('pub');
+    const approved = discuss('approved', 'done', 2, { state: 'approved' });
+    approved.application.kind = 'update';
+    h.setStatus(st('passed', { live: true, recommended: true }), approved);
+    await h.call('manage_game', 'wake', { action: 'follow_status' });
+    assert.equal(h.store.get(GID).state, 'ended');
+    assert.match(cardText(h.card('pub').html), /更新评审 已通过，推荐版已更新/);
+    const before = h.card('pub');
+
+    // 新任务动手前先查跟进：结果照样给 AI，但说明是上次的，不出卡，也不动原任务的卡
+    const { result } = await h.call('manage_game', 'look', { action: 'follow_status' }, 'next-task');
+    assert.equal(result.phase, 'approved');
+    assert.equal(result.follow.state, 'ended');
+    assert.equal(result.todo, 'wait');
+    assert.match(result.instructions, /上次跟进已结束.*overview/);
+    assert.doesNotMatch(result.instructions, /按卡片/);
+    assert.equal(h.card('look'), undefined);
+    assert.equal(h.card('pub'), before);
+
+    // 原任务里再查，只刷新原来那张
+    await h.call('manage_game', 'again', { action: 'follow_status' });
+    assert.equal(h.card('again'), undefined);
+    assert.equal(h.card('pub').sourceCallId, 'again');
+
+    // 真正发布后，卡片出在发布那一步，画的是新版本
+    h.setStatus({ ...st('running', { recommended: true }), latest: { id: 's3', check: 'running' } });
+    await h.publish('pub3', { snapshot: 's3', sessionId: 'next-task', game: { recommended: true, live: 's2' } });
+    assert.match(cardText(h.card('pub3').html), /快照 s3.*检查中/);
+    assert.doesNotMatch(h.card('pub3').html, /已通过，推荐版已更新|跟进已结束/);
+    assert.equal(h.card('look'), undefined);
+  } finally { await h.close(); }
+});
+
+test('别的任务还在跟进或已暂停时，follow_status 照常出卡，可以从卡上接手', async () => {
+  for (const mode of ['active', 'paused']) {
+    const h = followHarness();
+    try {
+      await h.publish('pub');
+      if (mode === 'paused') await h.click('pub', 'gc:pause');
+      const { result } = await h.call('manage_game', 'look', { action: 'follow_status' }, 'next-task');
+      assert.equal(result.todo, 'wait', mode);
+      assert.match(h.card('look').html, mode === 'paused' ? /已暂停跟进/ : /跟进中/, mode);
+    } finally { await h.close(); }
+  }
+});
+
 test('暂停发生在查询成功之后，follow_status 返回时收回自动修改指令', async () => {
   const h = followHarness();
   try {

@@ -1485,8 +1485,11 @@ async function handleFollowAction(callId, args, { workdir, sessionId }) {
   const checked = rec.state === 'active' && rec.sessionId === sessionId
     ? await followCheck(cur.gameId, { ack: true }) : null;
   const here = (rec.cardSessionId || rec.sessionId) === sessionId;
-  const cardId = here ? await placeGameCard(callId, st) : callId;
-  if (!here) await showGameCard(callId, st);
+  // 跟进结束后只剩上一轮的结果。可以刷新这个任务里已有的卡，但不新出卡：
+  // 换个任务更新同一款游戏时，还没发布就会先看到上一版的「已通过，推荐版已更新」。
+  const ended = rec.state === 'ended';
+  const cardId = here ? await placeGameCard(callId, st, { existingOnly: ended }) : ended ? null : callId;
+  if (!here && !ended) await showGameCard(callId, st);
   const fresh = await followGet({ gameId: cur.gameId });
   rec = fresh.follow || rec;
   const gate = fresh.gate;
@@ -1496,7 +1499,8 @@ async function handleFollowAction(callId, args, { workdir, sessionId }) {
     !gate.errors && checked.autoFix === (rec.autoFix !== false) &&
     rec.startedAt === checked.follow?.startedAt && rec.scheduleId === checked.follow?.scheduleId;
   const todo = verified ? followTodo(rec, gate) : 'wait';
-  let instructions = !activeHere ? '当前任务的跟进未开启。按卡片查看状态，等作者决定。'
+  let instructions = rec.state === 'ended' ? '上次跟进已结束，这里是 checkedAt 那时的结果，不代表现在的线上状态，也不包括之后的改动。要看最新状态用 overview。'
+    : !activeHere ? '当前任务的跟进未开启。按卡片查看状态，等作者决定。'
     : !verified ? '这次没能确认最新状态。请稍后重新查询，在确认前不要按缓存里的意见修改或发布。'
     : '没有需要做的事，跟进会继续。';
   let event, release;
