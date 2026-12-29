@@ -369,3 +369,49 @@ test('a host generation reset and subsequent growth keep every turn ID distinct'
   }
   assert.deepEqual(changes(), Array(4).fill(['start', 'complete']).flat());
 });
+
+test('builtin receiver updates state in-process without host childSpawn', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-builtin-inproc-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const manifest = JSON.parse(fs.readFileSync(path.join(plugin, 'ghost.json'), 'utf8'));
+  assert.equal(manifest.node.childSpawn, undefined);
+  assert.equal(manifest.node.entries, undefined);
+
+  const open = invokeWorker(dir, 'counter_open', { configPath: '', revisionHigh: null, selectionSeq: null });
+  assert.equal(open.ok, true, open.code);
+
+  const selected = {
+    v: 1, hook_event_name: 'SelectedSessionChanged', kind: 'snapshot',
+    session_id: 's1', revision: 1, turnId: '1', state: 'running', selectionSeq: 1,
+  };
+  const updated = {
+    v: 1, hook_event_name: 'TaskStateChanged', kind: 'change', change: 'complete',
+    session_id: 's1', revision: 2, turnId: '1', state: 'completed',
+  };
+  const toolEvent = {
+    v: 1, hook_event_name: 'HarnessEvent', kind: 'observation',
+    session_id: 's1', seq: 42, hostEvent: 'did-tool-execution', event: 'tool_use',
+    metadata: { toolName: 'Bash', toolUseId: 'tu-1' },
+  };
+  for (const event of [selected, updated, toolEvent]) {
+    const res = invokeWorker(dir, 'dispatch', { configPath: '', producerId: open.producerId, event });
+    assert.deepEqual(res, { ok: true, delivered: 1 });
+  }
+
+  const { stateFilename } = require('../../cindy-hooks/node/paths.cjs');
+  const file = await stateFilename(true, { home: dir, env: { LOCALAPPDATA: dir, XDG_STATE_HOME: dir } });
+  const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(state.selectedSessionId, 's1');
+  assert.equal(state.selectionSeq, 1);
+  assert.equal(state.view.state, 'completed');
+  assert.equal(state.view.revision, 2);
+  assert.deepEqual(state.lastHarnessEvent, toolEvent);
+
+  fs.chmodSync(file, 0o400);
+  try {
+    const failed = invokeWorker(dir, 'dispatch', { configPath: '', producerId: open.producerId, event: toolEvent });
+    assert.deepEqual(failed, { ok: false, code: 'HOOK_FAILED', failed: 1, delivered: 0 });
+  } finally {
+    fs.chmodSync(file, 0o600);
+  }
+});

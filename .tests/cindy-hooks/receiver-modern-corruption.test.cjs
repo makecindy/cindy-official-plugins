@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { stateFilename } = require('../../cindy-hooks/node/paths.cjs');
 
 const plugin = path.resolve(__dirname, '../../cindy-hooks');
 const observation = { v: 1, hook_event_name: 'HarnessEvent', kind: 'observation',
@@ -39,26 +40,19 @@ test('receipt path check accepts local aliases and rejects sibling and escaping 
   assert.equal(insideFixture(root, path.join(escape, 'state.json')), false);
 });
 
-// Only the desktop spawnEntry transport is substituted. Record the real receiver's exit
-// code before the worker maps child failures to a public dispatch receipt.
-function fixture(t) {
+// Built-in delivery runs in-process inside the worker and must never invoke spawnEntry.
+async function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'receiver-worker-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const bridge = path.join(dir, 'bridge.cjs');
-  const trace = path.join(dir, 'receipt.json');
   fs.writeFileSync(bridge, `
-    const fs = require('node:fs'), path = require('node:path');
-    global.__CINDY_NODE__ = { spawnEntry(entry, args) {
-      if (entry !== 'node/receive.cjs') throw Error('unexpected entry');
-      const child = require('node:child_process').spawn(process.execPath,
-        [path.join(process.env.PLUGIN_DIR, entry), ...args], {windowsHide:true});
-      child.once('close', exit => fs.writeFileSync(process.env.EXIT_TRACE,
-        JSON.stringify({exit, file:args[0]})));
-      return child;
+    global.__CINDY_NODE__ = { spawnEntry() {
+      throw new Error('builtin receiver must not spawn child processes');
     }};
   `);
   const env = { ...process.env, HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir,
-    XDG_STATE_HOME: dir, PLUGIN_DIR: plugin, EXIT_TRACE: trace };
+    XDG_STATE_HOME: dir };
+  const file = await stateFilename(true, { home: dir, env });
   let producerId;
   function open() {
     const opened = spawnSync(process.execPath, [path.join(plugin, 'node/worker.cjs')], {
@@ -74,7 +68,6 @@ function fixture(t) {
     return counters;
   }
   function dispatch(event) {
-    fs.rmSync(trace, {force:true});
     const child = spawnSync(process.execPath, ['-r', bridge, path.join(plugin, 'node/worker.cjs')], {
       env, encoding: 'utf8', windowsHide: true, timeout: 15000,
       input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'dispatch',
@@ -82,9 +75,8 @@ function fixture(t) {
     });
     assert.ifError(child.error);
     assert.equal(child.status, 0, child.stderr);
-    const receipt = JSON.parse(fs.readFileSync(trace));
-    assert.ok(insideFixture(dir, receipt.file));
-    return { ...receipt, result: JSON.parse(child.stdout).result };
+    assert.ok(insideFixture(dir, file));
+    return { file, result: JSON.parse(child.stdout).result };
   }
   open();
   return { open, dispatch };
@@ -103,10 +95,9 @@ for (const [label, initial, damage] of [
   ['negative view revision', selected, state => { state.view.revision = -1; }],
   ['non-boolean view needsSnapshot', selected, state => { state.view.needsSnapshot = 'false'; }],
 ]) {
-  test('real worker preserves damaged state: ' + label, t => {
-    const { open, dispatch } = fixture(t);
+  test('real worker preserves damaged state: ' + label, async t => {
+    const { open, dispatch } = await fixture(t);
     const seed = dispatch(initial);
-    assert.equal(seed.exit, 0);
     assert.deepEqual(seed.result, ok);
     const file = seed.file;
     const state = JSON.parse(fs.readFileSync(file));
@@ -123,7 +114,6 @@ for (const [label, initial, damage] of [
     assert.deepEqual(fs.readFileSync(file), before);
     const observed = dispatch(observation);
     const after = fs.readFileSync(file);
-    assert.equal(observed.exit, 1);
     assert.deepEqual(observed.result, { ok: false, code: 'HOOK_FAILED', failed: 1, delivered: 0 });
     assert.deepEqual(after, before);
     assert.deepEqual(backupBytes(file), []);
@@ -131,7 +121,6 @@ for (const [label, initial, damage] of [
     const recovered = dispatch(snapshot);
     const repaired = fs.readFileSync(file);
     const saved = backupBytes(file);
-    assert.equal(recovered.exit, 0);
     assert.deepEqual(recovered.result, ok);
     assert.deepEqual(saved, [before]);
     const next = JSON.parse(repaired);
@@ -145,7 +134,6 @@ for (const [label, initial, damage] of [
     assert.equal(latest.selectionSeq, snapshot.selectionSeq);
     assert.equal(latest.revisionHigh, snapshot.revision);
     const ordinary = dispatch(observation);
-    assert.equal(ordinary.exit, 0);
     assert.deepEqual(ordinary.result, ok);
     assert.deepEqual(JSON.parse(fs.readFileSync(file)).lastHarnessEvent, observation);
     assert.deepEqual(backupBytes(file), [before]);

@@ -32,10 +32,14 @@ function applyEvent(state, sessions, event) {
   }
 }
 
+async function receiveEvent(filename, event, waitMs) {
+  await withStateLock(filename, () => updateState(filename, event), waitMs);
+}
+
 async function receive() {
   const filename = process.argv[2];
   const event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await buffer(process.stdin)));
-  await withStateLock(filename, () => updateState(filename, event));
+  await receiveEvent(filename, event);
 }
 
 async function updateState(filename, event) {
@@ -49,7 +53,11 @@ async function updateState(filename, event) {
   await writeState(filename, state);
 }
 
+module.exports = { applyEvent, updateState, receiveEvent };
+
 // The Cindy utility process retains its parent port after stdin reaches EOF.
-receive().then(() => process.exit(0), error => {
-  process.stderr.write(error.message + '\n', () => process.exit(1));
-});
+if (require.main === module) {
+  receive().then(() => process.exit(0), error => {
+    process.stderr.write(error.message + '\n', () => process.exit(1));
+  });
+}
