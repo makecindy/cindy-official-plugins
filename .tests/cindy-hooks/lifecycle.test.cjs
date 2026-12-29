@@ -211,8 +211,8 @@ function openWorker(t, dir, {hostExecutable, searchPath, systemAlias} = {}) {
           realpath(file === process.env.TEST_SYSTEM_NODE_ALIAS ? node : file, ...args);
       }
     }
-    global.__CINDY_NODE__ = {spawnEntry(entry, args) {
-      return spawn(node, [path.join(process.env.PLUGIN_UNDER_TEST, entry), ...args], {windowsHide: true});
+    global.__CINDY_NODE__ = {spawnEntry() {
+      throw new Error('builtin receiver must not spawn child processes');
     }};
   `);
   const worker = spawn(process.execPath, ['--require', bridge, path.join(plugin, 'node/worker.cjs')], {

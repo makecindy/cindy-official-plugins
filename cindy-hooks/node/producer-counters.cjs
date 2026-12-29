@@ -318,7 +318,7 @@ async function dispatchReserved(params, dispatch) {
       (event.hook_event_name !== 'SelectedSessionChanged' && Object.hasOwn(event, 'selectionSeq'))) fail('INVALID_EVENT');
   if (cursor != null && (!id(event.session_id) || !validCursor(cursor))) fail('COUNTER_INVALID_CURSOR');
   if (foreground != null && (!id(foreground.key) || !validForeground(foreground.entries))) fail('COUNTER_INVALID_FOREGROUND');
-  return transaction(async file => {
+  return transaction(async (file, receiverFile) => {
     const ledger = await readLedger(file);
     if (!ledger || ledger.producerId !== producerId) fail('COUNTER_PRODUCER_STALE');
     const scoped = ledger.schemaVersion === 2;
@@ -356,7 +356,7 @@ async function dispatchReserved(params, dispatch) {
       ledger.foregrounds = upsert(ledger.foregrounds, foreground.key, foreground.entries, Infinity);
     }
     if (before !== JSON.stringify(ledger)) await writeState(file, ledger, true);
-    const result = await dispatch(params, registration);
+    const result = await dispatch(params, registration, receiverFile);
     if (scoped) {
       // Only the receiver can attest what it actually applied. Checkpoint the
       // resulting state before returning the receipt, including partial delivery.

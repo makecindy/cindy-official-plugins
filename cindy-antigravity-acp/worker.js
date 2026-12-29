@@ -414,6 +414,8 @@ function runAccountLogin(accountDir, timeoutMs) {
       reply({ jsonrpc: '2.0', method: 'progress', params: { stage: 'waiting-for-browser' } });
     }, (id) => {
       reply({ jsonrpc: '2.0', method: 'login-recovery', params: { id } });
+    }, ({ version, error }) => {
+      reply({ jsonrpc: '2.0', method: 'legacy-login-hint', params: { version, error } });
     });
   }).then((result) => {
     if (result && result.ok) {

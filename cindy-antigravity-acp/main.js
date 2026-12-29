@@ -743,6 +743,21 @@
       }).catch(function () { /* Confirmation is optional. Keep the original login running. */ });
       return;
     }
+    if (message?.type === 'event' && message.name === 'node-notification' && message.method === 'legacy-login-hint') {
+      var legacyVersion = typeof message.params?.version === 'string' ? message.params.version.trim() : '';
+      if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(legacyVersion) || typeof cindy.confirm !== 'function') return;
+      var zhLegacy = locale === 'zh-CN';
+      Promise.resolve().then(function () {
+        return cindy.confirm({
+          body: zhLegacy
+            ? '当前本机 Antigravity CLI 版本（' + legacyVersion + '）低于 1.6.0，添加或登录账号时可能出现登录页黑屏或白屏。请前往「插件 → Antigravity」设置页更新 CLI 到 1.6.0 及以上版本后重试。'
+            : 'Installed Antigravity CLI (' + legacyVersion + ') is older than 1.6.0, which can show a blank sign-in page. Update the CLI to 1.6.0 or newer in Plugins → Antigravity settings and try again.',
+          confirmText: zhLegacy ? '知道了' : 'OK',
+          cancelText: zhLegacy ? '关闭' : 'Close',
+        });
+      }).catch(function () { /* Guidance dialog is optional. */ });
+      return;
+    }
     if (message && message.type === 'event' && message.name === 'node-notification'
         && (message.method === 'account-ready' || message.method === 'model-sources-changed')) {
       // Pool membership or an account's model set changed: wait for persisted state, then coalesce

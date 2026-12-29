@@ -397,7 +397,7 @@ async function browserLogin(agyPath, options, state, timeoutMs) {
  * @returns {Promise<{ ok: true, tier?: { name: string } } | { ok: false, error: 'busy' | 'not-installed'
  *   | 'unsupported' | 'cancelled' | 'timeout' | 'failed', detail?: string }>}
  */
-async function login(options, onProgress, onRecovery) {
+async function login(options, onProgress, onRecovery, onLegacyLoginIssue) {
   if (activeLogin) return { ok: false, error: 'busy' };
   const accountDir = options && typeof options.accountDir === 'string' && options.accountDir ? options.accountDir : undefined;
   if (accountDir) {
@@ -417,6 +417,15 @@ async function login(options, onProgress, onRecovery) {
   const ticker = setInterval(() => { if (onProgress) onProgress(); }, PROGRESS_INTERVAL_MS);
   const log = recovery.supported && onRecovery ? openStatusLog() : null;
   const isolation = accountDir ? isolationGuard(accountDir, options) : null;
+  let legacyAuthVersion = null;
+  let recoveryOffered = false;
+  let legacyFailureError = null;
+  const notifyRecovery = onRecovery
+    ? (id) => {
+        recoveryOffered = true;
+        onRecovery(id);
+      }
+    : undefined;
   try {
     let existingStore = null;
     if (accountDir) {
@@ -481,11 +490,23 @@ async function login(options, onProgress, onRecovery) {
       if (isCancelled(state)) return { ok: false, error: 'cancelled' };
       result = await browserLogin(agyPath, options, state, timeoutMs);
     } else {
-      state.recovery = recovery.watchLogin(state.agy, log, onRecovery);
+      const detectedVersion = state.agy.init.agentInfo?.version;
+      const legacyVersion = typeof detectedVersion === 'string' && detectedVersion.trim() ? detectedVersion.trim() : null;
+      state.recovery = recovery.watchLogin(state.agy, log, notifyRecovery);
       try {
         result = await state.agy.call('authenticate', { methodId: GOOGLE_METHOD }, timeoutMs);
+      } catch (error) {
+        if (legacyVersion) {
+          legacyAuthVersion = legacyVersion;
+          legacyFailureError = isCancelled(state) ? 'cancelled' : (error && error.code === 'TIMEOUT' ? 'timeout' : 'failed');
+        }
+        throw error;
       } finally {
         state.recovery?.stop();
+      }
+      if (legacyVersion && isCancelled(state)) {
+        legacyAuthVersion = legacyVersion;
+        legacyFailureError = 'cancelled';
       }
     }
     if (isCancelled(state)) return { ok: false, error: 'cancelled' };
@@ -532,7 +553,15 @@ async function login(options, onProgress, onRecovery) {
     }
     if (activeLogin === state) activeLogin = null;
     log?.remove();
-    if (isCancelled(state)) return { ok: false, error: 'cancelled' };
+    const cancelled = isCancelled(state);
+    if (legacyAuthVersion && !recoveryOffered && legacyFailureError && typeof onLegacyLoginIssue === 'function') {
+      try {
+        onLegacyLoginIssue({ version: legacyAuthVersion, error: legacyFailureError });
+      } catch {
+        // Optional hint callback must never mask the login result.
+      }
+    }
+    if (cancelled) return { ok: false, error: 'cancelled' };
     if (closeError) throw closeError;
   }
 }

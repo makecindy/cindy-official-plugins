@@ -6,7 +6,7 @@
   "author": "Alan Z",
   "icon": "assets/icon.png",
   "version": "0.3.3",
-  "releaseNotes": "修复首次升级时，未使用的内置状态文件损坏会阻止原版 v1 接收器从可信任务版本、会话选择序号和轮次记录恢复的问题。切换到其他接收器时会重新校验计数适用范围。",
+  "releaseNotes": "内置接收器改为在常驻 Worker 进程内更新状态，不再为每条事件冷启动子进程，解决未配置 hooks.json 时的 CPU 飙高与桌面端退出卡死问题。",
   "locales": {
     "zh-CN": "locales/zh-CN.json",
     "en": "locales/en.json",
@@ -60,11 +60,7 @@
     "entry": "node/worker.cjs",
     "protocol": "json-rpc-stdio",
     "lifecycle": "on-demand",
-    "idleTimeoutSeconds": 120,
-    "childSpawn": true,
-    "entries": [
-      "node/receive.cjs"
-    ]
+    "idleTimeoutSeconds": 120
   },
   "pick": true
 }
