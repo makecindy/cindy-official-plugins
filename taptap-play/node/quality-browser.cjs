@@ -31,19 +31,21 @@ function browserArgs(env = process.env) {
 // Cindy's Windows plugin worker runs with an allowlisted env that omits ProgramFiles
 // and ProgramFiles(x86). Resolve machine-wide Chrome/Edge here before invoking the
 // unpatched bundled CLI so sync-cli.mjs never overwrites the Windows fallback.
-function windowsBrowserCandidates(env = process.env, pathApi = path.win32) {
-  const getEnv = (name) => {
-    const direct = typeof env[name] === 'string' ? env[name].trim() : '';
-    if (direct) return direct;
-    const lower = name.toLowerCase();
-    for (const k of Object.keys(env)) {
-      if (k.toLowerCase() === lower && typeof env[k] === 'string') {
-        const val = env[k].trim();
-        if (val) return val;
-      }
+function readEnvCaseInsensitive(env, name) {
+  const direct = typeof env[name] === 'string' ? env[name].trim() : '';
+  if (direct) return direct;
+  const lower = name.toLowerCase();
+  for (const k of Object.keys(env)) {
+    if (k.toLowerCase() === lower && typeof env[k] === 'string') {
+      const val = env[k].trim();
+      if (val) return val;
     }
-    return '';
-  };
+  }
+  return '';
+}
+
+function windowsBrowserCandidates(env = process.env, pathApi = path.win32) {
+  const getEnv = (name) => readEnvCaseInsensitive(env, name);
   const rawDrive =
     [getEnv('SystemDrive'), getEnv('HOMEDRIVE'), 'C:']
       .map((v) => v.replace(/[\\/]+$/, ''))
@@ -72,7 +74,7 @@ function windowsBrowserCandidates(env = process.env, pathApi = path.win32) {
 }
 
 function resolveWindowsBrowser(env = process.env, existsSync = fs.existsSync, pathApi = path.win32) {
-  const browserEnv = env.XD_QUALITY_BROWSER || env.CHROME;
+  const browserEnv = readEnvCaseInsensitive(env, 'XD_QUALITY_BROWSER') || readEnvCaseInsensitive(env, 'CHROME');
   if (browserEnv && existsSync(browserEnv)) return { path: browserEnv, source: 'env' };
   for (const candidate of windowsBrowserCandidates(env, pathApi)) {
     if (existsSync(candidate)) return { path: candidate, source: 'system' };
@@ -84,6 +86,9 @@ function applyWindowsBrowserEnv(env = process.env, { platform = process.platform
   if (platform !== 'win32') return null;
   const found = resolveWindowsBrowser(env, existsSync);
   if (found && found.source === 'system') {
+    for (const k of Object.keys(env)) {
+      if (k !== 'XD_QUALITY_BROWSER' && k.toLowerCase() === 'xd_quality_browser') delete env[k];
+    }
     env.XD_QUALITY_BROWSER = found.path;
     return found.path;
   }

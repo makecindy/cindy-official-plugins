@@ -497,6 +497,23 @@ test('Windows browser fallback preserves env override priority, existing root or
   assert.equal(applyWindowsBrowserEnv(chromeOverride, { platform: 'win32', existsSync: () => true }), 'C:\\other\\chrome.exe');
   assert.equal(chromeOverride.XD_QUALITY_BROWSER, undefined);
 
+  // Case-insensitive env lookup on copied plain env objects (e.g. { ...process.env } on Windows).
+  const lowerChrome = { chrome: 'C:\\lower\\chrome.exe', PROGRAMFILES: 'C:\\Program Files' };
+  assert.deepEqual(resolveWindowsBrowser(lowerChrome, () => true), {
+    path: 'C:\\lower\\chrome.exe',
+    source: 'env',
+  });
+  assert.equal(applyWindowsBrowserEnv(lowerChrome, { platform: 'win32', existsSync: () => true }), 'C:\\lower\\chrome.exe');
+  assert.equal(lowerChrome.XD_QUALITY_BROWSER, undefined);
+
+  const lowerBrowser = { xd_quality_browser: 'C:\\lower\\custom.exe', chrome: 'C:\\lower\\chrome.exe' };
+  assert.deepEqual(resolveWindowsBrowser(lowerBrowser, () => true), {
+    path: 'C:\\lower\\custom.exe',
+    source: 'env',
+  });
+  assert.equal(applyWindowsBrowserEnv(lowerBrowser, { platform: 'win32', existsSync: () => true }), 'C:\\lower\\custom.exe');
+  assert.equal(lowerBrowser.XD_QUALITY_BROWSER, undefined);
+
   // Existing PROGRAMFILES -> PROGRAMFILES(X86) -> LOCALAPPDATA -> ProgramW6432 -> fixed drive order.
   const ordered = windowsBrowserCandidates({
     ProgramFiles: 'D:\\PF',
