@@ -1636,7 +1636,7 @@ test('同一任务里每款游戏只在第一次自动打开右侧栏，明确�
       node: { request: async ({ method, params }) => {
         if (method === 'preview/start') {
           h.params.push(params);
-          const gameDir = '/workspace' + (params.dir ? '/' + params.dir : '');
+          const gameDir = path.posix.resolve('/workspace', params.dir || '.');
           const previewCards = Object.entries(cards).filter(([, st]) => st.sessionId === params.sessionId && st.data.gameDir === gameDir).map(([id]) => id);
           return { ok: true, result: { ok: true, gameDir, previewCards, studioUrl: `http://localhost:8792/_studio/?view=${params.view || 'single'}` } };
         }
@@ -1647,6 +1647,7 @@ test('同一任务里每款游戏只在第一次自动打开右侧栏，明确�
     };
     vm.runInNewContext(plugin, { cindy });
     h.call = (callId, args = {}, session_id = 'sess-origin') => h.dispatch({ type: 'tool-call', tool: 'preview_game', callId, args: { ...args, session_context: localSessionContext({ session_id }) } });
+    h.click = (callId, actionId) => h.dispatch({ type: 'event', name: 'card-action', callId, actionId });
     return h;
   };
   const h = setup();
@@ -1683,6 +1684,24 @@ test('同一任务里每款游戏只在第一次自动打开右侧栏，明确�
   await restarted.call('after-restart');
   await restarted.call('after-restart-c', { dir: 'c' });
   assert.deepEqual(restarted.opened, []);
+
+  h.opened.length = 0;
+  await h.call('button-first', { dir: 'd', openBrowser: false });
+  await h.click('button-first', 'open_single');
+  await h.call('after-button', { dir: 'd' });
+  assert.deepEqual(h.opened, [open('single')]);
+
+  h.opened.length = 0;
+  h.previewOk = false;
+  await h.call('button-retry', { dir: 'e' });
+  await h.click('button-retry', 'open_single');
+  assert.equal(cards['button-retry'].sidebarOpened, false);
+  h.previewOk = true;
+  await h.click('button-retry', 'open_single');
+  assert.equal(cards['button-retry'].sidebarOpened, true);
+  const afterButton = setup();
+  await afterButton.call('after-button-restart', { dir: 'e' });
+  assert.deepEqual(afterButton.opened, []);
 
   for (const st of Object.values(cards)) delete st.sidebarOpened;
   const upgraded = setup();

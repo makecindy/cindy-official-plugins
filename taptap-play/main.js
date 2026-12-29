@@ -1722,7 +1722,7 @@ async function handleToolCall(msg) {
         const refresh = !liveCards.has(key) || st.data.title !== r.title || st.data.gameId !== r.gameId || st.data.hasNewer;
         liveCards.set(key, existing);
         st.data = { ...st.data, ...r, hasNewer: false };
-        st.sidebarOpened = sidebarOpened;
+        st.sidebarOpened = st.sidebarOpened || sidebarOpened;
         cardState.set(existing, st);
         if (refresh) await sendCard(existing, renderPreviewCard(st.data), { sourceCallId: callId });
         const { qrPngBase64: _o, ...cleanAgain } = r;
@@ -2475,6 +2475,7 @@ async function handleCardAction(msg) {
           cardState.set(callId, st);
           url = actionId === 'open_wall' ? preview.wallUrl : actionId === 'open_mocksdk' ? preview.mockSdkUrl : preview.studioUrl;
           opened = await openSidebar(url, targetSid);
+          if (opened?.ok) st.sidebarOpened = true;
         } catch (e) {
           opened = e?.result || { ok: false, message: e?.message };
         }
