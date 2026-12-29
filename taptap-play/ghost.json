@@ -8,7 +8,7 @@
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
   "version": "0.15.2",
   "author": "zqchris",
-  "releaseNotes": "The game card now shows the game's cover on the left, in the same 3:4 shape players see on TapTap Play. Click it to enlarge.\nEach card says which step the game is in (publishing, community version, recommendation or update review) and shows a three-step progress bar, so you can tell games apart at a glance.",
+  "releaseNotes": "Synced the bundled taptap-play CLI with the latest open-publishing guide and self-check.\nSelf-checks now prefer your hardware GPU when available and fall back to software rendering only when needed.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",

@@ -20,6 +20,7 @@ if (process.argv[2] === '__taptap_cli' || process.argv[2] === '__taptap_quality'
   // 打包时按 binary-dependencies.json 从 npm 收进插件根目录的 vendor/
   const pw = require('node:path').join(__dirname, '..', 'vendor', 'playwright-core');
   if (!process.env.XD_QUALITY_PLAYWRIGHT && require('node:fs').existsSync(pw)) process.env.XD_QUALITY_PLAYWRIGHT = pw;
+  if (process.argv[4] === 'quality') require('./quality-browser.cjs').applyWindowsBrowserEnv(process.env);
   process.argv = [process.argv[0], cliBin, ...process.argv.slice(4)];
   const ready = pooled ? require('./quality-browser.cjs').connectClient(process.stdin) : Promise.resolve();
   ready.then(() => import(require('node:url').pathToFileURL(cliBin).href)).catch(err => {
@@ -286,7 +287,7 @@ function diag(line) {
 }
 
 // 起一个 CLI 子进程：在 Cindy 里走宿主代启（spawnEntry），普通 Node（测试、命令行）直接 spawn
-const { QualityBrowsers, browserPath } = require('./quality-browser.cjs');
+const { QualityBrowsers, applyWindowsBrowserEnv, browserPath } = require('./quality-browser.cjs');
 const qualityBrowsers = new QualityBrowsers({ log: diag });
 
 async function spawnCliProcess(cliArgs, dir, timeoutMs, onProgress, creatorApproval) {
@@ -313,6 +314,7 @@ async function runChild(cliArgs, dir, timeoutMs, lease, onProgress, creatorAppro
   } else {
     const env = { ...process.env };
     if (!env.XD_QUALITY_PLAYWRIGHT && fs.existsSync(VENDOR_PLAYWRIGHT)) env.XD_QUALITY_PLAYWRIGHT = VENDOR_PLAYWRIGHT;
+    if (cliArgs[0] === 'quality') applyWindowsBrowserEnv(env);
     const argv = lease || creatorApproval !== undefined ? [__filename, ...entry] : [CLI_BIN, ...cliArgs];
     child = spawn(process.execPath, argv, { cwd: dir, env, stdio: [lease ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
   }
