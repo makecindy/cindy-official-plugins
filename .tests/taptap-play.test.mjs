@@ -2836,6 +2836,48 @@ test('本地已经改过时，作品卡的海报从线上那一版读取', async
   } finally { await h.close(); }
 });
 
+test('线上海报在无长度的配置或封面超限时立即停止读取', { timeout: 3500 }, async t => {
+  const configSnapshot = '1'.repeat(20);
+  const coverSnapshot = '2'.repeat(20);
+  const config = JSON.stringify({ cover: 'cover.webp', poster: '#24476b', mark: '⚽' });
+  const closedResponses = [];
+  const server = http.createServer((req, res) => {
+    if (req.url === `/${GID}/${configSnapshot}/game.json`) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.write(Buffer.alloc(256 * 1024 + 1));
+    } else if (req.url === `/${GID}/${coverSnapshot}/game.json`) {
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(config);
+    } else if (req.url === `/${GID}/${coverSnapshot}/cover.webp`) {
+      res.writeHead(200, { 'Content-Type': 'image/webp' });
+      res.write(Buffer.alloc(300 * 1024 + 1));
+    } else {
+      return res.writeHead(404).end();
+    }
+    // 超限响应不主动结束，确认插件在 4 秒的总超时前关闭连接。
+    closedResponses.push(once(res, 'close'));
+  }).listen(0, '127.0.0.1');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  await once(server, 'listening');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-poster-limit-'));
+  const worker = startWorker(tmp, path.join(tmp, 'stub-cli.mjs'), {
+    TAPTAP_PLAY_CONTENT_URL: `http://127.0.0.1:${server.address().port}/`,
+  });
+  try {
+    const load = snapshot => worker.request('game/poster', { gameId: GID, snapshot }).then(r => r.poster);
+    const [oversizedConfig, oversizedCover] = await Promise.all([load(configSnapshot), load(coverSnapshot)]);
+    assert.equal(closedResponses.length, 2);
+    await Promise.all(closedResponses);
+    assert.equal(oversizedConfig, null);
+    assert.deepEqual(oversizedCover, { snapshot: coverSnapshot, color: '#24476b', mark: '⚽', key: null });
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('同时刷新作品卡只入库一次相同封面，暂时失败后可以重试', async () => {
   const requests = [];
   const deposits = [];

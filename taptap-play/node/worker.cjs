@@ -1457,8 +1457,16 @@ async function fetchPosterFile(url, type, maxBytes, signal) {
     await res.body?.cancel();
     return null;
   }
-  const bytes = Buffer.from(await res.arrayBuffer());
-  return bytes.length && bytes.length <= maxBytes ? bytes : null;
+  if (!res.body) return null;
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of res.body) {
+    length += chunk.byteLength;
+    // 提前退出会取消响应流，其余内容不用再读。
+    if (length > maxBytes) return null;
+    chunks.push(chunk);
+  }
+  return length ? Buffer.concat(chunks, length) : null;
 }
 async function fetchPoster(gameId, snapshot) {
   const signal = AbortSignal.timeout(POSTER_FETCH_MS);
