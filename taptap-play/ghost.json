@@ -8,7 +8,7 @@
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
   "version": "0.15.2",
   "author": "zqchris",
-  "releaseNotes": "The preview opens in the sidebar by itself only the first time for each game in a task, so it no longer takes over the tab you are looking at. Open it again anytime from the preview card.\nOn the latest Cindy, the preview pauses about 10 seconds after you switch to another tab, so it stops using your computer in the background. It picks up where you left off when you come back.",
+  "releaseNotes": "When you start updating a game in a new task, the card from the last finished review no longer shows up before anything is published. The game card now appears once you publish or apply, and shows the new version.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
