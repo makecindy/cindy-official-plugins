@@ -1123,3 +1123,130 @@ for (const failure of ['card-update-receipt', 'card-update-throw']) {
     assert.deepEqual(runtimeInstance.acks, [['click000001', 'accepted'], ['click000001', 'done']]);
   });
 }
+
+test('search_globally documents advanced-search scope limits and guides fallback on HTTP 400 capability errors without appending params', async () => {
+  let handler = null;
+  let result = null;
+  const fetchResponses = new Map();
+  runInNewContext(source, {
+    BroadcastChannel: class { postMessage() {} },
+    setTimeout, clearTimeout, URL, encodeURIComponent,
+    async fetch(path) {
+      if (path === '/connections') return { json: async () => [{ key: 'gitlab_conn', connections: [{ host: 'git.team.test', id: 'team', isDefault: true }] }] };
+      return { ok: true, json: async () => ({}) };
+    },
+    cindy: {
+      onHostMessage(fn) { handler = fn; },
+      request: async () => ({ ok: true, context: { locale: 'zh-CN' } }),
+      async fetch(req) {
+        const parsed = new URL(req.url);
+        const key = `${parsed.searchParams.get('scope')}:${parsed.searchParams.get('search')}`;
+        if (fetchResponses.has(key)) return fetchResponses.get(key);
+        throw new Error(`unexpected fetch: ${req.url}`);
+      },
+      async send(m) {
+        if (m.type === 'tool-result') result = m;
+        return { ok: true };
+      },
+    },
+  });
+
+  // 1) list_tools overview and category='search' document advanced-search requirements and fallback workflow.
+  await handler({ type: 'tool-call', callId: 'search-list-0', tool: 'list_tools', args: {} });
+  assert.equal(result.ok, true);
+  assert.match(result.result.categories.search.description, /search_in_project/);
+
+  await handler({ type: 'tool-call', callId: 'search-list-1', tool: 'list_tools', args: { category: 'search' } });
+  assert.equal(result.ok, true);
+  const globalTool = result.result.tools.find((t) => t.name === 'search_globally');
+  const projectTool = result.result.tools.find((t) => t.name === 'search_in_project');
+  assert.ok(globalTool);
+  assert.ok(projectTool);
+  assert.match(globalTool.description, /blobs.*wiki_blobs.*commits.*notes/);
+  assert.match(globalTool.description, /Advanced Search/);
+  assert.match(globalTool.description, /Exact Code Search/);
+  assert.match(globalTool.description, /search_globally\(scope="projects"\)/);
+  assert.match(globalTool.description, /list_projects/);
+  assert.match(globalTool.description, /search_in_project/);
+  assert.match(globalTool.params, /Advanced Search/);
+  assert.match(globalTool.params, /Exact Code Search/);
+  assert.match(projectTool.description, /project_path/);
+
+  // 2) HTTP 400 advanced/exact code search capability errors return guided fallback and omit param dump.
+  for (const [scope, query, body] of [
+    ['blobs', 'foo', { message: 'Scope supported only with advanced search or exact code search' }],
+    ['commits', 'bar', { message: 'Scope supported only with advanced search' }],
+    ['wiki_blobs', 'baz', { message: 'Scope not supported with basic search' }],
+    ['notes', 'qux', { message: 'Scope is not supported' }],
+  ]) {
+    fetchResponses.set(`${scope}:${query}`, { ok: true, status: 400, body: JSON.stringify(body) });
+    await handler({
+      type: 'tool-call',
+      callId: `search-400-${scope}`,
+      tool: 'call_tool',
+      args: { name: 'search_globally', args: { scope, search: query } },
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.message, /未开启高级搜索/);
+    assert.match(result.message, new RegExp(`scope="${scope}"`));
+    assert.match(result.message, /blobs \/ wiki_blobs \/ commits \/ notes/);
+    assert.match(result.message, /search_globally\(scope="projects"\)/);
+    assert.match(result.message, /list_projects/);
+    assert.match(result.message, /search_in_project/);
+    assert.doesNotMatch(result.message, /该操作参数:/);
+  }
+
+  // 3) Genuine parameter errors still include the parameter hint for self-correction.
+  await handler({
+    type: 'tool-call',
+    callId: 'search-missing-arg',
+    tool: 'call_tool',
+    args: { name: 'search_globally', args: { scope: 'blobs' } },
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /需要 scope \/ search/);
+  assert.match(result.message, /\n该操作参数:scope\*:projects/);
+
+  await handler({
+    type: 'tool-call',
+    callId: 'search-bad-scope',
+    tool: 'call_tool',
+    args: { name: 'search_globally', args: { scope: 'invalid_scope', search: 'foo' } },
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /未知 scope:invalid_scope/);
+  assert.match(result.message, /\n该操作参数:scope\*:projects/);
+
+  // 4) Unrelated HTTP 400 and non-400 errors are not rewritten as capability errors and keep the parameter hint.
+  fetchResponses.set('projects:a', {
+    ok: true,
+    status: 400,
+    body: JSON.stringify({ message: 'Search query is too short' }),
+  });
+  await handler({
+    type: 'tool-call',
+    callId: 'search-other-400',
+    tool: 'call_tool',
+    args: { name: 'search_globally', args: { scope: 'projects', search: 'a' } },
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /Search query is too short/);
+  assert.doesNotMatch(result.message, /未开启高级搜索/);
+  assert.match(result.message, /\n该操作参数:scope\*:projects/);
+
+  fetchResponses.set('blobs:perm', {
+    ok: true,
+    status: 403,
+    body: JSON.stringify({ message: 'Scope supported only with advanced search' }),
+  });
+  await handler({
+    type: 'tool-call',
+    callId: 'search-403-blobs',
+    tool: 'call_tool',
+    args: { name: 'search_globally', args: { scope: 'blobs', search: 'perm' } },
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /HTTP 403/);
+  assert.doesNotMatch(result.message, /未开启高级搜索/);
+  assert.match(result.message, /\n该操作参数:scope\*:projects/);
+});

@@ -311,7 +311,7 @@ var CATEGORIES = {
   repo: '分支 / tag / label / 文件树 / 文件读写 / 多文件提交 / 保护分支 / 仓库归档下载',
   commits: 'commit 列表 / 详情 / diff / 两 ref 比较',
   events: '认证用户 / 指定用户 / 项目事件流',
-  search: '全实例与项目内搜索(issue / MR / 代码 / commit / 用户等)',
+  search: '全实例与项目内搜索(issue / MR / 代码 / commit / 用户等;未开启高级搜索的实例搜代码应先找项目再 search_in_project)',
   projects: '项目列表与元数据 / 成员 / 里程碑 / fork / star / 建项目 / 附件上传',
   users: '用户搜索与精确查询',
   pipelines: 'CI pipeline 列表 / 详情 / job 列表 / 定时计划',
@@ -878,18 +878,34 @@ op('list_project_events', 'events', '单个项目的事件流', PROJ_DOC + ', ' 
 /* ── search(2) ─────────────────────────────────────────────────────── */
 
 var GLOBAL_SCOPES = { projects: 1, issues: 1, merge_requests: 1, milestones: 1, snippet_titles: 1, users: 1, wiki_blobs: 1, commits: 1, blobs: 1, notes: 1 };
+var GLOBAL_ADVANCED_SCOPES = { wiki_blobs: 1, commits: 1, blobs: 1, notes: 1 };
 var PROJECT_SCOPES = { issues: 1, merge_requests: 1, milestones: 1, users: 1, wiki_blobs: 1, commits: 1, blobs: 1, notes: 1 };
 
-op('search_globally', 'search', '全实例搜索(不同 scope 返回结构不同,按 scope 消费)',
-  'scope*:projects|issues|merge_requests|milestones|snippet_titles|users|wiki_blobs|commits|blobs|notes, search*:string, ' + PP_DOC,
+function isGlobalSearchScopeCapabilityError(res, scope) {
+  if (!res || !res.err || res.status !== 400) return false;
+  if (/\bscope\b[^\n]*(?:advanced\s+search|exact\s+code\s+search|basic\s+search)/i.test(res.err)) return true;
+  return Boolean(GLOBAL_ADVANCED_SCOPES[scope]) && /\bscope\b[^\n]*(?:not\s+supported|supported\s+only)/i.test(res.err);
+}
+
+op('search_globally', 'search',
+  '全实例搜索(不同 scope 返回结构不同,按 scope 消费;blobs / wiki_blobs / commits / notes 仅在开启 Advanced Search 的 GitLab 实例可用,其中 blobs 也支持开启 Exact Code Search 的实例;未开启的自建实例搜代码应先用 search_globally(scope="projects") 或 list_projects 定位仓库,再调 search_in_project)',
+  'scope*:projects|issues|merge_requests|milestones|snippet_titles|users|wiki_blobs|commits|blobs|notes(基础搜索仅支持前 6 项;wiki_blobs / commits / blobs / notes 仅开启 Advanced Search 可用,blobs 亦支持 Exact Code Search), search*:string, ' + PP_DOC,
   async function (a, c) {
     if (!a.scope || !a.search) return { err: '需要 scope / search' };
     if (!GLOBAL_SCOPES[a.scope]) return { err: '未知 scope:' + a.scope + '(可用:' + Object.keys(GLOBAL_SCOPES).join(' / ') + ')' };
     var r = await apiBase(a); if (r.err) return r;
-    return api({ url: r.base + '/search' + qs({ scope: a.scope, search: a.search, per_page: a.per_page, page: a.page }), callId: c });
+    var res = await api({ url: r.base + '/search' + qs({ scope: a.scope, search: a.search, per_page: a.per_page, page: a.page }), callId: c });
+    if (isGlobalSearchScopeCapabilityError(res, a.scope)) {
+      return {
+        err: '当前 GitLab 实例未开启高级搜索(Advanced Search)或精确代码搜索(Exact Code Search),不支持全实例 scope="' + String(a.scope) + '" 搜索(全局 blobs / wiki_blobs / commits / notes 均依赖该能力)。请先用 search_globally(scope="projects") 或 list_projects 定位目标仓库的 project_path,再改调 search_in_project。(' + res.err + ')',
+        status: res.status,
+        noParamsHint: true,
+      };
+    }
+    return res;
   });
 
-op('search_in_project', 'search', '项目内搜索(projects / snippet_titles 是全局独有 scope,项目内不可用,改走 search_globally)',
+op('search_in_project', 'search', '项目内搜索(projects / snippet_titles 是全局独有 scope,项目内不可用,改走 search_globally;未开启高级搜索的实例搜代码应先定位 project_path 再用本操作)',
   PROJ_DOC + ', scope*:issues|merge_requests|milestones|users|wiki_blobs|commits|blobs|notes, search*:string, ' + PP_DOC,
   async function (a, c) {
     var r = await projBase(a); if (r.err) return r;
@@ -1524,8 +1540,8 @@ async function callTool(args, callId) {
   if (args.attachments && inner.attachments === undefined) inner.attachments = args.attachments;
   var out = await entry.run(inner, callId);
   if (out.err) {
-    // 失败带上参数说明,供 AI 自纠重试(两段式约定)。
-    return fail(out.err + '\n该操作参数:' + entry.params);
+    // 失败默认带上参数说明,供 AI 自纠重试(两段式约定);服务端能力限制等非参数错误可显式省略,避免误导成参数错误。
+    return fail(out.noParamsHint ? out.err : out.err + '\n该操作参数:' + entry.params);
   }
   if (out.result) return { ok: true, result: out.result };
   var outFile = typeof args.out_file === 'string' && args.out_file.trim() ? args.out_file.trim() : null;
