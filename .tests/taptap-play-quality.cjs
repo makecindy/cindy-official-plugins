@@ -11,7 +11,15 @@ const { pathToFileURL } = require('node:url');
 const { spawn } = require('node:child_process');
 const { guardLaunch } = require('../taptap-play/node/chrome-guard.cjs');
 const { setTimeout: wait } = require('node:timers/promises');
-const { QualityBrowsers, connectClient, readLease } = require('../taptap-play/node/quality-browser.cjs');
+const {
+  QualityBrowsers,
+  applyWindowsBrowserEnv,
+  browserArgs,
+  connectClient,
+  readLease,
+  resolveWindowsBrowser,
+  windowsBrowserCandidates,
+} = require('../taptap-play/node/quality-browser.cjs');
 const ok = { code: 0, stdout: JSON.stringify({ browser: { used: true } }) };
 const run = (p, key, fn = async () => ok, timeout = 3000) => p.run(key, '/browser', timeout, fn);
 function fake(options) {
@@ -193,21 +201,26 @@ async function loadBundledQualityModules(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taptap-play-args-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'cli.mjs');
-  fs.writeFileSync(file, `${source}\nexport { ${name('quality_run')} as testMain, ${name('quality_review')} as testReview };\n`);
-  const { testMain: main, testReview: review } = await import(pathToFileURL(file).href);
-  return { dir, main, review };
+  fs.writeFileSync(
+    file,
+    `${source}\nexport { ${name('quality_run')} as testMain, ${name('quality_demo')} as testDemo, ${name('quality_review')} as testReview };\n`
+  );
+  const { testMain: main, testDemo: demo, testReview: review } = await import(pathToFileURL(file).href);
+  return { dir, main, demo, review };
 }
 async function bundledQuality(t) {
-  const { dir, main, review } = await loadBundledQualityModules(t);
-  // One finished size is enough to reach the rehearsal. Its steps fail on this page-less browser.
+  const { dir, main, demo, review } = await loadBundledQualityModules(t);
+  const profiles = [{ name: 'phone', width: 390, height: 844, touch: true }];
+  // One finished size is enough to reach demo and rehearsal. Their steps fail on this page-less browser.
   return (chromium) =>
     main.runBrowser({
       pw: { chromium },
       executablePath: LEASE.executablePath,
       server: {},
       game: {},
-      profiles: [{ name: 'phone' }],
-      resume: () => ({ name: 'phone' }),
+      profiles,
+      resume: () => ({ name: 'phone', ready: { ok: true } }),
+      demo: (launch, sizes) => demo.runDemoCheck(launch, { server: {}, game: {}, profiles, sizes }),
       review: (launch) => review.runReview(launch, { server: {}, dir, game: {} }),
     });
 }
@@ -236,11 +249,11 @@ async function requestedLaunches(t) {
       return pageless();
     },
   });
-  assert.equal(asked.length, 2, 'the main check and the rehearsal each ask for a browser');
+  assert.equal(asked.length, 3, 'the main check, demo check and rehearsal each ask for a browser');
   return { quality, asked };
 }
 
-test('the resident browser starts with the switches of the bundled check and rehearsal', async (t) => {
+test('the resident browser starts with the switches of the bundled check, demo and rehearsal', async (t) => {
   const { asked } = await requestedLaunches(t);
   let started;
   standIn(t, {
@@ -253,10 +266,13 @@ test('the resident browser starts with the switches of the bundled check and reh
   server.emit('close');
   assert.equal(started.executablePath, LEASE.executablePath);
   assert.equal(started.headless, true);
+  assert.ok(started.args.includes('--enable-gpu'));
+  assert.ok(started.args.includes('--enable-unsafe-swiftshader'));
+  assert.ok(!started.args.includes('--use-angle=swiftshader'));
   for (const options of asked) assert.deepEqual(options.args, started.args);
 });
 
-test('the bundled check and its rehearsal both run on the resident browser', async (t) => {
+test('the bundled check, demo and rehearsal all run on the resident browser', async (t) => {
   const { quality } = await requestedLaunches(t);
   const used = [];
   const chromium = {
@@ -267,10 +283,61 @@ test('the bundled check and its rehearsal both run on the resident browser', asy
   };
   standIn(t, chromium);
   await connectClient(Readable.from([JSON.stringify(LEASE) + '\n']));
-  const { review } = await quality(chromium);
+  const { demo, review } = await quality(chromium);
+  assert.equal(demo.skipped, undefined);
   assert.equal(review.failed, undefined);
   assert.ok(review.steps.length > 0, 'the rehearsal started');
-  assert.deepEqual(used, [LEASE.endpoint, LEASE.endpoint]);
+  assert.deepEqual(used, [LEASE.endpoint, LEASE.endpoint, LEASE.endpoint]);
+});
+
+test('XD_QUALITY_GPU=software aligns resident browser args with CLI and retires mismatched slots', async (t) => {
+  const prev = process.env.XD_QUALITY_GPU;
+  t.after(() => {
+    if (prev === undefined) delete process.env.XD_QUALITY_GPU;
+    else process.env.XD_QUALITY_GPU = prev;
+  });
+  const { main } = await loadBundledQualityModules(t);
+  assert.deepEqual(browserArgs({}), main.browserArgs({}));
+  assert.deepEqual(browserArgs({ XD_QUALITY_GPU: 'software' }), main.browserArgs({ XD_QUALITY_GPU: 'software' }));
+  assert.ok(browserArgs({ XD_QUALITY_GPU: 'software' }).includes('--use-angle=swiftshader'));
+  assert.ok(!browserArgs({ XD_QUALITY_GPU: 'software' }).includes('--enable-gpu'));
+
+  process.env.XD_QUALITY_GPU = 'software';
+  const { quality, asked } = await requestedLaunches(t);
+  let started;
+  const used = [];
+  const chromium = {
+    launchServer: async (options) => {
+      started = options;
+      return new EventEmitter();
+    },
+    connect: async (endpoint) => {
+      used.push(endpoint);
+      return pageless();
+    },
+  };
+  standIn(t, chromium);
+  const server = await new QualityBrowsers().start(LEASE.executablePath, 1000);
+  server.emit('close');
+  for (const options of asked) assert.deepEqual(options.args, started.args);
+
+  await connectClient(Readable.from([JSON.stringify(LEASE) + '\n']));
+  await quality(chromium);
+  assert.deepEqual(used, [LEASE.endpoint, LEASE.endpoint, LEASE.endpoint]);
+  await assert.rejects(
+    chromium.launch({ headless: true, executablePath: LEASE.executablePath, args: browserArgs({}) }),
+    /自检参数已变化/
+  );
+
+  delete process.env.XD_QUALITY_GPU;
+  const { p, opened, closed } = fake();
+  t.after(() => p.close());
+  await run(p, 'A');
+  assert.equal(opened.length, 1);
+  process.env.XD_QUALITY_GPU = 'software';
+  await run(p, 'A');
+  assert.equal(opened.length, 2);
+  assert.deepEqual(closed, [1]);
 });
 
 test('any other launch request is refused before it reaches the resident browser', async (t) => {
@@ -335,9 +402,7 @@ test(
   }
 );
 
-test('Windows findBrowser falls back to SystemDrive, HOMEDRIVE and C: when ProgramFiles vars are omitted', async (t) => {
-  const { main } = await loadBundledQualityModules(t);
-  const { findBrowser } = main;
+test('Windows browser fallback resolves SystemDrive, HOMEDRIVE and C: when ProgramFiles vars are omitted', () => {
   const existsIn = (files) => {
     const set = new Set(files.map((f) => f.toLowerCase()));
     return (candidate) => set.has(String(candidate).toLowerCase());
@@ -350,94 +415,87 @@ test('Windows findBrowser falls back to SystemDrive, HOMEDRIVE and C: when Progr
     SystemDrive: 'C:',
   };
   assert.deepEqual(
-    findBrowser(null, {
-      platform: 'win32',
-      env: workerEnv,
-      existsSync: existsIn(['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe']),
-    }),
+    resolveWindowsBrowser(workerEnv, existsIn(['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'])),
     { path: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', source: 'system' }
   );
   assert.deepEqual(
-    findBrowser(null, {
-      platform: 'win32',
-      env: workerEnv,
-      existsSync: existsIn(['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe']),
-    }),
+    resolveWindowsBrowser(workerEnv, existsIn(['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'])),
     { path: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', source: 'system' }
   );
 
+  // applyWindowsBrowserEnv sets XD_QUALITY_BROWSER on win32 so the unpatched CLI picks it up.
+  const populated = { ...workerEnv };
+  assert.equal(
+    applyWindowsBrowserEnv(populated, {
+      platform: 'win32',
+      existsSync: existsIn(['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe']),
+    }),
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+  );
+  assert.equal(populated.XD_QUALITY_BROWSER, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
+
+  // Non-win32 platforms are untouched so macOS resident-browser pooling stays enabled.
+  const macEnv = { ...workerEnv };
+  assert.equal(applyWindowsBrowserEnv(macEnv, { platform: 'darwin', existsSync: () => true }), null);
+  assert.equal(macEnv.XD_QUALITY_BROWSER, undefined);
+
   // Non-C: SystemDrive (with or without trailing slash).
   assert.deepEqual(
-    findBrowser(null, {
-      platform: 'win32',
-      env: { SystemDrive: 'D:\\' },
-      existsSync: existsIn(['D:\\Program Files\\Google\\Chrome\\Application\\chrome.exe']),
-    }),
+    resolveWindowsBrowser(
+      { SystemDrive: 'D:\\' },
+      existsIn(['D:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'])
+    ),
     { path: 'D:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', source: 'system' }
   );
 
   // HOMEDRIVE fallback when SystemDrive is missing or blank.
   assert.deepEqual(
-    findBrowser(null, {
-      platform: 'win32',
-      env: { SystemDrive: '   ', HOMEDRIVE: 'E:' },
-      existsSync: existsIn(['E:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe']),
-    }),
+    resolveWindowsBrowser(
+      { SystemDrive: '   ', HOMEDRIVE: 'E:' },
+      existsIn(['E:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'])
+    ),
     { path: 'E:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', source: 'system' }
   );
 
   // Default C: fallback when both SystemDrive and HOMEDRIVE are absent.
   assert.deepEqual(
-    findBrowser(null, {
-      platform: 'win32',
-      env: {},
-      existsSync: existsIn(['C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe']),
-    }),
+    resolveWindowsBrowser({}, existsIn(['C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'])),
     { path: 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe', source: 'system' }
   );
 
   // ProgramW6432 is checked before the fixed drive fallback.
   assert.deepEqual(
-    findBrowser(null, {
-      platform: 'win32',
-      env: { ProgramW6432: 'F:\\Apps64', SystemDrive: 'C:' },
-      existsSync: existsIn([
+    resolveWindowsBrowser(
+      { ProgramW6432: 'F:\\Apps64', SystemDrive: 'C:' },
+      existsIn([
         'F:\\Apps64\\Google\\Chrome\\Application\\chrome.exe',
         'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-      ]),
-    }),
+      ])
+    ),
     { path: 'F:\\Apps64\\Google\\Chrome\\Application\\chrome.exe', source: 'system' }
   );
 });
 
-test('Windows findBrowser preserves env override priority, existing root order and deduplicates paths', async (t) => {
-  const { main } = await loadBundledQualityModules(t);
-  const { findBrowser, windowsBrowserCandidates } = main;
-
-  // XD_QUALITY_BROWSER and CHROME overrides win over system paths.
+test('Windows browser fallback preserves env override priority, existing root order and deduplicates paths', () => {
+  // XD_QUALITY_BROWSER and CHROME overrides win over system paths and are not overwritten.
   assert.deepEqual(
-    findBrowser(null, {
-      platform: 'win32',
-      env: {
+    resolveWindowsBrowser(
+      {
         XD_QUALITY_BROWSER: 'C:\\custom\\chrome.exe',
         CHROME: 'C:\\other\\chrome.exe',
         PROGRAMFILES: 'C:\\Program Files',
       },
-      existsSync: () => true,
-    }),
+      () => true
+    ),
     { path: 'C:\\custom\\chrome.exe', source: 'env' }
   );
-  assert.deepEqual(
-    findBrowser(null, {
-      platform: 'win32',
-      env: {
-        CHROME: 'C:\\other\\chrome.exe',
-        PROGRAMFILES: 'C:\\Program Files',
-      },
-      existsSync: () => true,
-    }),
-    { path: 'C:\\other\\chrome.exe', source: 'env' }
-  );
+  const chromeOverride = { CHROME: 'C:\\other\\chrome.exe', PROGRAMFILES: 'C:\\Program Files' };
+  assert.deepEqual(resolveWindowsBrowser(chromeOverride, () => true), {
+    path: 'C:\\other\\chrome.exe',
+    source: 'env',
+  });
+  assert.equal(applyWindowsBrowserEnv(chromeOverride, { platform: 'win32', existsSync: () => true }), 'C:\\other\\chrome.exe');
+  assert.equal(chromeOverride.XD_QUALITY_BROWSER, undefined);
 
   // Existing PROGRAMFILES -> PROGRAMFILES(X86) -> LOCALAPPDATA -> ProgramW6432 -> fixed drive order.
   const ordered = windowsBrowserCandidates({
@@ -479,24 +537,23 @@ test('Windows findBrowser preserves env override priority, existing root order a
     'C:\\Users\\alice\\AppData\\Local\\Microsoft\\Edge\\Application\\msedge.exe',
   ]);
 
-  // Verified probe calls are deduplicated and Playwright executable remains the final fallback.
+  // Probe calls are deduplicated and missing system browsers leave XD_QUALITY_BROWSER unset for Playwright fallback.
   const checked = [];
-  const pw = { chromium: { executablePath: () => 'C:\\pw\\chrome.exe' } };
-  assert.deepEqual(
-    findBrowser(pw, {
+  const noBrowserEnv = {
+    PROGRAMFILES: 'C:\\Program Files',
+    ProgramW6432: 'C:\\Program Files\\',
+    SystemDrive: 'C:',
+  };
+  assert.equal(
+    applyWindowsBrowserEnv(noBrowserEnv, {
       platform: 'win32',
-      env: {
-        PROGRAMFILES: 'C:\\Program Files',
-        ProgramW6432: 'C:\\Program Files\\',
-        SystemDrive: 'C:',
-      },
       existsSync: (candidate) => {
         checked.push(candidate);
-        return candidate === 'C:\\pw\\chrome.exe';
+        return false;
       },
     }),
-    { path: 'C:\\pw\\chrome.exe', source: 'playwright' }
+    null
   );
+  assert.equal(noBrowserEnv.XD_QUALITY_BROWSER, undefined);
   assert.equal(new Set(checked.map((c) => c.toLowerCase())).size, checked.length);
-  assert.equal(findBrowser(null, { platform: 'win32', env: {}, existsSync: () => false }), null);
 });

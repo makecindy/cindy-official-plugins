@@ -14,10 +14,12 @@
   var RTL_LANGS = { ar: true, he: true, fa: true, ur: true };
   var OPTIONAL_FETCH_TIMEOUT_MS = 2300;
   var BASE_FETCH_TIMEOUT_MS = 3000;
-  // 基础语种（en / zh-CN）请求暂时失败（超时、断网、5xx）时：先快速重试一次，仍失败就先用另一种基础语种顶着，
-  // 并在后台按这个间隔继续重试，拿到后换回正确词表。404 属于「确实没有」，不重试。
+  // 基础语种（en / zh-CN）请求暂时失败（超时、断网、5xx）时：
+  // - 慢请求到 3 秒时不立即中止首包，而是并发补发一次对冲请求，总计最多等 5.5 秒（与外壳一致），谁先到用谁；
+  // - 快速失败（断网 / 5xx）仍按短退避重试一次；
+  // - 仍拿不到就先用另一种基础语种顶着，并在后台按 HEAL_DELAYS_MS 继续重试，拿到后换回正确词表。404 不重试。
   var BASE_RETRY_DELAY_MS = 250;
-  var BASE_RETRY_TIMEOUT_MS = 1500;   // 重试只给一半的时间，免得网络真的很差时 ready 被拖得太久；拿不到就先顶着，后台继续要
+  var BASE_RETRY_TIMEOUT_MS = 2500;
   var HEAL_DELAYS_MS = [1000, 3000, 8000, 20000];
 
   function isBaseLocale(lang) {
@@ -459,6 +461,119 @@
       return { data: null, aborted: false, transient: !!hand.transient };
     }
 
+    // 基础主语种（zh-CN / en）慢请求超过 3 秒时不立即中止首包，而是并发补发一次对冲请求，
+    // 总计最多等 5.5 秒（与外壳一致），谁先返回用谁并取消另一路；快速瞬时失败仍短退避重试一次。
+    function loadPrimaryBaseLang(lang, seq) {
+      if (Object.prototype.hasOwnProperty.call(cache, lang)) {
+        return Promise.resolve({ data: cache[lang], aborted: false });
+      }
+      if (unloading || destroyed) return Promise.resolve({ data: null, aborted: true });
+      if (!fetchFn) return Promise.resolve({ data: null, aborted: false });
+      var url = basePath + lang + '.json';
+      var totalTimeout = BASE_FETCH_TIMEOUT_MS + BASE_RETRY_TIMEOUT_MS;
+      return new Promise(function (resolve) {
+        var settled = false;
+        var pending = 0;
+        var hedged = false;
+        var hedgeTimer = null;
+        var retryTimer = null;
+        var controllers = [];
+        var anyTransient = false;
+
+        function cleanup(winner) {
+          if (hedgeTimer) { clearTimeout(hedgeTimer); hedgeTimer = null; }
+          if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+          for (var c = 0; c < controllers.length; c++) {
+            var ctrl = controllers[c];
+            if (ctrl !== winner) {
+              try { ctrl.abort(); } catch (e) {}
+            }
+            var idx = activeControllers.indexOf(ctrl);
+            if (idx >= 0) activeControllers.splice(idx, 1);
+          }
+          controllers.length = 0;
+        }
+
+        function finish(res, winner) {
+          if (settled) return;
+          settled = true;
+          cleanup(winner);
+          resolve(res);
+        }
+
+        function startAttempt(timeoutMs, isFirst) {
+          if (settled || seq !== loadSeq || unloading || destroyed) {
+            if (!settled) finish({ data: null, aborted: true });
+            return;
+          }
+          var controller = new AbortController();
+          var timedOut = false;
+          controllers.push(controller);
+          activeControllers.push(controller);
+          pending++;
+          var timer = setTimeout(function () {
+            timedOut = true;
+            controller.abort();
+          }, timeoutMs);
+          Promise.resolve().then(function () {
+            return fetchFn(url, { cache: 'default', signal: controller.signal });
+          }).then(async function (res) {
+            if (!res || !res.ok) {
+              var status = res && Number(res.status);
+              return { data: null, aborted: false, transient: status >= 500 || status === 408 || status === 429 };
+            }
+            var data = await res.json();
+            return {
+              data: data && typeof data === 'object' && !Array.isArray(data) ? data : null,
+              aborted: false,
+            };
+          }).catch(function (e) {
+            var isAbort = !timedOut && (
+              unloading ||
+              destroyed ||
+              (e && (e.name === 'AbortError' || e.code === 20))
+            );
+            return { data: null, aborted: isAbort, transient: !isAbort && !(e && e.name === 'SyntaxError') };
+          }).then(function (result) {
+            clearTimeout(timer);
+            pending--;
+            if (settled) return;
+            if (seq !== loadSeq) return finish({ data: null, aborted: true });
+            if (result.data) {
+              cache[lang] = result.data;
+              return finish(result, controller);
+            }
+            if (result.transient) anyTransient = true;
+            if (result.aborted || unloading || destroyed) {
+              if (pending === 0) return finish({ data: null, aborted: true });
+              return;
+            }
+            if (isFirst && !hedged && result.transient) {
+              if (hedgeTimer) { clearTimeout(hedgeTimer); hedgeTimer = null; }
+              hedged = true;
+              retryTimer = setTimeout(function () {
+                retryTimer = null;
+                startAttempt(BASE_RETRY_TIMEOUT_MS, false);
+              }, BASE_RETRY_DELAY_MS);
+              return;
+            }
+            if (pending === 0) {
+              finish({ data: null, aborted: false, transient: anyTransient });
+            }
+          });
+        }
+
+        hedgeTimer = setTimeout(function () {
+          hedgeTimer = null;
+          if (settled || hedged || seq !== loadSeq || unloading || destroyed) return;
+          hedged = true;
+          startAttempt(BASE_RETRY_TIMEOUT_MS, false);
+        }, BASE_FETCH_TIMEOUT_MS);
+
+        startAttempt(totalTimeout, true);
+      });
+    }
+
     async function loadLocale(targetLang, notify) {
       var seq = ++loadSeq;
       if (destroyed) return api;
@@ -480,16 +595,24 @@
       if (isBaseLocale(resolved)) {
         // 基础语种优先仅请求主语种，命中后不再多发另一基础语种请求（避免单语游戏触发 en.json 404）。
         for (var b = 0; b < candidates.length; b++) {
-          var baseRes = await loadSingleLang(candidates[b], seq);
+          var baseRes = b === 0 ? await loadPrimaryBaseLang(candidates[b], seq) : await loadSingleLang(candidates[b], seq);
           if (seq !== loadSeq) return readyPromise || api;
-          if (b === 0 && !baseRes.data && baseRes.transient) {
-            // 想要的语种这次没拿到（超时 / 断网），多半是一时的：先重试一次，再决定要不要拿另一种语言顶着。
-            await new Promise(function (resolve) { setTimeout(resolve, BASE_RETRY_DELAY_MS); });
-            if (seq !== loadSeq) return readyPromise || api;
-            baseRes = await loadSingleLang(candidates[b], seq, BASE_RETRY_TIMEOUT_MS);
-            if (seq !== loadSeq) return readyPromise || api;
-            if (!baseRes.data && baseRes.transient) healTarget = resolved;
+          if (b === 0 && !baseRes.data && !baseRes.aborted && !unloading && !destroyed) {
+            var autoUrl = autoUrlFor(candidates[b]);
+            if (autoUrl) {
+              var autoRes = await fetchJson(autoUrl, BASE_FETCH_TIMEOUT_MS);
+              if (seq !== loadSeq) return readyPromise || api;
+              if (autoRes.data) {
+                cache[candidates[b]] = autoRes.data;
+                baseRes = autoRes;
+              } else if (autoRes.aborted) {
+                baseRes = { data: null, aborted: true };
+              } else {
+                baseRes = { data: null, aborted: false, transient: !!(baseRes.transient || autoRes.transient) };
+              }
+            }
           }
+          if (b === 0 && !baseRes.data && baseRes.transient) healTarget = resolved;
           if (baseRes.data) {
             loadedLang = candidates[b];
             loaded.push(baseRes.data);
