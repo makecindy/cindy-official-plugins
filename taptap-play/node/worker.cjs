@@ -1395,6 +1395,54 @@ function followOf(gameId) {
   return { follow: followStore.get(gameId), gate: followStore.gate(gameId) };
 }
 
+function readPosterFile(file, maxBytes = Infinity) {
+  if (!file || file.bytes > maxBytes || fs.realpathSync(file.abs) !== file.abs) return null;
+  const bytes = fs.readFileSync(file.abs);
+  return bytes.length === file.bytes && crypto.createHash('sha256').update(bytes).digest('hex') === file.sha256 ? bytes : null;
+}
+
+// 只保存与卡片快照一致的封面。旧作品首次刷新也要核对；目录里的草稿可能已经比线上版本更新。
+async function posterForSnapshot(gameId, gameDir, snapshot) {
+  if (!follow.isWorkId(gameId) || typeof snapshot !== 'string' || !/^[a-f0-9]{20}$/.test(snapshot)) return null;
+  const saved = followStore.poster(gameId);
+  if (saved?.verified === true && saved.snapshot === snapshot) return saved;
+  try {
+    if (typeof gameDir !== 'string') return null;
+    const root = fs.realpathSync(gameDir);
+    const { collectFiles, readProject, DEFAULT_IGNORE } = await loadPlayHost();
+    const project = readProject(root);
+    if (project?.game !== gameId) return null;
+    const { files } = collectFiles(root, { ignore: project.ignore || DEFAULT_IGNORE });
+    // 与 CLI 的 openSnapshotId 一致，collectFiles 已按路径排序。
+    const manifest = files.map(f => [f.path, f.sha256]);
+    const localSnapshot = crypto.createHash('sha256').update(JSON.stringify(manifest)).digest('hex').slice(0, 20);
+    if (localSnapshot !== snapshot) return null;
+    const config = readPosterFile(files.find(f => f.path === 'game.json'));
+    if (!config) return null;
+    const cfg = JSON.parse(config.toString('utf8'));
+    const file = files.find(f => f.path === cfg.cover);
+    let bytes = null;
+    if (file && file.bytes <= cover.COVER_MAX) {
+      const look = cover.storeLook(root);
+      if (look.coverPath !== cfg.cover || !look.cover?.type) return null;
+      bytes = readPosterFile(file, cover.COVER_MAX);
+      if (!bytes) return null;
+    }
+    return followStore.putPoster(gameId, {
+      verified: true, snapshot,
+      color: typeof cfg.poster === 'string' && /^#[0-9a-f]{6}$/i.test(cfg.poster) ? cfg.poster : null,
+      mark: typeof cfg.mark === 'string' && cfg.mark.trim() && Array.from(cfg.mark).length <= 4 ? cfg.mark : null,
+      key: bytes ? file.sha256 : null, data: bytes ? bytes.toString('base64') : null,
+    });
+  } catch { return null; }
+}
+async function handlePoster({ gameId, gameDir, snapshot, have }) {
+  const saved = await posterForSnapshot(gameId, gameDir, snapshot);
+  if (!saved) return { ok: true, poster: null };
+  const { verified, data, ...poster } = saved;
+  return { ok: true, poster: { ...poster, ...(data && poster.key !== have ? { data } : {}) } };
+}
+
 function followMeta(gameDir) {
   const cfg = readJsonSafe(path.join(gameDir, 'game.json')) || {};
   const proj = readJsonSafe(path.join(gameDir, '.taptap-play.json')) || readJsonSafe(path.join(gameDir, '.xd-games.json')) || {};
@@ -1657,6 +1705,7 @@ async function handlePublish(params) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
   }
   const uploaded = res.snapshot?.id || res.snapshot;
+  if (uploaded && res.ok === true) await posterForSnapshot(res.game?.id, key, uploaded);
   if (uploaded && res.game?.community?.snapshot === uploaded) {
     res.execution = 'executed';
     try {
@@ -2066,6 +2115,7 @@ rl.on('line', async line => {
     } else if (req.method === 'game/check') result = await handleCheck(p);
     else if (req.method === 'game/stats') result = await handleStats(p);
     else if (req.method === 'game/cover') result = await handleCover(p);
+    else if (req.method === 'game/poster') result = await handlePoster(p);
     else if (req.method === 'upload/chunk') result = handleUploadChunk(p);
     else if (req.method === 'game/verify') result = await handleVerify(p);
     else if (req.method === 'game/publish') result = await handlePublish(p);
