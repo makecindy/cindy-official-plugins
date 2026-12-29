@@ -76,6 +76,7 @@
   var modelSessionId = null;
   var modelsListedAt = 0;
   var modelsInflight = null;
+  var pendingModelRefreshMode = null;
 
   function sanitizeModels(raw) {
     if (!Array.isArray(raw)) return [];
@@ -357,6 +358,7 @@
         pathGeneration += 1;
         inflight = null;
         modelsInflight = null;
+        pendingModelRefreshMode = null;
         models = null;
         modes = null;
         defaultMode = null;
@@ -394,12 +396,23 @@
     });
   }
 
+  function scheduleModelRefresh(mode) {
+    var nextMode = mode === 'force' ? 'force' : 'incremental';
+    if (!lastResult || !lastResult.available || modelsInflight) {
+      if (nextMode === 'force' || pendingModelRefreshMode !== 'force') {
+        pendingModelRefreshMode = nextMode;
+      }
+      return modelsInflight || Promise.resolve();
+    }
+    return refreshModels(nextMode);
+  }
+
   /**
    * Reads agy's models and modes (agy-models.js) and republishes the engine status when they or the
-   * sign-in state changed. mode: 'force' (settings "Check again" after a sign-in hint, or an account
-   * just signed in), 'if-stale' (Cindy's picker refresh; at most once a minute here, Cindy itself waits
-   * 10 minutes per plugin), 'if-missing' (start-up: only when no list was saved). Only while agy is
-   * detected as available.
+   * sign-in state changed. mode: 'force' (settings "Check again", env/path change), 'incremental'
+   * (pool change notifications: reuses fresh per-account caches while probing new/changed accounts),
+   * 'if-stale' (Cindy's picker refresh; at most once a minute here, Cindy itself waits 10 minutes
+   * per plugin), 'if-missing' (start-up: only when no list was saved). Only while agy is available.
    */
   function refreshModels(mode) {
     if (!lastResult || !lastResult.available) return Promise.resolve();
@@ -407,47 +420,54 @@
     if (mode === 'if-missing' && models && models.length) return Promise.resolve();
     if (mode === 'if-stale' && models && Date.now() - modelsListedAt < MODELS_MIN_INTERVAL_MS) return Promise.resolve();
     var gen = pathGeneration;
+    var reqParams = {};
+    if (modelSessionId) reqParams.sessionId = modelSessionId;
+    if (mode === 'incremental') reqParams.incremental = true;
     var run = Promise.resolve()
       .then(function () {
         return cindy.node.request({
           method: 'listModels',
-          params: modelSessionId ? { sessionId: modelSessionId } : {},
+          params: reqParams,
           timeoutMs: MODELS_TIMEOUT_MS,
         });
       })
       .then(function (response) {
         if (gen !== pathGeneration) return undefined;
         var result = response && response.ok === true ? response.result : null;
-        if (result && result.supported === false && result.reason === 'not-signed-in') {
-          // No signed-in account to list with: the settings page points to Cindy's Model Providers.
-          signInRequired = true;
-          return undefined;
-        }
-        if (!result || result.supported !== true || !Array.isArray(result.models)) return undefined;
-        var next = sanitizeModels(result.models);
-        // A listing without a single usable model is a failed one: keep the list Cindy already shows.
-        if (!next.length) return undefined;
-        var nextModes = sanitizeModes(result.modes);
+        var signedOut = result && result.supported === false && result.reason === 'not-signed-in';
+        if (signedOut && pendingModelRefreshMode) return undefined;
+        if (!signedOut && (!result || result.supported !== true || !Array.isArray(result.models))) return undefined;
+        var next = signedOut ? [] : sanitizeModels(result.models);
+        if (!signedOut && !next.length) return undefined;
+        var nextModes = signedOut ? [] : sanitizeModes(result.modes);
         var nextDefault = nextModes.indexOf(result.defaultMode) !== -1 ? result.defaultMode : null;
         var changed = JSON.stringify(next) !== JSON.stringify(models || [])
           || JSON.stringify(nextModes) !== JSON.stringify(modes || [])
           || nextDefault !== defaultMode;
-        signInRequired = false;
+        signInRequired = signedOut;
+        if (signedOut && !changed) return undefined;
         models = next;
         modes = nextModes;
         defaultMode = nextDefault;
-        modelsListedAt = Date.now();
-        if (!result.defaultSignedOut && typeof result.sessionId === 'string') {
+        modelsListedAt = signedOut ? 0 : Date.now();
+        if (!signedOut && !result.defaultSignedOut && typeof result.sessionId === 'string') {
           modelSessionId = result.sessionId.slice(0, 128);
         }
-        saveState();
-        if (!changed || !lastResult) return undefined;
-        return publish(lastResult).then(function (published) {
+        var saving = saveState();
+        if (!changed || !lastResult) return saving;
+        return Promise.all([saving, publish(lastResult).then(function (published) {
           if (gen === pathGeneration) lastPublish = published;
-        });
+        })]);
       })
       .catch(function () { /* keep the previous list */ })
-      .then(function () { if (modelsInflight === run) modelsInflight = null; });
+      .then(function () {
+        if (modelsInflight === run) modelsInflight = null;
+        if (gen === pathGeneration && pendingModelRefreshMode && lastResult && lastResult.available) {
+          var followUp = pendingModelRefreshMode;
+          pendingModelRefreshMode = null;
+          return refreshModels(followUp);
+        }
+      });
     modelsInflight = run;
     return run;
   }
@@ -738,12 +758,12 @@
       }).catch(function () { /* Guidance dialog is optional. */ });
       return;
     }
-    if (message && message.type === 'event' && message.name === 'node-notification' && message.method === 'account-ready') {
-      // An account just signed in. A listing still running may have started before that sign-in and
-      // answer "not signed in", and a saved list may predate the account's models, so wait for the
-      // in-flight listing and then list again instead of joining it.
-      stateLoaded.then(function () { return modelsInflight; }).then(function () {
-        if (lastResult && lastResult.available) return refreshModels('force');
+    if (message && message.type === 'event' && message.name === 'node-notification'
+        && (message.method === 'account-ready' || message.method === 'model-sources-changed')) {
+      // Pool membership or an account's model set changed: wait for persisted state, then coalesce
+      // an incremental refresh (reusing fresh per-account caches while probing new/changed accounts).
+      stateLoaded.then(function () {
+        return scheduleModelRefresh('incremental');
       });
       return;
     }
@@ -769,10 +789,15 @@
     return nodeCall('adoptModelSession', { params: { sessionId: modelSessionId }, timeoutMs: 10000 });
   }
 
-  // Start-up: republish with the saved model list; list from agy only when none was saved yet.
+  // Start-up: republish with the saved model list; list from agy when none was saved yet or an
+  // account notification arrived before detect() finished.
   stateLoaded
     .then(refreshLocale)
     .then(shareModelSession)
     .then(detect)
-    .then(function () { return refreshModels('if-missing'); });
+    .then(function () {
+      var pending = pendingModelRefreshMode;
+      pendingModelRefreshMode = null;
+      return refreshModels(pending || 'if-missing');
+    });
 })();
