@@ -10863,21 +10863,60 @@ async function loadPlaywright(dir){
   return { pw: null, tried };
 }
 
-function findBrowser(pw){
-  const env = process.env.XD_QUALITY_BROWSER || process.env.CHROME;
-  if (env && fs.existsSync(env)) return { path: env, source: 'env' };
+function windowsBrowserCandidates(env = process.env, pathApi = path.win32){
+  const getEnv = name => {
+    const direct = typeof env[name] === 'string' ? env[name].trim() : '';
+    if (direct) return direct;
+    const lower = name.toLowerCase();
+    for (const k of Object.keys(env)) {
+      if (k.toLowerCase() === lower && typeof env[k] === 'string') {
+        const val = env[k].trim();
+        if (val) return val;
+      }
+    }
+    return '';
+  };
+  const rawDrive = [getEnv('SystemDrive'), getEnv('HOMEDRIVE'), 'C:']
+    .map(v => v.replace(/[\\/]+$/, ''))
+    .find(v => /^[A-Za-z]:$/.test(v)) || 'C:';
+  const driveRoot = `${rawDrive}\\`;
+  const roots = [
+    getEnv('PROGRAMFILES'),
+    getEnv('PROGRAMFILES(X86)'),
+    getEnv('LOCALAPPDATA'),
+    getEnv('ProgramW6432'),
+    pathApi.join(driveRoot, 'Program Files'),
+    pathApi.join(driveRoot, 'Program Files (x86)'),
+  ].filter(Boolean);
+  const seen = new Set();
+  const cands = [];
+  for (const root of roots) {
+    for (const rel of ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe']) {
+      const full = pathApi.join(root, rel);
+      const key = full.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      cands.push(full);
+    }
+  }
+  return cands;
+}
+
+function findBrowser(pw, { platform = process.platform, env = process.env, existsSync = fs.existsSync } = {}){
+  const browserEnv = env.XD_QUALITY_BROWSER || env.CHROME;
+  if (browserEnv && existsSync(browserEnv)) return { path: browserEnv, source: 'env' };
   const home = os.homedir();
-  const cands = process.platform === 'darwin' ? [
+  const cands = platform === 'darwin' ? [
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/Applications/Chromium.app/Contents/MacOS/Chromium',
     '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
     '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
     path.join(home, 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
-  ] : process.platform === 'win32' ? [
-    ...['PROGRAMFILES', 'PROGRAMFILES(X86)', 'LOCALAPPDATA'].flatMap(k => process.env[k] ? [path.join(process.env[k], 'Google/Chrome/Application/chrome.exe'), path.join(process.env[k], 'Microsoft/Edge/Application/msedge.exe')] : []),
+  ] : platform === 'win32' ? [
+    ...windowsBrowserCandidates(env),
   ] : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium', '/usr/bin/microsoft-edge', '/usr/bin/brave-browser'];
-  for (const c of cands) if (fs.existsSync(c)) return { path: c, source: 'system' };
-  try { const p = pw?.chromium?.executablePath?.(); if (p && fs.existsSync(p)) return { path: p, source: 'playwright' }; } catch (e) { /* 没下载 */ }
+  for (const c of cands) if (existsSync(c)) return { path: c, source: 'system' };
+  try { const p = pw?.chromium?.executablePath?.(); if (p && existsSync(p)) return { path: p, source: 'playwright' }; } catch (e) { /* 没下载 */ }
   return null;
 }
 
@@ -11397,7 +11436,7 @@ function mergeDom(a, b){
   return { ...b, smallText: uniqBy(a.smallText, b.smallText, 'text'), smallTargets: uniqBy(a.smallTargets, b.smallTargets, 'label'), topBar: uniqBy(a.topBar, b.topBar, 'label'), overflowX: a.overflowX || b.overflowX };
 }
 
-return { PROFILES, loadPlaywright, findBrowser, CHROME_ARGS, demoEndedAtTakeover, qualityConcurrency, heartbeatIn, heartbeatTargets, runBrowser };
+return { PROFILES, loadPlaywright, findBrowser, windowsBrowserCandidates, CHROME_ARGS, demoEndedAtTakeover, qualityConcurrency, heartbeatIn, heartbeatTargets, runBrowser };
 })();
 
 // ---- tools/cli/lib/quality-advice.mjs
