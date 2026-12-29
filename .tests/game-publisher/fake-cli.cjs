@@ -1,0 +1,73 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const home = process.env.FAKE_CLI_HOME;
+const name = process.argv[2];
+const args = process.argv.slice(3);
+const mode = JSON.parse(fs.readFileSync(path.join(home, 'mode.json'), 'utf8'))[name] || {};
+fs.appendFileSync(path.join(home, 'calls.log'), `${JSON.stringify({ name, args, cwd: process.cwd() })}\n`);
+const out = (value, code = 0) => { process.stdout.write(`${JSON.stringify(value)}\n`); process.exitCode = code; };
+const err = (message, code = 1) => { process.stderr.write(`${message}\n`); process.exitCode = code; };
+const has = (flag) => args.includes(flag);
+
+function effect(kind, success) {
+  const how = mode[kind];
+  if (how === 'network') return err('network timeout while uploading');
+  if (how === 'silent') return undefined;
+  if (how === 'empty') return out({});
+  if (how === 'login') return err('登录态已失效，请执行 toy login');
+  if (how === 'reject') return err('标题包含不支持的内容');
+  if (how === 'hang') return setInterval(() => {}, 1000);
+  if (how && typeof how === 'object') return out(how, 1);
+  return success();
+}
+
+if (name === 'toy') {
+  if (args[0] === 'whoami') {
+    if (mode.denied) err('TOY_AUTH_DENIED 当前账号未在 Toy CLI 白名单内');
+    else if (mode.anonymous) err('登录态已失效，请执行 `toy login`');
+    else out({ uname: mode.account || '测试账号' });
+  } else if (args[0] === 'stats') {
+    if (mode.statsFail) err('统计服务暂时不可用');
+    else out(mode.statsShape || { list: [{ date: '2026-12-26', pv: 200, uv: 100 }, { date: '2026-12-25', pv: 150, uv: 80, uv_retained_1d: 8, retention_1d: 0.1 }], dyn_stat: { like: 5, favorite: 4, comment: 3, share: 2 } });
+  } else if (args[0] === '--help-json') {
+    const flags = mode.hideVisibility?[]:[{ name: '--title' }, { name: '--visibility', choices: ['link-only', 'public'] }];
+    out({ commands: [{ path: ['create'], flags: [...flags, { name: '--category', choices: ['GAME'] }] }, { path: ['update'], flags }] });
+  } else if (has('--yes')) effect('submit', () => out({ id: 'T100', status: 'reviewing', preview_url: 'https://example.test/preview/index.html' }));
+  else effect('preview', () => out({ preview_url: 'https://example.test/preview/index.html' }));
+} else if (name === 'taptap-play') {
+  if (args[0] === 'whoami') out(mode.anonymous ? { signedIn: false } : { signedIn: true, user: { name: '测试账号' }, package: { bytes: 33554432 }, termsAccepted: true });
+  else if (args[0] === 'check') out({ ok: !mode.block, issues: mode.block ? [{ level: 'block', message: '封面有文字' }] : [] }, mode.block ? 1 : 0);
+  else if (args[0] === 'publish') {
+    effect('publish', () => {
+      fs.writeFileSync(path.join(args[1], '.taptap-play.json'), JSON.stringify({ game: 'g1', base: 's1' }));
+      out({ ok: true, snapshot: 's1', game: { community: mode.pending ? {} : { url: 'https://example.test/g1', snapshot: 's1' } } });
+    });
+  } else if (args[0] === 'stats') {
+    if (mode.statsFail) err('metrics temporarily unavailable');
+    else out({ days: Number(args[args.indexOf('--days') + 1]), totals: { impressions: 1000, play: 5000 }, games: [{ id: 'g1', title: '小测试', impressions: 1000, skips: 400, took: 350, takeovers: 380, players: 300, actors: 700, back: 70, effectivePlayers: 250, deepPlayers: 180, longPlayers: 60, heavyPlayers: 5, medianPlayerPlay: 42, likes: 9, bookmarks: 3, comments: 1, fails: 4, loadP50Ms: 900, loadP90Ms: 2500, byPlatform: { mobile: { impressions: 800, took: 300, medianPlayerPlay: 40, fails: 3, rates: { avgLoadMs: 1100 } } } }],
+      bySrc: { feed: { impressions: 900, took: 300 } }, byLang: [{ lang: 'zh-CN', players: 280, impressions: 900 }], languageCoverage: { complete: true, missing: ['ko'] }, frames: { totals: { samples: 100, buckets: { lt20: 2, lt28: 3, lt45: 10, lt55: 15, full: 70 } } },
+      reference: { take: { good: 32, top: 40 }, play: { good: 90, top: 180 }, back: { good: 11, top: 20 } }, trends: { overview: { current: { totals: { impressions: 1000, players: 300 } }, previous: { sameTime: { impressions: 800, players: 330 } } }, live: { g1: 2 } },
+      comments: [{ id: 1, body: '<img src=x onerror=alert(1)>好玩', nickname: '玩家', createdAt: '2026-12-20T00:00:00Z', likes: 1, replies: 0 }] });
+  } else if (args[0] === 'playtest' && args[1] === 'show') out({snapshot:'snap-b',testBuild:{url:mode.playUrl||'https://play.taptap.com/p/demo',snapshot:mode.snapshot||'snap-b',expiresAt:mode.expiresAt}});
+  else if (args[0] === 'history') out({ items: [{ id: 'snap-b', live: true, liveAt: '2026-12-20T00:00:00Z', bytes: 90000 }, { id: 'snap-a', liveAt: '2026-12-10T00:00:00Z', recommended: true, bytes: 80000 }] });
+  else if (args[0] === 'guide') {
+    if(process.env.GP_DIRECT==='1') process.exitCode=require('node:child_process').spawnSync(process.execPath,[require.resolve('../../game-publisher/worker/play/taptap-play.mjs'),'guide'],{stdio:'inherit'}).status;
+    else out({ guide:'Test Play Guide' });
+  }
+  else if (args[0] === 'quality') {
+    const dir = args[args.indexOf('--out') + 1];
+    const report = { generatedAt: new Date().toISOString(), browser: { used: true }, observations: [{ id: 'a', level: 'fix', title: '小屏上按钮被挡住', finding: '360×640 上重来按钮在平台按钮下面。', suggestion: '下移 60 像素。', gate: 'recommend' }, { id: 'b', level: 'consider', title: '首次加载偏慢', finding: '弱网下用了 6 秒。', suggestion: '压缩音乐。' }], sizes: [{ width: 390, height: 844, shots: [{ file: 'play.jpg' }] }], demoCheck: { items: [{ id: 'takeover', title: '点一下接手', status: 'pass', measuredMs: 80, targetMs: 150 }] }, review: { languages: [] } };
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'report.json'), JSON.stringify(report));
+    fs.writeFileSync(path.join(dir, 'play.jpg'), Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAA//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AN//Z', 'base64'));
+    out(report);
+  } else if (args[0] === 'status') out({ game: { community: { url: 'https://example.test/g1', snapshot: 's1' } } });
+} else if (name === 'redminitool') {
+  if (mode.fchmod) err('EPERM: operation not permitted, fchmod');
+  else if (mode.disabled) out({ ok: false, error: { code: 'CAPABILITY_DISABLED', message: '当前项目未开启 Agent 托管。请停止管理操作，由用户决定是否开启。' } }, 1);
+  else if (args[0] === 'auth') out(mode.unavailable ? { status: 'unavailable', reason: 'keychain_locked' } : mode.loggedIn ? { status: 'authenticated', nickname: '小红书作者' } : { status: 'anonymous' });
+  else if (mode.dry && has('--dry-run')) out({ data: { dryRun: true } });
+  else if (mode.upload && args[0] === 'upload' && has('--yes')) out({ data: { fileId: 'xhs-pkg-1' } });
+  else err('CAPABILITY_DISABLED 小工具管理能力暂未开放');
+}

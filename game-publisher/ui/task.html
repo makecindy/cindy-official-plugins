@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>一游多发</title>
+<link rel="stylesheet" href="/ui/task.css">
+<link rel="stylesheet" href="/ui/trial.css">
+<link rel="stylesheet" href="/ui/studio.css">
+<link rel="stylesheet" href="/ui/platforms.css">
+<link rel="stylesheet" href="/ui/workbench.css">
+</head>
+<body>
+<main id="app">
+  <section id="empty" hidden></section>
+  <section id="work" hidden>
+    <header class="top">
+      <div id="platforms"></div>
+      <span class="slash">/</span>
+      <button class="switcher" data-act="games" aria-expanded="false"><span id="top-art" class="art tiny"></span><strong id="title"></strong><i class="caret"></i></button>
+      <div id="maker-tools"></div>
+      <button id="projects" popovertarget="tabs" title="项目总览、检查、发布、数据和版本" aria-label="项目菜单">•••</button>
+      <button id="send-now" aria-haspopup="dialog">发布到</button>
+    </header>
+    <div id="games" class="sheet" hidden></div>
+    <div class="bench">
+      <nav id="tabs" popover="auto" aria-label="项目菜单"></nav>
+      <div id="page"></div>
+    </div>
+    <dialog id="drawer" aria-labelledby="drawer-name">
+      <header><h2 id="drawer-name"></h2><nav aria-label="项目视图" id="drawer-tabs"></nav><button id="back-to-play">返回试玩</button></header>
+      <div id="workspace"></div>
+    </dialog>
+  </section>
+  <p id="loading" class="soft center">正在打开…</p>
+  <div id="tip" hidden></div>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+</main>
+<script src="/ui/kit.js"></script>
+<script src="/ui/charts.js"></script>
+<script src="/ui/viewport.js"></script>
+<script src="/ui/stage.js"></script>
+<script src="/ui/guide.js"></script>
+<script src="/ui/materials.js"></script>
+<script src="/ui/diagnostics.js"></script>
+<script src="/ui/trial.js"></script>
+<script src="/ui/task.js"></script>
+</body>
+</html>

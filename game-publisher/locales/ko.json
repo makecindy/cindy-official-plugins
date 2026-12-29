@@ -1,0 +1,37 @@
+{
+  "name": "Game Publisher",
+  "description": "대화창이나 워크벤치에서 HTML5 웹 게임을 시연, 플랫폼별 자동 적응, 패키징하고 Bilibili Toy·TapTap Play·Xiaohongshu에 업로드하며 플레이어 지표를 확인합니다.",
+  "whenToUse": "웹 미니게임을 시연·점검하거나 Bilibili, TapTap Play, Xiaohongshu용으로 적응·패키징·내보내기·업로드·심사 제출·공개하고 싶을 때, 배포 상태를 확인하거나 Bilibili·TapTap Play의 플레이어 데이터와 댓글을 분석할 때 사용합니다.",
+  "taskView": {
+    "title": "Game Publisher"
+  },
+  "tools": {
+    "open_workbench": {
+      "description": "오른쪽 사이드바에 Game Publisher 워크벤치를 엽니다. dir로 게임 폴더를 지정하거나 sample로 내장 샘플을 열 수 있고 preview로 플랫폼 시연으로 바로 이동합니다."
+    },
+    "get_publish_status": {
+      "description": "Bilibili, TapTap Play, Xiaohongshu의 준비 상태와 배포 현황을 읽기 전용으로 확인합니다."
+    },
+    "check_game": {
+      "description": "게임 파일, 용량 제한 및 플랫폼 규칙을 읽기 전용으로 점검합니다. 런타임 화면 점검은 워크벤치에서 실행합니다."
+    },
+    "get_game_data": {
+      "description": "현재 게임의 운영 지표를 읽기 전용으로 조회합니다. TapTap Play와 Bilibili를 지원하며 Xiaohongshu는 지원하지 않습니다."
+    },
+    "start_platform_edit": {
+      "description": "특정 플랫폼용 격리 작업 폴더를 열고 편집 경로 dir, 점검 결과 issues, 적응 가이드 guide를 반환합니다. 원본 파일은 건드리지 않습니다."
+    },
+    "save_platform_edit": {
+      "description": "플랫폼 전용 버전에 적용한 변경 사항을 저장하여 이후 빌드에 반영합니다. 업로드는 수행하지 않습니다."
+    },
+    "build_platform_package": {
+      "description": "대상 플랫폼용 패키지를 빌드하고 공식 사전 점검을 실행합니다(업로드 없음)."
+    },
+    "export_platform_package": {
+      "description": "Bilibili 또는 Xiaohongshu용 로컬 규격 ZIP 패키지를 대화창에서 바로 내보냅니다(업로드 없음)."
+    },
+    "publish_game": {
+      "description": "대화창에서 바로 업로드, 미리보기 생성, 심사 제출 또는 공개 배포를 실행합니다. Bilibili는 preview/submit, TapTap Play는 publish, Xiaohongshu는 CLI 직접 업로드 또는 자동 ZIP 내보내기를 지원합니다."
+    }
+  }
+}

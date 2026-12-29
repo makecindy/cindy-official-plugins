@@ -1,0 +1,70 @@
+'use strict';
+const readline = require('node:readline');
+const { Service } = require('./service.cjs');
+
+const service = new Service();
+const methods = {
+  state: (p) => service.state(p.session, { refresh: Boolean(p.refresh) }),
+  bind: (p) => { const g = service.bind(p.session, p.dir); return { dir: g.dir, title: service.title(g) }; },
+  sample: (p) => { const g = service.useSample(p.session); return { dir: g.dir, title: service.title(g) }; },
+  check: (p) => service.check(p.session, p.platform),
+  build: (p) => service.build(p.session, p.platform, p.gameKey),
+  prepare: (p) => service.prepareAction(p.session, p.platform, p.step, p.gameKey),
+  run: (p) => service.runAction(p.session, p.ticket),
+  resolve: (p) => service.resolveUnknown(p.session, p.platform, p.succeeded === true),
+  follow: (p) => service.followUp(p.session, p.platform),
+  export: (p) => service.exportPackage(p.session, p.platform, p.gameKey, p.digest),
+  reveal: (p) => service.reveal(p.session, p.platform),
+  settings: (p) => service.saveSettings(p.session, p.platform, p.values),
+  prompt: (p) => ({ text: service.prompt(p.session, p.platform, p.task, p.issues) }),
+  switch: (p) => service.switchGame(p.session, p.key),
+  applyPlayCover: (p) => service.applyPlayCover(p.session,p.gameKey,p.image),
+  xhsCapabilities: (p) => service.xhsCapabilities(p.session,p.gameKey),
+  materials: (p) => service.materials(p.session,p),
+  thumb: (p) => service.saveThumb(p.session, p.image),
+  data: (p) => service.data(p.session, { platform: p.platform || 'taptap', days: p.days, demo: p.demo === true, refresh: p.refresh === true }),
+  history: (p) => service.liveVersions(p.session),
+  guide: (p) => service.playGuide(p.session),
+  quality: (p) => service.startQuality(p.session,p.quick === true),
+  image: (p) => service.thumbImage(p.session, p.id),
+  shot: (p) => service.qualityShot(p.session, p.file),
+  saveVersion: (p) => service.saveVersion(p.session, p.label),
+  describeVersion: (p) => service.describeVersion(p.session, p.id),
+  restoreVersion: (p) => service.restoreVersion(p.session, p.id),
+  share: (p) => service.startShare(p.session, p.variant || 'original'),
+  stopShare: () => service.stopShare(),
+  phone: async p => {
+    if (p.stop) { service.preview.mobile.delete(p.session); return { stopped:true }; }
+    const game = service.requireGame(p.session);
+    if (p.variant !== 'original') service.platform(p.variant);
+    await service.preview.start();
+    return { gameKey:game.key,url:service.preview.mobileLink(p.session,{key:game.key,title:service.title(game)},p.variant,p.wall) };
+  },
+  startEdit: (p) => service.startEdit(p.session, p.platform),
+  saveEdit: (p) => service.saveEdit(p.session, p.platform),
+  publishSession: (p) => service.publishSession(p.session, p),
+};
+
+const reply = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+
+readline.createInterface({ input: process.stdin }).on('line', async (line) => {
+  let request;
+  try { request = JSON.parse(line); } catch { return; }
+  if (request.id === undefined) return;
+  const method = Object.hasOwn(methods, request.method) ? methods[request.method] : null;
+  if (!method) {
+    reply({ id: request.id, error: { code: -32601, message: 'Method not found' } });
+    return;
+  }
+  try {
+    const value = await method(request.params || {});
+    reply({ id: request.id, result: { ok: true, value } });
+  } catch (error) {
+    const known = error.name === 'Error' && typeof error.code === 'string' && !error.syscall;
+    if (!known) process.stderr.write(`${request.method}: ${error.stack}\n`);
+    reply({ id: request.id, result: { ok: false, code: known ? error.code : 'INTERNAL', message: known ? error.message : `处理时出错：${error.message}`.slice(0, 300) } });
+  }
+}).on('close', () => {
+  service.close();
+  process.exit(0);
+});

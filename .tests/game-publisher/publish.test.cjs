@@ -1,0 +1,1219 @@
+'use strict';
+const { test, beforeEach, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'game-publisher-test-'));
+const bin = path.join(root, 'bin');
+const fakeHome = path.join(root, 'fake');
+fs.mkdirSync(bin);
+fs.mkdirSync(fakeHome);
+const originalPath = process.env.PATH;
+process.env.GAME_PUBLISHER_HOME = path.join(root, 'home');
+process.env.APPDATA = path.join(root, 'appdata');
+process.env.LOCALAPPDATA = path.join(root, 'local');
+process.env.FAKE_CLI_HOME = fakeHome;
+const TOOLS = ['toy', 'taptap-play', 'redminitool'];
+for (const name of TOOLS) {
+  fs.writeFileSync(path.join(bin, `${name}.js`), `process.argv.splice(2, 0, ${JSON.stringify(name)}); require(${JSON.stringify(path.join(__dirname, 'fake-cli.cjs'))});`);
+}
+const PATH = `${bin}${path.delimiter}${path.dirname(process.execPath)}`;
+function install(names = TOOLS) {
+  process.env.PATH = PATH;
+  for (const name of TOOLS) {
+    const file = path.join(bin, process.platform === 'win32' ? `${name}.cmd` : name);
+    fs.rmSync(file, { force: true });
+    if (!names.includes(name)) continue;
+    if (process.platform === 'win32') fs.writeFileSync(file, `@"%~dp0\\node.exe" "%~dp0\\${name}.js" %*\r\n`);
+    else fs.writeFileSync(file, `#!/usr/bin/env node\nrequire(${JSON.stringify(path.join(bin, `${name}.js`))});\n`, { mode: 0o755 });
+  }
+}
+
+const { Service } = require('../../game-publisher/worker/service.cjs');
+const T = require('../../game-publisher/worker/tools.cjs');
+const { extractInline } = require('../../game-publisher/platforms/xiaohongshu.cjs');
+const services = [];
+let service;
+let dir;
+let count = 0;
+const S = 'session-1';
+const opened = [];
+
+const setMode = (value = {}) => fs.writeFileSync(path.join(fakeHome, 'mode.json'), JSON.stringify(value));
+const calls = () => (fs.existsSync(path.join(fakeHome, 'calls.log')) ? fs.readFileSync(path.join(fakeHome, 'calls.log'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+const writes = () => calls().filter((c) => ['create', 'update', 'publish', 'upload'].includes(c.args[0]) && !c.args.includes('--dry-run'));
+const put = (rel, text) => { const file = path.join(dir, rel); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+const code = (expected) => (error) => { assert.equal(error.code, expected, error.message); return true; };
+const newService = () => { const s = new Service({ open: (f) => opened.push(f) }); services.push(s); return s; };
+const last = (id) => service.attempts(service.current(S), id).at(-1);
+
+async function act(id, step) {
+  const { ticket, confirm } = await service.prepareAction(S, id, step);
+  await service.runAction(S, ticket);
+  await service.running.get(`${service.current(S).key}/${id}`)?.job;
+  return confirm;
+}
+
+const HTML = '<!doctype html><meta name="viewport" content="width=device-width"><title>小测试</title><h1>hi</h1><script src="game.js"></script>';
+
+beforeEach(() => {
+  install();
+  setMode();
+  fs.rmSync(path.join(fakeHome, 'calls.log'), { force: true });
+  dir = path.join(root, `game-${count += 1}`);
+  fs.mkdirSync(dir);
+  put('index.html', HTML);
+  put('game.js', 'let a = 1;\nlet b = 2;\nlet c = 3;\nlet d = 4;\nlet e = 5;\n');
+  service = newService();
+  service.bind(S, dir);
+});
+after(() => { for (const s of services) s.close(); fs.rmSync(root, { recursive: true, force: true }); });
+
+test('B 站：预览、提交、记住作品编号、再次发布走更新', async () => {
+  assert.equal((await service.build(S, 'bilibili')).ok, true);
+  await assert.rejects(service.prepareAction(S, 'bilibili', 'submit'), code('NEEDS_PREVIEW'));
+  const confirm = await act('bilibili', 'preview');
+  assert.match(confirm.body, /测试账号/);
+  assert.match(confirm.body, /小测试/);
+  await assert.rejects(service.prepareAction(S, 'bilibili', 'preview'), code('DUPLICATE'));
+  await act('bilibili', 'submit');
+  assert.equal(last('bilibili').receipt.workId, 'T100');
+  await assert.rejects(service.prepareAction(S, 'bilibili', 'submit'), code('DUPLICATE'));
+  put('game.js', 'let a = 9;');
+  await assert.rejects(service.prepareAction(S, 'bilibili', 'preview'), code('STALE'));
+  await service.build(S, 'bilibili');
+  await act('bilibili', 'preview');
+  assert.deepEqual(writes().at(-1).args.slice(0, 2), ['update', 'T100']);
+});
+
+test('没装工具、没登录时不能上传', async () => {
+  install([]);
+  await assert.rejects(service.build(S, 'bilibili'), code('NO_TOOL'));
+  install();
+  setMode({ toy: { anonymous: true } });
+  await service.build(S, 'bilibili');
+  await assert.rejects(service.prepareAction(S, 'bilibili', 'preview'), code('NO_LOGIN'));
+  assert.equal(writes().length, 0);
+});
+
+test('包太大和入口太大会被拦下', async () => {
+  put('index.html', HTML + ' '.repeat(1024 * 1024));
+  await assert.rejects(service.build(S, 'bilibili'), code('HAS_ERRORS'));
+  put('index.html', HTML);
+  put('big.bin', require('node:crypto').randomBytes(11 * 1024 * 1024));
+  const result = await service.build(S, 'xiaohongshu');
+  assert.equal(result.ok, false);
+  assert.throws(() => service.exportPackage(S, 'xiaohongshu'), code('HAS_ERRORS'));
+});
+
+test('确认后文件变化或安装包被改，都不会上传', async () => {
+  await service.build(S, 'bilibili');
+  const first = await service.prepareAction(S, 'bilibili', 'preview');
+  put('game.js', 'changed');
+  await assert.rejects(service.runAction(S, first.ticket), code('STALE'));
+  await service.build(S, 'bilibili');
+  const second = await service.prepareAction(S, 'bilibili', 'preview');
+  fs.appendFileSync(service.record(service.current(S)).platforms.bilibili.build.path, 'x');
+  await assert.rejects(service.runAction(S, second.ticket), code('STALE'));
+  await assert.rejects(service.prepareAction(S, 'bilibili', 'preview'), code('TAMPERED'));
+  assert.equal(writes().length, 0);
+});
+
+test('确认只能用一次', async () => {
+  await service.build(S, 'bilibili');
+  const { ticket } = await service.prepareAction(S, 'bilibili', 'preview');
+  const both = await Promise.allSettled([service.runAction(S, ticket), service.runAction(S, ticket)]);
+  assert.deepEqual(both.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+  await service.running.get(`${service.current(S).key}/bilibili`)?.job;
+  assert.equal(writes().length, 1);
+});
+
+for (const how of ['network', 'silent', 'empty']) {
+  test(`结果不明确（${how}）标为未知，确认前不能重传`, async () => {
+    setMode({ toy: { preview: how } });
+    await service.build(S, 'bilibili');
+    await act('bilibili', 'preview');
+    assert.equal(last('bilibili').state, 'unknown');
+    await assert.rejects(service.prepareAction(S, 'bilibili', 'preview'), code('UNKNOWN_RESULT'));
+    service.resolveUnknown(S, 'bilibili', false);
+    setMode();
+    await act('bilibili', 'preview');
+    assert.equal(last('bilibili').state, 'done');
+  });
+}
+
+test('平台明确拒绝时显示原因，可以重试', async () => {
+  setMode({ toy: { preview: 'reject' } });
+  await service.build(S, 'bilibili');
+  await act('bilibili', 'preview');
+  assert.equal(last('bilibili').state, 'failed');
+  assert.match(last('bilibili').message, /标题/);
+  await service.prepareAction(S, 'bilibili', 'preview');
+});
+
+test('上传时登录失效会提示重新登录', async () => {
+  setMode({ toy: { preview: 'login' } });
+  await service.build(S, 'bilibili');
+  await act('bilibili', 'preview');
+  assert.equal(last('bilibili').login, true);
+});
+
+test('工具卡住会超时，并结束整个进程', async () => {
+  setMode({ toy: { preview: 'hang' } });
+  const result = await T.run(T.resolveTool('toy'), ['create', 'x', '--json'], { timeoutMs: 1500 });
+  assert.equal(result.timedOut, true);
+  assert.equal(T.failureKind(result), 'unknown');
+});
+
+test('上传中插件重启，结果变成未知', async () => {
+  const game = service.current(S);
+  service.updateRecord(game, 'bilibili', (item) => item.attempts.push({ id: 'x', step: 'preview', buildId: 'b', state: 'running', startedAt: new Date().toISOString() }));
+  service = newService();
+  service.current(S);
+  assert.equal(last('bilibili').state, 'unknown');
+});
+
+test('平台改动不动原文件，原版更新后自动合并，冲突会停下', async () => {
+  const before = fs.readFileSync(path.join(dir, 'game.js'), 'utf8');
+  const { dir: work } = service.startEdit(S, 'bilibili');
+  fs.writeFileSync(path.join(work, 'game.js'), before.replace('let e = 5', 'let e = 50'));
+  await assert.rejects(service.build(S, 'bilibili'), code('WORKING'));
+  service.saveEdit(S, 'bilibili');
+  assert.equal(fs.readFileSync(path.join(dir, 'game.js'), 'utf8'), before);
+  put('game.js', before.replace('let a = 1', 'let a = 10'));
+  const saved = process.env.PATH;
+  process.env.PATH = `${saved}${path.delimiter}${originalPath}`;
+  service.forget(service.current(S), 'bilibili');
+  const merged = service.variantFiles(service.current(S), 'bilibili').get('game.js').toString();
+  assert.match(merged, /a = 10;/);
+  assert.match(merged, /e = 50;/);
+  put('game.js', before.replace('let e = 5', 'let e = 7'));
+  await assert.rejects(service.build(S, 'bilibili'), code('CONFLICT'));
+  const again = service.startEdit(S, 'bilibili');
+  assert.deepEqual(again.conflicts, ['game.js']);
+  assert.match(fs.readFileSync(path.join(work, '.conflicts', 'platform', 'game.js'), 'utf8'), /e = 50/);
+  process.env.PATH = saved;
+});
+
+function makePlay() {
+  put('game.js', 'let safe = {}; const t = "ready"; parent.postMessage({ __g: 1, type: t }, "*"); addEventListener("message", (e) => e.data.__h);');
+  put('cover.webp', Buffer.alloc(1000));
+  put('game.json', JSON.stringify({ title: '小测试', desc: '一个用来测试的小游戏', hint: '点击屏幕', category: 'casual', tags: ['休闲'], howto: ['点一下', '再点一下'], inputs: ['tap'], platforms: ['mobile'], poster: '#112233', mark: '★', cover: 'cover.webp', devModel: '不公开' }));
+}
+
+test('TapTap：缺作品信息时拦下，发布后记住作品，线上有新版时停下', async () => {
+  await assert.rejects(service.build(S, 'taptap'), code('HAS_ERRORS'));
+  makePlay();
+  await service.build(S, 'taptap');
+  const first = await act('taptap', 'publish');
+  assert.match(first.body, /作为新作品/);
+  assert.equal(last('taptap').state, 'done');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.publish/platforms/taptap/state/.taptap-play.json'))).game, 'g1');
+  put('extra.js', 'let z = 1;');
+  setMode({ 'taptap-play': { publish: { ok: false, error: 'stale_base', message: 'newer' } } });
+  await service.build(S, 'taptap');
+  const second = await act('taptap', 'publish');
+  assert.match(second.body, /原作品/);
+  assert.equal(last('taptap').fix, 'sync');
+  const view = (await service.state(S)).platforms.find((p) => p.id === 'taptap');
+  assert.equal(view.next.task, 'sync');
+  assert.ok(!writes().some((c) => c.args.includes('--force')));
+});
+
+test('TapTap：等待公开时不会要求重传', async () => {
+  makePlay();
+  setMode({ 'taptap-play': { pending: true } });
+  await service.build(S, 'taptap');
+  await act('taptap', 'publish');
+  assert.equal(last('taptap').receipt.pending, true);
+  assert.equal((await service.state(S)).platforms.find((p) => p.id === 'taptap').next.kind, 'follow');
+  await service.followUp(S, 'taptap');
+  assert.equal(last('taptap').receipt.url, 'https://example.test/g1');
+});
+
+test('小红书：不装工具也能导出，内联脚本会拆开，行内事件会拦下', async () => {
+  install([]);
+  put('index.html', `${HTML}<script>start();</script>`);
+  await service.build(S, 'xiaohongshu');
+  const { file } = service.exportPackage(S, 'xiaohongshu');
+  assert.ok(fs.statSync(file).size > 0);
+  assert.equal(opened.at(-1), file);
+  const { files } = extractInline(new Map([['index.html', fs.readFileSync(path.join(dir, 'index.html'))]]));
+  assert.equal(files.get('inline-1.js').toString(), 'start();');
+  put('index.html', HTML.replace('<h1>', '<h1 onclick="go()">'));
+  await assert.rejects(service.build(S, 'xiaohongshu'), code('HAS_ERRORS'));
+});
+
+test('账号在确认后变化时不上传', async () => {
+  await service.build(S, 'bilibili');
+  const { ticket } = await service.prepareAction(S, 'bilibili', 'preview');
+  setMode({ toy: { account: '另一个账号' } });
+  await service.status('bilibili', true);
+  await assert.rejects(service.runAction(S, ticket), code('ACCOUNT_CHANGED'));
+  assert.equal(writes().length, 0);
+});
+
+test('示例游戏能指出预设的问题', () => {
+  service.useSample(S);
+  const original = service.check(S).issues.map((i) => i.id);
+  assert.ok(original.includes('missing'));
+  assert.ok(original.includes('viewport'));
+  assert.ok(service.check(S, 'xiaohongshu').issues.some((i) => i.id === 'handler'));
+  assert.ok(service.check(S, 'taptap').issues.some((i) => i.id === 'game-json'));
+});
+
+test('预览服务只提供当前游戏，不能越界读取', async () => {
+  const state = await service.state(S);
+  const url = state.variants[0].url;
+  const page = await (await fetch(`${url}index.html?frame=f1`)).text();
+  assert.match(page, /probe\.js/);
+  assert.equal((await fetch(`${url}..%2f..%2fpackage.json`)).status, 404);
+  assert.equal((await fetch(url.replace(/\/[0-9a-f]{36}\//, '/wrong/'))).status, 404);
+  const xhs = state.variants.find((v) => v.id === 'xiaohongshu');
+  assert.ok((await fetch(`${xhs.url}index.html?check=1`)).headers.get('content-security-policy'));
+});
+
+test('.publish 不会进安装包', async () => {
+  service.startEdit(S, 'bilibili');
+  service.saveEdit(S, 'bilibili');
+  service.saveSettings(S, 'bilibili', { title: '新名字' });
+  await service.build(S, 'bilibili');
+  const build = service.record(service.current(S)).platforms.bilibili.build;
+  assert.equal(build.files, 2);
+  assert.match(path.basename(build.path), /新名字/);
+});
+
+async function onTapTap() {
+  service.bind(S, dir);
+  const state = path.join(service.current(S).dir, '.publish', 'platforms', 'taptap', 'state');
+  fs.mkdirSync(state, { recursive: true });
+  fs.writeFileSync(path.join(state, '.taptap-play.json'), JSON.stringify({ game: 'g1', base: 's1' }));
+}
+
+test('玩家数据：没装、没登录、没发布、查询失败各有说明，不拿示例冒充', async () => {
+  install([]);
+  process.env.PATH='';
+  try {assert.equal((await service.data(S, { days: 7 })).state, 'install');}
+  finally {install();}
+  setMode({ 'taptap-play': { anonymous: true } });
+  assert.equal((await service.data(S, { days: 7, refresh: true })).state, 'login');
+  setMode();
+  assert.equal((await service.data(S, { days: 7, refresh: true })).state, 'unpublished');
+  await onTapTap();
+  setMode({ 'taptap-play': { statsFail: true } });
+  const failed = await service.data(S, { days: 7, refresh: true });
+  assert.equal(failed.state, 'error');
+  assert.equal(failed.data, undefined);
+  assert.equal((await service.data(S, { days: 7, demo: true })).data.demo, true);
+});
+
+test('玩家数据：读取真实返回，缺少的字段留空', async () => {
+  await onTapTap();
+  const { state, data } = await service.data(S, { days: 30 });
+  assert.equal(state, 'ready');
+  assert.equal(data.demo, undefined);
+  assert.equal(data.days, 30);
+  assert.equal(data.totals.players, 300);
+  assert.equal(data.previous.impressions, 800);
+  assert.equal(data.online, 2);
+  assert.equal(data.retention.d1, null);
+  assert.equal(data.series, null);
+  assert.deepEqual(data.missingLanguages, ['ko']);
+  assert.equal((await service.liveVersions(S)).items.length, 2);
+});
+
+test('官方实测：不改游戏文件，截图只能读报告里列出的', async () => {
+  const before = fs.readdirSync(dir).filter((n) => n !== '.publish');
+  await service.startQuality(S);
+  await assert.rejects(service.startQuality(S), code('BUSY'));
+  await service.quality.get(service.current(S).key).promise;
+  const { report, stale } = service.qualityState(service.current(S));
+  assert.equal(report.counts.fix, 1);
+  assert.equal(report.sendBack, 1);
+  assert.equal(stale, false);
+  assert.match(service.qualityShot(S, 'play.jpg').image, /^data:image\/jpeg/);
+  assert.throws(() => service.qualityShot(S, '../source.json'));
+  assert.deepEqual(fs.readdirSync(dir).filter((n) => n !== '.publish'), before);
+  put('game.js', 'let changed = 1;');
+  service.forget(service.current(S), 'taptap');
+  assert.equal(service.qualityState(service.current(S)).stale, true);
+});
+
+test('版本：恢复前先备份，能换回来，不动 .git', async () => {
+  put('.git/HEAD', 'ref');
+  const first = service.saveVersion(S, '第一版').id;
+  put('game.js', 'let later = 1;');
+  put('extra.js', 'let extra = 1;');
+  assert.match(service.describeVersion(S, first).confirm.body, /改写游戏文件夹/);
+  service.restoreVersion(S, first);
+  assert.match(fs.readFileSync(path.join(dir, 'game.js'), 'utf8'), /let a = 1/);
+  assert.equal(fs.existsSync(path.join(dir, 'extra.js')), false);
+  assert.equal(fs.readFileSync(path.join(dir, '.git/HEAD'), 'utf8'), 'ref');
+  const backup = (await service.state(S)).versions.find((v) => v.label === '恢复前自动保存');
+  service.restoreVersion(S, backup.id);
+  assert.match(fs.readFileSync(path.join(dir, 'game.js'), 'utf8'), /later/);
+  assert.equal(fs.existsSync(path.join(dir, 'extra.js')), true);
+});
+
+test('手机试玩：能打开，停止后立即失效', async () => {
+  const share = await service.startShare(S, 'original');
+  assert.equal((await fetch(share.url)).status, 200);
+  assert.ok(share.code.length >= 21);
+  service.stopShare();
+  await assert.rejects(fetch(share.url));
+});
+
+test('封面只收图片，游戏列表能切换', async () => {
+  assert.throws(() => service.saveThumb(S, 'data:text/html;base64,AAAA'));
+  service.saveThumb(S, 'data:image/jpeg;base64,/9j/4AAQ');
+  const key = service.current(S).key;
+  const other = path.join(root, 'other-game');
+  fs.mkdirSync(other, { recursive: true });
+  fs.writeFileSync(path.join(other, 'index.html'), HTML);
+  service.bind(S, other);
+  const state = await service.state(S);
+  const seen = state.recent.find((r) => r.key === key);
+  assert.match(service.thumbImage(S, seen.thumb).image, /^data:image\/jpeg/);
+  assert.throws(() => service.thumbImage(S, '../../x'));
+  service.switchGame(S, key);
+  assert.equal(service.current(S).key, key);
+  assert.throws(() => service.switchGame(S, 'missing'));
+});
+
+test('B 站数据：按作品读取，未结算的留存不当成 0', async () => {
+  assert.equal((await service.data(S, { platform: 'bilibili' })).state, 'unpublished');
+  await service.build(S, 'bilibili');
+  await act('bilibili', 'preview');
+  await act('bilibili', 'submit');
+  const { state, data } = await service.data(S, { platform: 'bilibili', days: 7 });
+  assert.equal(state, 'ready');
+  assert.deepEqual(calls().filter((c) => c.args[0] === 'stats').at(-1).args, ['stats', 'T100', '--days', '7', '--json']);
+  assert.equal(data.views, 350);
+  assert.equal(data.dailyVisitors, 90);
+  assert.equal(data.nextDay, 0.1);
+  assert.equal(data.rows[1].returned, null);
+  assert.deepEqual(data.social, { likes: 5, favorites: 4, comments: 3, shares: 2 });
+  setMode({ toy: { statsShape: { unexpected: true } } });
+  assert.equal((await service.data(S, { platform: 'bilibili', days: 7, refresh: true })).state, 'error');
+  setMode({ toy: { statsFail: true } });
+  assert.equal((await service.data(S, { platform: 'bilibili', days: 7, refresh: true })).state, 'error');
+  await assert.rejects(service.data(S, { platform: 'xiaohongshu' }), code('NO_DATA'));
+});
+
+test('游戏自带封面时直接用它，换游戏后仍能在列表里看到', async () => {
+  put('game.json', JSON.stringify({ title: '有封面', cover: 'art.webp' }));
+  fs.writeFileSync(path.join(dir, 'art.webp'), Buffer.concat([Buffer.from('RIFF0000WEBP', 'latin1'), Buffer.alloc(20)]));
+  const { game } = await service.state(S);
+  assert.equal(game.ownCover, true);
+  assert.match(service.thumbImage(S, game.thumb).image, /^data:image\/webp/);
+  service.useSample(S);
+  const seen = (await service.state(S)).recent.find((r) => r.key === game.key);
+  assert.match(service.thumbImage(S, seen.thumb).image, /^data:image\/webp/);
+});
+
+test('只剩三个平台，旧的抖音记录和文件不影响使用', async () => {
+  put('.publish/platforms/douyin/project/game/index.html', 'old');
+  const game = service.current(S);
+  service.updateRecord(game, 'douyin', (item) => { item.attempts.push({ step: 'draft', state: 'done', at: '2026-12-01' }); });
+  const state = await service.state(S);
+  assert.deepEqual(state.platforms.map((p) => p.id), ['bilibili', 'taptap', 'xiaohongshu']);
+  assert.equal(state.activity.length, 0);
+  assert.throws(() => service.startEdit(S, 'douyin'), code('BAD_PLATFORM'));
+  assert.equal(fs.readFileSync(path.join(dir, '.publish/platforms/douyin/project/game/index.html'), 'utf8'), 'old');
+});
+
+test('同时看多个屏幕时只有一个画面占用自动刷新连接', async () => {
+  const { variants } = await service.state(S);
+  const page = async (query) => (await fetch(`${variants[0].url}index.html?frame=a${query}`)).text();
+  assert.match(await page(''), /events=/);
+  assert.doesNotMatch(await page('&quiet=1&touch=1'), /events=/);
+  assert.match(await page('&quiet=1&touch=1'), /touch=1/);
+  assert.doesNotMatch(await page('&check=1'), /events=/);
+});
+
+function platformPreview(platform, layout, {device='phone',width=390,height=844,screenHeight=height,profile}={}) {
+  const vm = require('node:vm');
+  const events = new Map(), values = new Map(), messages = [];
+  const parent = { postMessage:m=>messages.push(m) };
+  const globals = {
+    document:{ currentScript:{src:'http://localhost/platforms.js?platform='+platform+'&game=test&layout='+layout+'&height='+screenHeight+'&device='+device+(profile?'&profile='+encodeURIComponent(JSON.stringify(profile)):'')} },
+    localStorage:{ getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v) },
+    addEventListener:(k,fn)=>events.set(k,fn),dispatchEvent:e=>events.get(e.type)?.(e),
+    parent,innerWidth:width,innerHeight:height,devicePixelRatio:2,URL,TextEncoder,Event,structuredClone,
+    setInterval:()=>{},queueMicrotask,crypto:require('node:crypto'),
+  };
+  globals.window=globals;
+  vm.runInNewContext(service.preview.platforms,globals);
+  return { api:globals.toy || globals.xhs.miniTool, messages,
+    send:(cmd,data={},source=parent)=>events.get('message')({source,data:{__trial:1,cmd,...data}}) };
+}
+
+test('B 站容器、视频事件和存档在有数据时也可读取，撤回授权不修改记录',async()=>{
+  const {api,send}=platformPreview('bilibili','immersive');
+  assert.equal(await api.isSupport('onPlayerChange'),true);
+  let count=0;
+  const off=api.onPlayerChange(()=>count++);
+  await api.setPlayerState({playing:true,position:3000});
+  off();
+  await api.setPlayerState({muted:true});
+  assert.equal(count,2);
+  assert.equal((await api.getPlayerState()).muted,true);
+  await api.setContainerMode({immersive:false});
+  assert.equal((await api.getContainerState()).safeArea.top,0);
+  await api.setCloudStorage({score:'120',name:'local'});
+  assert.equal((await api.getCloudStorage()).score,'120');
+  assert.equal((await api.getCloudStorage(['name'])).score,undefined);
+  await api.removeCloudStorage(['name']);
+  assert.equal((await api.getCloudStorage()).name,undefined);
+  await api.submitScore({score:120});
+  await api.submitScore({score:10});
+  assert.equal((await api.getMyRank()).score,120);
+  await assert.rejects(api.submitScore({score:20000000}),/参数/);
+  send('env',{denied:true,layout:'normal'},{});
+  assert.equal((await api.getRankInfo()).total,1);
+  send('env',{denied:true,layout:'normal'});
+  await assert.rejects(api.setCloudStorage({score:'0'}),/未授权/);
+  send('env',{layout:'normal'});
+  assert.equal((await api.getCloudStorage()).score,'120');
+});
+
+test('小红书旧版按钮、半屏、回调模式、本地缓存和陀螺仪',async()=>{
+  const {api,send}=platformPreview('xiaohongshu','legacy');
+  assert.equal((await api.getWindowInfo()).menuButtons.back.width,32);
+  send('env',{layout:'half'});
+  assert.equal((await api.getWindowInfo()).menuButtons.capsule,null);
+  await assert.rejects(api.share({type:'card'}),e=>e.errCode===15502);
+  const seq=[];
+  await new Promise((resolve,reject)=>{
+    assert.equal(api.setStorage({key:'test',data:'abc',success:()=>seq.push('ok'),fail:reject,complete:()=>{seq.push('done');resolve();}}),undefined);
+  });
+  assert.deepEqual(seq,['ok','done']);
+  assert.equal((await api.getStorage({key:'test'})).data,'abc');
+  let y=0;
+  api.onGyroscopeChange(m=>{y=m.y;});
+  await api.startGyroscope();
+  send('motion',{value:{y:2}});
+  api.offGyroscopeChange();
+  send('motion',{value:{y:4}});
+  assert.equal(y,2);
+});
+
+test('小红书云记录分页、更新、删除、重复校验和离线反馈',async()=>{
+  const {api,send}=platformPreview('xiaohongshu','capsule');
+  const collection='stars';
+  const {data}=await api.addCloudStorage({collection,items:[{content:{s:1}},{content:{s:2}}]});
+  const id=data[0].id;
+  const first=await api.queryCloudStorage({collection,limit:1});
+  assert.equal(first.hasMore,true);
+  assert.equal((await api.queryCloudStorage({collection,cursor:first.nextCursor})).items[0].content.s,2);
+  await api.updateCloudStorage({collection,items:[{id,content:{s:8}}]});
+  assert.equal((await api.queryCloudStorage({collection,ids:[id]})).items[0].content.s,8);
+  await assert.rejects(api.removeCloudStorage({collection,ids:[id,id]}),e=>!!e.errCode);
+  await api.removeCloudStorage({collection,ids:[id]});
+  assert.equal((await api.queryCloudStorage({collection})).items.length,1);
+  await api.submitScore({score:77});
+  assert.equal((await api.getRankList()).data[0].score,77);
+  send('env',{offline:true,layout:'capsule'});
+  await assert.rejects(api.queryCloudStorage({collection}),e=>e.errCode===2001);
+  await assert.rejects(api.getMyRank(),e=>e.errCode===2002);
+});
+
+test('手机单屏和五屏只读取所选游戏，停止后链接同时失效',async()=>{
+  const p=service.preview,game={key:service.current(S).key,title:'测试'};
+  await p.start();
+  const single=p.mobileLink(S,game,'original',false), wall=p.mobileLink(S,game,'original',true);
+  assert.equal(await (await fetch(single)).text(),HTML);
+  assert.match(await (await fetch(wall)).text(),/ResizeObserver/);
+  assert.equal((await fetch(new URL('probe.js',single))).status,404);
+  p.mobile.delete(S);
+  for (const url of [single,wall]) assert.equal((await fetch(url)).status,404);
+});
+
+test('Play 断网简化界面、第一方 SDK 和开放发布隔离规则',async()=>{
+  const p=service.preview;
+  await p.start();
+  const url=p.base(service.current(S).key,'taptap');
+  const shell=url.replace('/g/','/play/');
+  for (const sdk of [0,1]) {
+    const res=await fetch(shell+'?simple=1&frame=f&sdk='+sdk);
+    assert.equal(res.status,200);
+    assert.match(await res.text(),sdk?/mock-sdk/:/sandbox/);
+  }
+  assert.equal((await fetch(shell+'games/index-boot.json')).status,404);
+  const res=await fetch(url+'index.html?play=sandbox&frame=f');
+  assert.match(res.headers.get('content-security-policy'),/script-src/);
+  assert.match(await res.text(),/xdPreview/);
+});
+
+test('Play 快速自检携带 quick 标记并保留检查范围，官方指南可读取',async()=>{
+  assert.match((await service.playGuide(S)).text,/Test Play Guide/);
+  await service.startQuality(S,true);
+  await service.quality.get(service.current(S).key).promise;
+  assert.equal(service.qualityState(service.current(S)).quick,true);
+  assert.equal(calls().find(v=>v.args[0]==='quality').args.includes('--quick'),true);
+});
+
+test('B 站手机横屏只能沉浸，平板可使用普通布局，Web 不提供 App 容器能力',async()=>{
+  const opts={width:844,height:390,device:'land'};
+  const {api}=platformPreview('bilibili','normal',opts);
+  const g=await api.getContainerState();
+  assert.equal(g.immersive,true);
+  assert.equal(g.orientation,'landscape');
+  assert.deepEqual({...g.safeArea},{top:44,left:47,right:47,bottom:21});
+  await assert.rejects(api.setContainerMode({immersive:false}),/横屏/);
+  await assert.rejects(api.setContainerMode({orientation:'sideways'}),/invalid_param/);
+  const pad=platformPreview('bilibili','normal',{...opts,device:'pad'}).api;
+  assert.equal((await pad.getContainerState()).immersive,false);
+  const web=platformPreview('bilibili','immersive',{...opts,device:'desktop'}).api;
+  assert.equal(await web.isSupport('onContainerChange'),false);
+  await assert.rejects(web.getContainerState(),/unsupported/);
+  assert.throws(()=>web.onPlayerChange(()=>{}),/unsupported/);
+});
+
+test('小红书启动窗口区分系统安全区、按钮遮挡和侧滑手势，半屏使用窗口坐标',async()=>{
+  const {api,send}=platformPreview('xiaohongshu','capsule');
+  const full=await api.getWindowInfo();
+  assert.equal(full.gestureArea.width,0);
+  assert.equal(full.safeArea.top,47);
+  assert.equal(full.menuButtons.capsule.top,53);
+  assert.equal(full.menuButtons.share,null);
+  send('env',{layout:'legacy'});
+  assert.equal((await api.getWindowInfo()).gestureArea.width,20);
+  assert.equal((await api.getLaunchOptions()).miniToolEnv.windowInfo.menuButtons.capsule.top,53);
+  const half=await platformPreview('xiaohongshu','half',{height:473,screenHeight:844}).api.getWindowInfo();
+  assert.equal(half.screenTop,371);
+  assert.equal(half.safeArea.top,0);
+  assert.equal(half.menuButtons.capsule,null);
+  assert.equal(half.safeArea.bottom,439);
+});
+
+test('真机窗口回放保留小数坐标，只接收有效的几何字段，不修改存档和原有设备',async()=>{
+  const b=await platformPreview('bilibili','immersive').api.getContainerState();
+  b.safeArea.top=105.5;
+  const replay=platformPreview('bilibili','immersive',{profile:b}).api;
+  assert.equal((await replay.getContainerState()).safeArea.top,105.5);
+  await assert.rejects(replay.setContainerMode({immersive:false}),/回放/);
+  const red=await platformPreview('xiaohongshu','legacy').api.getWindowInfo();
+  red.menuButtons.capsule=null;
+  red.menuButtons.share.left-=0.75;
+  red.menuButtons.share.right-=0.75;
+  red.ignore='unrelated';
+  const game=platformPreview('xiaohongshu','legacy',{profile:red}).api;
+  const snap=(await game.getLaunchOptions()).miniToolEnv.windowInfo;
+  assert.equal(snap.ignore,undefined);
+  assert.equal(snap.menuButtons.share.left,345.25);
+  snap.menuButtons.share.left=0;
+  assert.equal((await game.getWindowInfo()).menuButtons.share.left,345.25);
+  red.safeArea.right+=400;
+  assert.throws(()=>platformPreview('xiaohongshu','legacy',{profile:red}),/矩形/);
+  b.safeArea.left=-5;
+  assert.throws(()=>platformPreview('bilibili','immersive',{profile:b}),/矩形/);
+});
+
+test('B 站本地预览只替换官方 SDK，保留项目文件和其他脚本',async()=>{
+  const raw=HTML+'<script src="https://s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js?v=1"></script>';
+  put('index.html',raw);
+  const p=service.preview;
+  await p.start();
+  const url=p.base(service.current(S).key,'bilibili');
+  const html=await (await fetch(url+'index.html?frame=test&device=land&layout=immersive')).text();
+  assert.match(html,/platforms\.js/);
+  assert.match(html,/device=land/);
+  assert.doesNotMatch(html,/toy-sdk\.js/);
+  assert.match(html,/game\.js/);
+  assert.equal(fs.readFileSync(path.join(dir,'index.html'),'utf8'),raw);
+});
+
+test('Play 检查页使用试玩页的设备尺寸和实测演示边距，接手时释放右侧空间',()=>{
+  const vm=require('node:vm');
+  const src=['viewport.js','stage.js'].map(f=>fs.readFileSync(path.join(__dirname,'../..','game-publisher','ui',f),'utf8')).join('\n');
+  const {safeFor,DEVICES}=vm.runInNewContext(src+'\n;({safeFor,DEVICES})',{addEventListener(){}});
+  for(const [id,w,h,top,bottom,right] of [
+    ['phone',390,844,99,110,60],['land',844,390,52,97,60],['small',320,568,72,76,60],
+    ['tablet',768,1024,76,96,60],['wide',890,626,52,97,0],['fold',626,890,82,110,60],
+    ['desktop',1280,800,52,76,0],['large',430,932,111,110,60]
+  ]){
+    const device=DEVICES.find(d=>d.id===id);
+    assert.deepEqual([device.w,device.h],[w,h]);
+    assert.deepEqual({...safeFor('ai',id)},{top,bottom,right});
+    assert.equal(safeFor('human',id).right,0);
+  }
+});
+
+test('Play 试玩沿用游戏的 WebGL 配置，只有自动检查才读回画布',()=>{
+  function instrument(check) {
+    const vm=require('node:vm');
+    const timeouts=[], ticks=[], messages=[], events={};
+    class Canvas {getContext(kind,options){return options;}}
+    const base=Canvas.prototype.getContext;
+    let now=0,next;
+    const context={
+      HTMLCanvasElement:Canvas,URL,document:{currentScript:{src:'http://localhost/probe.js?frame=x'+(check?'&check=1':'')},
+        addEventListener:(name,fn)=>{events[name]=fn;}},
+      addEventListener:(name,fn)=>{events[name]=fn;},requestAnimationFrame:fn=>{next=fn;},
+      setTimeout:(fn,t)=>timeouts.push(t),setInterval:fn=>ticks.push(fn),console:{log(){},warn(){},error(){}},
+      performance:{now:()=>now,getEntriesByType:()=>[]},parent:{postMessage:m=>messages.push(m)}
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/worker/probe.js'),'utf8'),context);
+    for(let i=0;i<30;i++)context.console.log('log');
+    events.securitypolicyviolation({effectiveDirective:'script-src-elem',blockedURI:'inline'});
+    events.load();
+    assert.equal(messages[0].type,'starting');
+    assert.equal(messages.at(-2).data,'blocked · script-src-elem inline');
+    assert.equal(messages.at(-1).type,'loaded');
+    for (const t of [10,26,42,58,106])next(now=t);
+    now=1000;
+    for(const tick of ticks)tick();
+    return {timeouts,canvas:new Canvas(),base,sample:messages.find(m=>m.type==='tick')};
+  }
+  const live=instrument(false);
+  assert.equal(live.canvas.getContext,live.base);
+  assert.equal(live.canvas.getContext('webgl2',{preserveDrawingBuffer:false}).preserveDrawingBuffer,false);
+  assert.equal(live.timeouts.includes(2200),false);
+  assert.equal(live.sample.p95,48);
+  assert.equal(live.sample.slow,1);
+  const check=instrument(true);
+  assert.ok(check.timeouts.includes(2200));
+  assert.equal(check.canvas.getContext('webgl').preserveDrawingBuffer,true);
+  assert.equal(check.canvas.getContext('2d',{alpha:false}).alpha,false);
+});
+
+test('试玩性能记录取最近十个有效采样，与后续设备数据隔离',()=>{
+  const vm=require('node:vm');
+  const {snapshotOf}=vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/trial.js'),'utf8')+'\n;({snapshotOf})',{});
+  const r={d:{name:'手机'},samples:[{fps:2,gap:500,slow:1}]};
+  assert.equal(snapshotOf(r),null);
+  for(let i=0;i<10;i++)r.samples.push({fps:60-i,gap:16+i,slow:0});
+  const snap=snapshotOf(r);
+  r.samples.pop();
+  assert.deepEqual({...snap},{device:'手机',n:10,fps:55.5,gap:25,slow:0});
+});
+
+test('可直达 Play 示例试玩，参数冲突时保留当前项目',async()=>{
+  const calls=[],posts=[],sent=[];
+  const cindy={onHostMessage(){},send:m=>sent.push(m),taskView:async()=>({ok:true}),
+    node:{request:async m=>{calls.push(m.method);return {ok:true,result:{ok:true,value:{title:'星星港',dir:'sample'}}};}}};
+  const {tool}=require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8')+'\n;({tool})',{
+    cindy,crypto:require('node:crypto'),BroadcastChannel:class{postMessage(m){posts.push(m);}},setTimeout(){}});
+  const args={session_context:{session_id:S,workdir_is_local:true},preview:'taptap',sample:true};
+  const run=overrides=>tool({tool:'open_workbench',callId:'test',args:{...args,...overrides}});
+  await assert.rejects(run({dir:'elsewhere'}),/只能选一个/);
+  await assert.rejects(run({preview:'other'}),/有效的试玩平台/);
+  assert.deepEqual(calls,[]);
+  const result=await run({});
+  assert.equal(result.previewRequested,'taptap');
+  assert.deepEqual(calls,['sample']);
+  assert.equal(posts[0].session,S);
+  assert.equal(posts[0].variant,'taptap');
+  assert.equal(posts[0].type,'trial');
+});
+
+test('切换游戏后旧的试玩入口不能打包、上传或导出另一个游戏',async()=>{
+  const first=service.current(S).key;
+  service.useSample(S);
+  await assert.rejects(service.build(S,'bilibili',first),code('STALE'));
+  await assert.rejects(service.prepareAction(S,'bilibili','preview',first),code('STALE'));
+  assert.throws(()=>service.exportPackage(S,'xiaohongshu',first),code('STALE'));
+});
+
+function cardHarness(platform){
+  const game={key:'a123456789012345',title:'标题<测试>'};
+  const events=[],requests=[],confirms=[];
+  const state={game,platforms:[platform]};
+  const cindy={
+    onHostMessage(){},send:m=>events.push(m),preview:async()=>({ok:true}),
+    confirm:async opts=>{confirms.push(opts);return cindy.answer;},
+    node:{request:async ({method,params})=>{
+      requests.push({method,params});
+      const value=method==='phone'?{gameKey:game.key,url:'http://127.0.0.1/'}:
+        method==='state'?state:method==='prepare'?{ticket:'single',confirm:{body:'确认'}}:{};
+      return {ok:true,result:{ok:true,value}};
+    }}
+  };
+  const {trialAction}=require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8')+'\n;({trialAction})',{
+    cindy,crypto:require('node:crypto'),BroadcastChannel:class{postMessage(){}},setTimeout(){}});
+  const click=actionId=>trialAction({callId:'test',sessionId:S,clickId:'click-'+events.length,actionId,mobilePageId:'on-phone'});
+  const lastCard=()=>events.filter(e=>e.type==='card-update').at(-1).html;
+  const release=cmd=>'release:'+game.key+':'+platform.id+':'+cmd;
+  return {state,requests,events,confirms,cindy,click,release,lastCard};
+}
+
+test('手机试玩返回后可上传，原手机取消或拒绝确认不会执行，明确同意才运行',async()=>{
+  const h=cardHarness({id:'taptap',name:'TapTap Play',next:{kind:'action',step:'publish',label:'公开发布'},headline:'已打包'});
+  await h.click('trial:taptap');
+  const id=h.release('publish');
+  assert.ok(h.lastCard().includes(id));
+  assert.ok(h.lastCard().includes('&lt;测试&gt;'));
+  assert.equal(h.confirms.length,0);
+  for(const answer of [{ok:true,confirmed:false},{ok:false,confirmed:true,errorCode:'UNAVAILABLE'}]){
+    h.cindy.answer=answer;
+    await h.click(id);
+    assert.equal(h.confirms.at(-1).mobilePageId,'on-phone');
+    assert.equal(h.requests.filter(r=>r.method==='run').length,0);
+  }
+  h.cindy.answer={ok:true,confirmed:true};
+  await h.click(id);
+  assert.equal(h.requests.filter(r=>r.method==='run').length,1);
+  assert.equal(h.requests.find(r=>r.method==='prepare').params.gameKey,h.state.game.key);
+});
+
+test('旧手机按钮不会从 B 站预览变为提交审核，切换游戏后也不能上传',async()=>{
+  const h=cardHarness({id:'bilibili',name:'B 站',next:{kind:'action',step:'submit',label:'提交审核'},headline:'预览已生成',url:'https://example.test/preview'});
+  await h.click(h.release('preview'));
+  assert.ok(h.lastCard().includes('打开预览'));
+  assert.ok(h.lastCard().includes(h.release('submit')));
+  const submit=h.release('submit');
+  h.state.game={key:'b123456789012345',title:'另一个游戏'};
+  await h.click(submit);
+  assert.equal(h.events.at(-1).status,'rejected');
+  assert.equal(h.requests.some(r=>r.method==='prepare'),false);
+});
+
+test('小红书的手机卡片仅在可直传时显示上传，导出 ZIP 不会触发上传',async()=>{
+  const p={id:'xiaohongshu',name:'小红书',headline:'可以导出',next:{kind:'export',step:'export',label:'导出 ZIP'}};
+  const h=cardHarness(p);
+  await h.click('trial:xiaohongshu');
+  assert.ok(h.lastCard().includes(h.release('export')));
+  assert.ok(!h.lastCard().includes(h.release('upload')));
+  await h.click(h.release('export'));
+  assert.equal(h.requests.filter(r=>r.method==='export').length,1);
+  assert.equal(h.requests.some(r=>r.method==='run'),false);
+  p.alternate={kind:'action',step:'upload',label:'直接上传'};
+  await h.click(h.release('refresh'));
+  assert.ok(h.lastCard().includes(h.release('upload')));
+});
+
+test('版本页只读取当前快照有效的 Play 试玩链接', async()=>{
+  await onTapTap();
+  const live=await service.liveVersions(S);
+  assert.equal(live.playtest.url,'https://play.taptap.com/p/demo');
+  assert.ok(live.playtest.code);
+  for(const opt of [{expiresAt:'2000-01-01'},{snapshot:'wrong'},{playUrl:'https://example.test/a'},{playUrl:'http://tap.dev/abc'}]){
+    setMode({'taptap-play':opt});
+    assert.equal((await service.liveVersions(S)).playtest,null);
+  }
+  assert.ok(calls().filter(c=>c.args[0]==='playtest').every(c=>c.args[1]==='show'));
+  assert.deepEqual(writes(),[]);
+});
+
+test('未安装独立 Play 命令时可离线阅读内置指南', async()=>{
+  install([]);
+  const cli=require('../../game-publisher/platforms/taptap.cjs').find();
+  const guide=await T.run(cli,['guide'],{timeoutMs:30000});
+  assert.equal(guide.code,0);
+  assert.match(guide.stdout,/TapTap Play/i);
+  const vendor=path.join(__dirname,'../../game-publisher/worker/play/vendor/playwright-core');if(fs.existsSync(vendor))assert.equal(typeof require(vendor).chromium.launch,'function');else{const deps=JSON.parse(fs.readFileSync(path.join(__dirname,'../../game-publisher/binary-dependencies.json'),'utf8'));assert.ok(deps.dependencies.some(d=>d.name==='playwright-core'&&d.assets.some(a=>a.files.some(f=>f.target==='worker/play/vendor/playwright-core/index.js'))));}
+});
+
+test('Play 封面写入平台版本，拒绝错误图片和过期请求且不覆盖原件',()=>{
+  const game=service.current(S),image='data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvV8LHEAcQERGIiP4HAA==';
+  assert.throws(()=>service.applyPlayCover(S,'',image),code('STALE'));
+  assert.throws(()=>service.applyPlayCover(S,game.key,image.slice(0,-8)),code('BAD_COVER'));
+  assert.throws(()=>service.applyPlayCover(S,game.key,image),code('NO_CONFIG'));
+  put('game.json','{"title":"demo"}');
+  put('cover.webp','existing');
+  assert.ok(service.applyPlayCover(S,game.key,image).saved);
+  const plan=service.analyse(game,'taptap');
+  assert.equal(JSON.parse(plan.files.get('game.json')).cover,'studio-cover.webp');
+  assert.equal(plan.files.get('studio-cover.webp').toString('base64'),image.split(',')[1]);
+  assert.equal(fs.readFileSync(path.join(dir,'game.json'),'utf8'),'{"title":"demo"}');
+  assert.equal(plan.files.get('cover.webp').toString(),'existing');
+  assert.equal(fs.existsSync(path.join(dir,'studio-cover.webp')),false);
+  const {coverThumb}=service.view(game,require('../../game-publisher/platforms/taptap.cjs'));
+  assert.equal(service.thumbImage(S,coverThumb).image,image);
+  assert.equal(service.ownCover(game),null);
+  assert.throws(()=>service.thumbImage(S,coverThumb+'-old'),code('STALE'));
+  assert.throws(()=>service.thumbImage(S,coverThumb.replace(game.key,'other')),code('STALE'));
+});
+
+test('Play 允许非推荐尺寸的项目封面，单独限制 300 KiB',()=>{
+  makePlay();
+  const issues=()=>{
+    service.forget(service.current(S),'taptap');
+    return service.check(S,'taptap').issues.filter(i=>i.id.startsWith('cover'));
+  };
+  const meta=JSON.parse(fs.readFileSync(path.join(dir,'game.json'),'utf8'));
+  put('game.json',JSON.stringify({...meta,cover:'small.png'}));
+  put('small.png',Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64'));
+  assert.deepEqual(issues(),[]);
+  put('game.json',JSON.stringify(meta));
+  put('cover.webp',Buffer.alloc(300*1024));
+  assert.deepEqual(issues(),[]);
+  put('cover.webp',Buffer.alloc(300*1024+1));
+  assert.ok(issues().some(i=>i.id==='cover-size'&&i.detail.includes('300 KiB')));
+  fs.unlinkSync(path.join(dir,'cover.webp'));
+  assert.ok(issues().some(i=>i.id==='cover'&&i.detail.includes('建议')));
+});
+
+test('窗口说明把模拟尺寸、桌面 Web 与参数回放分开',()=>{
+  const source=['viewport.js','trial.js'].map(f=>fs.readFileSync(path.join(__dirname,'../../game-publisher/ui',f),'utf8')).join('\n');
+  const {g,note}=require('node:vm').runInNewContext(source+'\n;({g:trialViewport,note:viewportNote})',{});
+  const toy={geo:g.bilibili('phone',390,666,'normal',844),layout:'normal'};
+  assert.match(note(false,toy),/估算 44 px/);
+  assert.doesNotMatch(note(false,{...toy,profile:true}),/44|估算/);
+  assert.match(note(false,{geo:g.bilibili('desktop',1200,800,'normal')}),/Web/);
+  const red={geo:g.xhs('phone',390,844,'capsule',844,3),layout:'capsule'};
+  assert.match(note(true,red),/胶囊估算 90 × 34/);
+  assert.doesNotMatch(note(true,{...red,profile:true}),/胶囊估算/);
+  assert.match(note(true,{...red,layout:'half',ratio:63}),/63%/);
+});
+
+test('试玩指南由 Markdown 标题拆章，段落、代码块和子标题保持各自内容',()=>{
+  const vm=require('node:vm');
+  const src=fs.readFileSync(path.join(__dirname,'../..','game-publisher','ui','guide.js'),'utf8');
+  const chapters=vm.runInNewContext(src+'\nguideChapters');
+  const data=chapters('# Play\r\n**第一屏**\n\n说明\n## 开玩\n```js\n# 代码里的标题\n```\n### 重试\n再试');
+  assert.equal(data.length,3);
+  assert.equal(data[0].title,'Play');
+  assert.equal(data[0].body,'**第一屏**\n\n说明');
+  assert.match(data[1].body,/# 代码里的标题/);
+  assert.equal(data[2].title,'重试');
+});
+
+test('相同设备下 B 站沉浸与小红书胶囊避让依据不同，独立按钮另算侧滑区',async()=>{
+  const b=await platformPreview('bilibili','immersive').api.getContainerState();
+  const x=await platformPreview('xiaohongshu','capsule').api.getWindowInfo();
+  assert.equal(b.safeArea.top,100);
+  assert.equal(x.safeArea.top,47);
+  assert.equal(x.menuButtons.capsule.bottom,87);
+  assert.equal(x.menuButtons.back,null);
+  assert.equal(x.gestureArea.width,0);
+  const legacy=await platformPreview('xiaohongshu','legacy').api.getWindowInfo();
+  assert.ok(legacy.menuButtons.share.width>0 && legacy.menuButtons.back.width>0 && legacy.menuButtons.me.width>0);
+  assert.ok(legacy.gestureArea.width>0);
+});
+
+test('刷新 Play 时只转发当前游戏遥测并通知界面丢弃旧帧率',()=>{
+  const vm=require('node:vm');
+  const src=fs.readFileSync(path.join(__dirname,'../..','game-publisher','worker','feed.cjs'),'utf8');
+  const listeners=[],messages=[];
+  let changed,current=null;
+  const context={document:{body:{}},addEventListener:(type,fn)=>listeners.push(fn),
+    MutationObserver:class{constructor(fn){changed=fn}observe(){}},
+    parent:{postMessage:m=>messages.push(m)},window:{xdWorkbench:{frame:()=>current}}};
+  const relay=vm.runInNewContext(src.slice(src.indexOf('function relay('),src.indexOf('function parse('))+'\nrelay',context);
+  const first={contentWindow:{}},second={contentWindow:{}};
+  current=first;
+  relay('preview',null,true);
+  const tick=(from,fps)=>listeners.forEach(fn=>fn({source:from.contentWindow,data:{__gamePublisher:1,type:'tick',fps}}));
+  tick(first,60);
+  current=second;changed();changed();
+  tick(first,55);tick(second,48);
+  assert.deepEqual(messages.filter(m=>m.type==='tick').map(m=>m.fps),[60,48]);
+  assert.equal(messages.filter(m=>m.type==='switchFrame').length,2);
+});
+
+test('发布素材按作品、平台和用途隔离，不进入游戏包或工作台缩略图',()=>{
+  const game=service.current(S);
+  const before=service.variantFiles(game,'bilibili');
+  const base={gameKey:game.key,platform:'bilibili'};
+  const jpeg=tag=>'data:image/jpeg;base64,'+Buffer.concat([Buffer.from([255,216]),Buffer.alloc(34,tag),Buffer.from([255,217])]).toString('base64');
+  service.materials(S,{...base,kind:'cover',image:jpeg(1)});
+  service.materials(S,{...base,kind:'icon',image:jpeg(2)});
+  const red={...base,platform:'xiaohongshu'};
+  assert.deepEqual(service.materials(S,red),{cover:null,icon:null});
+  service.materials(S,{...red,kind:'cover',image:jpeg(3)});
+  assert.deepEqual(service.materials(S,base),{cover:jpeg(1),icon:jpeg(2)});
+  assert.deepEqual(service.materials(S,red),{cover:jpeg(3),icon:null});
+  assert.deepEqual(service.variantFiles(game,'bilibili'),before);
+  assert.equal(fs.existsSync(service.thumbFile(game.key)),false);
+  service.materials(S,{...red,reveal:true});
+  assert.equal(fs.readFileSync(opened.at(-1)).toString('base64'),jpeg(3).split(',')[1]);
+  for(const patch of [{kind:'../cover'},{gameKey:'old'},{platform:'taptap'},{image:'invalid'}]){
+    assert.throws(()=>service.materials(S,{...base,kind:'icon',image:jpeg(4),...patch}));
+  }
+  assert.equal(service.materials(S,base).icon,jpeg(2));
+});
+test('小红书权限提示只列出当前版本命中的接口并区分公开榜与好友榜',()=>{
+  const game=service.current(S);
+  put('game.js','xhs.miniTool.getLocation();xhs.miniTool.getRankList();xhs.miniTool.getImRankList();');
+  put('unused.txt','saveImageToPhotosAlbum');
+  const data=service.xhsCapabilities(S,game.key);
+  assert.deepEqual(data.hits.map(hit=>hit.title),['定位','公开排行榜','好友榜']);
+  assert.ok(data.hits.every(hit=>hit.file==='game.js'));
+  assert.throws(()=>service.xhsCapabilities(S,'stale'));
+});
+test('图片裁剪保留原图比例并分别适配横封面、竖封面与图标',()=>{
+  const vm=require('node:vm');
+  const {centerCrop,channelArt}=vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/materials.js'),'utf8')+'\n;({centerCrop,channelArt})',{});
+  assert.deepEqual([...centerCrop(400,800,...channelArt.bilibili.cover,100)],[0,500,400,300]);
+  assert.deepEqual([...centerCrop(800,400,...channelArt.xiaohongshu.cover,0)],[0,0,300,400]);
+  assert.deepEqual([...centerCrop(800,400,...channelArt.bilibili.icon)],[200,0,400,400]);
+});
+
+test('Toy 发布页手机预览的游戏区域避开互动栏，边看边玩保留屏幕方向',async()=>{
+  const geometry=require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/viewport.js'),'utf8')+';trialViewport');
+  for(const [layout,top,height] of [['normal',100,666],['immersive',0,844],['video',314,452]]){
+    const frame=geometry.toyFrame('phone',390,844,layout);
+    assert.equal(frame.top,top);
+    assert.equal(frame.height,height);
+    if(layout!=='video'){
+      assert.equal(frame.toolsTop+frame.top,55);
+      if(layout==='normal')assert.ok(frame.toolsTop+32<=0);
+    }
+    assert.equal(frame.top+frame.height+frame.bar,844);
+    const info=await platformPreview('bilibili',layout,{height,screenHeight:844}).api.getContainerState();
+    assert.equal(info.viewport.height,height);
+    assert.equal(info.safeArea.top,layout==='immersive'?100:0);
+    assert.equal(info.safeArea.bottom,layout==='immersive'?34:0);
+    assert.equal(frame.bar,layout==='immersive'?0:78);
+  }
+  const height=geometry.windowHeight('bilibili','small',320,568,'video');
+  assert.equal(height,276);
+  const info=await platformPreview('bilibili','video',{device:'small',height,width:320,screenHeight:568}).api.getContainerState();
+  assert.equal(info.orientation,'portrait');
+  assert.equal(info.immersive,false);
+  assert.equal(geometry.resolveLayout('bilibili','land',844,390,'video'),'immersive');
+  assert.equal(geometry.resolveLayout('bilibili','tablet',768,1024,'video'),'normal');
+  assert.equal(geometry.windowHeight('taptap','phone',390,844,'normal'),844);
+});
+
+test('小红书创作预览切换半屏，窗口与拖杆共用可见区域，启动快照保留原值',async()=>{
+  const geometry=require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/viewport.js'),'utf8')+';trialViewport');
+  const height=geometry.windowHeight('xiaohongshu','phone',390,844,'half',75);
+  assert.equal(height,633);
+  const {api,send}=platformPreview('xiaohongshu','half',{height,screenHeight:844});
+  const half=await api.getWindowInfo();
+  assert.equal(half.screenTop,211);
+  assert.equal(Object.values(half.menuButtons).every(x=>x===null),true);
+  send('env',{layout:'creator'});
+  const full=await api.getWindowInfo();
+  assert.equal(full.menuButtons.back.left,8);
+  assert.equal(full.menuButtons.share.top,50);
+  assert.equal(full.menuButtons.share.left,310);
+  assert.equal(full.menuButtons.me,null);
+  assert.equal((await api.getLaunchOptions()).miniToolEnv.windowInfo.menuButtons.capsule,null);
+});
+
+test('小红书性能预算与硬上限分开，文本和编码按解压后内容计算',()=>{
+  const {measure}=require('../../game-publisher/worker/diagnostics.cjs');
+  const red=require('../../game-publisher/platforms/xiaohongshu.cjs'),mb=1024*1024;
+  assert.deepEqual(red.packageChecks({bytes:2*mb}),[]);
+  assert.equal(red.packageChecks({bytes:2*mb+1})[0].level,'warn');
+  assert.equal(red.packageChecks({bytes:10*mb})[0].level,'warn');
+  assert.equal(red.packageChecks({bytes:10*mb+1})[0].level,'error');
+  const data=Buffer.alloc(102401,33).toString('base64');
+  const files=new Map([['index.html',Buffer.from('<script src="a.js"></script>')],['a.js',Buffer.from('const s="'+data+'";'+' '.repeat(2*mb))],['z.json',Buffer.alloc(3*mb,32)]]);
+  const issues=[],metrics=measure(files,'xiaohongshu',issues);
+  assert.equal(metrics.base64,102401);
+  assert.equal(metrics.first,files.get('index.html').length+files.get('a.js').length);
+  assert.deepEqual(issues.map(i=>i.id),['parse-file','parse-total','embedded']);
+  assert.ok(issues.every(i=>i.level==='warn'));
+  const others=[];measure(files,'bilibili',others);assert.deepEqual(others,[]);
+});
+
+test('小红书预检和直传资格分别计算，变更后失效，记录仍对应旧包',async()=>{
+  setMode({redminitool:{dry:true}});
+  const view=()=>service.view(service.current(S),service.platform('xiaohongshu'));
+  await service.build(S,'xiaohongshu');
+  const before=view();
+  assert.equal(before.build.verification,'passed');
+  assert.equal(before.next.kind,'export');
+  assert.equal(before.alternate,null);
+  service.exportPackage(S,'xiaohongshu');
+  assert.equal(view().history[0].current,true);
+  assert.equal(view().history[0].digest,before.digest);
+  put('game.js','xhs.miniTool.chooseImage(); navigator.mediaDevices.getUserMedia({audio:true,video:true})');
+  service.forget(service.current(S),'xiaohongshu');
+  assert.equal(view().build,null);
+  assert.equal(view().history[0].current,false);
+  assert.notEqual(view().digest,before.digest);
+  assert.deepEqual(view().metrics.hits.map(h=>h.title),['相机','麦克风','系统相册']);
+  assert.equal(writes().length,0);
+});
+
+test('小红书工具没有执行预检时不能标为通过，编辑中的检查读取实际平台文件',async()=>{
+  await service.build(S,'xiaohongshu');
+  const view=()=>service.view(service.current(S),service.platform('xiaohongshu'));
+  assert.equal(view().build.verification,'unconfirmed');
+  const work=service.startEdit(S,'xiaohongshu').dir;
+  fs.writeFileSync(path.join(work,'game.js'),'xhs.miniTool.getUserProfile()');
+  service.forget(service.current(S),'xiaohongshu');
+  assert.equal(view().build,null);
+  assert.equal(view().metrics.hits[0].title,'头像与昵称');
+  assert.equal(service.check(S,'xiaohongshu').unsaved,true);
+});
+
+test('Toy 无法确认可见范围时停止上传，不向工作台回传外部地址中的查询参数',async()=>{
+  put('game.js','fetch("https://assets.example.test/a?key=private")');
+  setMode({toy:{hideVisibility:true}});
+  await service.build(S,'bilibili');
+  const view=service.view(service.current(S),service.platform('bilibili'));
+  assert.deepEqual(view.metrics.hosts,['assets.example.test']);
+  await assert.rejects(service.prepareAction(S,'bilibili','preview'),code('VISIBILITY'));
+  assert.equal(writes().length,0);
+});
+
+test('TapTap 官方检查与当前目录绑定，阻断项也在多屏自检返回',async()=>{
+  makePlay();
+  setMode({'taptap-play':{block:true}});
+  await service.build(S,'taptap');
+  const target=()=>service.view(service.current(S),service.platform('taptap'));
+  assert.equal(target().build.verification,'failed');
+  assert.ok(service.check(S,'taptap').issues.some(i=>i.id==='official'&&i.level==='error'));
+  setMode();await service.build(S,'taptap');
+  assert.equal(target().build.verification,'passed');
+  assert.ok(!service.check(S,'taptap').issues.some(i=>i.id==='official'));
+});
+
+test('多屏实测识别 Toy 沉浸安全区和小红书胶囊遮挡，半屏不误用全屏按钮',()=>{
+  const g=require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/viewport.js'),'utf8')+';trialViewport');
+  const controls=[{left:300,top:58,right:343,bottom:84},{left:180,top:817,right:260,bottom:838}];
+  assert.deepEqual([...g.overlaps('bilibili',g.bilibili('phone',390,844,'immersive'),controls)],['顶部安全区','底部手势区']);
+  assert.deepEqual([...g.overlaps('bilibili',g.bilibili('phone',390,666,'normal',844),controls)],[]);
+  assert.deepEqual([...g.overlaps('xiaohongshu',g.xhs('phone',390,844,'capsule',844,2),controls)],['底部手势区','胶囊']);
+  assert.deepEqual([...g.overlaps('xiaohongshu',g.xhs('phone',390,633,'half',844,2),controls)],[]);
+});
+
+test('Toy 本地导出只写当前版本，不需账号、不会上传、不会把导出当成审核或预览',async()=>{
+  install([]);
+  const game=service.current(S),view=()=>service.view(game,service.platform('bilibili'));
+  const before=view(),file=service.exportPackage(S,'bilibili',game.key,before.digest);
+  assert.ok(fs.statSync(file.file).size===file.bytes&&file.bytes>0);
+  assert.equal(view().history[0].step,'导出 ZIP');
+  assert.equal(view().history[0].digest,before.digest);
+  assert.equal(view().history[0].current,false);
+  assert.equal(view().build,null);
+  assert.equal(calls().length,0);
+  put('game.js','console.log(2)');
+  assert.throws(()=>service.exportPackage(S,'bilibili',game.key,before.digest),code('STALE'));
+  assert.equal(view().history.length,1);
+});
+
+test('B 站和小红书检查识别 TapTap 协议与安全区适配，startEdit 和 adapt 提示附带平台适配要点',()=>{
+  put('game.js','parent.postMessage({__g:1,type:"ready"},"*");addEventListener("message",e=>{if(e.data?.__h)start();});');
+  const biliBefore=service.check(S,'bilibili').issues.map(i=>i.id);
+  const xhsBefore=service.check(S,'xiaohongshu').issues.map(i=>i.id);
+  assert.ok(biliBefore.includes('play-host')&&biliBefore.includes('bili-safe-area'));
+  assert.ok(xhsBefore.includes('play-host')&&xhsBefore.includes('xhs-safe-area'));
+  const editBili=service.startEdit(S,'bilibili');
+  assert.ok(Array.isArray(editBili.guide)&&editBili.guide.some(g=>g.includes('getContainerState')));
+  fs.writeFileSync(path.join(editBili.dir,'game.js'),'window.toy?.getContainerState?.();');
+  service.saveEdit(S,'bilibili');
+  const biliAfter=service.check(S,'bilibili').issues.map(i=>i.id);
+  assert.ok(!biliAfter.includes('play-host')&&!biliAfter.includes('bili-safe-area'));
+  const editXhs=service.startEdit(S,'xiaohongshu');
+  assert.ok(Array.isArray(editXhs.guide)&&editXhs.guide.some(g=>g.includes('getWindowInfo')));
+  fs.writeFileSync(path.join(editXhs.dir,'game.js'),'window.xhs?.miniTool?.getWindowInfo?.();');
+  service.saveEdit(S,'xiaohongshu');
+  const xhsAfter=service.check(S,'xiaohongshu').issues.map(i=>i.id);
+  assert.ok(!xhsAfter.includes('play-host')&&!xhsAfter.includes('xhs-safe-area'));
+  const promptText=service.prompt(S,'bilibili','adapt');
+  assert.match(promptText,/publish-web-game/);
+  assert.match(promptText,/适配到B 站平台/);
+  assert.match(promptText,/getContainerState/);
+  assert.match(promptText,/只改平台版本，不要动原来的游戏文件/);
+});
+
+test('会话内 publishSession 支持三端直接打包、上传预览、提审、发布与小红书自动降级导出',async()=>{
+  install(['toy','taptap-play','redminitool']);
+  makePlay();
+  // 1. B 站：自动打包 + preview + submit
+  const biliPreview=await service.publishSession(S,{platform:'bilibili',title:'云轨测试',visibility:'link-only'});
+  assert.equal(biliPreview.ok,true);
+  assert.equal(biliPreview.step,'preview');
+  assert.match(biliPreview.url,/^https:\/\//);
+  const biliSubmit=await service.publishSession(S,{platform:'bilibili'});
+  assert.equal(biliSubmit.ok,true);
+  assert.equal(biliSubmit.step,'submit');
+  assert.ok(biliSubmit.workId);
+  // 2. TapTap Play：自动打包 + publish
+  const playPub=await service.publishSession(S,{platform:'taptap'});
+  assert.equal(playPub.ok,true);
+  assert.equal(playPub.step,'publish');
+  assert.match(playPub.url,/^https:\/\//);
+  // 3. 小红书：未开放直传时自动导出合规 ZIP
+  const xhsExport=await service.publishSession(S,{platform:'xiaohongshu'});
+  assert.equal(xhsExport.ok,true);
+  assert.equal(xhsExport.mode,'export');
+  assert.ok(fs.existsSync(xhsExport.file));
+  // 4. 小红书：开放直传（已登录且 dry-run 通过）时直接 upload
+  setMode({redminitool:{loggedIn:true,dry:true,upload:true}});
+  put('game.js','window.xhs?.miniTool?.getWindowInfo?.();console.log(9);');
+  const xhsUpload=await service.publishSession(S,{platform:'xiaohongshu'});
+  assert.equal(xhsUpload.ok,true);
+  assert.equal(xhsUpload.mode,'upload');
+  assert.equal(xhsUpload.step,'upload');
+  assert.equal(xhsUpload.fileId,'xhs-pkg-1');
+  assert.match(xhsUpload.url,/^https:\/\//);
+});
+
+test('小红书从 APPDATA/npm 查找 redminitool、按项目目录传 cwd、准确区分未开启托管与未登录并在开启后自动直传',async()=>{
+  const prevAppData=process.env.APPDATA;
+  const appData=path.join(root,'custom-appdata-'+count);
+  const npmDir=path.join(appData,'npm');
+  fs.mkdirSync(npmDir,{recursive:true});
+  try{
+    if(process.platform==='win32'){
+      install([]);
+      fs.writeFileSync(path.join(npmDir,'redminitool.js'),`process.argv.splice(2, 0, "redminitool"); require(${JSON.stringify(path.join(__dirname,'fake-cli.cjs'))});`);
+      fs.writeFileSync(path.join(npmDir,'redminitool.cmd'),`@"%~dp0\\node.exe" "%~dp0\\redminitool.js" %*\r\n`);
+      process.env.APPDATA=appData;
+      const found=service.platform('xiaohongshu').find();
+      assert.ok(found&&found.path.endsWith('redminitool.js'));
+    }else{
+      install(['redminitool']);
+    }
+    const gameDir=service.current(S).dir;
+    // 1. 项目未开启 Agent 托管（真实 CAPABILITY_DISABLED JSON）：识别为 agent-management-off，不误报“暂未开放”
+    setMode({redminitool:{disabled:true}});
+    const offRes=await service.publishSession(S,{platform:'xiaohongshu'});
+    assert.equal(offRes.ok,true);
+    assert.equal(offRes.mode,'export');
+    assert.equal(offRes.reason,'agent-management-off');
+    assert.equal(offRes.toolInstalled,true);
+    assert.equal(offRes.agentManagement,'off');
+    assert.match(offRes.message,/agent-management on/);
+    assert.doesNotMatch(offRes.message,/暂未开放/);
+    const offCalls=calls().filter(c=>c.name==='redminitool');
+    assert.ok(offCalls.length>=2&&offCalls.every(c=>c.cwd===gameDir));
+    // 2. 开启托管但未登录：识别为 not-logged-in
+    setMode({redminitool:{loggedIn:false,dry:true}});
+    const noLogin=await service.publishSession(S,{platform:'xiaohongshu'});
+    assert.equal(noLogin.mode,'export');
+    assert.equal(noLogin.reason,'not-logged-in');
+    assert.equal(noLogin.agentManagement,'on');
+    assert.match(noLogin.message,/redminitool login/);
+    // 3. 登录完成后，即使游戏文件未改动也能自动重检并直接 CLI 上传，且 upload 带项目 cwd
+    setMode({redminitool:{loggedIn:true,dry:true,upload:true}});
+    const uploaded=await service.publishSession(S,{platform:'xiaohongshu'});
+    assert.equal(uploaded.ok,true);
+    assert.equal(uploaded.mode,'upload');
+    assert.equal(uploaded.step,'upload');
+    assert.equal(uploaded.fileId,'xhs-pkg-1');
+    const uploadCall=calls().filter(c=>c.name==='redminitool'&&c.args[0]==='upload'&&c.args.includes('--yes')).at(-1);
+    assert.equal(uploadCall.cwd,gameDir);
+    // 4. 登录态 unavailable 不会被误判为已登录
+    setMode({redminitool:{unavailable:true}});
+    const unavail=await service.status('xiaohongshu',true,gameDir);
+    assert.equal(unavail.loggedIn,null);
+    assert.equal(unavail.agentManagement,'on');
+    // 5. Windows fchmod 错误明确识别为 cli-windows-fchmod，自动导出 ZIP 且不误报预检警告
+    setMode({redminitool:{fchmod:true}});
+    put('game.js','window.xhs?.miniTool?.getWindowInfo?.();console.log(10);');
+    const fchmodRes=await service.publishSession(S,{platform:'xiaohongshu'});
+    assert.equal(fchmodRes.ok,true);
+    assert.equal(fchmodRes.mode,'export');
+    assert.equal(fchmodRes.reason,'cli-windows-fchmod');
+    assert.match(fchmodRes.message,/fchmod/);
+  }finally{
+    process.env.APPDATA=prevAppData;
+  }
+});
+
+test('B 站 TOY_AUTH_DENIED 识别为白名单未开通并阻断上传，指向官方申请入口',async()=>{
+  install(['toy']);
+  setMode({toy:{denied:true}});
+  const game=service.current(S);
+  const st=await service.status('bilibili',true,game.dir);
+  assert.equal(st.loggedIn,false);
+  assert.ok(st.blocked&&st.blocked.url==='https://www.bilibili.com/toy/intro');
+  const v=service.view(game,service.platform('bilibili'));
+  assert.equal(v.headline,'账号还没开通');
+  assert.equal(v.next.kind,'link');
+  assert.equal(v.next.url,'https://www.bilibili.com/toy/intro');
+  await service.build(S,'bilibili');
+  await assert.rejects(service.prepareAction(S,'bilibili','preview'),code('BLOCKED'));
+});

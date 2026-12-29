@@ -1,0 +1,125 @@
+'use strict';
+const path = require('node:path');
+const os = require('node:os');
+const { MB, awayFromPlay, platformAdaptationChecks, limit, issue } = require('../worker/checks.cjs');
+const { resolveTool, run, messageOf, accountName } = require('../worker/tools.cjs');
+
+const LOGIN = /登录态已失效|toy login|未登录|307001|307029/;
+const DENIED = /TOY_AUTH_DENIED|白名单|未开通|无权限/;
+const INTRO = 'https://www.bilibili.com/toy/intro';
+const VISIBILITY = [
+  { value: 'link-only', label: '仅拿到链接的人可见' },
+  { value: 'public', label: '所有人可见' },
+];
+
+const link = (value) => (typeof value === 'string' && /^https:\/\//.test(value) ? value : null);
+
+function flagsOf(help, command) {
+  const node = (help?.commands || []).find((item) => (item.path || []).join(' ') === command);
+  return new Map((node?.flags || []).map((flag) => [String(flag.name).replace(/^--/, ''), flag]));
+}
+
+function publishArgs({ config, pkg, title, info }) {
+  const updating = Boolean(config.workId);
+  const flags = new Map(info?.flags?.[updating ? 'update' : 'create'] || []);
+  const args = updating ? ['update', String(config.workId), pkg.path] : ['create', pkg.path];
+  const titleFlag = ['title', 'name'].find((name) => flags.has(name));
+  if (titleFlag && title) args.push(`--${titleFlag}`, title);
+  if (!updating && flags.get('category')?.includes('GAME')) args.push('--category', 'GAME');
+  const visibility = config.visibility || 'link-only';
+  if (flags.get('visibility')?.includes(visibility)) args.push('--visibility', visibility);
+  return args;
+}
+
+module.exports = {
+  id: 'bilibili',
+  name: 'B 站',
+  offline: false,
+  stateFiles: [],
+  loginPattern: LOGIN,
+  toolName: 'B 站官方工具 toy',
+
+  find: () => resolveTool('toy', process.platform === 'win32'
+    ? [path.join(process.env.LOCALAPPDATA || os.homedir(), 'Programs', 'toy')]
+    : [path.join(os.homedir(), '.toy', 'bin')]),
+
+  async status(tool) {
+    const who = await run(tool, ['whoami', '--json']);
+    if (who.code !== 0) {
+      const message = messageOf(who);
+      if (DENIED.test(message)) {
+        return {
+          loggedIn: false,
+          blocked: {
+            text: '当前 B 站账号未在 Toy CLI 白名单内，暂不能使用 CLI 上传。请先申请 Toy 发布权限或切换已开通账号。',
+            url: INTRO,
+            label: '申请 B 站 Toy 权限',
+          },
+        };
+      }
+      return LOGIN.test(message) ? { loggedIn: false } : { loggedIn: null, detail: message || '暂时查不到登录状态。' };
+    }
+    const help = await run(tool, ['--help-json']);
+    const flags = {};
+    for (const command of ['create', 'update']) {
+      flags[command] = [...flagsOf(help.json, command)].map(([name, flag]) => [name, Array.isArray(flag.choices) ? flag.choices.map(String) : []]);
+    }
+    return { loggedIn: true, account: accountName(who.json), info: { flags } };
+  },
+
+  supportsVisibility(config,info){
+    const flags=new Map(info?.flags?.[config.workId?'update':'create']||[]);
+    return flags.get('visibility')?.includes(config.visibility||'link-only')===true;
+  },
+
+  fields: (config, title) => [
+    { key: 'title', label: '作品名称', type: 'text', value: config.title || title, max: 40 },
+    { key: 'visibility', label: '谁能看到', type: 'select', value: config.visibility || 'link-only', options: VISIBILITY },
+  ],
+
+  adaptationGuide: [
+    '不要因为 parent !== window 就等待 TapTap 的 __h 启动消息，打开后应直接可玩并响应触控/键盘。',
+    '读取 window.toy?.getContainerState() 和 onContainerChange() 的 safeArea，避让沉浸顶栏与底部手势区，无 window.toy 时安全降级。',
+    '云存档可用 window.toy?.getCloudStorage/setCloudStorage 并降级到 localStorage，onPageClose 时保存进度。',
+    '入口 index.html 解压后 ≤ 1 MiB，全部资源使用相对路径。',
+  ],
+  checks: (files) => [...awayFromPlay(files), ...platformAdaptationChecks(files, 'bilibili'), ...limit(files, { maxBytes: 50_000_000, entryBytes: MB })],
+  transform: (files) => ({ files, notes: [] }),
+  packageKind: 'zip',
+
+  steps: () => [
+    {
+      id: 'preview',
+      label: '上传并生成预览链接',
+      done: '预览已生成',
+      confirm: ({ account, config, title }) => ({
+        body: `把《${title}》上传到 B 站账号“${account}”，生成预览链接。${config.workId ? `将用于更新作品 ${config.workId}。` : ''}这一步不会提交审核。`,
+        confirmText: '上传预览',
+      }),
+      command: (ctx) => ({ args: [...publishArgs(ctx), '--json'], timeoutMs: 720_000 }),
+      receipt: (json) => {
+        const url = link(json?.preview_url);
+        return url ? { url, summary: '请先打开预览玩一遍，没问题再提交审核。' } : null;
+      },
+    },
+    {
+      id: 'submit',
+      label: '提交审核',
+      done: '已提交审核',
+      needs: 'preview',
+      confirm: ({ account, config, title }) => ({
+        body: `用账号“${account}”把《${title}》提交给 B 站审核，${config.workId ? `更新作品 ${config.workId}` : '新建一个作品，页面地址以后不能改'}。通过后${(config.visibility || 'link-only') === 'public' ? '所有人都能看到' : '拿到链接的人能看到'}。你已经看过预览了吗？`,
+        confirmText: '提交审核',
+        danger: true,
+      }),
+      command: (ctx) => ({ args: [...publishArgs(ctx), '--json', '--yes'], timeoutMs: 720_000 }),
+      receipt: (json) => {
+        const id = json?.id ?? json?.toy_id;
+        return id ? { workId: String(id), url: link(json.preview_url), summary: 'B 站审核通过后才会上线。' } : null;
+      },
+    },
+  ],
+
+  afterChecks: (issues) => (issues.some((i) => i.id === 'network')
+    ? [issue('warn', 'network-allow', '联网地址需要 B 站授权', '没有获得授权的域名会被拦截。')] : []),
+};

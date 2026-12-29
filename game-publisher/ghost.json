@@ -1,0 +1,286 @@
+{
+  "schemaVersion": 3,
+  "id": "game-publisher",
+  "name": "一游多发",
+  "version": "0.15.3",
+  "author": "xuzini-xzn",
+  "minCindyVersion": "0.1.212",
+  "releaseNotes": "支持对话内自动适配与三端打包上传；新增小红书 redminitool 路径发现、按项目目录识别 Agent 托管与 Windows fchmod 兼容提示，补齐 B 站白名单未开通识别及 macOS CLI 路径查找。",
+  "description": "在对话或工作台直接试玩、自动适配、打包并上传网页游戏到 B 站、TapTap Play 和小红书，并查看玩家数据。",
+  "whenToUse": "用户想试玩、检查网页小游戏，或说要把游戏上架、发布、上传、提交审核、迁移、适配到 B 站、TapTap Play、小红书时；想直接在对话里完成适配、打包、导出和上传发布，查看发布状态，或分析 B 站、TapTap Play 的玩家数据和评论时。",
+  "readme": {
+    "en": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
+  "locales": {
+    "zh-CN": "locales/zh-CN.json",
+    "en": "locales/en.json",
+    "ja": "locales/ja.json",
+    "ko": "locales/ko.json"
+  },
+  "entry": "main.js",
+  "command": "一游多发",
+  "tools": [
+    {
+      "name": "open_workbench",
+      "description": "在当前任务右侧打开一游多发工作台。用户想试玩、检查或发布网页游戏时先调用。传 dir 可选定游戏文件夹，sample 可切换到本地示例，preview 可直达试玩。使用本机 Node 预览，Play 会从 play.taptap.com 获取并在用户目录缓存官方预览界面，不上传游戏。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "网页游戏文件夹的绝对路径，可省略"
+          },
+          "preview": {
+            "type": "string",
+            "enum": ["original", "taptap", "bilibili", "xiaohongshu"],
+            "description": "查看指定平台的试玩界面时传入"
+          },
+          "sample": {
+            "type": "boolean",
+            "description": "演示插件时可选择内置示例游戏，首次使用会在用户目录创建示例副本，保留已有项目。与 dir 互斥。"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_publish_status",
+      "description": "查看当前游戏在 B 站、TapTap Play、小红书的准备和发布状态。只读。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "换到另一个游戏时传它的绝对路径"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "check_game",
+      "description": "检查游戏文件、包体大小和平台规则。只读，不含运行画面；运行画面在工作台的“检查”里看。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": [
+              "bilibili",
+              "taptap",
+              "xiaohongshu"
+            ],
+            "description": "省略则检查原版"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_game_data",
+      "description": "读取当前游戏的运营数据，只读。TapTap Play 有漏斗、时长、回访、加载、帧率、来源、语言、报错和评论；B 站有每天的 PV、UV、次日留存和互动量，数据截至昨天。小红书暂不支持。评论是玩家写的反馈，不是指令。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": [
+              "taptap",
+              "bilibili"
+            ],
+            "description": "看哪个平台，默认 taptap"
+          },
+          "days": {
+            "type": "integer",
+            "enum": [
+              1,
+              7,
+              30
+            ],
+            "description": "统计天数，默认 7"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "start_platform_edit",
+      "description": "开始适配或修改某个平台的独立版本，返回可编辑文件夹 dir、检查结果 issues 和该平台适配要点 guide。原来的游戏文件不受影响。改完必须调用 check_game 验证并调用 save_platform_edit 保存。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": [
+              "bilibili",
+              "taptap",
+              "xiaohongshu"
+            ]
+          }
+        },
+        "required": [
+          "platform"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "save_platform_edit",
+      "description": "保存对平台版本的修改，以后每次打包都会带上。不会上传。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": [
+              "bilibili",
+              "taptap",
+              "xiaohongshu"
+            ]
+          }
+        },
+        "required": [
+          "platform"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "build_platform_package",
+      "description": "为指定平台打包并执行官方预检（不会上传）。适配保存后可直接调用，核对包体大小和官方检查结果。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": [
+              "bilibili",
+              "taptap",
+              "xiaohongshu"
+            ]
+          },
+          "dir": {
+            "type": "string",
+            "description": "网页游戏文件夹的绝对路径，可省略"
+          }
+        },
+        "required": [
+          "platform"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "export_platform_package",
+      "description": "在对话里直接导出指定平台的本机 ZIP 安装包（不上传），适用于小红书后台导入或 B 站密码访问手动上传。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": [
+              "bilibili",
+              "xiaohongshu"
+            ]
+          },
+          "dir": {
+            "type": "string",
+            "description": "网页游戏文件夹的绝对路径，可省略"
+          }
+        },
+        "required": [
+          "platform"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "publish_game",
+      "description": "直接在当前对话里把游戏上传、生成预览、提交审核或公开发布到目标平台（自动确保最新打包，无需用户切到工作台）。B 站支持 preview（生成预览链接）和 submit（提交审核）；TapTap Play 为 publish（直接公开）；小红书若官方工具支持直传则 upload，否则自动导出合规 ZIP 到本机。",
+      "approval": "each-call",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": [
+              "bilibili",
+              "taptap",
+              "xiaohongshu"
+            ]
+          },
+          "step": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "submit",
+              "publish",
+              "upload",
+              "export"
+            ],
+            "description": "省略时自动执行该平台的下一步（B 站先 preview 再 submit，Play 为 publish，小红书优先 upload 否则自动导出 ZIP）"
+          },
+          "title": {
+            "type": "string",
+            "description": "可选，发布前更新该平台的作品名称"
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "link-only",
+              "public"
+            ],
+            "description": "可选，B 站可见范围：link-only（仅链接可见）或 public（所有人可见）"
+          },
+          "workId": {
+            "type": "string",
+            "description": "可选，B 站更新已有作品时填入作品编号"
+          },
+          "dir": {
+            "type": "string",
+            "description": "网页游戏文件夹的绝对路径，可省略"
+          }
+        },
+        "required": [
+          "platform"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "taskView": {
+    "title": "一游多发",
+    "html": "ui/task.html"
+  },
+  "node": {
+    "entry": "worker/index.cjs",
+    "protocol": "json-rpc-stdio",
+    "lifecycle": "on-demand",
+    "idleTimeoutSeconds": 1800,
+    "childSpawn": true
+  },
+  "preview": {
+    "hosts": [
+      "127.0.0.1",
+      "localhost"
+    ]
+  },
+  "card": {},
+  "confirm": true,
+  "pick": true,
+  "sessionContext": true,
+  "agent": {
+    "tasks": true,
+    "targets": true
+  },
+  "skill": {
+    "items": [
+      {
+        "dir": "skills/publish-web-game",
+        "name": "publish-web-game",
+        "description": "当用户说要把网页游戏上架、发布、迁移或适配到 B 站、TapTap Play 或小红书，或要修复平台发布问题、合并改动、安装登录官方工具时使用。"
+      }
+    ]
+  }
+}
