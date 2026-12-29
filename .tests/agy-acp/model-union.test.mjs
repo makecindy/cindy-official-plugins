@@ -173,6 +173,7 @@ process.stdin.on('data', (chunk) => {
         send({ id, error: { code: -32603, message: 'Service unavailable' } });
         continue;
       }
+      if (tok.listingHangs) continue;
       logEmail(tok);
       recordLaunch(method);
       enterActive();
@@ -189,7 +190,8 @@ process.stdin.on('data', (chunk) => {
           },
         });
       };
-      if (delayMs > 0) setTimeout(respond, delayMs);
+      const tokenDelayMs = Number.isFinite(Number(tok.listingDelayMs)) ? Number(tok.listingDelayMs) : delayMs;
+      if (tokenDelayMs > 0) setTimeout(respond, tokenDelayMs);
       else respond();
     } else if (method === 'session/set_config_option') {
       const tok = readToken();
@@ -452,25 +454,102 @@ describe('multi-account model union (#495)', () => {
     assert.equal(readLaunches(fx.launchLog).length, launchesBeforeShrink, 'shrunk union recomputed from cached acctA without re-spawning');
   });
 
-  test('a temporary isolated probe failure is not a sign-out and does not discard its session', async (t) => {
+  test('temporary model probe failures preserve each account catalog and recover on a later listing', async (t) => {
     const fx = makeFixture(t);
     const accountDir = path.join(fx.dir, 'acct');
     fs.mkdirSync(accountDir);
+    const defaultToken = { id_token_email: 'default@example.test', models: ['default-only'] };
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify(defaultToken));
     const worker = startWorker(fx.env);
     t.after(() => worker.close());
-    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({ email: 'one@example.test', models: ['model-a'] }));
+    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({ email: 'one@example.test', models: ['isolated-only'] }));
     assert.equal((await worker.call('accountLogin', { harnessId: 'agy', accountDir, methodId: 'oauth-personal' })).result.ok, true);
     const list = async () => (await worker.call('listModels', {})).result;
-    assert.deepEqual((await list()).models.map(m => m.id), ['model-a']);
+    const expected = ['default-only', 'isolated-only'];
+    const first = await list();
+    assert.deepEqual(first.models.map(m => m.id).sort(), expected);
+
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ ...defaultToken, listingUnavailable: true }));
+    const defaultFailure = await list();
+    assert.equal(defaultFailure.error, undefined);
+    assert.deepEqual(defaultFailure.models.map(m => m.id).sort(), expected);
+
     const pathToToken = tokenFileOf(accountDir);
     const before = fs.readFileSync(pathToToken, 'utf8');
     fs.writeFileSync(pathToToken, JSON.stringify({ ...JSON.parse(before), listingUnavailable: true }));
-    const failure = await list();
-    assert.equal(failure.error, 'list-failed');
-    assert.equal(failure.sessionId, undefined);
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify(defaultToken));
+    const isolatedFailure = await list();
+    assert.equal(isolatedFailure.error, undefined);
+    assert.deepEqual(isolatedFailure.models.map(m => m.id).sort(), expected);
+
     fs.writeFileSync(pathToToken, before);
-    assert.deepEqual((await list()).models.map(m => m.id), ['model-a']);
+    assert.deepEqual((await list()).models.map(m => m.id).sort(), expected);
     assert.equal(readLaunches(fx.launchLog).at(-1).kind, 'session/resume');
+  });
+
+  test('a failed account without a prior catalog prevents publishing an incomplete union', async (t) => {
+    const fx = makeFixture(t);
+    const accountDir = path.join(fx.dir, 'acct');
+    fs.mkdirSync(accountDir);
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'default@example.test', models: ['default-only'] }));
+    const worker = startWorker(fx.env);
+    t.after(() => worker.close());
+    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({ email: 'one@example.test', models: ['isolated-only'] }));
+    assert.equal((await worker.call('accountLogin', { harnessId: 'agy', accountDir, methodId: 'oauth-personal' })).result.ok, true);
+    const isolatedPath = tokenFileOf(accountDir);
+    const isolatedToken = JSON.parse(fs.readFileSync(isolatedPath, 'utf8'));
+    fs.writeFileSync(isolatedPath, JSON.stringify({ ...isolatedToken, listingUnavailable: true }));
+
+    const unavailable = (await worker.call('listModels', {})).result;
+    assert.equal(unavailable.error, 'list-failed');
+    assert.equal(unavailable.models, undefined, 'does not publish only the default account models');
+
+    fs.writeFileSync(isolatedPath, JSON.stringify(isolatedToken));
+    const recovered = (await worker.call('listModels', {})).result;
+    assert.deepEqual(recovered.models.map(m => m.id).sort(), ['default-only', 'isolated-only']);
+  });
+
+  test('a slow account cannot hold the full refresh past its deadline or drop the previous union', async (t) => {
+    const fx = makeFixture(t);
+    const accountDir = path.join(fx.dir, 'acct');
+    fs.mkdirSync(accountDir);
+    const timerShim = path.join(fx.dir, 'short-worker-timers.cjs');
+    fs.writeFileSync(timerShim, `'use strict';
+const originalSetTimeout = global.setTimeout.bind(global);
+global.setTimeout = (callback, delay, ...args) => originalSetTimeout(
+  callback,
+  delay === 45_000 ? 4_000 : delay === 75_000 ? 2_000 : delay,
+  ...args,
+);
+`);
+    const preloadPath = timerShim.replace(/\\/g, '/');
+    fx.env.NODE_OPTIONS = `${fx.env.NODE_OPTIONS ? `${fx.env.NODE_OPTIONS} ` : ''}--require=${JSON.stringify(preloadPath)}`;
+    const defaultToken = { id_token_email: 'default@example.test', models: ['default-only'] };
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify(defaultToken));
+    const worker = startWorker(fx.env);
+    t.after(() => worker.close());
+    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({ email: 'one@example.test', models: ['isolated-only'] }));
+    assert.equal((await worker.call('accountLogin', { harnessId: 'agy', accountDir, methodId: 'oauth-personal' })).result.ok, true);
+    const list = async () => (await worker.call('listModels', {})).result;
+    const expected = ['default-only', 'isolated-only'];
+    const first = await list();
+    assert.deepEqual(first.models.map(m => m.id).sort(), expected);
+
+    const isolatedPath = tokenFileOf(accountDir);
+    const isolatedToken = JSON.parse(fs.readFileSync(isolatedPath, 'utf8'));
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ ...defaultToken, listingDelayMs: 80 }));
+    fs.writeFileSync(isolatedPath, JSON.stringify({ ...isolatedToken, listingHangs: true }));
+    const startedAt = Date.now();
+    const timed = await list();
+    const elapsed = Date.now() - startedAt;
+    assert.ok(elapsed < 3_500, `full refresh should stop before the mapped 75-second deadline, took ${elapsed} ms`);
+    assert.equal(timed.error, undefined);
+    assert.deepEqual(timed.models.map(m => m.id).sort(), expected);
+    assert.equal(timed.sessionId, first.sessionId, 'deadline fallback keeps the default account probe session');
+
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify(defaultToken));
+    fs.writeFileSync(isolatedPath, JSON.stringify(isolatedToken));
+    assert.deepEqual((await list()).models.map(m => m.id).sort(), expected);
   });
 
   test('OAuth validation interrupted by a network error does not withdraw the default catalog', async (t) => {
@@ -484,8 +563,8 @@ describe('multi-account model union (#495)', () => {
     assert.deepEqual(first.models.map(m => m.id), ['model-a']);
     fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ ...token, validationInterrupted: true }));
     const unavailable = await list({ sessionId: first.sessionId });
-    assert.equal(unavailable.error, 'list-failed');
-    assert.equal(unavailable.reason, undefined);
+    assert.equal(unavailable.error, undefined);
+    assert.deepEqual(unavailable.models.map(m => m.id), ['model-a']);
     fs.writeFileSync(fx.defaultTokenFile, JSON.stringify(token));
     const recovered = await list({ incremental: true, sessionId: first.sessionId });
     assert.deepEqual(recovered.models.map(m => m.id), ['model-a']);

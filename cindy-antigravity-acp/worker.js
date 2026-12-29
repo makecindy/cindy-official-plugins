@@ -116,6 +116,7 @@ const activeAccountProbes = new Map();
 const MAX_CONCURRENT_USAGE = 2;
 const MAX_CONCURRENT_MODEL_LISTS = 2;
 const MODEL_CATALOG_CACHE_TTL_MS = 60_000;
+const MODEL_CATALOG_REFRESH_DEADLINE_MS = 75_000;
 let activeUsageCount = 0;
 const usageWaiters = [];
 // Accounts Google asked to verify in a browser ("Verify your account to continue"), learned from
@@ -162,9 +163,14 @@ function abortAccountProbes(key) {
  * preventing concurrent token refreshes from corrupting file-backed credentials while allowing
  * independent accounts to run in parallel.
  */
-function withAccountLock(key, task, { abortable = false } = {}) {
+function withAccountLock(key, task, { abortable = false, signal } = {}) {
   const controller = abortable ? new AbortController() : null;
   const unregister = controller ? registerProbe(key, controller) : null;
+  const abortFromSignal = controller && signal ? () => controller.abort() : null;
+  if (abortFromSignal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', abortFromSignal, { once: true });
+  }
   const prev = accountQueues.get(key) || Promise.resolve();
   const run = prev.then(() => {
     if (controller?.signal.aborted) return undefined;
@@ -172,6 +178,7 @@ function withAccountLock(key, task, { abortable = false } = {}) {
   });
   const tail = run.catch(() => {}).finally(() => {
     if (unregister) unregister();
+    if (abortFromSignal) signal.removeEventListener('abort', abortFromSignal);
     if (accountQueues.get(key) === tail) accountQueues.delete(key);
   });
   accountQueues.set(key, tail);
@@ -220,6 +227,55 @@ function cachedAccountCatalog(key, revision, now) {
     return null;
   }
   return entry.catalog;
+}
+
+function lastKnownAccountCatalog(key, revision) {
+  const entry = accountModelCatalogs.get(key);
+  if (!entry || entry.revision !== revision) return null;
+  if (key && (accountDirProblem(key) || !hasVerifiedIsolatedSignIn(key))) {
+    accountModelCatalogs.delete(key);
+    return null;
+  }
+  return entry.catalog;
+}
+
+function mergedModelListing(entries, { defaultSignedOut = false, defaultSessionId, defaultTier } = {}) {
+  if (entries.length === 1 && entries[0].key === '') return entries[0].catalog;
+  const merged = mergeModelCatalogs(entries);
+  return {
+    supported: true,
+    ...merged,
+    ...(defaultSignedOut ? { defaultSignedOut: true } : {}),
+    ...(!defaultSignedOut && defaultSessionId ? { sessionId: defaultSessionId } : {}),
+    ...(!defaultSignedOut && defaultTier ? { tier: defaultTier } : {}),
+  };
+}
+
+function previousModelListing(revision) {
+  if (activeLoginKey !== null || (!defaultKnownSignedIn && !defaultSignedOutAt)) {
+    return { supported: true, error: 'list-failed', detail: 'model listing deadline exceeded' };
+  }
+
+  const entries = [];
+  let defaultCatalog = null;
+  if (defaultKnownSignedIn) {
+    const catalog = lastKnownAccountCatalog('', revision);
+    if (!catalog) return { supported: true, error: 'list-failed', detail: 'model listing deadline exceeded' };
+    defaultCatalog = catalog;
+    entries.push({ key: '', catalog });
+  }
+  for (const dir of signedInAccountDirs) {
+    if (accountDirProblem(dir) || !hasVerifiedIsolatedSignIn(dir)) continue;
+    const catalog = lastKnownAccountCatalog(dir, revision);
+    if (!catalog) return { supported: true, error: 'list-failed', detail: 'model listing deadline exceeded' };
+    entries.push({ key: dir, catalog });
+  }
+  if (entries.length === 0) return { supported: true, error: 'list-failed', detail: 'model listing deadline exceeded' };
+  return mergedModelListing(entries, {
+    defaultSignedOut: !defaultKnownSignedIn && defaultSignedOutAt > 0,
+    defaultSessionId: defaultCatalog?.sessionId,
+    defaultTier: defaultCatalog?.tier,
+  });
 }
 
 function rememberAccountCatalog(key, catalog, revision) {
@@ -634,141 +690,173 @@ const handlers = {
     const revision = modelSourceRevision;
     const incremental = params?.incremental === true;
     const now = Date.now();
-    try {
-      let primary = null;
-      let primaryCached = false;
-      if (activeLoginKey === '') {
-        primary = { supported: false, reason: 'not-signed-in' };
-      } else if (incremental && defaultSignedOutAt > 0 && now - defaultSignedOutAt < MODEL_CATALOG_CACHE_TTL_MS) {
-        primary = { supported: false, reason: 'not-signed-in' };
-      } else {
-        const cached = incremental ? cachedAccountCatalog('', revision, now) : null;
-        if (cached) {
-          primary = cached;
-          primaryCached = true;
+    const listingController = new AbortController();
+    let deadlineTimer;
+    const deadline = new Promise((resolve) => {
+      deadlineTimer = setTimeout(() => {
+        listingController.abort();
+        resolve(previousModelListing(revision));
+      }, MODEL_CATALOG_REFRESH_DEADLINE_MS);
+    });
+    const work = (async () => {
+      try {
+        let primary = null;
+        let primaryCached = false;
+        if (activeLoginKey === '') {
+          primary = { supported: false, reason: 'not-signed-in' };
+        } else if (incremental && defaultSignedOutAt > 0 && now - defaultSignedOutAt < MODEL_CATALOG_CACHE_TTL_MS) {
+          primary = { supported: false, reason: 'not-signed-in' };
         } else {
-          const defaultParams = params && typeof params.sessionId === 'string' && params.sessionId
-            ? { sessionId: params.sessionId }
-            : {};
-          const probed = await withAccountLock('', (signal) => listModels(defaultParams, { signal }), { abortable: true })
-            .catch((error) => ({
+          const cached = incremental ? cachedAccountCatalog('', revision, now) : null;
+          if (cached) {
+            primary = cached;
+            primaryCached = true;
+          } else {
+            const defaultParams = params && typeof params.sessionId === 'string' && params.sessionId
+              ? { sessionId: params.sessionId }
+              : {};
+            const probed = await withAccountLock(
+              '',
+              (signal) => listModels(defaultParams, { signal }),
+              { abortable: true, signal: listingController.signal },
+            ).catch((error) => ({
               supported: true,
               error: 'list-failed',
               detail: String((error && error.message) || error).slice(0, 300),
             }));
-          primary = probed === undefined
-            ? { supported: true, error: 'list-failed', detail: 'model listing aborted' }
-            : probed;
-        }
-      }
-
-      if (primary && primary.supported === false && primary.reason === 'not-installed') {
-        return primary;
-      }
-
-      const usableEntries = [];
-      let failedListing = null;
-      let defaultSignedOut = false;
-      let defaultSessionId;
-      let defaultTier;
-
-      if (primary && primary.supported) {
-        const normalized = primaryCached ? primary : usableListing(primary);
-        if (!normalized.error) {
-          if (!primaryCached && revision === modelSourceRevision && typeof normalized.sessionId === 'string') {
-            rememberModelSession(normalized.sessionId);
+            if (listingController.signal.aborted) {
+              return { supported: true, error: 'list-failed', detail: 'model listing deadline exceeded' };
+            }
+            primary = probed === undefined
+              ? { supported: true, error: 'list-failed', detail: 'model listing aborted' }
+              : probed;
           }
-          defaultKnownSignedIn = true;
-          defaultSignedOutAt = 0;
-          defaultSessionId = typeof normalized.sessionId === 'string' ? normalized.sessionId : undefined;
-          defaultTier = normalized.tier;
-          if (!primaryCached) rememberAccountCatalog('', normalized, revision);
-          usableEntries.push({ key: '', catalog: normalized });
-        } else {
-          accountModelCatalogs.delete('');
-          failedListing = normalized;
         }
-      } else if (primary && primary.reason === 'not-signed-in') {
-        defaultSignedOut = true;
-        defaultKnownSignedIn = false;
-        if (activeLoginKey !== '' && !defaultSignedOutAt) defaultSignedOutAt = now;
-        accountModelCatalogs.delete('');
-      }
 
-      // Probe every verified signed-in isolated account (bounded concurrency) so multi-account pools
-      // publish the global union of models while keeping each account's own status catalog isolated.
-      const isolatedDirs = fallbackAccountOrder();
-      const isolatedResults = await runBounded(isolatedDirs, MAX_CONCURRENT_MODEL_LISTS, async (dir) => {
-        if (activeLoginKey === dir) return { dir, skipped: true };
-        if (accountDirProblem(dir) || !hasVerifiedIsolatedSignIn(dir)) {
-          signedInAccountDirs.delete(dir);
-          accountModelCounts.delete(dir);
-          accountModelCatalogs.delete(dir);
-          return { dir, removed: true };
-        }
-        const cached = incremental ? cachedAccountCatalog(dir, revision, now) : null;
-        if (cached) return { dir, catalog: cached, cached: true };
-        const options = { accountDir: dir };
-        const savedSession = readModelSession(options);
-        const probed = await withAccountLock(
-          dir,
-          (signal) => listModels(savedSession ? { sessionId: savedSession } : {}, { ...options, signal }),
-          { abortable: true },
-        ).catch(() => null);
-        return { dir, probed };
-      });
+        if (primary && primary.supported === false && primary.reason === 'not-installed') return primary;
 
-      for (const item of isolatedResults) {
-        if (!item || item.skipped || item.removed || !signedInAccountDirs.has(item.dir)) continue;
-        if (item.cached && item.catalog) {
-          usableEntries.push({ key: item.dir, catalog: item.catalog });
-          continue;
-        }
-        const fallback = item.probed;
-        if (fallback && fallback.supported) {
-          if (revision === modelSourceRevision && typeof fallback.sessionId === 'string') {
-            rememberModelSession(fallback.sessionId, { accountDir: item.dir });
-          }
-          const { sessionId: _unusedSession, tier: _unusedTier, ...cleanCatalog } = usableListing(fallback);
-          if (!cleanCatalog.error) {
-            rememberAccountCatalog(item.dir, cleanCatalog, revision);
-            usableEntries.push({ key: item.dir, catalog: cleanCatalog });
+        const usableEntries = [];
+        let failedListing = null;
+        let defaultSignedOut = false;
+        let defaultSessionId;
+        let defaultTier;
+
+        if (primary && primary.supported) {
+          const normalized = primaryCached ? primary : usableListing(primary);
+          if (!normalized.error) {
+            if (!primaryCached && revision === modelSourceRevision && typeof normalized.sessionId === 'string') {
+              rememberModelSession(normalized.sessionId);
+            }
+            defaultKnownSignedIn = true;
+            defaultSignedOutAt = 0;
+            defaultSessionId = typeof normalized.sessionId === 'string' ? normalized.sessionId : undefined;
+            defaultTier = normalized.tier;
+            if (!primaryCached) rememberAccountCatalog('', normalized, revision);
+            usableEntries.push({ key: '', catalog: normalized });
           } else {
-            accountModelCatalogs.delete(item.dir);
-            failedListing = failedListing || (defaultSignedOut ? { ...cleanCatalog, defaultSignedOut: true } : cleanCatalog);
+            const previous = lastKnownAccountCatalog('', revision);
+            if (previous) {
+              defaultSessionId = typeof previous.sessionId === 'string' ? previous.sessionId : undefined;
+              defaultTier = previous.tier;
+              usableEntries.push({ key: '', catalog: previous });
+            } else if (normalized.detail !== 'agy listed no models.') {
+              failedListing = normalized;
+            }
           }
-        } else if (fallback && fallback.reason === 'not-signed-in') {
-          signedInAccountDirs.delete(item.dir);
-          accountModelCounts.delete(item.dir);
-          accountModelCatalogs.delete(item.dir);
+        } else if (primary && primary.reason === 'not-signed-in') {
+          defaultSignedOut = true;
+          defaultKnownSignedIn = false;
+          if (activeLoginKey !== '' && !defaultSignedOutAt) defaultSignedOutAt = now;
+          accountModelCatalogs.delete('');
         }
-      }
 
-      if (usableEntries.length > 0) {
-        if (usableEntries.length === 1 && usableEntries[0].key === '') {
-          return usableEntries[0].catalog;
+        if (listingController.signal.aborted) {
+          return { supported: true, error: 'list-failed', detail: 'model listing deadline exceeded' };
         }
-        const merged = mergeModelCatalogs(usableEntries);
+
+        const isolatedDirs = fallbackAccountOrder();
+        const isolatedResults = await runBounded(isolatedDirs, MAX_CONCURRENT_MODEL_LISTS, async (dir) => {
+          if (activeLoginKey === dir) {
+            const previous = lastKnownAccountCatalog(dir, revision);
+            return previous ? { dir, catalog: previous, cached: true } : { dir, skipped: true };
+          }
+          if (accountDirProblem(dir) || !hasVerifiedIsolatedSignIn(dir)) {
+            signedInAccountDirs.delete(dir);
+            accountModelCounts.delete(dir);
+            accountModelCatalogs.delete(dir);
+            return { dir, removed: true };
+          }
+          const cached = incremental ? cachedAccountCatalog(dir, revision, now) : null;
+          if (cached) return { dir, catalog: cached, cached: true };
+          const options = { accountDir: dir };
+          const savedSession = readModelSession(options);
+          const probed = await withAccountLock(
+            dir,
+            (signal) => listModels(savedSession ? { sessionId: savedSession } : {}, { ...options, signal }),
+            { abortable: true, signal: listingController.signal },
+          ).catch(() => null);
+          return { dir, probed };
+        });
+
+        if (listingController.signal.aborted) {
+          return { supported: true, error: 'list-failed', detail: 'model listing deadline exceeded' };
+        }
+
+        for (const item of isolatedResults) {
+          if (!item || item.removed || !signedInAccountDirs.has(item.dir)) continue;
+          if (item.skipped) continue;
+          if (item.cached && item.catalog) {
+            usableEntries.push({ key: item.dir, catalog: item.catalog });
+            continue;
+          }
+          const fallback = item.probed;
+          if (fallback && fallback.supported) {
+            const { sessionId: _unusedSession, tier: _unusedTier, ...cleanCatalog } = usableListing(fallback);
+            if (!cleanCatalog.error) {
+              if (revision === modelSourceRevision && typeof fallback.sessionId === 'string') {
+                rememberModelSession(fallback.sessionId, { accountDir: item.dir });
+              }
+              rememberAccountCatalog(item.dir, cleanCatalog, revision);
+              usableEntries.push({ key: item.dir, catalog: cleanCatalog });
+            } else {
+              const previous = lastKnownAccountCatalog(item.dir, revision);
+              if (previous) usableEntries.push({ key: item.dir, catalog: previous });
+              else if (cleanCatalog.detail !== 'agy listed no models.') {
+                failedListing = failedListing || (defaultSignedOut ? { ...cleanCatalog, defaultSignedOut: true } : cleanCatalog);
+              }
+            }
+          } else if (fallback && fallback.reason === 'not-signed-in') {
+            signedInAccountDirs.delete(item.dir);
+            accountModelCounts.delete(item.dir);
+            accountModelCatalogs.delete(item.dir);
+          } else {
+            const previous = lastKnownAccountCatalog(item.dir, revision);
+            if (previous) usableEntries.push({ key: item.dir, catalog: previous });
+            else failedListing = failedListing || { supported: true, error: 'list-failed', ...(defaultSignedOut ? { defaultSignedOut: true } : {}) };
+          }
+        }
+
+        if (failedListing) return failedListing;
+        if (usableEntries.length > 0) {
+          return mergedModelListing(usableEntries, { defaultSignedOut, defaultSessionId, defaultTier });
+        }
+
+        if (activeLoginKey !== null || signedInAccountDirs.size > 0 || defaultKnownSignedIn) {
+          return { supported: true, error: 'list-failed' };
+        }
+        return primary;
+      } catch (error) {
         return {
           supported: true,
-          ...merged,
-          ...(defaultSignedOut ? { defaultSignedOut: true } : {}),
-          ...(!defaultSignedOut && defaultSessionId ? { sessionId: defaultSessionId } : {}),
-          ...(!defaultSignedOut && defaultTier ? { tier: defaultTier } : {}),
+          error: 'list-failed',
+          detail: String((error && error.message) || error).slice(0, 300),
         };
       }
-
-      if (failedListing) return failedListing;
-      if (activeLoginKey !== null || signedInAccountDirs.size > 0 || defaultKnownSignedIn) {
-        return { supported: true, error: 'list-failed' };
-      }
-      return primary;
-    } catch (error) {
-      return {
-        supported: true,
-        error: 'list-failed',
-        detail: String((error && error.message) || error).slice(0, 300),
-      };
+    })();
+    try {
+      return await Promise.race([work, deadline]);
+    } finally {
+      clearTimeout(deadlineTimer);
     }
   },
   getEnv() {
