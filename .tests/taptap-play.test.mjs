@@ -117,9 +117,9 @@ test('封面草稿只读写游戏目录里的普通文件', async () => {
   }
 });
 
-// Tests never download the App interface. A closed port leaves the simplified one unless a test serves its own.
+// Tests never download the App interface or published covers. A closed port leaves the fallbacks unless a test serves its own.
 function startWorker(tmp, stub, overrides = {}) {
-  const env = { ...process.env, TAPTAP_PLAY_APP_SHELL_URL: 'http://127.0.0.1:9/', TAPTAP_PLAY_CLI_BIN: stub, TAPTAP_PLAY_STATE_FILE: path.join(tmp, 'state.json'), ...overrides };
+  const env = { ...process.env, TAPTAP_PLAY_APP_SHELL_URL: 'http://127.0.0.1:9/', TAPTAP_PLAY_CONTENT_URL: 'http://127.0.0.1:9/', TAPTAP_PLAY_CLI_BIN: stub, TAPTAP_PLAY_STATE_FILE: path.join(tmp, 'state.json'), ...overrides };
   const worker = spawn(process.execPath, [path.join(here, '../taptap-play/node/worker.cjs')], { env, stdio: ['pipe', 'pipe', 'ignore'] });
   const messages = [];
   const stdout = readline.createInterface({ input: worker.stdout });
@@ -2391,7 +2391,7 @@ test('尺寸与安全区和 dev/check-game.cjs 一致', { skip: NEEDS_REPO || (!
 const cardText = html => html.replace(/<style>.*?<\/style>/gs, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
 const cardProgress = html => /data-ghost-progress="([^"]*)"/.exec(html)?.[1];
 
-function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, failUpdate = false, overview, managed = [], gid = GID, applied: applyResult } = {}) {
+function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, failUpdate = false, overview, managed = [], gid = GID, applied: applyResult, env } = {}) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-follow-main-')));
   const gameDir = path.join(tmp, 'game');
   fs.mkdirSync(gameDir);
@@ -2405,7 +2405,7 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, fa
   };
   setStatus(st('running'));
   if (legacy) fs.writeFileSync(path.join(tmp, 'state.json'), JSON.stringify({ follows: legacy(gameDir) }));
-  const worker = startWorker(tmp, stub);
+  const worker = startWorker(tmp, stub, env);
   const messages = [];
   const sched = [];
   const agentRuns = [];
@@ -2763,6 +2763,75 @@ test('作品卡的海报固定在卡片所说的那一版，同一张封面只�
       assert.equal(next.poster.data, cover('v2').toString('base64'), '发布时已保存新版本的封面');
       const again = await worker.request('game/poster', { ...request(second), have: next.poster.key });
       assert.equal(again.poster.data, undefined);
+    } finally { await worker.close(); }
+  } finally { await h.close(); }
+});
+
+test('本地已经改过时，作品卡的海报从线上那一版读取', async t => {
+  const snapshot = 'a'.repeat(20);
+  const live = Buffer.from(TEST_COVER);
+  live.writeUInt16LE(3, 26);
+  const config = JSON.stringify({ title: '弹射球星', cover: 'art/cover.webp', poster: '#24476b', mark: '⚽' });
+  const files = new Map();
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push(req.url);
+    const [type, body] = files.get(req.url) || [];
+    if (!type) return res.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found');
+    res.writeHead(200, { 'Content-Type': type }).end(body);
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const env = { TAPTAP_PLAY_CONTENT_URL: `http://127.0.0.1:${server.address().port}/` };
+  const serve = (id, file, type, body) => files.set(`/${GID}/${id}/${file}`, [type, body]);
+  serve(snapshot, 'game.json', 'application/json; charset=utf-8', config);
+  serve(snapshot, 'art/cover.webp', 'image/webp', live);
+
+  const h = followHarness({ env });
+  try {
+    h.store.putSettings({ autoFollow: false });
+    // 本地正在改下一版：换了封面草稿、底色和表情，都还没发布
+    fs.writeFileSync(path.join(h.gameDir, 'game.json'), JSON.stringify({ title: '弹射球星', cover: 'cover.webp', poster: '#ffffff', mark: '🚧' }));
+    fs.writeFileSync(path.join(h.gameDir, 'cover.webp'), TEST_COVER);
+    const poster = () => /<div data-ghost-poster.*?<\/div>/.exec(h.card('pub').html)[0];
+    const key = createHash('sha256').update(live).digest('hex');
+    await h.publish('pub', { snapshot, check: 'passed', live: true });
+    assert.ok(poster().includes(`<img src="cindy-media://blobs/${key}.webp"`), poster());
+    assert.match(poster(), /background:#24476b/);
+    assert.equal(h.store.poster(GID).snapshot, snapshot);
+    await h.click('pub', 'gc:settings');
+    assert.ok(poster().includes(key));
+    assert.deepEqual(requests, [`/${GID}/${snapshot}/game.json`, `/${GID}/${snapshot}/art/cover.webp`], '存好后不再联网');
+
+    const worker = startWorker(h.tmp, path.join(h.tmp, 'stub-cli.mjs'), env);
+    try {
+      // 游戏目录不在这台电脑上也能取
+      const load = id => worker.request('game/poster', { gameId: GID, gameDir: null, snapshot: id }).then(r => r.poster);
+      const counted = async (id, times) => {
+        requests.length = 0;
+        const [one, two] = await Promise.all([load(id), load(id)]);
+        assert.deepEqual(one, two);
+        assert.deepEqual(await load(id), one);
+        assert.equal(requests.length, times, `${id} 一段时间内只读一次`);
+        return one;
+      };
+      // 封面取不到、类型不对或超过上限：用这一版的底色和表情，不存盘
+      const look = id => ({ snapshot: id, color: '#24476b', mark: '⚽', key: null });
+      for (const [i, cover] of [null, ['text/html', live], ['image/webp', Buffer.alloc(301 * 1024)]].entries()) {
+        const id = String(i + 1).repeat(20);
+        serve(id, 'game.json', 'application/json', config);
+        if (cover) serve(id, 'art/cover.webp', ...cover);
+        assert.deepEqual(await counted(id, 2), look(id));
+      }
+      // 封面路径不能指到这一版之外
+      for (const [i, cover] of ['../cover.webp', '//example.test/a.png', 'https://example.test/a.png', 'a\\..\\b.png'].entries()) {
+        const id = 'bcde'[i].repeat(20);
+        serve(id, 'game.json', 'application/json', JSON.stringify({ cover }));
+        assert.equal((await load(id)).key, null);
+        assert.equal(requests.at(-1), `/${GID}/${id}/game.json`);
+      }
+      // 这一版不公开：留空底
+      assert.equal(await counted('f'.repeat(20), 1), null);
     } finally { await worker.close(); }
   } finally { await h.close(); }
 });

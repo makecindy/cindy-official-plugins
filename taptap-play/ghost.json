@@ -8,7 +8,7 @@
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
   "version": "0.15.2",
   "author": "zqchris",
-  "releaseNotes": "When you start updating a game in a new task, the card from the last finished review no longer shows up before anything is published. The game card now appears once you publish or apply, and shows the new version.",
+  "releaseNotes": "The game card now shows the cover of the version on the card even after you have changed the game locally. Before, the cover area could stay blank for versions published earlier or from another computer.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",

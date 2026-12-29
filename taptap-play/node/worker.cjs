@@ -1403,9 +1403,15 @@ function readPosterFile(file, maxBytes = Infinity) {
   return bytes.length === file.bytes && crypto.createHash('sha256').update(bytes).digest('hex') === file.sha256 ? bytes : null;
 }
 
+const isPosterVersion = (gameId, snapshot) => follow.isWorkId(gameId) && typeof snapshot === 'string' && /^[a-f0-9]{20}$/.test(snapshot);
+const posterLook = cfg => ({
+  color: typeof cfg.poster === 'string' && /^#[0-9a-f]{6}$/i.test(cfg.poster) ? cfg.poster : null,
+  mark: typeof cfg.mark === 'string' && cfg.mark.trim() && Array.from(cfg.mark).length <= 4 ? cfg.mark : null,
+});
+
 // 只保存与卡片快照一致的封面。旧作品首次刷新也要核对；目录里的草稿可能已经比线上版本更新。
-async function posterForSnapshot(gameId, gameDir, snapshot) {
-  if (!follow.isWorkId(gameId) || typeof snapshot !== 'string' || !/^[a-f0-9]{20}$/.test(snapshot)) return null;
+async function localPoster(gameId, gameDir, snapshot) {
+  if (!isPosterVersion(gameId, snapshot)) return null;
   const saved = followStore.poster(gameId);
   if (saved?.verified === true && saved.snapshot === snapshot) return saved;
   try {
@@ -1431,15 +1437,61 @@ async function posterForSnapshot(gameId, gameDir, snapshot) {
       if (!bytes) return null;
     }
     return followStore.putPoster(gameId, {
-      verified: true, snapshot,
-      color: typeof cfg.poster === 'string' && /^#[0-9a-f]{6}$/i.test(cfg.poster) ? cfg.poster : null,
-      mark: typeof cfg.mark === 'string' && cfg.mark.trim() && Array.from(cfg.mark).length <= 4 ? cfg.mark : null,
+      verified: true, snapshot, ...posterLook(cfg),
       key: bytes ? file.sha256 : null, data: bytes ? bytes.toString('base64') : null,
     });
   } catch { return null; }
 }
+
+// 本地已经改过、换了电脑或工作区被收起时，读线上那一版。播放服务按「作品/快照/文件」公开给出，同一地址的内容不会变，也不用登录。
+// 卡片要等海报才画：整次读取限时，没取全就过几分钟再试，断网时不会每次刷新都等
+const CONTENT_URL = process.env.TAPTAP_PLAY_CONTENT_URL || 'https://games.tap.dev/';
+const POSTER_FETCH_MS = 4000;
+const POSTER_RETRY_MS = 5 * 60 * 1000;
+const POSTER_PATH_RE = /^(?:[a-z0-9_][a-z0-9._-]*\/)*[a-z0-9_][a-z0-9._-]*\.(?:webp|png|jpe?g)$/i;
+const onlinePosters = new Map(); // gameId/快照 → { at, result }，只留正在读和没取全的
+
+async function fetchPosterFile(url, type, maxBytes, signal) {
+  const res = await fetch(url, { redirect: 'error', signal });
+  if (!res.ok || !type.test(res.headers.get('content-type') || '') || Number(res.headers.get('content-length')) > maxBytes) {
+    await res.body?.cancel();
+    return null;
+  }
+  const bytes = Buffer.from(await res.arrayBuffer());
+  return bytes.length && bytes.length <= maxBytes ? bytes : null;
+}
+async function fetchPoster(gameId, snapshot) {
+  const signal = AbortSignal.timeout(POSTER_FETCH_MS);
+  const base = new URL(`${gameId}/${snapshot}/`, CONTENT_URL);
+  const config = await fetchPosterFile(new URL('game.json', base), /^application\/json\b/, 256 * 1024, signal);
+  if (!config) return null;
+  const cfg = JSON.parse(config.toString('utf8'));
+  const look = posterLook(cfg);
+  let bytes = null;
+  if (typeof cfg.cover === 'string' && POSTER_PATH_RE.test(cfg.cover)) {
+    bytes = await fetchPosterFile(new URL(cfg.cover, base), /^image\/(?:webp|png|jpeg)\b/, cover.COVER_MAX, signal).catch(() => null);
+    // 封面没取到：先用这一版的底色和表情，不存盘，下次再取
+    if (!bytes) return { snapshot, ...look, key: null, data: null };
+  }
+  return followStore.putPoster(gameId, {
+    verified: true, snapshot, ...look,
+    key: bytes ? crypto.createHash('sha256').update(bytes).digest('hex') : null, data: bytes ? bytes.toString('base64') : null,
+  });
+}
+function onlinePoster(gameId, snapshot) {
+  if (!isPosterVersion(gameId, snapshot)) return null;
+  const id = `${gameId}/${snapshot}`;
+  const last = onlinePosters.get(id);
+  if (last && Date.now() - last.at < POSTER_RETRY_MS) return last.result;
+  const result = fetchPoster(gameId, snapshot).catch(() => null).then(poster => {
+    if (poster?.verified) onlinePosters.delete(id);
+    return poster;
+  });
+  onlinePosters.set(id, { at: Date.now(), result });
+  return result;
+}
 async function handlePoster({ gameId, gameDir, snapshot, have }) {
-  const saved = await posterForSnapshot(gameId, gameDir, snapshot);
+  const saved = await localPoster(gameId, gameDir, snapshot) || await onlinePoster(gameId, snapshot);
   if (!saved) return { ok: true, poster: null };
   const { verified, data, ...poster } = saved;
   return { ok: true, poster: { ...poster, ...(data && poster.key !== have ? { data } : {}) } };
@@ -1707,7 +1759,7 @@ async function handlePublish(params) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
   }
   const uploaded = res.snapshot?.id || res.snapshot;
-  if (uploaded && res.ok === true) await posterForSnapshot(res.game?.id, key, uploaded);
+  if (uploaded && res.ok === true) await localPoster(res.game?.id, key, uploaded);
   if (uploaded && res.game?.community?.snapshot === uploaded) {
     res.execution = 'executed';
     try {
