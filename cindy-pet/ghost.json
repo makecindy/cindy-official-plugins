@@ -3,13 +3,13 @@
   "id": "cindy-pet",
   "name": "Cindy Pet",
   "icon": "assets/icon.png",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "minCindyVersion": "0.1.184",
-  "description": "Customize and name a cat or a dog in the plugin details, then show it beside supported chat composers.",
+  "description": "Customize and name a cat, a dog or a fish in the plugin details, then show it beside supported chat composers.",
   "entry": "main.js",
   "settingsHtml": "settings.html",
-  "whenToUse": "Use when a user wants to switch the chat pet between cat and dog, customize it or name it.",
-  "releaseNotes": "现在可以养小狗了。在装扮页切换猫和狗，各自记住名字和装扮，来回换不会丢。\n小狗由你自己搭：八种耳朵、五种尾巴、八种花纹，还能选卷毛或呆毛，毛色随便调。\n摸头会吐舌摇尾巴，长按翻肚皮，点三下尾巴会转圈追，拎起来四条腿还在跑。干活、等你确认、出错和完成，它都有自己的样子。\n聊天里的宠物加载更快，也更省显卡。小猫的样子和动作不变。",
+  "whenToUse": "Use when a user wants to switch the chat pet between cat, dog and fish (or blue whale), customize it or name it.",
+  "releaseNotes": "现在可以养小鱼了，还有一头会喷水的蓝鲸。在装扮页切换，猫、狗和鱼各自记住名字和装扮。\n先从金鱼、小丑鱼、斗鱼、神仙鱼、锦鲤、河豚和蓝鲸里挑一种，再换体型、眼睛、尾巴、背鳍、特征、花纹和三种颜色，自己搭一条。\n它在输入框上方游来游去，会看你的鼠标，能摸能拎，双击会跃出水面。干活、等你确认、出错、做完和睡觉都有自己的样子。没人理时游一会儿、停一会儿，更省电。\n小猫和小狗的样子、动作不变。",
   "mcpApps": {
     "ui": {
       "resources": [
@@ -104,7 +104,7 @@
   "tools": [
     {
       "name": "pet_profile",
-      "description": "Read or save this instance’s pet (cat or dog), its appearance and name, perch position, and the date of its last morning stretch for the pet and wardrobe pages.",
+      "description": "Read or save this instance’s pet (cat, dog or fish), its appearance and name, perch position, and the date of its last morning stretch for the pet and wardrobe pages.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -208,6 +208,79 @@
               },
               "dogCollar": {
                 "type": "string",
+                "maxLength": 24
+              },
+              "fishName": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "fishBody": {
+                "enum": [
+                  "round",
+                  "oval",
+                  "tall",
+                  "slim",
+                  "whale"
+                ]
+              },
+              "fishEyes": {
+                "enum": [
+                  "big",
+                  "small",
+                  "lazy"
+                ]
+              },
+              "fishTail": {
+                "enum": [
+                  "round",
+                  "fork",
+                  "skirt",
+                  "veil",
+                  "fluke"
+                ]
+              },
+              "fishFin": {
+                "enum": [
+                  "small",
+                  "sail",
+                  "wavy",
+                  "spiky",
+                  "none"
+                ]
+              },
+              "fishExtra": {
+                "enum": [
+                  "none",
+                  "whiskers",
+                  "spines",
+                  "spout"
+                ]
+              },
+              "fishPattern": {
+                "enum": [
+                  "solid",
+                  "belly",
+                  "bands",
+                  "mask",
+                  "patches",
+                  "spots",
+                  "halves",
+                  "back"
+                ]
+              },
+              "fishColor": {
+                "type": "string",
+                "description": "Colour as #rrggbb.",
+                "maxLength": 24
+              },
+              "fishAccent": {
+                "type": "string",
+                "description": "Colour of the markings as #rrggbb.",
+                "maxLength": 24
+              },
+              "fishTrim": {
+                "type": "string",
+                "description": "Colour of the edge of the fins as #rrggbb.",
                 "maxLength": 24
               }
             },
