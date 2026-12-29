@@ -59,6 +59,7 @@
   button.cli-refresh { display: inline-grid; place-items: center; padding: 0; width: 32px; height: 32px; border: 0; border-radius: 999px; }
   #cli-maintenance { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   #cli-status { color: var(--text-secondary, GrayText); }
+  #cli-status[data-tone="warning"] { color: var(--warning-fg, #b54708); }
   /* Install progress, laid out like Cindy's download meter: step and percent, a 4px bar when the
      size is known, then the current detail with speed or elapsed time. No looping animation. */
   /* Each takes a line of its own under the version; only the content is width-capped. */
@@ -151,6 +152,7 @@
   <section class="accounts-guide" id="accounts-guide" aria-labelledby="accounts-guide-title" hidden>
     <span class="accounts-guide-title" id="accounts-guide-title"></span>
     <p id="accounts-guide-text"></p>
+    <p id="accounts-legacy-note" data-tone="warning" hidden></p>
     <label><input id="gateway-mode" type="checkbox" disabled> <span id="gateway-label"></span></label>
     <p id="gateway-guide"></p>
     <p id="gateway-status" class="note" role="status" hidden></p>

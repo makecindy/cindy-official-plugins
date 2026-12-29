@@ -1,8 +1,10 @@
 'use strict';
 
+const { randomBytes } = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 const { createMaintenance, download, fail, json, run, versionPattern, watch, windowsStage } = require('./cli-maintenance.cjs');
 const { detectAgy, killTree, readCustomAgyConfig, spawnAgy } = require('./resolve-agy.js');
 
@@ -10,6 +12,80 @@ const manifestHost = 'https://antigravity-cli-auto-updater-974169037036.us-centr
 const storage = 'https://storage.googleapis.com';
 const maxPackageBytes = 512 * 1024 * 1024;
 const win = process.platform === 'win32';
+const winLockErrors = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const activateRetryDelaysMs = [300, 600, 1000, 1500, 2000];
+const staleBackupPattern = /^agy\.exe\.\d+-[0-9a-f]{16}\.old$/i;
+
+function isWinLockError(error) {
+  return Boolean(error && winLockErrors.has(error.code));
+}
+
+async function retryWinLock(operation, signal) {
+  for (let attempt = 0; ; attempt += 1) {
+    if (signal?.aborted) fail('cancelled');
+    try {
+      return await operation();
+    } catch (error) {
+      if (!isWinLockError(error) || attempt >= activateRetryDelaysMs.length) throw error;
+      try {
+        await delay(activateRetryDelaysMs[attempt], undefined, signal ? { signal } : undefined);
+      } catch (waitError) {
+        if (signal?.aborted || waitError?.name === 'AbortError') fail('cancelled');
+        throw waitError;
+      }
+    }
+  }
+}
+
+async function cleanupStaleWindowsBackups(bin) {
+  let entries;
+  try {
+    entries = await fs.readdir(bin, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.isFile() || !staleBackupPattern.test(entry.name)) continue;
+    await fs.rm(path.join(bin, entry.name), { force: true }).catch(() => {});
+  }
+}
+
+async function activateWindowsTarget(executable, target, current, signal) {
+  if (!current.present) {
+    await retryWinLock(() => fs.rename(executable, target), signal);
+    return;
+  }
+  try {
+    await fs.rename(executable, target);
+    return;
+  } catch (error) {
+    if (!isWinLockError(error)) throw error;
+  }
+  const pid = Number.isInteger(process.pid) && process.pid > 0 ? process.pid : 0;
+  const backup = path.join(path.dirname(target), `agy.exe.${pid}-${randomBytes(8).toString('hex')}.old`);
+  let movedOld = false;
+  try {
+    await retryWinLock(() => fs.rename(target, backup), signal);
+    movedOld = true;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      if (isWinLockError(error)) fail('close-agy');
+      throw error;
+    }
+  }
+  try {
+    await retryWinLock(() => fs.rename(executable, target), signal);
+  } catch (error) {
+    if (movedOld) {
+      await retryWinLock(() => fs.rename(backup, target)).catch(() => {});
+    }
+    if (isWinLockError(error)) fail('close-agy');
+    throw error;
+  }
+  if (movedOld) {
+    await fs.rm(backup, { force: true }).catch(() => {});
+  }
+}
 
 async function latest() {
   const osName = { darwin: 'darwin', win32: 'windows', linux: 'linux' }[process.platform];
@@ -74,7 +150,10 @@ async function install(release, current, report, signal) {
   const stage = win ? await windowsStage(bin) : await fs.mkdtemp(path.join(bin, '.agy-install-'));
   try {
     // A different worker may have activated a newer version during manifest lookup.
-    if (win) await checkWindowsTarget(stage, current);
+    if (win) {
+      await checkWindowsTarget(stage, current);
+      await cleanupStaleWindowsBackups(bin);
+    }
     const file = path.join(stage, win ? 'agy.exe' : 'payload.tar.gz');
     report.step('download', win);
     const size = await download(release.url, [storage], file, 'sha512', release.sha512, maxPackageBytes, undefined,
@@ -100,10 +179,8 @@ async function install(release, current, report, signal) {
     if (win) await checkWindowsTarget(stage, current);
     if (signal.aborted) fail('cancelled');
     report.step('activate');
-    await fs.rename(executable, target).catch(error => {
-      if (['EBUSY', 'EPERM'].includes(error.code) && current.present) fail('close-agy');
-      throw error;
-    });
+    if (win) await activateWindowsTarget(executable, target, current, signal);
+    else await fs.rename(executable, target);
   } finally {
     // Release only our own stage. A missing marker must not trigger parent cleanup.
     try {

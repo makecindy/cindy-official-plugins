@@ -222,6 +222,35 @@ describe('CLI install progress', () => {
     assert.equal(action.textContent, '从官方安装');
   });
 
+  if (official) test('outdated CLI shows current vs latest version warning and neutral close-agy guidance', async t => {
+    let version = '1.5.31';
+    const maintain = createMaintenance({
+      latest: async () => ({ version: '1.6.1' }),
+      installed: async () => ({ present: true, runnable: true, version }),
+      install: async () => {
+        throw Object.assign(new Error('busy'), { maintenanceCode: 'close-agy' });
+      },
+    });
+    startMain(t, maintain);
+    const { element, render } = openSettings(t);
+    render({ available: true, version }, 'zh-CN', false);
+    await waitFor(() => element('cli-status').textContent.includes('1.5.31') && element('cli-status').textContent.includes('1.6.1'), 3000, 'zh-CN version comparison');
+    assert.equal(element('cli-status').attributes['data-tone'], 'warning');
+    assert.match(element('cli-status').textContent, /模型暂不可用/);
+    assert.equal(element('cli-action').textContent, '更新到 1.6.1');
+
+    render({ available: true, version }, 'en', false);
+    assert.match(element('cli-status').textContent, /Installed 1\.5\.31, latest 1\.6\.1/);
+    assert.equal(element('cli-status').attributes['data-tone'], 'warning');
+
+    element('cli-action').click();
+    await waitFor(() => element('cli-status').textContent.includes('security software'), 3000, 'en close-agy message');
+    assert.equal(element('cli-status').attributes['data-tone'], 'neutral');
+
+    render({ available: true, version }, 'zh-CN', false);
+    assert.match(element('cli-status').textContent, /安全软件/);
+  });
+
   test('a failed install shows what the installer printed', async (t) => {
     const maintain = createMaintenance({
       latest: async () => ({ version: '1.2.3' }),

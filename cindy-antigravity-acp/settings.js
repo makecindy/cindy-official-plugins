@@ -41,6 +41,9 @@
       gatewayError: '认证模式未保存，请重新打开设置后重试。',
       accountsGuide: '账号在 Cindy 的「设置 → 模型供应商 → Antigravity」里添加和管理：可以登录多个 Google 账号，查看各自的用量，并设置任务怎样在账号之间分配。',
       accountsGuideSignedOut: '还没有已登录的账号。请到 Cindy 的「设置 → 模型供应商 → Antigravity」添加账号。',
+      accountsLegacyLoginWarning: function (version) {
+        return '当前 agy 版本（' + version + '）低于 1.6.0，添加或登录 Google 账号可能出现登录页黑屏或白屏，建议先在上方更新到 1.6.0 及以上版本。';
+      },
       accountsOpen: '在模型供应商里管理',
       accountsOpenFailed: '没能直接打开，请按上面的路径在 Cindy 的设置里找到它。',
       customPath: '自定义路径',
@@ -88,6 +91,9 @@
       gatewayError: 'Could not save authentication mode. Reopen settings and try again.',
       accountsGuide: 'Add and manage accounts in Cindy under Settings → Model Providers → Antigravity: sign in to several Google accounts, see each one’s usage, and choose how tasks are shared between them.',
       accountsGuideSignedOut: 'No account is signed in yet. Add one in Cindy under Settings → Model Providers → Antigravity.',
+      accountsLegacyLoginWarning: function (version) {
+        return 'Installed agy ' + version + ' is older than 1.6.0. Signing in to a Google account may open a blank browser page; update to 1.6.0 or newer above first.';
+      },
       accountsOpen: 'Manage in Model Providers',
       accountsOpenFailed: 'Couldn’t open it from here. Follow the path above in Cindy’s settings.',
       customPath: 'Custom path',
@@ -256,6 +262,15 @@
     show('custom-path-note', Boolean(activeNote));
   }
 
+  function isLegacyLoginVersion(version) {
+    if (typeof version !== 'string') return false;
+    var match = /(\d+)\.(\d+)\.(\d+)/.exec(version);
+    if (!match) return false;
+    var major = Number(match[1]);
+    var minor = Number(match[2]);
+    return major < 1 || (major === 1 && minor < 6);
+  }
+
   /** Accounts live in Cindy's Model Providers; shown only while agy is installed and runs. */
   function renderAccountsGuide(signInRequired) {
     var available = Boolean(snapshot && snapshot.result && snapshot.result.available);
@@ -263,6 +278,12 @@
     if (!available) return;
     $('accounts-guide-title').textContent = t.accountsTitle;
     $('accounts-guide-text').textContent = signInRequired ? t.accountsGuideSignedOut : t.accountsGuide;
+    if ($('accounts-legacy-note')) {
+      var version = snapshot.result.version;
+      var legacy = isLegacyLoginVersion(version);
+      $('accounts-legacy-note').textContent = legacy ? t.accountsLegacyLoginWarning(version) : '';
+      show('accounts-legacy-note', legacy);
+    }
     if ($('gateway-mode')) {
       $('gateway-label').textContent = t.gatewayLabel;
       $('gateway-guide').textContent = t.gatewayGuide;
