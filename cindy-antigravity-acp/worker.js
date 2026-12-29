@@ -384,6 +384,7 @@ async function applyCustomPath(params) {
   rememberModelSession(null);
   const pendingLogin = activeLoginPromise;
   if (pendingLogin) {
+    activeLoginCancelled = true;
     account.cancelLogin();
     await pendingLogin.catch(() => {});
   }
@@ -578,11 +579,13 @@ const handlers = {
       };
       let timeoutDelay;
       let probeAborted = false;
+      let probeStarted = false;
       const check = withAccountLock(key, async (signal) => {
-        if (signal?.aborted || accountStatusReads.get(key) !== read) {
+        if (signal?.aborted || probeAborted || accountStatusReads.get(key) !== read) {
           probeAborted = true;
           return null;
         }
+        probeStarted = true;
         let result;
         try {
           result = await account.accountStatus(statusParams, { ...(options || {}), signal });
@@ -646,11 +649,19 @@ const handlers = {
         .finally(() => {
           if (accountStatusReads.get(key) === read) accountStatusReads.delete(key);
         });
-      // Keep the shared entry until ACP settles. The RPC can time out first,
-      // and a recycled worker still needs a retry delay for the unanswered probe.
+      // Keep the shared entry until ACP settles once the probe has started. If the deadline expires
+      // while still waiting behind another queued same-account operation (e.g. a 30s usage read),
+      // answer null without writing a failure cooldown and skip spawning the unstarted probe.
       read = withDeadline(check, ACCOUNT_STATUS_DEADLINE_MS, undefined).then(result => {
         if (result !== undefined) return result;
-        if (accountStatusReads.get(key) === read) timeoutDelay = statusRetry.fail();
+        if (accountStatusReads.get(key) === read) {
+          if (probeStarted) {
+            timeoutDelay = statusRetry.fail();
+          } else {
+            probeAborted = true;
+            accountStatusReads.delete(key);
+          }
+        }
         return null;
       });
       accountStatusReads.set(key, read);
@@ -679,8 +690,8 @@ const handlers = {
   async accountLoginCancel(params) {
     if (params && params.harnessId !== undefined && params.harnessId !== HARNESS_ID) return { ok: true };
     const accountDir = params && params.accountDir !== undefined ? params.accountDir : null;
-    const cancelKey = accountDir === null ? null : (accountDir || '');
-    if (activeLoginPromise && (cancelKey === null || cancelKey === activeLoginKey)) {
+    const cancelKey = accountDir || '';
+    if (activeLoginPromise && cancelKey === activeLoginKey) {
       activeLoginCancelled = true;
     }
     account.cancelLogin({ accountDir });

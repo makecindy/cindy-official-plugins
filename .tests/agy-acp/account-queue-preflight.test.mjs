@@ -403,8 +403,12 @@ function makeFixture(t, extraEnv = {}) {
   const eventLog = path.join(dir, 'events.log');
   const printUsageLog = path.join(dir, 'print-usage.log');
   const usagePeakLog = path.join(dir, 'usage-peak.log');
+  const inheritedEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.toLowerCase() !== 'path') inheritedEnv[k] = v;
+  }
   const env = {
-    ...process.env,
+    ...inheritedEnv,
     PATH: binDir + path.delimiter + (process.env.PATH || ''),
     HOME: homeDir,
     USERPROFILE: homeDir,
@@ -833,8 +837,24 @@ describe('per-account serialization (#564) and usage preflight/concurrency/backo
     const fxTimeout = makeFixture(t);
     const acctTimeout = seedIsolatedAccount(fxTimeout.dir, 'acct-to', 'to@example.test', 0.66);
     const preflightGate = path.join(fxTimeout.dir, 'preflight-gate');
+    const timerPreload = path.join(fxTimeout.dir, 'fast-timeout.cjs');
+    fs.writeFileSync(timerPreload, `
+      if (process.argv[1]?.endsWith('worker.js')) {
+        const fs = require('node:fs');
+        const orig = global.setTimeout;
+        global.setTimeout = (fn, ms, ...rest) => {
+          const fast = process.env.FAKE_PREFLIGHT_GATE && fs.existsSync(process.env.FAKE_PREFLIGHT_GATE);
+          const shrunk = fast && (ms === 8000 || ms === 30000) ? 250 : ms;
+          return orig(fn, shrunk, ...rest);
+        };
+      }
+    `);
     fs.writeFileSync(preflightGate, '');
-    const workerTo = startWorker({ ...fxTimeout.env, FAKE_PREFLIGHT_GATE: preflightGate });
+    const workerTo = startWorker({
+      ...fxTimeout.env,
+      FAKE_PREFLIGHT_GATE: preflightGate,
+      NODE_OPTIONS: '--require "' + timerPreload.split(path.sep).join('/') + '"',
+    });
     t.after(() => workerTo.close());
     const timedOutReply = await workerTo.call('usage', { harnessId: 'agy', accountDir: acctTimeout }, { usagePreview: true });
     assert.deepEqual(timedOutReply.error?.data, { reason: 'usage-timeout' });
@@ -953,5 +973,147 @@ describe('per-account serialization (#564) and usage preflight/concurrency/backo
     fs.rmSync(authGate, { force: true });
     assert.equal((await worker.call('accountStatus', { harnessId: 'agy', accountDir: accounts[0] })).result.state, 'signed-in');
     assert.equal(fs.existsSync(fx.overlapLog), false);
+  });
+
+  test('setCustomPath cancels a queued accountLogin waiting on the per-account lock', async (t) => {
+    const fx = makeFixture(t, { FAKE_AGY_VERSION: '1.6.4' });
+    const acct = seedIsolatedAccount(fx.dir, 'acct-custom-path', 'custompath@example.test', 0.5);
+    const closeGate = path.join(fx.dir, 'close-gate');
+    const authGate = path.join(fx.dir, 'auth-gate');
+    fs.writeFileSync(closeGate, 'hold');
+    fs.writeFileSync(authGate, 'hold');
+    const worker = startWorker({ ...fx.env, FAKE_CLOSE_GATE: closeGate, FAKE_AUTH_GATE: authGate });
+    t.after(() => worker.close());
+
+    // Hold the per-account lock in an accountStatus close phase, then queue accountLogin behind it.
+    const pendingStatus = worker.call('accountStatus', { harnessId: 'agy', accountDir: acct });
+    await waitFor(() => fs.existsSync(closeGate + '.entered'), 8_000, 'status close gate entered');
+    const pendingLogin = worker.call('accountLogin', { harnessId: 'agy', accountDir: acct, methodId: 'oauth-personal' });
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Clearing the custom path must cancel the queued login instead of letting it launch agy once the lock frees.
+    const setPath = worker.call('setCustomPath', { path: '' });
+    await new Promise((r) => setTimeout(r, 80));
+    fs.rmSync(closeGate, { force: true });
+
+    const [statusRes, loginRes, pathRes] = await Promise.all([pendingStatus, pendingLogin, setPath]);
+    assert.equal(statusRes.result, null);
+    assert.deepEqual(loginRes.result, { ok: false, error: 'cancelled' });
+    assert.equal(pathRes.result.ok, true);
+    assert.equal(fs.existsSync(authGate + '.entered'), false, 'queued login must not start after setCustomPath');
+    const starts = fs.readFileSync(fx.eventLog, 'utf8').trim().split('\n').filter(Boolean)
+      .map((line) => JSON.parse(line)).filter((e) => e.event === 'start');
+    assert.equal(starts.some((e) => e.kind === 'login'), false);
+    fs.rmSync(authGate, { force: true });
+  });
+
+  test('accountLoginCancel without accountDir only cancels default login and leaves isolated login intact', async (t) => {
+    const fx = makeFixture(t, { FAKE_AGY_VERSION: '1.6.4' });
+    const acct = seedIsolatedAccount(fx.dir, 'acct-cancel-scope', 'scope@example.test', 0.5);
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ id_token_email: 'default@example.test', tier_display_name: 'Google AI Pro' }));
+    const closeGate = path.join(fx.dir, 'close-gate');
+    fs.writeFileSync(closeGate, 'hold');
+    const worker = startWorker({ ...fx.env, FAKE_CLOSE_GATE: closeGate });
+    t.after(() => worker.close());
+
+    // 1. Queued isolated login must NOT be cancelled by default-account cancel (omitted or null accountDir).
+    const statusIso = worker.call('accountStatus', { harnessId: 'agy', accountDir: acct });
+    await waitFor(() => fs.existsSync(closeGate + '.entered'), 8_000, 'isolated status close gate entered');
+    const loginIso = worker.call('accountLogin', { harnessId: 'agy', accountDir: acct, methodId: 'oauth-personal' });
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.deepEqual((await worker.call('accountLoginCancel', { harnessId: 'agy' })).result, { ok: true });
+    assert.deepEqual((await worker.call('accountLoginCancel', { harnessId: 'agy', accountDir: null })).result, { ok: true });
+    fs.rmSync(closeGate, { force: true });
+
+    await statusIso;
+    assert.deepEqual((await loginIso).result, { ok: true });
+
+    // 2. Queued default login IS cancelled by omitted accountDir.
+    fs.rmSync(closeGate + '.entered', { force: true });
+    fs.writeFileSync(closeGate, 'hold');
+    const statusDef = worker.call('accountStatus', { harnessId: 'agy' });
+    await waitFor(() => fs.existsSync(closeGate + '.entered'), 8_000, 'default status close gate entered');
+    const loginDef = worker.call('accountLogin', { harnessId: 'agy', methodId: 'oauth-personal' });
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.deepEqual((await worker.call('accountLoginCancel', { harnessId: 'agy' })).result, { ok: true });
+    fs.rmSync(closeGate, { force: true });
+
+    await statusDef;
+    assert.deepEqual((await loginDef).result, { ok: false, error: 'cancelled' });
+  });
+
+  test('accountStatus timing out while waiting behind usage lock does not write failure cooldown', async (t) => {
+    const fx = makeFixture(t);
+    const acct = seedIsolatedAccount(fx.dir, 'acct-lock-wait', 'lockwait@example.test', 0.77);
+    const usageGate = path.join(fx.dir, 'usage-gate');
+    const timerPreload = path.join(fx.dir, 'fast-status-deadline.cjs');
+    fs.writeFileSync(timerPreload, `
+      if (process.argv[1]?.endsWith('worker.js')) {
+        const fs = require('node:fs');
+        const orig = global.setTimeout;
+        global.setTimeout = (fn, ms, ...rest) => {
+          const fast = process.env.FAKE_USAGE_GATE
+            && fs.existsSync(process.env.FAKE_USAGE_GATE)
+            && fs.existsSync(process.env.FAKE_USAGE_GATE + '.entered');
+          return orig(fn, fast && ms === 20000 ? 250 : ms, ...rest);
+        };
+      }
+    `);
+    fs.writeFileSync(usageGate, 'hold');
+    const worker = startWorker({
+      ...fx.env,
+      FAKE_USAGE_GATE: usageGate,
+      NODE_OPTIONS: '--require "' + timerPreload.split(path.sep).join('/') + '"',
+    });
+    t.after(() => worker.close());
+
+    // Start preview usage and wait until it holds the per-account lock inside /usage.
+    const pendingUsage = worker.call('usage', { harnessId: 'agy', accountDir: acct }, { usagePreview: true });
+    await waitFor(() => fs.existsSync(usageGate + '.entered'), 8_000, 'usage gate entered');
+
+    // accountStatus queues behind usage and hits its deadline before ever starting an ACP probe.
+    const acpStarts = () => fs.readFileSync(fx.eventLog, 'utf8').trim().split('\n').filter(Boolean)
+      .map((line) => JSON.parse(line)).filter((e) => e.event === 'start' && e.kind === 'acp').length;
+    const acpStartsBefore = acpStarts();
+    const timedOutStatus = await worker.call('accountStatus', { harnessId: 'agy', accountDir: acct });
+    assert.equal(timedOutStatus.result, null);
+    assert.equal(fs.existsSync(path.join(acct, 'cindy-status-retry.json')), false, 'lock-wait timeout must not write cooldown');
+
+    // Releasing usage runs only readUsageReport's own catalog lookup (+1 acp), not the unstarted stale status probe.
+    fs.rmSync(usageGate, { force: true });
+    assert.equal((await pendingUsage).result.windows[0].remainingPercent, 77);
+    await new Promise((r) => setTimeout(r, 80));
+    const acpStartsAfterUsage = acpStarts();
+    assert.equal(acpStartsAfterUsage, acpStartsBefore + 1, 'unstarted timed-out status probe must not spawn after lock frees');
+
+    // An immediate subsequent accountStatus succeeds without needing force: true.
+    assert.equal((await worker.call('accountStatus', { harnessId: 'agy', accountDir: acct })).result.state, 'signed-in');
+    assert.equal(acpStarts(), acpStartsAfterUsage + 1);
+  });
+
+  test('background readUsageReport grants a 20s combined budget for preflight plus /usage', async (t) => {
+    const fx = makeFixture(t);
+    const acct = seedIsolatedAccount(fx.dir, 'acct-budget', 'budget@example.test', 0.58);
+    const seenDelays = [];
+    const origSetTimeout = global.setTimeout;
+    global.setTimeout = (fn, ms, ...rest) => {
+      seenDelays.push(ms);
+      return origSetTimeout(fn, ms, ...rest);
+    };
+    try {
+      const bg = await readUsageReport({ env: fx.env, accountDir: acct });
+      assert.equal(bg.usage.windows[0].remainingPercent, 58);
+      assert.equal(seenDelays.includes(20_000), true, `expected 20000ms background budget, saw: ${seenDelays}`);
+      assert.equal(seenDelays.includes(12_000), false, 'background budget must no longer be 12000ms');
+
+      seenDelays.length = 0;
+      const preview = await readUsageReport({ env: fx.env, accountDir: acct, onUsage() {} });
+      assert.equal(preview.usage.windows[0].remainingPercent, 58);
+      assert.equal(seenDelays.includes(30_000), true, `expected 30000ms preview budget, saw: ${seenDelays}`);
+    } finally {
+      global.setTimeout = origSetTimeout;
+    }
   });
 });

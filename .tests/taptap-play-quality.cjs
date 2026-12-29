@@ -183,7 +183,7 @@ test('a failed graceful close falls back to killing only that browser', async ()
 // a CLI sync that changes them on one side only fails.
 const NODE_DIR = path.resolve(__dirname, '../taptap-play/node');
 const LEASE = { endpoint: 'ws://127.0.0.1:1234/0123456789abcdef', executablePath: '/mock/Chrome' };
-async function bundledQuality(t) {
+async function loadBundledQualityModules(t) {
   const source = fs.readFileSync(path.join(NODE_DIR, 'taptap-play.mjs'), 'utf8');
   const name = (file) => {
     const found = [...source.matchAll(new RegExp(`^const (__mod\\d+_${file}_mjs) = `, 'gm'))];
@@ -195,6 +195,10 @@ async function bundledQuality(t) {
   const file = path.join(dir, 'cli.mjs');
   fs.writeFileSync(file, `${source}\nexport { ${name('quality_run')} as testMain, ${name('quality_review')} as testReview };\n`);
   const { testMain: main, testReview: review } = await import(pathToFileURL(file).href);
+  return { dir, main, review };
+}
+async function bundledQuality(t) {
+  const { dir, main, review } = await loadBundledQualityModules(t);
   // One finished size is enough to reach the rehearsal. Its steps fail on this page-less browser.
   return (chromium) =>
     main.runBrowser({
@@ -330,3 +334,169 @@ test(
     }
   }
 );
+
+test('Windows findBrowser falls back to SystemDrive, HOMEDRIVE and C: when ProgramFiles vars are omitted', async (t) => {
+  const { main } = await loadBundledQualityModules(t);
+  const { findBrowser } = main;
+  const existsIn = (files) => {
+    const set = new Set(files.map((f) => f.toLowerCase()));
+    return (candidate) => set.has(String(candidate).toLowerCase());
+  };
+
+  // Matches Cindy worker allowlist: LOCALAPPDATA + ProgramData + SystemDrive, no ProgramFiles.
+  const workerEnv = {
+    LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local',
+    ProgramData: 'C:\\ProgramData',
+    SystemDrive: 'C:',
+  };
+  assert.deepEqual(
+    findBrowser(null, {
+      platform: 'win32',
+      env: workerEnv,
+      existsSync: existsIn(['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe']),
+    }),
+    { path: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', source: 'system' }
+  );
+  assert.deepEqual(
+    findBrowser(null, {
+      platform: 'win32',
+      env: workerEnv,
+      existsSync: existsIn(['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe']),
+    }),
+    { path: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', source: 'system' }
+  );
+
+  // Non-C: SystemDrive (with or without trailing slash).
+  assert.deepEqual(
+    findBrowser(null, {
+      platform: 'win32',
+      env: { SystemDrive: 'D:\\' },
+      existsSync: existsIn(['D:\\Program Files\\Google\\Chrome\\Application\\chrome.exe']),
+    }),
+    { path: 'D:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', source: 'system' }
+  );
+
+  // HOMEDRIVE fallback when SystemDrive is missing or blank.
+  assert.deepEqual(
+    findBrowser(null, {
+      platform: 'win32',
+      env: { SystemDrive: '   ', HOMEDRIVE: 'E:' },
+      existsSync: existsIn(['E:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe']),
+    }),
+    { path: 'E:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', source: 'system' }
+  );
+
+  // Default C: fallback when both SystemDrive and HOMEDRIVE are absent.
+  assert.deepEqual(
+    findBrowser(null, {
+      platform: 'win32',
+      env: {},
+      existsSync: existsIn(['C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe']),
+    }),
+    { path: 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe', source: 'system' }
+  );
+
+  // ProgramW6432 is checked before the fixed drive fallback.
+  assert.deepEqual(
+    findBrowser(null, {
+      platform: 'win32',
+      env: { ProgramW6432: 'F:\\Apps64', SystemDrive: 'C:' },
+      existsSync: existsIn([
+        'F:\\Apps64\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      ]),
+    }),
+    { path: 'F:\\Apps64\\Google\\Chrome\\Application\\chrome.exe', source: 'system' }
+  );
+});
+
+test('Windows findBrowser preserves env override priority, existing root order and deduplicates paths', async (t) => {
+  const { main } = await loadBundledQualityModules(t);
+  const { findBrowser, windowsBrowserCandidates } = main;
+
+  // XD_QUALITY_BROWSER and CHROME overrides win over system paths.
+  assert.deepEqual(
+    findBrowser(null, {
+      platform: 'win32',
+      env: {
+        XD_QUALITY_BROWSER: 'C:\\custom\\chrome.exe',
+        CHROME: 'C:\\other\\chrome.exe',
+        PROGRAMFILES: 'C:\\Program Files',
+      },
+      existsSync: () => true,
+    }),
+    { path: 'C:\\custom\\chrome.exe', source: 'env' }
+  );
+  assert.deepEqual(
+    findBrowser(null, {
+      platform: 'win32',
+      env: {
+        CHROME: 'C:\\other\\chrome.exe',
+        PROGRAMFILES: 'C:\\Program Files',
+      },
+      existsSync: () => true,
+    }),
+    { path: 'C:\\other\\chrome.exe', source: 'env' }
+  );
+
+  // Existing PROGRAMFILES -> PROGRAMFILES(X86) -> LOCALAPPDATA -> ProgramW6432 -> fixed drive order.
+  const ordered = windowsBrowserCandidates({
+    ProgramFiles: 'D:\\PF',
+    'ProgramFiles(x86)': 'D:\\PF86',
+    LocalAppData: 'D:\\Local',
+    ProgramW6432: 'D:\\PF64',
+    SystemDrive: 'C:',
+  });
+  assert.deepEqual(ordered, [
+    'D:\\PF\\Google\\Chrome\\Application\\chrome.exe',
+    'D:\\PF\\Microsoft\\Edge\\Application\\msedge.exe',
+    'D:\\PF86\\Google\\Chrome\\Application\\chrome.exe',
+    'D:\\PF86\\Microsoft\\Edge\\Application\\msedge.exe',
+    'D:\\Local\\Google\\Chrome\\Application\\chrome.exe',
+    'D:\\Local\\Microsoft\\Edge\\Application\\msedge.exe',
+    'D:\\PF64\\Google\\Chrome\\Application\\chrome.exe',
+    'D:\\PF64\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  ]);
+
+  // Deduplicates case-insensitively across slash styles, trailing slashes, ProgramW6432 and fixed fallbacks.
+  const deduped = windowsBrowserCandidates({
+    PROGRAMFILES: 'C:/Program Files/',
+    'PROGRAMFILES(X86)': 'C:\\Program Files (x86)\\',
+    LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local',
+    ProgramW6432: 'c:\\program files',
+    SystemDrive: 'c:',
+  });
+  assert.deepEqual(deduped, [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Users\\alice\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Users\\alice\\AppData\\Local\\Microsoft\\Edge\\Application\\msedge.exe',
+  ]);
+
+  // Verified probe calls are deduplicated and Playwright executable remains the final fallback.
+  const checked = [];
+  const pw = { chromium: { executablePath: () => 'C:\\pw\\chrome.exe' } };
+  assert.deepEqual(
+    findBrowser(pw, {
+      platform: 'win32',
+      env: {
+        PROGRAMFILES: 'C:\\Program Files',
+        ProgramW6432: 'C:\\Program Files\\',
+        SystemDrive: 'C:',
+      },
+      existsSync: (candidate) => {
+        checked.push(candidate);
+        return candidate === 'C:\\pw\\chrome.exe';
+      },
+    }),
+    { path: 'C:\\pw\\chrome.exe', source: 'playwright' }
+  );
+  assert.equal(new Set(checked.map((c) => c.toLowerCase())).size, checked.length);
+  assert.equal(findBrowser(null, { platform: 'win32', env: {}, existsSync: () => false }), null);
+});
