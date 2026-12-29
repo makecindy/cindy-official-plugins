@@ -330,11 +330,20 @@
           "platform": {
             "type": "string",
             "enum": [
+              "all",
+              "client",
+              "app",
+              "ios",
+              "android",
+              "macos",
+              "web",
+              "web-mobile",
+              "web-desktop",
               "mobile",
               "desktop"
             ],
             "title": "Platform",
-            "description": "Only mobile or only desktop players. Omit for both."
+            "description": "Narrow the play data to one platform. web = browsers, client = all apps, mobile / desktop = by device, web-mobile / web-desktop = browsers on that device, app = mobile apps, ios / android / macos = that app. Omit for everyone. Totals and games always include byPlace, comparing web-mobile, web-desktop, app and macos."
           },
           "limit": {
             "type": "integer",
