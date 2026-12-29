@@ -2363,10 +2363,10 @@ test('隔离沙盒等 ready 的上限与 tools/open-runner/review.mjs 一致', {
   assert.equal(policy.SANDBOX_BOOT_MS, Number(m[1]));
 });
 
-test('评审尺寸写在 docs/open/README.md「Sizes」里', { skip: NEEDS_REPO }, () => {
-  const doc = read('docs/open/README.md');
+test('评审尺寸写在 docs/open/reference.md「Screens」里', { skip: NEEDS_REPO }, () => {
+  const doc = read('docs/open/reference.md');
   for (const [w, h] of [...policy.MOBILE_SIZES, ...policy.DUO_SIZES, policy.WIDE_SIZE]) {
-    assert.ok(doc.includes(`${w} × ${h}`), `docs/open/README.md 没有提到 ${w} × ${h}`);
+    assert.ok(doc.includes(`${w} × ${h}`), `docs/open/reference.md 没有提到 ${w} × ${h}`);
   }
 });
 
@@ -4037,11 +4037,19 @@ test('Studio、命令行和新项目显示同一份创作与发布指南', async
     const init = await worker.request('game/init', { ...params, dir: 'demo' });
     assert.ok(init.ok);
     assert.match(init.previewTools, /xdPreview/);
-    assert.match(guide, /window.xdPreview\?\.panel/);
-    assert.match(guide, /\*\*`devModel` is required in `game\.json`\*\*.*human-only.*undisclosed.*modelCredits.*never block publishing or recommendation/);
-    assert.equal(guide, fs.readFileSync(path.join(tmp, 'demo/AGENTS.md'), 'utf8'));
+    assert.match(guide, /\[`xdPreview`\]\(https:\/\/play\.taptap\.com\/create\/reference\.md#preview-tools\)/);
+    assert.match(guide, /`devModel` in `game\.json`/);
+    const referenceGuide = JSON.parse(execFileSync(process.execPath, [cli, 'guide', 'reference', '--json'], { cwd: tmp })).guide;
+    assert.match(referenceGuide, /window\.xdPreview\?\.panel/);
+    assert.match(referenceGuide, /`devModel`.*Required on publish and update[\s\S]*`modelCredits`.*Optional/);
+    const agentsMd = fs.readFileSync(path.join(tmp, 'demo/AGENTS.md'), 'utf8');
+    assert.match(agentsMd, /taptap-play guide/);
     assert.equal(guide, JSON.parse(execFileSync(process.execPath, [cli, 'guide', '--json'], { cwd: tmp })).guide);
-    if (REPO) assert.equal(guide, (await fromRepo('tools/cli/lib/assets.mjs')).gameGuide());
+    if (REPO) {
+      assert.equal(agentsMd, read('tools/cli/template/AGENTS.md'));
+      const { creativeTopics, guideDocs } = await fromRepo('tools/cli/creative-guide.mjs');
+      assert.equal(guide, creativeTopics(guideDocs()).start);
+    }
     const preview = await worker.request('preview/start', { ...params, dir: 'demo' });
     const html = await fetch(preview.studioUrl).then(r => r.text());
     const [, token] = html.match(/const STUDIO_TOKEN = "([a-f0-9]+)"/);
@@ -4058,7 +4066,7 @@ test('Studio、命令行和新项目显示同一份创作与发布指南', async
       await tab.locator('[data-tab="guide"]').click();
       const search = tab.locator('#guideSearch');
       await search.fill('preview AND publication');
-      assert.match(await tab.locator('#guideContent details[open]').innerText(), /game.community.url/);
+      assert.match(await tab.locator('#guideContent details[open]').innerText(), /taptap-play recommend apply/);
       await search.fill('nonexistent-section-xyz');
       assert.match(await tab.locator('#guideStatus').innerText(), /没有匹配|No matching/);
       await search.fill('');
