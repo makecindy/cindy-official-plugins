@@ -8,7 +8,7 @@
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
   "version": "0.15.2",
   "author": "zqchris",
-  "releaseNotes": "Synced the bundled taptap-play CLI with the latest open-publishing guide and self-check.\nSelf-checks now prefer your hardware GPU when available and fall back to software rendering only when needed.",
+  "releaseNotes": "The preview opens in the sidebar by itself only the first time for each game in a task, so it no longer takes over the tab you are looking at. Open it again anytime from the preview card.\nOn the latest Cindy, the preview pauses about 10 seconds after you switch to another tab, so it stops using your computer in the background. It picks up where you left off when you come back.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
@@ -145,7 +145,7 @@
           "openBrowser": {
             "type": "boolean",
             "title": "Open Right Sidebar",
-            "description": "Whether to open or focus the Studio workbench in Cindy's right sidebar (default true)."
+            "description": "Leave this out in normal use: the right sidebar opens by itself the first time a game is previewed in a task, and Studio reloads after edits. Pass true only when the user asks to open it again or see another view. Pass false to keep it closed."
           }
         }
       }

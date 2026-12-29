@@ -141,6 +141,8 @@ async function openSidebar(url, sessionId, { reload = true } = {}) {
       sessionId,
       reuseExisting: true,
       slot: 'studio',
+      // 切到别的标签后让试玩停下来，不占电脑；导出、检查都在 node 里跑，不靠这个页面。旧版 Cindy 忽略此字段
+      pauseWhenHidden: true,
       ...(reload ? { reload: true } : {}),
     });
   } catch (e) {
@@ -1700,11 +1702,15 @@ async function handleToolCall(msg) {
       const { previewCards = [], olderCards = [], ...r } = await nodeCall('preview/start', { ...args, workdir, sessionId }, callId, 20000);
       if (r.ok === false) return replyResult(callId, false, r, previewFailure(r) || r.message);
       if (r.gameDir && sessionId) lookSessions.set(r.gameDir, sessionId);
-      // 同一任务里的同一款游戏只发一张卡。显式调用预览可以再次打开或切换右侧栏。
-      if (args.openBrowser !== false) await openSidebar(r.studioUrl, sessionId);
       const key = `${sessionId}|${r.gameDir}|preview`;
       const existing = liveCards.get(key) || previewCards.at(-1);
       const st = existing && await cardState.load(existing);
+      // 同一任务里的同一款游戏只发一张卡，右侧栏也只在第一次自动打开：开着的工作台会自己刷新，再打开只会抢走用户正在看的标签。
+      // 用户要求重新打开或换视图时，AI 传 openBrowser: true。旧版本留下的卡没有 sidebarOpened，按当时的调用参数判断。
+      const openedBefore = st?.kind === 'preview' && (st.sidebarOpened ?? st.args?.openBrowser !== false);
+      const shouldOpen = args.openBrowser ?? !openedBefore;
+      const opened = shouldOpen ? await openSidebar(r.studioUrl, sessionId) : null;
+      const sidebarOpened = openedBefore || !!opened?.ok;
       for (const id of olderCards) {
         const old = await cardState.load(id);
         if (old?.kind !== 'preview' || id === existing) continue;
@@ -1716,13 +1722,14 @@ async function handleToolCall(msg) {
         const refresh = !liveCards.has(key) || st.data.title !== r.title || st.data.gameId !== r.gameId || st.data.hasNewer;
         liveCards.set(key, existing);
         st.data = { ...st.data, ...r, hasNewer: false };
+        st.sidebarOpened = st.sidebarOpened || sidebarOpened;
         cardState.set(existing, st);
         if (refresh) await sendCard(existing, renderPreviewCard(st.data), { sourceCallId: callId });
         const { qrPngBase64: _o, ...cleanAgain } = r;
-        return replyResult(callId, true, { ...cleanAgain, card: 'existing', appFlow, note: '这款游戏的预览卡已经在对话里，没有再插新卡；工作台会自动刷新，不需要再调用 preview_game。' });
+        return replyResult(callId, true, { ...cleanAgain, card: 'existing', appFlow, note: '这款游戏的预览卡已经在对话里，没有再插新卡；工作台会自动刷新，不需要再调用 preview_game。' + (shouldOpen ? '' : '这次没有打开右侧栏。用户要求重新打开或换视图时，再传 openBrowser: true。') });
       }
       liveCards.set(key, callId);
-      cardState.set(callId, { kind: 'preview', data: r, workdir, sessionId, args });
+      cardState.set(callId, { kind: 'preview', data: r, workdir, sessionId, args, sidebarOpened });
       await sendCard(callId, renderPreviewCard(r));
       const { qrPngBase64: _omit, ...clean } = r;
       return replyResult(callId, true, { ...clean, appFlow });
@@ -2468,6 +2475,7 @@ async function handleCardAction(msg) {
           cardState.set(callId, st);
           url = actionId === 'open_wall' ? preview.wallUrl : actionId === 'open_mocksdk' ? preview.mockSdkUrl : preview.studioUrl;
           opened = await openSidebar(url, targetSid);
+          if (opened?.ok) st.sidebarOpened = true;
         } catch (e) {
           opened = e?.result || { ok: false, message: e?.message };
         }

@@ -49,7 +49,7 @@
         },
         "/properties/openBrowser": {
           "title": "Open Right Sidebar",
-          "description": "Whether to open or focus the Studio workbench in Cindy's right sidebar (default true)."
+          "description": "Leave this out in normal use: the right sidebar opens by itself the first time a game is previewed in a task, and Studio reloads after edits. Pass true only when the user asks to open it again or see another view. Pass false to keep it closed."
         }
       }
     },
