@@ -434,33 +434,30 @@
       .then(function (response) {
         if (gen !== pathGeneration) return undefined;
         var result = response && response.ok === true ? response.result : null;
-        if (result && result.supported === false && result.reason === 'not-signed-in') {
-          // No signed-in account to list with: the settings page points to Cindy's Model Providers.
-          signInRequired = true;
-          return undefined;
-        }
-        if (!result || result.supported !== true || !Array.isArray(result.models)) return undefined;
-        var next = sanitizeModels(result.models);
-        // A listing without a single usable model is a failed one: keep the list Cindy already shows.
-        if (!next.length) return undefined;
-        var nextModes = sanitizeModes(result.modes);
+        var signedOut = result && result.supported === false && result.reason === 'not-signed-in';
+        if (signedOut && pendingModelRefreshMode) return undefined;
+        if (!signedOut && (!result || result.supported !== true || !Array.isArray(result.models))) return undefined;
+        var next = signedOut ? [] : sanitizeModels(result.models);
+        if (!signedOut && !next.length) return undefined;
+        var nextModes = signedOut ? [] : sanitizeModes(result.modes);
         var nextDefault = nextModes.indexOf(result.defaultMode) !== -1 ? result.defaultMode : null;
         var changed = JSON.stringify(next) !== JSON.stringify(models || [])
           || JSON.stringify(nextModes) !== JSON.stringify(modes || [])
           || nextDefault !== defaultMode;
-        signInRequired = false;
+        signInRequired = signedOut;
+        if (signedOut && !changed) return undefined;
         models = next;
         modes = nextModes;
         defaultMode = nextDefault;
-        modelsListedAt = Date.now();
-        if (!result.defaultSignedOut && typeof result.sessionId === 'string') {
+        modelsListedAt = signedOut ? 0 : Date.now();
+        if (!signedOut && !result.defaultSignedOut && typeof result.sessionId === 'string') {
           modelSessionId = result.sessionId.slice(0, 128);
         }
-        saveState();
-        if (!changed || !lastResult) return undefined;
-        return publish(lastResult).then(function (published) {
+        var saving = saveState();
+        if (!changed || !lastResult) return saving;
+        return Promise.all([saving, publish(lastResult).then(function (published) {
           if (gen === pathGeneration) lastPublish = published;
-        });
+        })]);
       })
       .catch(function () { /* keep the previous list */ })
       .then(function () {

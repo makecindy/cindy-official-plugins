@@ -123,6 +123,7 @@ const usageWaiters = [];
 const verificationUrls = new Map();
 const rememberedPlans = new Map();
 const signedInAccountDirs = new Set();
+const reportedSignOuts = new Set();
 // Added account directory -> how many models its last status named (a paid plan names more than a trial).
 const accountModelCounts = new Map();
 // Per-account model catalog cache (`''` for default login, or isolated `accountDir`), used on
@@ -237,6 +238,24 @@ function notifyModelSourcesChanged() {
   reply({ jsonrpc: '2.0', method: 'model-sources-changed', params: {} });
 }
 
+function recordSignOut(key) {
+  rememberedPlans.delete(key);
+  verificationUrls.delete(key);
+  const hadCatalog = accountModelCatalogs.delete(key);
+  const wasKnown = key ? signedInAccountDirs.delete(key) : defaultKnownSignedIn;
+  if (key) {
+    accountModelCounts.delete(key);
+  } else {
+    defaultKnownSignedIn = false;
+    defaultSignedOutAt = Date.now();
+  }
+  if (!wasKnown && !hadCatalog && reportedSignOuts.has(key)) return;
+  reportedSignOuts.add(key);
+  if (wasKnown || hadCatalog || readModelSession(key ? { accountDir: key } : undefined)) {
+    notifyModelSourcesChanged();
+  }
+}
+
 async function runBounded(items, limit, workerFn) {
   const results = new Array(items.length);
   let nextIndex = 0;
@@ -262,6 +281,7 @@ function clearAccountCaches() {
   accountStatusReads.clear();
   rememberedPlans.clear();
   signedInAccountDirs.clear();
+  reportedSignOuts.clear();
   accountModelCounts.clear();
   accountModelCatalogs.clear();
   defaultKnownSignedIn = false;
@@ -475,13 +495,20 @@ const handlers = {
     const target = targetAccountOf(params, false);
     if (!target) return null;
     const { key, accountDir } = target;
-    if (accountDir && isIsolationUnverified(accountDir)) return { state: 'signed-out' };
+    if (accountDir && isIsolationUnverified(accountDir)) {
+      if (activeLoginKey !== key) recordSignOut(key);
+      return { state: 'signed-out' };
+    }
     if (activeLoginKey === key) return null;
     const force = params?.force === true;
     const statusRetry = statusRetryFor(accountDir);
     if (!force) {
       const retry = statusRetry.current();
-      if (retry) return retry.signedOut ? { state: 'signed-out' } : null;
+      if (retry?.signedOut) {
+        recordSignOut(key);
+        return { state: 'signed-out' };
+      }
+      if (retry) return null;
     }
     let read = accountStatusReads.get(key);
     if (!read) {
@@ -551,23 +578,12 @@ const handlers = {
           } else {
             const signedOut = result?.state === 'signed-out';
             statusRetry.fail(signedOut, timeoutDelay);
-            if (signedOut) {
-              rememberedPlans.delete(key);
-              const hadCatalog = accountModelCatalogs.delete(key);
-              if (accountDir) {
-                const wasKnown = signedInAccountDirs.delete(accountDir);
-                accountModelCounts.delete(accountDir);
-                if (wasKnown || hadCatalog) notifyModelSourcesChanged();
-              } else {
-                const wasKnown = defaultKnownSignedIn;
-                defaultKnownSignedIn = false;
-                defaultSignedOutAt = Date.now();
-                if (wasKnown || hadCatalog) notifyModelSourcesChanged();
-              }
-            }
+            if (signedOut) recordSignOut(key);
           }
-          if (result?.plan === account.GATEWAY_PLAN) rememberedPlans.delete(key);
-          if (result?.state === 'signed-out' || result?.plan === account.GATEWAY_PLAN) verificationUrls.delete(key);
+          if (result?.plan === account.GATEWAY_PLAN) {
+            rememberedPlans.delete(key);
+            verificationUrls.delete(key);
+          }
           const verificationUrl = result && result.state === 'signed-in' ? verificationUrls.get(key) : undefined;
           return verificationUrl ? { ...result, verification: { url: verificationUrl } } : result;
         })
@@ -713,14 +729,13 @@ const handlers = {
           if (revision === modelSourceRevision && typeof fallback.sessionId === 'string') {
             rememberModelSession(fallback.sessionId, { accountDir: item.dir });
           }
-          const normalized = usableListing(fallback);
-          if (!normalized.error) {
-            const { sessionId: _unusedSession, tier: _unusedTier, ...cleanCatalog } = normalized;
+          const { sessionId: _unusedSession, tier: _unusedTier, ...cleanCatalog } = usableListing(fallback);
+          if (!cleanCatalog.error) {
             rememberAccountCatalog(item.dir, cleanCatalog, revision);
             usableEntries.push({ key: item.dir, catalog: cleanCatalog });
           } else {
             accountModelCatalogs.delete(item.dir);
-            failedListing = failedListing || (defaultSignedOut ? { ...normalized, defaultSignedOut: true } : normalized);
+            failedListing = failedListing || (defaultSignedOut ? { ...cleanCatalog, defaultSignedOut: true } : cleanCatalog);
           }
         } else if (fallback && fallback.reason === 'not-signed-in') {
           signedInAccountDirs.delete(item.dir);
@@ -744,6 +759,9 @@ const handlers = {
       }
 
       if (failedListing) return failedListing;
+      if (activeLoginKey !== null || signedInAccountDirs.size > 0 || defaultKnownSignedIn) {
+        return { supported: true, error: 'list-failed' };
+      }
       return primary;
     } catch (error) {
       return {

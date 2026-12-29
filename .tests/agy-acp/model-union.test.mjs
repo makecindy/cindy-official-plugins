@@ -164,6 +164,15 @@ process.stdin.on('data', (chunk) => {
         send({ id, error: { code: -32000, message: 'Authentication required' } });
         continue;
       }
+      if (tok.validationInterrupted) {
+        if (logFile) fs.appendFileSync(logFile, 'E1229 12:00:00.000001 1 server_oauth.go:244] Validation failed: Post "https://example.test/token": EOF\\n');
+        send({ id, error: { code: -32000, message: 'Authentication required' } });
+        continue;
+      }
+      if (tok.listingUnavailable) {
+        send({ id, error: { code: -32603, message: 'Service unavailable' } });
+        continue;
+      }
       logEmail(tok);
       recordLaunch(method);
       enterActive();
@@ -441,6 +450,120 @@ describe('multi-account model union (#495)', () => {
     const shrunk = (await worker.call('listModels', { incremental: true })).result;
     assert.deepEqual(shrunk.models.map((m) => m.id), ['model-shared', 'model-a-only', 'model-a-upgraded']);
     assert.equal(readLaunches(fx.launchLog).length, launchesBeforeShrink, 'shrunk union recomputed from cached acctA without re-spawning');
+  });
+
+  test('a temporary isolated probe failure is not a sign-out and does not discard its session', async (t) => {
+    const fx = makeFixture(t);
+    const accountDir = path.join(fx.dir, 'acct');
+    fs.mkdirSync(accountDir);
+    const worker = startWorker(fx.env);
+    t.after(() => worker.close());
+    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({ email: 'one@example.test', models: ['model-a'] }));
+    assert.equal((await worker.call('accountLogin', { harnessId: 'agy', accountDir, methodId: 'oauth-personal' })).result.ok, true);
+    const list = async () => (await worker.call('listModels', {})).result;
+    assert.deepEqual((await list()).models.map(m => m.id), ['model-a']);
+    const pathToToken = tokenFileOf(accountDir);
+    const before = fs.readFileSync(pathToToken, 'utf8');
+    fs.writeFileSync(pathToToken, JSON.stringify({ ...JSON.parse(before), listingUnavailable: true }));
+    const failure = await list();
+    assert.equal(failure.error, 'list-failed');
+    assert.equal(failure.sessionId, undefined);
+    fs.writeFileSync(pathToToken, before);
+    assert.deepEqual((await list()).models.map(m => m.id), ['model-a']);
+    assert.equal(readLaunches(fx.launchLog).at(-1).kind, 'session/resume');
+  });
+
+  test('OAuth validation interrupted by a network error does not withdraw the default catalog', async (t) => {
+    const fx = makeFixture(t);
+    const token = { id_token_email: 'one@example.test', models: ['model-a'] };
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify(token));
+    const worker = startWorker(fx.env);
+    t.after(() => worker.close());
+    const list = async (params = {}) => (await worker.call('listModels', params)).result;
+    const first = await list();
+    assert.deepEqual(first.models.map(m => m.id), ['model-a']);
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify({ ...token, validationInterrupted: true }));
+    const unavailable = await list({ sessionId: first.sessionId });
+    assert.equal(unavailable.error, 'list-failed');
+    assert.equal(unavailable.reason, undefined);
+    fs.writeFileSync(fx.defaultTokenFile, JSON.stringify(token));
+    const recovered = await list({ incremental: true, sessionId: first.sessionId });
+    assert.deepEqual(recovered.models.map(m => m.id), ['model-a']);
+  });
+
+  test('last sign-out withdraws published and persisted models and modes across restart while keeping sign-in available', async (t) => {
+    const fx = makeFixture(t);
+    const accountDir = path.join(fx.dir, 'acct');
+    fs.mkdirSync(accountDir);
+    fs.writeFileSync(fx.nextLoginFile, JSON.stringify({
+      email: 'one@example.test', models: ['model-a'], modes: ['default', 'plan'], defaultMode: 'plan',
+    }));
+    let worker = startWorker(fx.env);
+    t.after(() => worker.close());
+    const login = () => worker.call('accountLogin', { harnessId: 'agy', accountDir, methodId: 'oauth-personal' });
+    assert.equal((await login()).result.ok, true);
+    const puts = [];
+    let saved = {};
+    let handle;
+    let listings = 0;
+    const source = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+    function startMain() {
+      vm.runInNewContext(source, {
+        setTimeout, clearTimeout,
+        cindy: {
+          request: async () => ({ ok: true, context: { locale: 'en' } }),
+          onHostMessage(listener) { handle = listener; },
+          node: {
+            async request({ method, params }) {
+              if (method === 'detect') return { ok: true, result: { available: true, version: '1.6.4' } };
+              const reply = await worker.call(method, params);
+              if (method === 'listModels') listings += 1;
+              return { ok: true, result: reply.result };
+            },
+          },
+        },
+        fetch: async (url, init) => {
+          if (url === '/kv' && !init) return { ok: true, json: async () => saved };
+          if (url === '/kv') saved = JSON.parse(init.body);
+          if (url === '/harnesses') puts.push(JSON.parse(init.body).harnesses[0]);
+          return { ok: true, status: 204 };
+        },
+      }, { filename: 'main.js' });
+    }
+    function deliver(method) {
+      const notification = worker.notifications.at(-1);
+      assert.equal(notification.method, method);
+      handle({ ...notification, type: 'event', name: 'node-notification' });
+    }
+    startMain();
+    await waitFor(() => puts.at(-1)?.models?.length === 1, 5_000, 'initial catalog');
+    assert.equal(saved.defaultMode, 'plan');
+    assert.deepEqual(saved.models.map(m => m.id), ['model-a']);
+    await worker.close();
+    worker = startWorker(fx.env);
+    fs.rmSync(tokenFileOf(accountDir));
+    assert.equal((await worker.call('accountStatus', { harnessId: 'agy', accountDir })).result.state, 'signed-out');
+    assert.equal((await worker.call('accountStatus', { harnessId: 'agy', accountDir, force: true })).result.state, 'signed-out');
+    assert.equal(worker.notifications.filter(n => n.method === 'model-sources-changed').length, 1);
+    deliver('model-sources-changed');
+    await waitFor(() => listings === 2, 5_000, 'listing after final sign-out');
+    assert.deepEqual(saved.models, []);
+    assert.deepEqual(saved.modes, []);
+    assert.equal(saved.defaultMode, undefined);
+    assert.equal(saved.modelsListedAt, 0);
+    assert.equal(puts.at(-1).available, true);
+    assert.equal(puts.at(-1).accounts.methods[0].id, 'oauth-personal');
+    assert.equal(puts.at(-1).models, undefined);
+    assert.equal(puts.at(-1).modes, undefined);
+    assert.equal(puts.at(-1).defaultMode, undefined);
+    const beforeRestart = puts.length;
+    startMain();
+    await waitFor(() => puts.length > beforeRestart, 5_000, 'publication after restart');
+    assert.ok(puts.slice(beforeRestart).every(entry => !entry.models && !entry.modes));
+    assert.equal((await login()).result.ok, true);
+    deliver('account-ready');
+    await waitFor(() => puts.at(-1)?.models?.[0]?.id === 'model-a', 5_000, 'catalog after signing back in');
+    assert.equal(saved.defaultMode, 'plan');
   });
 
   test('multi-account listModels bounds concurrent agy probes to <= 2 across 5 accounts', async (t) => {

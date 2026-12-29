@@ -21,6 +21,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { accountModelSessionFileOf } = require('./agy-account-dir.js');
+const { isOAuthValidationNetworkError } = require('./agy-account-errors.js');
 const { isSignInRequired, openAgy, tierFromMeta } = require('./agy-client.js');
 const { gatewayLogReader, openStatusLog } = require('./agy-probe-log.js');
 const { configFilePath } = require('./resolve-agy.js');
@@ -193,6 +194,9 @@ async function listModels(params, options) {
   const log = openStatusLog();
   try {
     const result = await probeModels(params, log ? { ...options, logFile: log.file } : options);
+    if (result.reason === 'not-signed-in' && isOAuthValidationNetworkError(log?.readText())) {
+      return { supported: true, error: 'list-failed' };
+    }
     if (gatewayLogReader(log?.file)().blocked) return { supported: true, error: 'list-failed', detail: 'Enterprise Gateway model discovery failed.' };
     return result;
   } finally {
