@@ -2456,16 +2456,16 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, fa
       return { release, sending };
     },
     store: F.createStore(path.join(tmp, 'follow')),
-    publish(callId, { check = 'pending', live = false, game = {}, next, report, sessionId = 'sess', autoFollow, submitForReview, reviewPending, application, applied, released, public: pub } = {}) {
+    publish(callId, { check = 'pending', live = false, game = {}, next, report, sessionId = 'sess', autoFollow, submitForReview, reviewPending, application, applied, released, public: pub, snapshot = 's2' } = {}) {
       published = {
         ok: true, gameDir, files: 6, next,
         ...(reviewPending ? { reviewPending } : submitForReview && !application ? { releasePreview: { game: GID, snapshot: 's2', base: 's1', candidate: null, review: false, apply: true } } : {}),
         ...(application ? { application } : {}),
         ...(applied !== undefined ? { applied } : {}),
         ...(released !== undefined ? { released } : {}),
-        game: { id: gid, title: '弹射球星', url: 'https://play.example/g/u-abcdefghjk', live: live ? 's2' : 's1', ...game },
-        snapshot: { id: 's2', check, live, ...(report ? { report } : {}) },
-        testBuild: { snapshot: 's2', url: 'https://play.example/playtest.html#t-s2', expiresAt: '2026-12-24T00:00:00Z' },
+        game: { id: gid, title: '弹射球星', url: 'https://play.example/g/u-abcdefghjk', live: live ? snapshot : 's1', ...game },
+        snapshot: { id: snapshot, check, live, ...(report ? { report } : {}) },
+        testBuild: { snapshot, url: 'https://play.example/playtest.html#t-s2', expiresAt: '2026-12-24T00:00:00Z' },
       };
       return call('publish_game', callId, { autoFollow, submitForReview, ...(pub !== undefined ? { public: pub } : {}) }, sessionId);
     },
@@ -2570,6 +2570,8 @@ test('作品卡更新后，旧的申请按钮或立即上线确认不能操作�
     await h.publish('pub', { autoFollow: false, check: 'passed', live: true });
     assert.match(h.card('pub').html, /apply_recommend:s2:/);
     await h.call('manage_game', 'inspect', { action: 'overview' });
+    assert.match(cardText(h.card('pub').html), /更新评审 检查已通过，等待评审/);
+    assert.equal(cardProgress(h.card('pub').html), 'success,waiting,queued');
     await h.click('pub', 'apply_recommend:s2:');
     await h.click('pub', 'publish_now');
     assert.match(h.card('pub').html, /confirm_publish_now:s3/);
@@ -2629,6 +2631,7 @@ test('作品卡一句话说清在走哪条流程、走到哪一步，更新、�
     [{ phase: 'community' }, '社区版 已公开，还没申请推荐', 'success', 'success,queued,queued'],
     [{ phase: 'community', recommended: true }, '社区版 已公开，更新还没送审', 'success', 'success,queued,queued'],
     [{ phase: 'community', replace: 's1' }, '社区版 已公开，还没替换送审版', 'waiting', 'success,waiting,queued'],
+    [{ phase: 'checking', candidate: 's2', recommended: true, community: null }, '更新评审 检查已通过，等待评审', 'waiting', 'success,waiting,queued'],
     [review('recommend', 'queued', { position: 3 }), '申请推荐 排队第 3 位', 'queued', 'success,running,queued'],
     [review('update', 'queued', { position: 19 }), '更新评审 排队第 19 位', 'queued', 'success,running,queued'],
     [review('update', 'needs_changes', { roundNumber: 2, blockingTotal: 3 }), '更新评审 第 2 轮 · 3 条要修改', 'failure', 'success,failure,queued'],
@@ -2652,12 +2655,28 @@ test('作品卡的海报固定在卡片所说的那一版，同一张封面只�
   try {
     // 只改宽度，得到两张合法但不同的封面
     const cover = v => { const b = Buffer.from(TEST_COVER); b.writeUInt16LE(v === 'v1' ? 3 : 4, 26); return b; };
-    const img = data => `<img src="cindy-media://blobs/${createHash('sha256').update(data).digest('hex')}.webp" alt=""`;
+    const sha = data => createHash('sha256').update(data).digest('hex');
+    const img = data => `<img src="cindy-media://blobs/${sha(data)}.webp" alt=""`;
+    const config = JSON.stringify({ title: '弹射球星', cover: 'cover.webp', poster: '#24476b', mark: '⚽' });
+    const snapshot = data => sha(JSON.stringify([['cover.webp', sha(data)], ['game.json', sha(config)]])).slice(0, 20);
     const setCover = data => fs.writeFileSync(path.join(h.gameDir, 'cover.webp'), data);
     const poster = () => /<div data-ghost-poster.*?<\/div>/.exec(h.card('pub').html)[0];
-    fs.writeFileSync(path.join(h.gameDir, 'game.json'), JSON.stringify({ title: '弹射球星', cover: 'cover.webp', poster: '#24476b', mark: '⚽' }));
+    const first = snapshot(cover('v1'));
+    const second = snapshot(cover('v2'));
+    h.store.putSettings({ autoFollow: false });
+    fs.writeFileSync(path.join(h.gameDir, 'game.json'), config);
+    // 第一次刷新旧卡时封面已经改过，不把草稿存到旧版本。
+    setCover(cover('v2'));
+    await h.publish('pub', { snapshot: first, check: 'passed', live: true });
+    assert.doesNotMatch(poster(), /<img|#24476b|⚽/);
+    assert.equal(h.store.poster(GID), null);
+    // 从旧版自动缓存的记录也不能证明来源。
+    h.store.putPoster(GID, { snapshot: first, key: sha(cover('v2')), data: cover('v2').toString('base64') });
+    await h.click('pub', 'gc:settings');
+    assert.doesNotMatch(poster(), /<img/);
+
     setCover(cover('v1'));
-    await h.publish('pub');
+    await h.click('pub', 'gc:settings');
     assert.ok(poster().includes(img(cover('v1'))));
     // 手机按第一行文字认标题，海报要排在正文后面
     assert.ok(h.card('pub').html.indexOf('gc-title') < h.card('pub').html.indexOf('data-ghost-poster'));
@@ -2672,16 +2691,55 @@ test('作品卡的海报固定在卡片所说的那一版，同一张封面只�
     assert.ok(poster().includes(img(cover('v1'))));
     fs.renameSync(h.gameDir + '-away', h.gameDir);
     assert.equal(h.deposits.length, 1);
-    assert.equal(h.store.list().length, 1, '海报文件不当成跟进记录');
+    assert.deepEqual(h.store.list().map(rec => rec.gameId), [GID], '海报文件不当成跟进记录');
 
-    const worker = startWorker(h.tmp, 'unused');
+    const worker = startWorker(h.tmp, path.join(h.tmp, 'stub-cli.mjs'));
     try {
-      const next = await worker.request('game/poster', { gameId: GID, gameDir: h.gameDir, snapshot: 's3' });
-      assert.equal(next.poster.data, cover('v2').toString('base64'), '新版本换成新封面');
-      const again = await worker.request('game/poster', { gameId: GID, gameDir: h.gameDir, snapshot: 's3', have: next.poster.key });
+      const request = id => ({ gameId: GID, gameDir: h.gameDir, snapshot: id });
+      assert.equal((await worker.request('game/poster', request('0'.repeat(20)))).poster, null, '没有对应封面时不沿用上一版');
+      h.setStatus({ ok: true, game: { id: GID }, snapshot: { id: second, check: 'pending' } });
+      await worker.request('game/publish', { workdir: h.gameDir, dir: '.', public: true, waitSeconds: 0 });
+      setCover(cover('v1'));
+      const next = await worker.request('game/poster', request(second));
+      assert.equal(next.poster.data, cover('v2').toString('base64'), '发布时已保存新版本的封面');
+      const again = await worker.request('game/poster', { ...request(second), have: next.poster.key });
       assert.equal(again.poster.data, undefined);
     } finally { await worker.close(); }
   } finally { await h.close(); }
+});
+
+test('同时刷新作品卡只入库一次相同封面，暂时失败后可以重试', async () => {
+  const requests = [];
+  const deposits = [];
+  const data = TEST_COVER.toString('base64');
+  const key = createHash('sha256').update(TEST_COVER).digest('hex');
+  const url = `cindy-media://blobs/${key}.webp`;
+  const ctx = { cindy: {
+    onHostMessage() {},
+    node: { request: async ({ params }) => {
+      requests.push(params);
+      return { ok: true, result: { poster: { key, ...(params.have !== key && { data }) } } };
+    } },
+    send: () => new Promise(resolve => deposits.push(resolve)),
+  } };
+  vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), ctx);
+
+  const load = () => ctx.gamePoster(GID, '/game', 's2');
+  const pair = [load(), load()];
+  await new Promise(setImmediate);
+  assert.equal(requests.length, 2);
+  assert.equal(deposits.length, 1);
+  deposits[0]({ ok: false });
+  assert.deepEqual((await Promise.all(pair)).map(result => result.url), [null, null]);
+
+  const retry = load();
+  await new Promise(setImmediate);
+  assert.equal(deposits.length, 2);
+  deposits[1]({ ok: true, url });
+  assert.equal((await retry).url, url);
+  assert.equal((await load()).url, url);
+  assert.equal(requests.at(-1).have, key);
+  assert.equal(deposits.length, 2);
 });
 
 test('没有封面时用作品的底色和表情，读不到或不合法时留空底', () => {

@@ -629,6 +629,9 @@ function gcJourney(o) {
   if (o.phase === 'manual') return at('waiting', publish, L('人工审核中', 'In manual review'), first('waiting'));
   if (o.phase === 'superseded') return at('cancelled', publish, L('已被新版本替换', 'Replaced by a newer version'));
   if (o.phase === 'test_ready') return at('success', L('测试版', 'Test build'), o.testUrl && o.testNoExpiry ? L('已就绪，链接不设到期时间', 'Ready, no expiry') : L('已就绪', 'Ready'), first('waiting'));
+  if (o.phase === 'candidate' || (o.phase === 'checking' && !r && o.check === 'passed' && o.snapshot && o.snapshot === o.candidate)) {
+    return at('waiting', flow, L('检查已通过，等待评审', 'Check passed, awaiting review'), second('waiting'));
+  }
   if (o.phase === 'checking' && (!r || r.actionReason === 'new_version_checking' || o.check !== 'passed')) {
     return o.check === 'passed' ? at('running', publish, L('检查已通过', 'Check passed'), second('running')) : at('running', publish, L('检查中', 'Check running'), first('running'));
   }
@@ -1132,17 +1135,24 @@ async function loadGameView(gameId, st) {
 }
 
 // 海报：卡片只能引用本插件名下的图片，所以先把封面入库。同一张封面每次启动只入库一次；没成功就先用底色和表情，下次刷新再试
-const posters = new Map(); // gameId → { key, url }
+const posterKeys = new Map(); // gameId → 上次已入库的封面指纹
+const posterImages = new Map(); // 封面指纹 → 入库请求（包含已完成的请求）
 async function gamePoster(gameId, gameDir, snapshot) {
   if (!gameId) return null;
   try {
-    const have = posters.get(gameId);
-    const { poster } = await nodeCall('game/poster', { gameId, gameDir, snapshot, have: have?.key }, undefined, 10000);
+    const { poster } = await nodeCall('game/poster', { gameId, gameDir, snapshot, have: posterKeys.get(gameId) }, undefined, 10000);
     if (!poster?.key) return poster || null;
-    if (poster.key === have?.key) return { ...poster, url: have.url };
-    const { data, ...rest } = poster;
-    const url = data ? await depositImage(data, 'game cover') : null;
-    if (url) posters.set(gameId, { key: poster.key, url });
+    const { data, key, ...rest } = poster;
+    let image = posterImages.get(key);
+    if (!image && data) {
+      image = depositImage(data, 'game cover').then(url => {
+        if (!url) posterImages.delete(key);
+        return url;
+      });
+      posterImages.set(key, image);
+    }
+    const url = image ? await image : null;
+    if (url) posterKeys.set(gameId, key);
     return { ...rest, url };
   } catch { return null; }
 }
