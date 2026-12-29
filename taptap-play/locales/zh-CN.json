@@ -49,7 +49,7 @@
         },
         "/properties/openBrowser": {
           "title": "打开右侧栏预览",
-          "description": "是否在 Cindy 桌面右侧栏打开或聚焦工作台（默认 true）。"
+          "description": "平时不用传：同一任务里每款游戏第一次预览时会自动打开右侧栏，之后改了文件工作台会自己刷新。用户要求重新打开或换视图时才传 true。传 false 则不打开。"
         }
       }
     },

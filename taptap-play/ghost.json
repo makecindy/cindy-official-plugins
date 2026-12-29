@@ -8,7 +8,7 @@
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
   "version": "0.15.2",
   "author": "zqchris",
-  "releaseNotes": "The game card now shows the game's cover on the left, in the same 3:4 shape players see on TapTap Play. Click it to enlarge.\nEach card says which step the game is in (publishing, community version, recommendation or update review) and shows a three-step progress bar, so you can tell games apart at a glance.",
+  "releaseNotes": "The preview opens in the sidebar by itself only the first time for each game in a task, so it no longer takes over the tab you are looking at. Open it again anytime from the preview card.\nOn the latest Cindy, the preview pauses about 10 seconds after you switch to another tab, so it stops using your computer in the background. It picks up where you left off when you come back.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
@@ -145,7 +145,7 @@
           "openBrowser": {
             "type": "boolean",
             "title": "Open Right Sidebar",
-            "description": "Whether to open or focus the Studio workbench in Cindy's right sidebar (default true)."
+            "description": "Leave this out in normal use: the right sidebar opens by itself the first time a game is previewed in a task, and Studio reloads after edits. Pass true only when the user asks to open it again or see another view. Pass false to keep it closed."
           }
         }
       }

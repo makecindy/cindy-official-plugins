@@ -1619,37 +1619,77 @@ test('封面可在对话或卡片上采用、丢弃，旧确认不能处理替�
   }
 });
 
-test('重复预览默认重新打开指定视图，并复用同一张预览卡', async () => {
+test('同一任务里每款游戏只在第一次自动打开右侧栏，明确要求时才再次打开，并复用同一张预览卡', async () => {
   const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
-  const opened = [];
-  const cards = [];
-  const previewParams = [];
-  let dispatch;
-  const cindy = {
-    request: strictHostRequest,
-    preview: async req => { opened.push({ ...req }); return { ok: true }; },
-    send: async msg => { if (msg.type === 'card-update') cards.push(msg.callId); return { ok: true }; },
-    onHostMessage: fn => { dispatch = fn; },
-    node: { request: async ({ method, params }) => {
-      if (method === 'preview/start') {
-        previewParams.push(params);
-        return { ok: true, result: { ok: true, gameDir: '/workspace', studioUrl: `http://localhost:8792/_studio/?view=${params.view}` } };
-      }
-      return { ok: true, result: {} };
-    } },
+  const cards = {};
+  const setup = () => {
+    const h = { opened: [], sent: [], results: {}, params: [], previewOk: true };
+    const cindy = {
+      request: strictHostRequest,
+      preview: async req => { h.opened.push({ ...req }); return { ok: h.previewOk }; },
+      send: async msg => {
+        if (msg.type === 'card-update') h.sent.push(msg.callId);
+        if (msg.type === 'tool-result') h.results[msg.callId] = msg;
+        return { ok: true };
+      },
+      onHostMessage: fn => { h.dispatch = fn; },
+      node: { request: async ({ method, params }) => {
+        if (method === 'preview/start') {
+          h.params.push(params);
+          const gameDir = '/workspace' + (params.dir ? '/' + params.dir : '');
+          const previewCards = Object.entries(cards).filter(([, st]) => st.sessionId === params.sessionId && st.data.gameDir === gameDir).map(([id]) => id);
+          return { ok: true, result: { ok: true, gameDir, previewCards, studioUrl: `http://localhost:8792/_studio/?view=${params.view || 'single'}` } };
+        }
+        if (method === 'card/save') cards[params.callId] = JSON.parse(JSON.stringify(params.state));
+        if (method === 'card/get') return { ok: true, result: { state: cards[params.callId] || null } };
+        return { ok: true, result: {} };
+      } },
+    };
+    vm.runInNewContext(plugin, { cindy });
+    h.call = (callId, args = {}, session_id = 'sess-origin') => h.dispatch({ type: 'tool-call', tool: 'preview_game', callId, args: { ...args, session_context: localSessionContext({ session_id }) } });
+    return h;
   };
-  vm.runInNewContext(plugin, { cindy });
-  const sc = localSessionContext({ session_id: 'sess-origin' });
-  await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'first', args: { view: 'single', session_context: sc } });
-  await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'second', args: { view: 'wall', session_context: sc } });
-  await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'third', args: { view: 'single', openBrowser: false, session_context: sc } });
-  assert.deepEqual(opened, [
-    { url: 'http://localhost:8792/_studio/?view=single', sessionId: 'sess-origin', reuseExisting: true, slot: 'studio', reload: true },
-    { url: 'http://localhost:8792/_studio/?view=wall', sessionId: 'sess-origin', reuseExisting: true, slot: 'studio', reload: true },
-  ]);
-  assert.equal(previewParams[0].workdir, '/workspace');
-  assert.equal('session_context' in previewParams[0], false);
-  assert.deepEqual(cards, ['first']);
+  const h = setup();
+  const url = view => `http://localhost:8792/_studio/?view=${view}`;
+  const open = (view, sessionId = 'sess-origin') => ({ url: url(view), sessionId, reuseExisting: true, slot: 'studio', pauseWhenHidden: true, reload: true });
+
+  await h.call('first', { view: 'single' });
+  await h.call('second', { view: 'wall' });
+  assert.deepEqual(h.opened, [open('single')]);
+  assert.match(JSON.stringify(h.results.second), /这次没有打开右侧栏.*openBrowser: true/);
+  await h.call('asked', { view: 'wall', openBrowser: true });
+  assert.deepEqual(h.opened, [open('single'), open('wall')]);
+  assert.doesNotMatch(JSON.stringify(h.results.asked), /这次没有打开右侧栏/);
+  assert.equal(h.params[0].workdir, '/workspace');
+  assert.equal('session_context' in h.params[0], false);
+  assert.deepEqual(h.sent, ['first']);
+
+  h.opened.length = 0;
+  await h.call('other-task', {}, 'sess-other');
+  await h.call('other-game', { dir: 'b' });
+  assert.deepEqual(h.opened, [open('single', 'sess-other'), open('single')]);
+
+  h.opened.length = 0;
+  await h.call('quiet', { dir: 'c', openBrowser: false });
+  assert.deepEqual(h.opened, []);
+  h.previewOk = false;
+  await h.call('failed', { dir: 'c' });
+  h.previewOk = true;
+  await h.call('retry', { dir: 'c' });
+  await h.call('done', { dir: 'c' });
+  assert.equal(h.opened.length, 2);
+
+  const restarted = setup();
+  await restarted.call('after-restart');
+  await restarted.call('after-restart-c', { dir: 'c' });
+  assert.deepEqual(restarted.opened, []);
+
+  for (const st of Object.values(cards)) delete st.sidebarOpened;
+  const upgraded = setup();
+  await upgraded.call('old-card');
+  assert.deepEqual(upgraded.opened, []);
+  await upgraded.call('old-card-c', { dir: 'c' });
+  assert.deepEqual(upgraded.opened, [open('single')]);
 });
 
 test('旧预览卡从绑定的游戏恢复评审墙，并在点击设备打开', async () => {
