@@ -152,7 +152,6 @@ async function install(release, current, report, signal) {
     // A different worker may have activated a newer version during manifest lookup.
     if (win) {
       await checkWindowsTarget(stage, current);
-      await cleanupStaleWindowsBackups(bin);
     }
     const file = path.join(stage, win ? 'agy.exe' : 'payload.tar.gz');
     report.step('download', win);
@@ -181,6 +180,7 @@ async function install(release, current, report, signal) {
     report.step('activate');
     if (win) await activateWindowsTarget(executable, target, current, signal);
     else await fs.rename(executable, target);
+    if (win) await cleanupStaleWindowsBackups(bin);
   } finally {
     // Release only our own stage. A missing marker must not trigger parent cleanup.
     try {

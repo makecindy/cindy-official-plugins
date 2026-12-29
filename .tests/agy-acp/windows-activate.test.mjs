@@ -20,6 +20,8 @@ function createHarness(t, {
   initialBinary = 'old-1.5.31',
   initialVersion = '1.5.31',
   nextVersion = '1.6.1',
+  failedDownload = false,
+  failedProbe = false,
   fsPatch,
 } = {}) {
   const payload = Buffer.from(`new-binary-${nextVersion}`);
@@ -35,11 +37,11 @@ function createHarness(t, {
   fs.mkdirSync(bin, { recursive: true });
   if (initialBinary !== null) fs.writeFileSync(target, initialBinary);
 
-  const mockFetch = t.mock.method(globalThis, 'fetch', async url => (
-    url.href === release.url
-      ? new Response(Readable.from([payload]), { headers: { 'content-length': String(payload.length) } })
-      : Response.json(release)
-  ));
+  const mockFetch = t.mock.method(globalThis, 'fetch', async url => {
+    if (url.href !== release.url) return Response.json(release);
+    if (failedDownload) return new Response(null, { status: 503 });
+    return new Response(Readable.from([payload]), { headers: { 'content-length': String(payload.length) } });
+  });
   t.after(() => mockFetch.mock.restore());
 
   const delays = [];
@@ -70,7 +72,7 @@ function createHarness(t, {
     },
     './cli-maintenance.cjs': {
       ...maintenance,
-      run: async () => ({ stdout: nextVersion, stderr: '' }),
+      run: async () => ({ stdout: failedProbe ? '1.6.0' : nextVersion, stderr: '' }),
     },
   };
   const context = {
@@ -133,6 +135,42 @@ test('Windows activation swaps a running agy.exe via .old and cleans stale backu
   const createdBackups = fs.readdirSync(fx.bin).filter(name => /^agy\.exe\.4242-[0-9a-f]{16}\.old$/i.test(name));
   assert.equal(createdBackups.length, 1, 'still-running backup remains until next update');
   assert.equal(fs.readFileSync(path.join(fx.bin, createdBackups[0]), 'utf8'), 'old-1.5.31');
+});
+
+test('Windows fresh install preserves the only old backup when downloading the replacement fails', async t => {
+  const fx = createHarness(t, { initialBinary: null, failedDownload: true });
+  const backup = path.join(fx.bin, 'agy.exe.999-0123456789abcdef.old');
+  fs.writeFileSync(backup, 'recoverable-old-binary');
+
+  const result = await fx.maintain({ action: 'install' });
+
+  assert.deepEqual(result, { error: 'source' });
+  assert.equal(fs.existsSync(fx.target), false, 'failed install does not create a target');
+  assert.equal(fs.readFileSync(backup, 'utf8'), 'recoverable-old-binary', 'backup stays available for recovery');
+});
+
+test('Windows fresh install preserves the only old backup when the replacement fails verification', async t => {
+  const fx = createHarness(t, { initialBinary: null, failedProbe: true });
+  const backup = path.join(fx.bin, 'agy.exe.999-0123456789abcdef.old');
+  fs.writeFileSync(backup, 'recoverable-old-binary');
+
+  const result = await fx.maintain({ action: 'install' });
+
+  assert.deepEqual(result, { error: 'verify' });
+  assert.equal(fs.existsSync(fx.target), false, 'unverified install does not create a target');
+  assert.equal(fs.readFileSync(backup, 'utf8'), 'recoverable-old-binary', 'backup stays available for recovery');
+});
+
+test('Windows fresh install removes stale backups only after activating the replacement', async t => {
+  const fx = createHarness(t, { initialBinary: null });
+  const backup = path.join(fx.bin, 'agy.exe.999-0123456789abcdef.old');
+  fs.writeFileSync(backup, 'stale-old-binary');
+
+  const result = await fx.maintain({ action: 'install' });
+
+  assert.deepEqual(result, { version: fx.release.version, state: 'installed' });
+  assert.equal(fs.readFileSync(fx.target, 'utf8'), fx.payload.toString('utf8'));
+  assert.equal(fs.existsSync(backup), false, 'backup is removed after the new executable activates');
 });
 
 test('Windows activation retries transient Defender/indexer locks and leaves no .old file behind', async t => {
