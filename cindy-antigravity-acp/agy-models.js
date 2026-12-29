@@ -249,8 +249,77 @@ async function probeModels(params, options) {
   }
 }
 
+/**
+ * Merges model catalogs from multiple signed-in accounts into one global catalog without mutating
+ * any source entry. Richer catalogs come first so display metadata and order stay deterministic
+ * regardless of which account finished probing first; overlapping models take the union of their
+ * supported reasoning levels.
+ */
+function mergeModelCatalogs(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return { models: [] };
+  const sorted = entries
+    .filter((entry) => entry && entry.catalog && Array.isArray(entry.catalog.models) && entry.catalog.models.length > 0)
+    .slice()
+    .sort((a, b) => (
+      b.catalog.models.length - a.catalog.models.length
+      || (a.key === '' ? -1 : b.key === '' ? 1 : (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    ));
+  const byId = new Map();
+  const ordered = [];
+  const modes = [];
+  let defaultMode;
+  for (const { catalog } of sorted) {
+    for (const raw of catalog.models) {
+      if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id) continue;
+      const rawEfforts = Array.isArray(raw.efforts)
+        ? EFFORTS.filter((level) => raw.efforts.includes(level))
+        : [];
+      const existing = byId.get(raw.id);
+      if (!existing) {
+        const copy = {
+          id: raw.id,
+          name: raw.name,
+          ...(raw.description ? { description: raw.description } : {}),
+          ...(raw.group ? { group: raw.group } : {}),
+          ...(rawEfforts.length ? { efforts: rawEfforts } : {}),
+          ...(rawEfforts.length && rawEfforts.includes(raw.defaultEffort) ? { defaultEffort: raw.defaultEffort } : {}),
+        };
+        byId.set(raw.id, copy);
+        ordered.push(copy);
+        continue;
+      }
+      if (!existing.description && raw.description) existing.description = raw.description;
+      if (!existing.group && raw.group) existing.group = raw.group;
+      if (rawEfforts.length) {
+        const union = new Set([...(existing.efforts || []), ...rawEfforts]);
+        const mergedEfforts = EFFORTS.filter((level) => union.has(level));
+        if (mergedEfforts.length) {
+          existing.efforts = mergedEfforts;
+          if (!existing.defaultEffort && mergedEfforts.includes(raw.defaultEffort)) {
+            existing.defaultEffort = raw.defaultEffort;
+          }
+        }
+      }
+    }
+    if (Array.isArray(catalog.modes)) {
+      for (const mode of catalog.modes) {
+        if (MODES.includes(mode) && !modes.includes(mode)) modes.push(mode);
+      }
+    }
+    if (!defaultMode && typeof catalog.defaultMode === 'string' && modes.includes(catalog.defaultMode)) {
+      defaultMode = catalog.defaultMode;
+    }
+  }
+  return {
+    models: orderModels(ordered).slice(0, MAX_MODELS),
+    ...(modes.length ? { modes } : {}),
+    ...(defaultMode ? { defaultMode } : {}),
+  };
+}
+
 module.exports = {
   listModels,
+  mergeModelCatalogs,
   modelsFromConfigOptions,
   effortsFromConfigOptions,
   modesFromConfigOptions,
