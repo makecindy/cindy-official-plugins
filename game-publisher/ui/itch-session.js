@@ -34,7 +34,7 @@ function render(m){
   $('connect').hidden=config.status||connected;
   $('connect').textContent=!installed?'请 Cindy 安装':authorizing?'重新打开 ↗':'授权登录 ↗';
   $('cancel').hidden=!authorizing;
-  $('form').hidden=!(connected||config.status);
+  $('form').hidden=!(connected||config.status)||(!config.status && (unknown||m.busy));
   $('export').hidden=config.status||unknown||m.busy;
   $('upload').hidden=config.status||!connected||unknown||m.busy||!!m.issues?.length;
   $('resolve').hidden=config.status||!unknown;
@@ -65,7 +65,10 @@ async function status(){
 }
 function schedule(delay,remote=false){
   clearTimeout(timer);
-  if(!disposed)timer=setTimeout(()=>perform(()=>refresh(remote)),delay);
+  if(!disposed)timer=setTimeout(()=>{
+    if(busy){schedule(500,remote);return;}
+    perform(()=>refresh(remote));
+  },delay);
 }
 async function refresh(remote=false){
   clearTimeout(timer);
@@ -75,6 +78,8 @@ async function refresh(remote=false){
   if(m.authorizing || m.busy){schedule(1800);return;}
   if(prev.authorizing && m.connected)notify('已完成授权，继续核对作品。');
   if(prev.busy && m.last)notify('');
+  // Reconciliation controls must always refer to the visible attempt.
+  if(!config.status && m.last?.state==='unknown')return;
   if(m.connected && dest().project && (remote || prev.authorizing || prev.busy))await status();
 }
 async function perform(fn){
@@ -91,8 +96,8 @@ click('connect',async()=>{
     notify('安装完成后点“刷新状态”。');return;
   }
   const r=await call('login');
-  await refresh();
-  if(r.url)await link(r.url);
+  try { if(r.url)await link(r.url); }
+  finally { await refresh(); }
 });
 click('cancel',async()=>{render(await call('cancel'));clearTimeout(timer);});
 click('refresh',async()=>{watching=0;if(model.installed===undefined)return connect();await refresh(true);});

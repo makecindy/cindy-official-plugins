@@ -488,6 +488,7 @@ class Service {
       const last = item.attempts.at(-1);
       if (last?.state !== 'unknown') return { ok: false };
       last.resolvedByUser = true;
+      if(id==='itch')last.endedAt=new Date(this.now()).toISOString();
       last.state = succeeded ? 'done' : 'failed';
       last.message = succeeded ? '你已在平台后台确认上传成功。' : '你已在平台后台确认没有上传成功。';
       if (succeeded) last.receipt = { manual: true, summary: last.message };

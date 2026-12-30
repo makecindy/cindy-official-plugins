@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const path = require('node:path');
-const {UserError} = require('./files.cjs');
+const {UserError,readJson,writeJson} = require('./files.cjs');
 const cli = require('../platforms/itch.cjs');
 const {run} = require('./tools.cjs');
 const {login} = require('./itch-login.cjs');
@@ -42,7 +42,20 @@ class ItchSession {
     this.run=deps.run||run;
     this.identity=deps.identity||cli.identity;
     this.login=deps.login||login;
+    // Keep only the session binding and access mode across worker restarts.
+    // Never serialize login URLs, receipts, credentials or upload tickets here.
+    this.cardsFile=path.join(service.home,'itch-cards.json');
     this.flows=new Map();
+    try {
+      const cards=readJson(this.cardsFile,[]);
+      if(Array.isArray(cards))for(const entry of cards.slice(-200)){
+        if(!Array.isArray(entry))continue;
+        const [id,binding]=entry;
+        if(typeof id!=='string'||typeof binding?.status!=='boolean'||!(binding.expires>service.now()))continue;
+        const {gameKey,session,status,expires}=binding;
+        this.flows.set(id,{gameKey,session,status,expires});
+      }
+    } catch { /* A damaged cache invalidates old cards, not the other platforms. */ }
     this.locks=new Set();
   }
   open(p) {
@@ -51,7 +64,10 @@ class ItchSession {
     const dest=p.project ? target(p) : last?.dest;
     for (const [k,f] of this.flows) if (f.expires<this.s.now()) this.flows.delete(k);
     const cfg={gameKey:g.key,flow:p.flow,status:Boolean(p.status),title:this.s.title(g),project:dest?.project||'',channel:p.channel||dest?.channel||'html5',version:p.version||''};
-    this.flows.set(p.flow,{...cfg,session:p.session,expires:this.s.now()+24*3600000});
+    this.flows.set(p.flow,{gameKey:g.key,session:p.session,status:cfg.status,expires:this.s.now()+7*86400000});
+    while(this.flows.size>200)this.flows.delete(this.flows.keys().next().value);
+    writeJson(this.cardsFile,Array.from(this.flows,([id,{gameKey,session,status,expires}])=>
+      [id,{gameKey,session,status,expires}]));
     return {html:page(cfg)};
   }
   get(p,write=false) {
@@ -109,19 +125,20 @@ class ItchSession {
     if (!tool || !this.identity()) error('请先完成本机授权。','AUTH');
     const r=await this.run(tool,['--json','status',dest.project]);
     const data=cli.result(r);
-    if (!Array.isArray(data?.channels) || (data.target && data.target!==dest.project)) {
+    if (!Array.isArray(data?.channels) || data.target!==dest.project) {
       if (/401|unauthorized|invalid (?:token|key)|no credentials/i.test(r.stdout+' '+r.stderr)) error('授权已失效，请在终端执行 butler logout 后重新授权。','AUTH');
       error('无法读取项目。请确认已保存草稿、网址正确、当前账号有上传权限，网络正常且 butler 支持 JSON 状态查询。','REMOTE');
     }
+    if (data.channels.some(c=>!c || typeof c.name!=='string' || !c.name)) error('频道数据不完整，请刷新后再试。','REMOTE');
     const ch=data.channels.find(c=>c.name===dest.channel);
-    return {dest, exists:Boolean(ch), head:summary(ch?.head),pending:summary(ch?.pending)};
+    return {dest, exists:Boolean(ch), uploadId:ch?.uploadId??null, head:summary(ch?.head),pending:summary(ch?.pending)};
   }
   async prepare(p) {
     const {f,g}=this.get(p,true);
     const dest=target(p), s=this.s, identity=this.identity();
     guard(s,g);
     const remote=await this.remote(p);
-    if (remote.pending) error('频道仍有版本在处理中，请稍后刷新。','BUSY');
+    if (remote.pending && !/failed|broken|error/i.test(remote.pending.state)) error('频道仍有版本在处理中，请稍后刷新。','BUSY');
     this.get(p,true);
     guard(s,g);
     const build=await s.build(p.session,'itch',g.key);
@@ -129,7 +146,18 @@ class ItchSession {
     if (!build.ok || build.verification!=='butler-dry-run' || !identity || identity!==this.identity()) error('官方预检或账号校验未通过，请检查授权和 butler 版本。');
     const b=s.record(g).platforms.itch.build;
     const last=s.attempts(g,'itch').findLast(a=>a.step==='itchPush' && a.state==='done' && a.dest?.project===dest.project && a.dest.channel===dest.channel);
-    if (last?.digest===b.contentHash && last.receipt?.buildId && remote.head?.id===last.receipt.buildId) error('当前频道已经是这一版，无需重复上传。','DUPLICATE');
+    if (last?.digest===b.contentHash) {
+      const receiptId=last.receipt?.buildId;
+      const received=receiptId && [remote.pending,remote.head].find(b=>b?.id===receiptId);
+      if (received) {
+        if (/failed|broken|error/i.test(received.state)) error('上次构建处理失败，请查看后台错误并修复后重新打包。','BUILD_FAILED');
+        error('当前频道已经是这一版，无需重复上传。','DUPLICATE');
+      }
+      // The channel list can lag behind a successful push. Allow intentional
+      // restores later if the author has changed the channel on the website.
+      if (s.now()-Date.parse(last.endedAt||last.startedAt)<15*60000)
+        error('已经收到这次上传的回执，频道暂未同步。请刷新进度，15 分钟内不会重复上传同一份包。','PENDING_RECEIPT');
+    }
     const ticket=crypto.randomUUID();
     f.ticket={ticket,dest,identity,remote,buildId:b.id,expires:s.now()+150000};
     return {ticket, confirm:{body:'《'+s.title(g)+'》 · '+build.files+' 个文件\n'+dest.url+'\n频道 '+dest.channel+(dest.version?' · v'+dest.version:'')+

@@ -2628,3 +2628,77 @@ test('itch.io 中断后禁止重发，CLI 日志和授权信息不写入回执',
   await assert.rejects(app.prepare(p),code('UNKNOWN_RESULT'));
   assert.equal(fake.writes.length,1);
 });
+
+test('itch.io 重启后允许原会话恢复卡片，进度卡仍为只读，旧上传确认失效',async t=>{
+  const {app,p}=itchSetup(t);
+  const view={...p,flow:require('node:crypto').randomUUID(),status:true};
+  app.open(view);
+  const {ticket}=await app.prepare(p);
+  app.open({...p,flow:require('node:crypto').randomUUID()});
+  const bindings=fs.readFileSync(app.cardsFile,'utf8');
+  assert.ok(!bindings.includes(ticket) && !bindings.includes(p.project));
+  const restarted=new ItchSession(newService());
+  assert.equal(restarted.state(p).installed,true);
+  assert.throws(()=>restarted.get({...p,session:'other'}),code('STALE'));
+  assert.throws(()=>restarted.get(view,true),code('READ_ONLY'));
+  await assert.rejects(restarted.start({...p,ticket}),code('STALE'));
+  service.useSample(S);
+  assert.throws(()=>restarted.get(p),code('STALE'));
+});
+
+test('itch.io 上传回执早于频道列表更新时不重复推包；不同频道可独立上传',async t=>{
+  const {app,p,fake}=itchSetup(t);
+  const {ticket}=await app.prepare(p);
+  await app.start({...p,ticket});await app.lastJob;
+  assert.equal(last('itch').receipt.buildId,321);
+  await assert.rejects(app.prepare(p),code('PENDING_RECEIPT'));
+  fake.head={id:310,state:'completed'};
+  await assert.rejects(app.prepare(p),code('PENDING_RECEIPT'));
+  const other=await app.prepare({...p,channel:'html5-test'});
+  assert.match(other.confirm.body,/html5-test/);
+  assert.equal(fake.writes.length,1);
+});
+
+test('itch.io 从手机发布入口进入对话，不恢复工作台',async()=>{
+  const h=cardHarness({id:'itch',name:'itch.io',headline:'连接 itch.io',tone:'ready',next:{kind:'cindy',task:'itch',label:'在对话中发布'}});
+  await h.click('trial:original');
+  const row=h.lastCard().split('<button ').find(s=>s.includes(h.release('show'))).split('</button>')[0];
+  assert.ok(!row.includes('data-ghost-restore-workspace'));
+  await h.click(h.release('show'));
+  const action=h.lastCard().split('<button ').find(s=>s.includes(h.release('itch'))).split('</button>')[0];
+  assert.ok(!action.includes('data-ghost-restore-workspace'));
+  const messages=[];
+  h.cindy.targets={send:async m=>{messages.push(m);return {accepted:true};}};
+  await h.click(h.release('itch'));
+  assert.equal(messages.length,1);
+  assert.equal(messages[0].target.id,S);
+  assert.match(messages[0].text,/publish_game\(platform="itch"\)/);
+  assert.ok(!h.requests.some(r=>r.method==='itchStart'||r.method==='publishSession'));
+});
+
+test('itch.io 上传后构建失败时允许修复重试，不误判与已成功版本重复',async t=>{
+  const {app,p,fake}=itchSetup(t);
+  const {ticket}=await app.prepare(p);
+  await app.start({...p,ticket});await app.lastJob;
+  fake.head={id:321,state:'failed'};
+  await assert.rejects(app.prepare(p),code('BUILD_FAILED'));
+  fake.pending=fake.head;
+  fake.head={id:300,state:'completed'};
+  await assert.rejects(app.prepare(p),code('BUILD_FAILED'));
+  put('game.js','changed');
+  assert.ok((await app.prepare(p)).ticket);
+});
+
+test('itch.io 拒绝项目不明确的回执和确认期间被替换的频道',async t=>{
+  const {app,p,fake}=itchSetup(t);
+  let value={channels:[]};
+  app.run=async()=>({code:0,stdout:JSON.stringify({type:'result',value}),stderr:''});
+  await assert.rejects(app.prepare(p),code('REMOTE'));
+  value={target:p.project,channels:[null]};
+  await assert.rejects(app.prepare(p),code('REMOTE'));
+  value.channels=[{name:p.channel,uploadId:1}];
+  const {ticket}=await app.prepare(p);
+  value.channels[0].uploadId=2;
+  await assert.rejects(app.start({...p,ticket}),code('STALE'));
+  assert.equal(fake.writes.length,0);
+});

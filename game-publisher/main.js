@@ -313,7 +313,7 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
     const refreshIcon=isRefresh?'<span data-ghost-icon="refresh-cw" style="display:inline-flex;width:12px;height:12px">↻</span>':'';
     return '<button data-ghost-action="release:'+expectedKey+':'+id+':'+code+'" '
       +(isPri?'data-ghost-primary ':'')
-      +(id==='xiaohongshu'?'':'data-ghost-restore-workspace ')+'data-ghost-pending-label="处理中" aria-label="'+cardText(label)+'" style="'+CARD_BTN+(isPri?CARD_PRI:CARD_SEC)+'">'
+      +(['xiaohongshu','itch'].includes(id)?'':'data-ghost-restore-workspace ')+'data-ghost-pending-label="处理中" aria-label="'+cardText(label)+'" style="'+CARD_BTN+(isPri?CARD_PRI:CARD_SEC)+'">'
       +refreshIcon+cardText(label)+'</button>';
   };
   let state=await read(command==='refresh');
@@ -325,7 +325,7 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
       const t=CARD_THEMES[id]||CARD_THEMES.taptap;
       const brief=platformBrief(p,false,t.color);
       const tileStyle=CARD_TILE+'border:1px solid var(--border-default,rgba(128,128,128,.22));color:inherit;--bg:rgba(128,128,128,.04);--hover:color-mix(in srgb,'+t.color+' 10%,transparent)';
-      return '<button data-ghost-action="release:'+expectedKey+':'+id+':show" data-ghost-row '+(id==='xiaohongshu'?'':'data-ghost-restore-workspace ')+'data-ghost-pending-label="打开中" aria-label="发布到 '+cardText(p.name)+' · '+cardText(brief.text)+'" style="'+tileStyle+'">'
+      return '<button data-ghost-action="release:'+expectedKey+':'+id+':show" data-ghost-row '+(['xiaohongshu','itch'].includes(id)?'':'data-ghost-restore-workspace ')+'data-ghost-pending-label="打开中" aria-label="发布到 '+cardText(p.name)+' · '+cardText(brief.text)+'" style="'+tileStyle+'">'
         +'<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+cardDot(t.color,brief.status)+cardText(p.name)+'</span>'
         +'<span data-ghost-row-end style="font-size:11px;white-space:nowrap;flex:none;color:'+brief.color+'"><span style="'+SR_ONLY+'"> · </span>'+cardText(brief.text)+'</span>'
         +'</button>';
@@ -345,7 +345,12 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
     const step=[p.next,p.alternate].find(item=>item&&releaseCode(item)===command);
     if(!step)note='发布状态有变化，请查看最新一步。';
     else{
-      if(step.kind==='red' && variant==='xiaohongshu'){
+      if(step.kind==='cindy' && step.task==='itch' && variant==='itch'){
+        const sent=await cindy.targets.send({target:{kind:'task',id:session},requestKey:'itch-'+(msg.clickId||crypto.randomUUID()),
+          text:'请用游戏发行台 publish_game(platform="itch") 在当前对话打开 itch.io 发布卡片，核对游戏编号 '+expectedKey+'，不要打开工作台、自动登录或上传。'});
+        if(!sent?.accepted)throw fail('请直接在当前对话说“发布到 itch.io”。');
+        note='请在对话里的 itch.io 发布卡片继续。';
+      }else if(step.kind==='red' && variant==='xiaohongshu'){
         const sent=await cindy.targets.send({target:{kind:'task',id:session},requestKey:'red-'+(msg.clickId||crypto.randomUUID()),
           text:'请用游戏发行台 publish_game 在当前对话打开小红书'+(p.workId?'进度卡片（step=status）':'发布卡片')+'，核对游戏编号 '+expectedKey+'，不要打开工作台或自动提交。'});
         if(!sent?.accepted)throw fail('请直接在当前对话说“发布到小红书”。');
