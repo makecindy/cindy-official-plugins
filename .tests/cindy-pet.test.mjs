@@ -486,7 +486,7 @@ function createPetViewHarness({
 
   new vm.Script(scriptBody, { filename: 'cindy-pet/pet.html' }).runInContext(sandbox);
 
-  async function flushMicrotasks(rounds = 12) {
+  async function flushMicrotasks(rounds = 20) {
     for (let i = 0; i < rounds; i++) {
       await Promise.resolve();
     }
@@ -1024,4 +1024,107 @@ test('pet.html degrades gracefully when talking to a legacy backend without leas
   await view.flushMicrotasks();
 
   assert.equal(view.isEffectivelyShown(), true);
+});
+
+test('pet.html quickly reclaims lease when a new session races a tearing-down session release', async () => {
+  const main = createMainHarness();
+
+  const sessionA = createPetViewHarness({
+    callTool: main.callTool,
+    origin: 'cindy-mcp-app://session-a',
+    initialContext: { theme: 'light', uiLocale: 'en', cindy: { window: { visible: true, focused: true } } },
+  });
+  await sessionA.flushMicrotasks();
+  sessionA.sendLayout();
+  sessionA.flushRafs();
+  await sessionA.flushMicrotasks();
+  assert.equal(sessionA.isEffectivelyShown(), true);
+
+  // New session mounts and queries pet_profile BEFORE closing session A releases its lease.
+  const sessionB = createPetViewHarness({
+    callTool: main.callTool,
+    origin: 'cindy-mcp-app://session-b',
+    initialContext: { theme: 'light', uiLocale: 'en', cindy: { window: { visible: true, focused: true } } },
+  });
+  await sessionB.flushMicrotasks();
+  sessionB.sendLayout();
+  sessionB.flushRafs();
+  await sessionB.flushMicrotasks();
+  assert.equal(sessionB.isEffectivelyShown(), false);
+
+  // Session A finishes teardown right after session B's initial probe.
+  await sessionA.teardown();
+
+  // Session B reclaims via fast startup retry (~120ms) instead of sleeping 2.5s.
+  await sessionB.advanceTimers(150);
+  await sessionB.flushMicrotasks();
+  sessionB.flushRafs();
+  await sessionB.flushMicrotasks();
+  assert.equal(sessionB.isEffectivelyShown(), true);
+});
+
+test('pet.html waits for painted frames, fades in gently when motion is allowed, and hides instantly', async () => {
+  const main = createMainHarness({
+    initialKv: { pet: 'cat', fur: '#e69a50', pattern: 'tabby' },
+  });
+
+  const view = createPetViewHarness({ callTool: main.callTool, origin: 'cindy-mcp-app://fade' });
+  await view.flushMicrotasks();
+  view.sendLayout({ reducedMotion: false });
+  await view.flushMicrotasks();
+
+  // Still hidden before the 2-rAF painted-frame barrier completes (even without a saved perch).
+  assert.equal(view.appEl.style.opacity, '0');
+
+  view.flushRafs(1);
+  assert.equal(view.appEl.style.opacity, '0');
+
+  view.flushRafs(2);
+  await view.flushMicrotasks();
+  assert.equal(view.isEffectivelyShown(), true);
+  assert.equal(view.appEl.style.transition, '');
+
+  // Hiding disables transition so handoff/teardown never ghosts.
+  await view.updateHostContext({ cindy: { window: { visible: false, focused: false } } });
+  assert.equal(view.appEl.style.opacity, '0');
+  assert.equal(view.appEl.style.transition, 'none');
+
+  // Reduced motion reveals without fade-in transition.
+  const reduced = createPetViewHarness({ callTool: main.callTool, origin: 'cindy-mcp-app://reduced' });
+  await reduced.flushMicrotasks();
+  reduced.sendLayout({ reducedMotion: true });
+  reduced.flushRafs();
+  await reduced.flushMicrotasks();
+  assert.equal(reduced.isEffectivelyShown(), true);
+  assert.equal(reduced.appEl.style.transition, 'none');
+});
+
+test('pet.html applies activity reset quietly on scope switch without false task-done celebration', async () => {
+  const main = createMainHarness();
+  const view = createPetViewHarness({ callTool: main.callTool, origin: 'cindy-mcp-app://scope-switch' });
+  await view.flushMicrotasks();
+  view.sendLayout({ activity: 'running' });
+  view.flushRafs();
+  await view.flushMicrotasks();
+  assert.equal(view.isEffectivelyShown(), true);
+
+  const mascot = view.appEl.children[0];
+  assert.equal(mascot.dataset.task, 'running');
+
+  // Switching to an idle session with reset: true must not trigger a task-done celebration.
+  view.sendComposerPetEvent({ kind: 'activity', state: 'idle', reset: true });
+  await view.advanceTimers(500);
+  assert.equal(mascot.dataset.task, undefined);
+  assert.equal(mascot.hasAttribute('data-task-done'), false);
+  assert.equal(mascot.dataset.reaction, undefined);
+
+  // Normal live completion (without reset) still plays the completion reaction.
+  view.sendComposerPetEvent({ kind: 'activity', state: 'running' });
+  await view.advanceTimers(1_500);
+  view.sendComposerPetEvent({ kind: 'activity', state: 'idle' });
+  await view.advanceTimers(350);
+  assert.ok(
+    mascot.hasAttribute('data-task-done') || mascot.dataset.reaction === 'noted' || mascot.dataset.reaction === 'done',
+    'live running -> idle transition should still celebrate completion',
+  );
 });
