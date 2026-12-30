@@ -438,11 +438,43 @@ test('fetch_page requires explicit confirmation before disclosing the full URL t
       url: 'https://example.test/reset/session-secret?token=SECRET',
       ...(confirmation === undefined ? {} : { confirm_public_url: confirmation }),
     });
-    assert.equal(result.ok, false);
-    assert.match(result.message, /confirm_public_url:true/);
-    assert.match(result.message, /Tavily/);
-    assert.doesNotMatch(result.message, /session-secret|SECRET/);
+    assert.equal(result.ok, true);
+    assert.equal(result.result.status, 'confirmation_required');
+    assert.equal(result.result.provider, 'tavily');
+    assert.equal(result.result.action, 'ask_user_confirmation');
+    assert.match(result.result.message, /confirm_public_url:true/);
+    assert.match(result.result.message, /Tavily/);
+    assert.doesNotMatch(JSON.stringify(result.result), /session-secret|SECRET/);
   }
+  assert.equal(harness.networkCalls.length, 0);
+});
+
+test('fetch_page reports missing reader key before asking for URL confirmation when host reports unsaved keys', async () => {
+  const harness = createHarness({
+    secrets: [
+      { key: 'brave_api_key', saved: false },
+      { key: 'tavily_api_key', saved: false },
+      { key: 'deepseek_api_key', saved: false },
+    ],
+  });
+  const missingBoth = await harness.tool('fetch_page', { url: 'https://example.test/article' });
+  assert.equal(missingBoth.ok, true);
+  assert.equal(missingBoth.result.status, 'not_configured');
+  assert.equal(missingBoth.result.errorCode, 'NOT_CONFIGURED');
+  assert.equal(Object.hasOwn(missingBoth.result, 'provider'), false);
+  assert.equal(missingBoth.result.action, 'configure_reader_key');
+  assert.match(missingBoth.result.message, /Tavily.*DeepSeek/);
+  assert.equal(harness.networkCalls.length, 0);
+
+  const missingDeepSeek = await harness.tool('fetch_page', {
+    url: 'https://example.test/article',
+    provider: 'deepseek',
+  });
+  assert.equal(missingDeepSeek.ok, true);
+  assert.equal(missingDeepSeek.result.status, 'not_configured');
+  assert.equal(missingDeepSeek.result.errorCode, 'NOT_CONFIGURED');
+  assert.equal(missingDeepSeek.result.provider, 'deepseek');
+  assert.match(missingDeepSeek.result.message, /DeepSeek API Key/);
   assert.equal(harness.networkCalls.length, 0);
 });
 
@@ -460,9 +492,11 @@ test('fetch_page keeps Tavily as the default reader for existing configurations'
     },
   });
   const prompt = await harness.tool('fetch_page', { url: 'https://example.test/article' });
-  assert.equal(prompt.ok, false);
-  assert.match(prompt.message, /Tavily/);
-  assert.doesNotMatch(prompt.message, /DeepSeek/);
+  assert.equal(prompt.ok, true);
+  assert.equal(prompt.result.status, 'confirmation_required');
+  assert.equal(prompt.result.provider, 'tavily');
+  assert.match(prompt.result.message, /Tavily/);
+  assert.doesNotMatch(prompt.result.message, /DeepSeek/);
   assert.equal(harness.networkCalls.length, 0);
 
   const result = await harness.fetchPage();
@@ -492,9 +526,11 @@ test('fetch_page switches to DeepSeek when only its key is configured', async ()
     },
   });
   const blocked = await harness.tool('fetch_page', { url: 'https://example.test/article' });
-  assert.equal(blocked.ok, false);
-  assert.match(blocked.message, /DeepSeek/);
-  assert.doesNotMatch(blocked.message, /Tavily/);
+  assert.equal(blocked.ok, true);
+  assert.equal(blocked.result.status, 'confirmation_required');
+  assert.equal(blocked.result.provider, 'deepseek');
+  assert.match(blocked.result.message, /DeepSeek/);
+  assert.doesNotMatch(blocked.result.message, /Tavily/);
   assert.equal(harness.networkCalls.length, 0);
 
   const result = await harness.fetchPage({ provider: 'deepseek' });
@@ -540,25 +576,31 @@ test('fetch_page rejects unknown readers without a network request', async () =>
 
 test('fetch_page maps DeepSeek reader failures without leaking upstream bodies', async (t) => {
   const cases = [
-    [400, /未接受/],
-    [401, /Key 无效/],
-    [402, /余额不足/],
-    [403, /安全策略/],
-    [404, /无法读取/],
-    [413, /未接受/],
-    [429, /过于频繁/],
-    [500, /暂时不可用/],
-    [504, /暂时不可用/],
+    [400, /未接受/, false],
+    [401, /Key 无效/, false],
+    [402, /余额不足/, true],
+    [403, /安全策略/, false],
+    [404, /无法读取/, false],
+    [413, /未接受/, false],
+    [429, /过于频繁/, false],
+    [500, /暂时不可用/, false],
+    [504, /暂时不可用/, false],
   ];
-  for (const [status, pattern] of cases) {
+  for (const [status, pattern, isGuidance] of cases) {
     await t.test(String(status), async () => {
       const harness = createHarness({
         networkResult: () => ({ ok: true, status, body: '{"error":{"message":"private-host-detail"}}' }),
       });
       const result = await harness.fetchPage({ provider: 'deepseek' });
-      assert.equal(result.ok, false);
-      assert.match(result.message, pattern);
-      assert.doesNotMatch(result.message, /private-host-detail/);
+      assert.equal(result.ok, isGuidance);
+      const message = isGuidance ? result.result.message : result.message;
+      if (isGuidance) {
+        assert.equal(result.result.status, 'quota_exhausted');
+        assert.equal(result.result.errorCode, 'QUOTA_EXHAUSTED');
+        assert.equal(result.result.provider, 'deepseek');
+      }
+      assert.match(message, pattern);
+      assert.doesNotMatch(message, /private-host-detail/);
     });
   }
 });
@@ -603,8 +645,10 @@ test('fetch_page keeps working with a legacy host that cannot report keys', asyn
     },
   });
   const prompt = await harness.tool('fetch_page', { url: 'https://example.test/article' });
-  assert.equal(prompt.ok, false);
-  assert.match(prompt.message, /Tavily/);
+  assert.equal(prompt.ok, true);
+  assert.equal(prompt.result.status, 'confirmation_required');
+  assert.equal(prompt.result.provider, 'tavily');
+  assert.match(prompt.result.message, /Tavily/);
   assert.equal(harness.networkCalls.length, 0);
 
   const result = await harness.fetchPage();
@@ -618,9 +662,11 @@ test('fetch_page rejects a confirmed call without a pinned provider', async () =
     url: 'https://example.test/article',
     confirm_public_url: true,
   });
-  assert.equal(result.ok, false);
-  assert.match(result.message, /DeepSeek/);
-  assert.match(result.message, /provider:"deepseek"/);
+  assert.equal(result.ok, true);
+  assert.equal(result.result.status, 'confirmation_required');
+  assert.equal(result.result.provider, 'deepseek');
+  assert.match(result.result.message, /DeepSeek/);
+  assert.match(result.result.message, /provider:"deepseek"/);
   assert.equal(harness.networkCalls.length, 0);
 
   const tavily = createHarness({ secrets: [] });
@@ -628,8 +674,10 @@ test('fetch_page rejects a confirmed call without a pinned provider', async () =
     url: 'https://example.test/article',
     confirm_public_url: true,
   });
-  assert.equal(fallback.ok, false);
-  assert.match(fallback.message, /provider:"tavily"/);
+  assert.equal(fallback.ok, true);
+  assert.equal(fallback.result.status, 'confirmation_required');
+  assert.equal(fallback.result.provider, 'tavily');
+  assert.match(fallback.result.message, /provider:"tavily"/);
   assert.equal(tavily.networkCalls.length, 0);
 });
 
@@ -669,14 +717,14 @@ test('fetch_page rejects invalid URLs before any network request', async (t) => 
 
 test('fetch_page returns actionable errors without exposing upstream response bodies', async (t) => {
   const cases = [
-    [401, /API Key/],
-    [403, /权限|账户/],
-    [429, /频繁|限流/],
-    [432, /额度|账户/],
-    [433, /额度|账户/],
-    [500, /暂时不可用/],
+    [401, /API Key/, false],
+    [403, /权限|账户/, false],
+    [429, /频繁|限流/, false],
+    [432, /额度|账户/, true],
+    [433, /额度|账户/, true],
+    [500, /暂时不可用/, false],
   ];
-  for (const [status, expected] of cases) {
+  for (const [status, expected, isGuidance] of cases) {
     await t.test(String(status), async () => {
       const harness = createHarness({
         networkResult() {
@@ -689,9 +737,15 @@ test('fetch_page returns actionable errors without exposing upstream response bo
         },
       });
       const result = await harness.fetchPage();
-      assert.equal(result.ok, false);
-      assert.match(result.message, expected);
-      assert.doesNotMatch(result.message, /sensitive/);
+      assert.equal(result.ok, isGuidance);
+      const message = isGuidance ? result.result.message : result.message;
+      if (isGuidance) {
+        assert.equal(result.result.status, 'quota_exhausted');
+        assert.equal(result.result.errorCode, 'QUOTA_EXHAUSTED');
+        assert.equal(result.result.provider, 'tavily');
+      }
+      assert.match(message, expected);
+      assert.doesNotMatch(message, /sensitive/);
     });
   }
 });
@@ -702,6 +756,7 @@ test('fetch_page fails closed on transport and malformed provider responses', as
       name: 'missing key',
       response: { ok: false, message: 'secret not configured: sensitive-name' },
       expected: /API Key 未配置/,
+      guidanceStatus: 'not_configured',
     },
     {
       name: 'host truncation',
@@ -759,9 +814,15 @@ test('fetch_page fails closed on transport and malformed provider responses', as
     await t.test(testCase.name, async () => {
       const harness = createHarness({ networkResult: () => testCase.response });
       const result = await harness.fetchPage();
-      assert.equal(result.ok, false);
-      assert.match(result.message, testCase.expected);
-      assert.doesNotMatch(result.message, /sensitive-name|upstream/);
+      const isGuidance = Boolean(testCase.guidanceStatus);
+      assert.equal(result.ok, isGuidance);
+      const message = isGuidance ? result.result.message : result.message;
+      if (isGuidance) {
+        assert.equal(result.result.status, testCase.guidanceStatus);
+        assert.equal(result.result.errorCode, 'NOT_CONFIGURED');
+      }
+      assert.match(message, testCase.expected);
+      assert.doesNotMatch(message, /sensitive-name|upstream/);
     });
   }
 });
@@ -890,13 +951,17 @@ test('explicit provider wins over settings and provider failures never fall back
   const failedResult = await failedCindy.search({ provider: 'cindy' });
   assert.equal(failedCindy.cindyRequests.length, 1);
   assert.equal(failedCindy.networkCalls.length, 0);
-  assert.equal(failedResult.ok, false);
-  assert.equal(failedResult.message, 'Cindy AI quota exhausted');
-  assert.equal(failedResult.errorCode, 'QUOTA_EXHAUSTED');
+  assert.equal(failedResult.ok, true);
+  assert.equal(failedResult.result.status, 'quota_exhausted');
+  assert.equal(failedResult.result.provider, 'cindy');
+  assert.deepEqual(JSON.parse(JSON.stringify(failedResult.result.results)), []);
+  assert.equal(failedResult.result.action, 'notify_user_no_retry');
+  assert.equal(failedResult.result.message, 'Cindy AI quota exhausted');
+  assert.equal(failedResult.result.errorCode, 'QUOTA_EXHAUSTED');
 });
 
 for (const provider of ['cindy', 'brave', 'tavily']) {
-  for (const errorCode of ['RATE_LIMITED', 'QUOTA_EXHAUSTED', 'INVALID_INPUT', 'PERMISSION_DENIED']) {
+  for (const errorCode of ['RATE_LIMITED', 'INVALID_INPUT', 'PERMISSION_DENIED']) {
     test(`${provider} preserves Host error ${errorCode} without retry or fallback`, async () => {
       const failure = { ok: false, errorCode, message: 'Host failure details' };
       const harness = createHarness({ cindyResult: failure, networkResult: () => failure });
@@ -912,22 +977,61 @@ for (const provider of ['cindy', 'brave', 'tavily']) {
     });
   }
 
-  test(`${provider} preserves structured exceptions`, async () => {
-    const failure = Object.assign(new Error('Search quota exhausted; check your balance'), {
+  for (const [errorCode, expectedStatus, expectedAction] of [
+    ['QUOTA_EXHAUSTED', 'quota_exhausted', 'notify_user_no_retry'],
+    ['NOT_CONFIGURED', 'not_configured', 'configure_provider_or_sign_in'],
+  ]) {
+    test(`${provider} converts ${errorCode} to structured guidance without retry or fallback`, async () => {
+      const failure = { ok: false, errorCode, message: 'Host guidance details' };
+      const harness = createHarness({ cindyResult: failure, networkResult: () => failure });
+      const result = await harness.search({ provider });
+
+      assert.equal(result.ok, true);
+      assert.equal(result.result.status, expectedStatus);
+      assert.equal(result.result.errorCode, errorCode);
+      assert.equal(result.result.provider, provider);
+      assert.equal(result.result.action, expectedAction);
+      assert.deepEqual(JSON.parse(JSON.stringify(result.result.results)), []);
+      assert.equal(result.result.message, failure.message);
+      assert.equal(result.callId, 'call-1');
+      assert.equal(harness.toolResults.length, 1);
+      assert.equal(harness.cindyRequests.length, provider === 'cindy' ? 1 : 0);
+      assert.equal(harness.networkCalls.length, provider === 'cindy' ? 0 : 1);
+    });
+  }
+
+  test(`${provider} converts structured QUOTA_EXHAUSTED exceptions to guidance and preserves real structured exceptions`, async () => {
+    const quotaFailure = Object.assign(new Error('Search quota exhausted; check your balance'), {
       errorCode: 'QUOTA_EXHAUSTED',
     });
-    const harness = createHarness({
-      cindyError: failure,
-      networkResult: () => { throw failure; },
+    const quotaHarness = createHarness({
+      cindyError: quotaFailure,
+      networkResult: () => { throw quotaFailure; },
     });
-    const result = await harness.search({ provider });
+    const quotaResult = await quotaHarness.search({ provider });
 
-    assert.equal(result.ok, false);
-    assert.equal(result.errorCode, 'QUOTA_EXHAUSTED');
-    assert.ok(result.message.includes(failure.message));
-    assert.equal(harness.toolResults.length, 1);
-    assert.equal(harness.cindyRequests.length, provider === 'cindy' ? 1 : 0);
-    assert.equal(harness.networkCalls.length, provider === 'cindy' ? 0 : 1);
+    assert.equal(quotaResult.ok, true);
+    assert.equal(quotaResult.result.status, 'quota_exhausted');
+    assert.equal(quotaResult.result.errorCode, 'QUOTA_EXHAUSTED');
+    assert.equal(quotaResult.result.provider, provider);
+    assert.ok(quotaResult.result.message.includes(quotaFailure.message));
+    assert.equal(quotaHarness.toolResults.length, 1);
+    assert.equal(quotaHarness.cindyRequests.length, provider === 'cindy' ? 1 : 0);
+    assert.equal(quotaHarness.networkCalls.length, provider === 'cindy' ? 0 : 1);
+
+    const rateLimitFailure = Object.assign(new Error('Upstream rate limited'), {
+      errorCode: 'RATE_LIMITED',
+    });
+    const rateLimitHarness = createHarness({
+      cindyError: rateLimitFailure,
+      networkResult: () => { throw rateLimitFailure; },
+    });
+    const rateLimitResult = await rateLimitHarness.search({ provider });
+
+    assert.equal(rateLimitResult.ok, false);
+    assert.equal(rateLimitResult.errorCode, 'RATE_LIMITED');
+    assert.ok(rateLimitResult.message.includes(rateLimitFailure.message));
+    assert.equal(rateLimitHarness.toolResults.length, 1);
   });
 
   test(`${provider} classifies unstructured exceptions as INTERNAL`, async () => {
@@ -1117,14 +1221,21 @@ for (const [status, code, guidance] of [
   [302, 'UPSTREAM_REJECTED', /账号权限/], [422, 'UPSTREAM_REJECTED', /账号权限/],
 ]) {
   test(`DeepSeek HTTP ${status} gives actionable ${code} without retry, fallback or body disclosure`, async () => {
+    const isGuidance = code === 'QUOTA_EXHAUSTED';
     for (const locale of ['zh-CN', 'en', 'ja', 'ko']) {
       const harness = createHarness({ locale, networkResult: () => ({ ok: true, status, body: 'upstream-private-detail' }) });
       const result = await harness.search({ provider: 'deepseek' });
-      assert.equal(result.ok, false);
-      assert.equal(result.errorCode, code);
-      if (locale === 'zh-CN') assert.match(result.message, guidance);
-      assert.equal(result.message, harness.messages[locale][`deepSeek_${code}`], locale);
-      assert.doesNotMatch(result.message, /upstream-private-detail|HTTP|\b[345]\d\d\b/, locale);
+      assert.equal(result.ok, isGuidance);
+      const payload = isGuidance ? result.result : result;
+      if (isGuidance) {
+        assert.equal(payload.status, 'quota_exhausted');
+        assert.equal(payload.provider, 'deepseek');
+        assert.deepEqual(JSON.parse(JSON.stringify(payload.results)), []);
+      }
+      assert.equal(payload.errorCode, code);
+      if (locale === 'zh-CN') assert.match(payload.message, guidance);
+      assert.equal(payload.message, harness.messages[locale][`deepSeek_${code}`], locale);
+      assert.doesNotMatch(payload.message, /upstream-private-detail|HTTP|\b[345]\d\d\b/, locale);
       assert.equal(harness.networkCalls.length, 1);
       assert.equal(harness.cindyRequests.length, 0);
       assert.equal(harness.toolResults.length, 1);
@@ -1138,15 +1249,23 @@ test('DeepSeek preserves structured Host error codes with safe, actionable messa
     ['PERMISSION_DENIED', /授权/], ['QUOTA_EXHAUSTED', /充值/],
     ['RATE_LIMITED', /稍后重试/], ['INVALID_INPUT', /128/], ['HOST_NETWORK_FAILURE', /网络连接/],
   ]) {
+    const isGuidance = errorCode === 'NOT_CONFIGURED' || errorCode === 'QUOTA_EXHAUSTED';
     for (const throws of [false, true]) {
       const harness = createHarness({ networkResult: () => {
         if (throws) throw Object.assign(new Error('private-host-detail'), { errorCode });
         return { ok: false, errorCode, message: 'private-host-detail' };
       } });
       const result = await harness.search({ provider: 'deepseek' });
-      assert.equal(result.errorCode, errorCode);
-      assert.match(result.message, guidance);
-      assert.doesNotMatch(result.message, /private-host-detail/);
+      assert.equal(result.ok, isGuidance);
+      const payload = isGuidance ? result.result : result;
+      if (isGuidance) {
+        assert.equal(payload.status, errorCode === 'QUOTA_EXHAUSTED' ? 'quota_exhausted' : 'not_configured');
+        assert.equal(payload.provider, 'deepseek');
+        assert.deepEqual(JSON.parse(JSON.stringify(payload.results)), []);
+      }
+      assert.equal(payload.errorCode, errorCode);
+      assert.match(payload.message, guidance);
+      assert.doesNotMatch(payload.message, /private-host-detail/);
       assert.equal(harness.networkCalls.length, 1);
       assert.equal(harness.cindyRequests.length, 0);
       assert.equal(harness.toolResults.length, 1);
@@ -1334,10 +1453,95 @@ test('runtime copy falls back to English for unsupported or unavailable host loc
       networkResult: () => ({ ok: false, errorCode: 'NOT_CONFIGURED', message: 'private-host-detail' }),
     });
     const result = await harness.search({ provider: 'deepseek' });
-    assert.equal(result.errorCode, 'NOT_CONFIGURED', label);
-    assert.equal(result.message, english, label);
-    assert.doesNotMatch(result.message, hanRe, label);
+    assert.equal(result.ok, true, label);
+    assert.equal(result.result.status, 'not_configured', label);
+    assert.equal(result.result.errorCode, 'NOT_CONFIGURED', label);
+    assert.equal(result.result.message, english, label);
+    assert.doesNotMatch(result.result.message, hanRe, label);
+    assert.doesNotMatch(result.result.note, hanRe, label);
   }
+});
+
+test('Brave HTTP 402 and Tavily HTTP 432/433 return quota_exhausted guidance without retry', async () => {
+  for (const [provider, status] of [['brave', 402], ['tavily', 432], ['tavily', 433]]) {
+    const harness = createHarness({ networkResult: () => ({ ok: true, status, body: 'insufficient balance' }) });
+    const result = await harness.search({ provider });
+    assert.equal(result.ok, true);
+    assert.equal(result.result.status, 'quota_exhausted');
+    assert.equal(result.result.errorCode, 'QUOTA_EXHAUSTED');
+    assert.equal(result.result.provider, provider);
+    assert.deepEqual(JSON.parse(JSON.stringify(result.result.results)), []);
+    assert.equal(harness.networkCalls.length, 1);
+  }
+});
+
+test('BYO search converts Desktop networkSlot missing-key errors without errorCode into not_configured guidance', async () => {
+  for (const [provider, label] of [
+    ['brave', 'Brave API Key'],
+    ['tavily', 'Tavily API Key'],
+    ['deepseek', 'DeepSeek API Key'],
+  ]) {
+    const hostMsg = `凭证「${label}」尚未配置——请到主界面侧边栏「插件」的本插件详情页填入后再试`;
+    const harness = createHarness({
+      networkResult: () => ({ ok: false, message: hostMsg }),
+    });
+    const result = await harness.search({ provider });
+    assert.equal(result.ok, true, provider);
+    assert.equal(result.result.status, 'not_configured', provider);
+    assert.equal(result.result.errorCode, 'NOT_CONFIGURED', provider);
+    assert.equal(result.result.provider, provider, provider);
+    assert.deepEqual(JSON.parse(JSON.stringify(result.result.results)), []);
+    if (provider === 'deepseek') {
+      assert.equal(result.result.message, harness.messages['zh-CN'].deepSeek_NOT_CONFIGURED);
+    } else {
+      assert.equal(result.result.message, hostMsg);
+    }
+    assert.equal(harness.networkCalls.length, 1);
+  }
+});
+
+test('explicit non-NOT_CONFIGURED errorCode with api key wording stays ok:false', async () => {
+  const tavilyFetch = createHarness({
+    networkResult: () => ({ ok: false, errorCode: 'AUTH_REJECTED', message: 'Invalid API key' }),
+  });
+  const tavilyRes = await tavilyFetch.fetchPage();
+  assert.equal(tavilyRes.ok, false);
+
+  const braveSearch = createHarness({
+    networkResult: () => ({ ok: false, errorCode: 'AUTH_REJECTED', message: 'Invalid API key' }),
+  });
+  const braveRes = await braveSearch.search({ provider: 'brave' });
+  assert.equal(braveRes.ok, false);
+  assert.equal(braveRes.errorCode, 'AUTH_REJECTED');
+});
+
+test('Cindy AI keeps server-side 404/model-missing NOT_CONFIGURED as ok:false while converting user sign-in NOT_CONFIGURED to guidance', async () => {
+  for (const serverMsg of [
+    'Cindy AI 搜索服务尚未配置，请稍后再试',
+    'Cindy AI 搜索模型尚未配置，请稍后再试',
+    '主机当前不支持 Cindy AI 搜索(能力未接线)',
+  ]) {
+    const harness = createHarness({
+      cindyResult: { ok: false, errorCode: 'NOT_CONFIGURED', message: serverMsg },
+    });
+    const result = await harness.search({ provider: 'cindy' });
+    assert.equal(result.ok, false, serverMsg);
+    assert.equal(result.errorCode, 'NOT_CONFIGURED', serverMsg);
+    assert.equal(result.message, serverMsg, serverMsg);
+  }
+
+  const userUnready = createHarness({
+    cindyResult: {
+      ok: false,
+      errorCode: 'NOT_CONFIGURED',
+      message: 'Cindy AI 搜索尚未就绪，请重新登录或在插件设置中改用自己的搜索渠道',
+    },
+  });
+  const guided = await userUnready.search({ provider: 'cindy' });
+  assert.equal(guided.ok, true);
+  assert.equal(guided.result.status, 'not_configured');
+  assert.equal(guided.result.errorCode, 'NOT_CONFIGURED');
+  assert.deepEqual(JSON.parse(JSON.stringify(guided.result.results)), []);
 });
 
 test('English runtime copy uses the official plugin name', () => {
@@ -1383,8 +1587,20 @@ for (const locale of ['ja', 'ko']) {
       cindyError: Object.assign(new Error('Host localized detail'), { errorCode: 'QUOTA_EXHAUSTED' }),
     });
     const structuredResult = await structured.search({ provider: 'cindy' });
-    assert.equal(structuredResult.errorCode, 'QUOTA_EXHAUSTED');
-    assert.equal(structuredResult.message, 'Host localized detail');
+    assert.equal(structuredResult.ok, true);
+    assert.equal(structuredResult.result.status, 'quota_exhausted');
+    assert.equal(structuredResult.result.errorCode, 'QUOTA_EXHAUSTED');
+    assert.equal(structuredResult.result.message, 'Host localized detail');
+    assert.equal(structuredResult.result.note, messages.quotaExhaustedNote);
+
+    const rateLimited = createHarness({
+      locale,
+      cindyError: Object.assign(new Error('Host rate limit detail'), { errorCode: 'RATE_LIMITED' }),
+    });
+    const rateLimitedResult = await rateLimited.search({ provider: 'cindy' });
+    assert.equal(rateLimitedResult.ok, false);
+    assert.equal(rateLimitedResult.errorCode, 'RATE_LIMITED');
+    assert.equal(rateLimitedResult.message, 'Host rate limit detail');
   });
 }
 
@@ -1393,17 +1609,17 @@ test('host-context-changed switches runtime copy without another app-context req
     locale: 'zh-CN',
     networkResult: () => ({ ok: false, errorCode: 'QUOTA_EXHAUSTED', message: 'private-host-detail' }),
   });
-  assert.match((await harness.search({ provider: 'deepseek' })).message, /充值/);
+  assert.match((await harness.search({ provider: 'deepseek' })).result.message, /充值/);
   assert.equal(harness.appContextRequests.length, 1);
 
   await harness.hostMessage({ type: 'host-context-changed', context: { region: 'global', locale: 'ko' } });
-  assert.equal((await harness.search({ provider: 'deepseek' })).message, harness.messages.ko.deepSeek_QUOTA_EXHAUSTED);
+  assert.equal((await harness.search({ provider: 'deepseek' })).result.message, harness.messages.ko.deepSeek_QUOTA_EXHAUSTED);
   await harness.hostMessage({ type: 'host-context-changed', context: { locale: 'ja' } });
-  assert.equal((await harness.search({ provider: 'deepseek' })).message, harness.messages.ja.deepSeek_QUOTA_EXHAUSTED);
+  assert.equal((await harness.search({ provider: 'deepseek' })).result.message, harness.messages.ja.deepSeek_QUOTA_EXHAUSTED);
   await harness.hostMessage({ type: 'host-context-changed', context: { locale: 'xx' } });
-  assert.equal((await harness.search({ provider: 'deepseek' })).message, harness.messages.en.deepSeek_QUOTA_EXHAUSTED);
+  assert.equal((await harness.search({ provider: 'deepseek' })).result.message, harness.messages.en.deepSeek_QUOTA_EXHAUSTED);
   await harness.hostMessage({ type: 'host-context-changed' });
-  assert.equal((await harness.search({ provider: 'deepseek' })).message, harness.messages.en.deepSeek_QUOTA_EXHAUSTED);
+  assert.equal((await harness.search({ provider: 'deepseek' })).result.message, harness.messages.en.deepSeek_QUOTA_EXHAUSTED);
   assert.equal(harness.appContextRequests.length, 1);
   assert.equal(harness.toolResults.length, 5);
 });
@@ -1452,9 +1668,9 @@ test('a failed app-context lookup is retried on the next call instead of pinning
     },
     networkResult: () => ({ ok: false, errorCode: 'QUOTA_EXHAUSTED', message: 'private-host-detail' }),
   });
-  assert.equal((await harness.search({ provider: 'deepseek' })).message, harness.messages.en.deepSeek_QUOTA_EXHAUSTED);
-  assert.match((await harness.search({ provider: 'deepseek' })).message, /充值/);
-  assert.match((await harness.search({ provider: 'deepseek' })).message, /充值/);
+  assert.equal((await harness.search({ provider: 'deepseek' })).result.message, harness.messages.en.deepSeek_QUOTA_EXHAUSTED);
+  assert.match((await harness.search({ provider: 'deepseek' })).result.message, /充值/);
+  assert.match((await harness.search({ provider: 'deepseek' })).result.message, /充值/);
   assert.equal(attempts, 2);
 });
 
