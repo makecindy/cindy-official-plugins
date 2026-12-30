@@ -10,6 +10,7 @@ const diagnostics = require('./diagnostics.cjs');
 const T = require('./tools.cjs');
 const { createZip } = require('./zip.cjs');
 const { Preview } = require('./preview.cjs');
+const { runRuntimeCheck, DEVICES, resolveLayout } = require('./runtime-check.cjs');
 const { cindyPrompt } = require('./prompts.cjs');
 const { analyseFiles, Versions } = require('./library.cjs');
 const { normalizeStats, sampleStats, normalizeToyStats, sampleToyStats, normalizeQuality } = require('./insight.cjs');
@@ -39,9 +40,10 @@ function validPlayCover(data) {
 }
 
 class Service {
-  constructor({ now = Date.now, open = openInSystem } = {}) {
+  constructor({ now = Date.now, open = openInSystem, playwright } = {}) {
     this.now = now;
     this.open = open;
+    this.playwrightOverride = playwright;
     this.home = T.dataHome();
     this.games = new Map();
     this.statuses = new Map();
@@ -416,8 +418,7 @@ class Service {
       id: attemptId, step: stepId, buildId: build.id, digest: build.contentHash, settings: key, account: ticket.account, state: 'running', startedAt: new Date(this.now()).toISOString(),
     }));
     if (platform.stateFiles.length) for (const name of platform.stateFiles) V.loadState(game, id, build.path, name);
-    const coverCandidate = path.join(this.home, 'materials', game.key, id, 'cover.jpg');
-    const coverPath = fs.existsSync(coverCandidate) ? coverCandidate : null;
+    const coverPath = this.materialFile(game, id, 'cover');
     const command = step.command({ config, pkg: build, title, info: status.info, cwd: game.dir, coverPath });
     const job = this.execute({ game, platform, step, build, attemptId, command, tool: status.tool });
     this.running.set(lock, { step: stepId, label: step.label, since: this.now(), job });
@@ -920,6 +921,11 @@ class Service {
     return {hits:diagnostics.capabilities(files)};
   }
 
+  materialFile(game, platform, slot) {
+    const folder = path.join(this.home, 'materials', game.key, platform);
+    return ['jpg', 'png'].map((ext) => path.join(folder, `${slot}.${ext}`)).find((f) => fs.existsSync(f)) || null;
+  }
+
   materials(session,{gameKey,platform,kind,image,reveal}) {
     if(!gameKey || !['bilibili','xiaohongshu','douyin'].includes(platform))throw new UserError('请选择当前作品和平台。');
     const g=this.requireGame(session,gameKey);
@@ -931,16 +937,108 @@ class Service {
       const bytes=Buffer.from(/^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(image)?.[1]||'','base64');
       if(bytes.length<16 || bytes.readUInt16BE(0)!==0xffd8 || bytes.readUInt16BE(bytes.length-2)!==0xffd9 || (platform==='bilibili'&&kind==='icon'&&bytes.length>512*1024))throw new UserError('请检查 JPEG 图片大小和格式。');
       fs.mkdirSync(folder,{recursive:true});
+      fs.rmSync(path.join(folder,`${kind}.png`),{force:true});
       fs.writeFileSync(file(kind),bytes);
       return {saved:true};
     }
     if(reveal){
-      const target=['cover','icon'].map(file).find(f=>fs.existsSync(f));
+      const target=['cover','icon'].map(k=>this.materialFile(g,platform,k)).find(Boolean);
       if(!target)throw new UserError('请先保存封面或图标。');
       this.open(target);
       return {ok:true};
     }
-    return Object.fromEntries(['cover','icon'].map(k=>[k,fs.existsSync(file(k))?'data:image/jpeg;base64,'+fs.readFileSync(file(k)).toString('base64'):null]));
+    return Object.fromEntries(['cover','icon'].map(k=>{
+      const target=this.materialFile(g,platform,k);
+      if(!target)return [k,null];
+      const bytes=fs.readFileSync(target);
+      const mime=imageType(bytes)||'image/jpeg';
+      return [k,`data:${mime};base64,${bytes.toString('base64')}`];
+    }));
+  }
+
+  setPlatformMaterial(session, { platform, kind = 'cover', filePath, workdir } = {}) {
+    const p = this.platform(platform);
+    const slot = kind || 'cover';
+    if (!['cover', 'icon'].includes(slot)) throw new UserError('素材类型只支持 cover 或 icon。', 'BAD_KIND');
+    if (slot === 'icon' && (p.id === 'douyin' || p.id === 'taptap')) throw new UserError(`${p.name}只需要封面（cover），不支持单独设置图标。`, 'BAD_KIND');
+    const game = this.requireGame(session);
+
+    if (!filePath) {
+      if (p.id === 'taptap') {
+        const cover = this.ownCover(game, this.analyse(game, 'taptap').files);
+        const dims = cover ? imageDimensions(cover) : null;
+        return { platform: p.id, cover: cover ? { saved: true, bytes: cover.length, mime: imageType(cover), ...dims } : { saved: false } };
+      }
+      const inspectSlot = (s) => {
+        const target = this.materialFile(game, p.id, s);
+        if (!target) return { saved: false };
+        const bytes = fs.readFileSync(target);
+        return { saved: true, file: target, bytes: bytes.length, mime: imageType(bytes), ...imageDimensions(bytes) };
+      };
+      return { platform: p.id, cover: inspectSlot('cover'), ...(p.id === 'douyin' ? {} : { icon: inspectSlot('icon') }) };
+    }
+
+    if (typeof filePath !== 'string' || !filePath.trim()) throw new UserError('请提供有效的图片文件路径。', 'BAD_PATH');
+    const resolved = path.isAbsolute(filePath)
+      ? filePath
+      : [path.resolve(game.dir, filePath), workdir && path.resolve(workdir, filePath)].find((f) => f && fs.existsSync(f)) || path.resolve(game.dir, filePath);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) throw new UserError(`找不到图片文件：${filePath}`, 'NO_FILE');
+    const bytes = fs.readFileSync(resolved);
+    const mime = imageType(bytes);
+    if (!mime) throw new UserError('文件不是有效的 JPG、PNG 或 WebP 图片。', 'BAD_IMAGE');
+
+    if (p.id === 'taptap') {
+      if (mime !== 'image/webp' || !validPlayCover(bytes)) {
+        throw new UserError('TapTap Play 封面须为 600 × 800 的 WebP 图片，且不超过 300 KiB。', 'BAD_COVER');
+      }
+      this.applyPlayCover(session, game.key, `data:image/webp;base64,${bytes.toString('base64')}`);
+      return { saved: true, platform: p.id, kind: 'cover', bytes: bytes.length, mime, width: 600, height: 800, warnings: [] };
+    }
+
+    if (!['image/jpeg', 'image/png'].includes(mime)) {
+      throw new UserError(`${p.name}素材请提供 JPG 或 PNG 图片（暂不支持 WebP）。`, 'BAD_IMAGE');
+    }
+    const maxBytes = p.id === 'bilibili' ? (slot === 'icon' ? 512 * 1024 : 16 * 1024 * 1024) : p.id === 'xiaohongshu' && slot === 'icon' ? 5 * 1024 * 1024 : 10 * 1024 * 1024;
+    if (bytes.length > maxBytes) {
+      throw new UserError(`图片太大（${C.sizeText(bytes.length)}），${p.name}${slot === 'icon' ? '图标' : '封面'}上限 ${C.sizeText(maxBytes)}。`, 'TOO_LARGE');
+    }
+    const ext = mime === 'image/png' ? 'png' : 'jpg';
+    const otherExt = ext === 'png' ? 'jpg' : 'png';
+    const folder = path.join(this.home, 'materials', game.key, p.id);
+    fs.mkdirSync(folder, { recursive: true });
+    fs.rmSync(path.join(folder, `${slot}.${otherExt}`), { force: true });
+    const target = path.join(folder, `${slot}.${ext}`);
+    fs.writeFileSync(target, bytes);
+
+    const dims = imageDimensions(bytes);
+    const warnings = [];
+    if (dims?.width && dims?.height) {
+      if (p.id === 'douyin' && slot === 'cover' && dims.width >= dims.height) warnings.push(`当前图片为 ${dims.width}×${dims.height}，抖音小站封面建议使用 9:16 竖屏图（推荐 1080×1920）。`);
+      if (p.id === 'bilibili' && slot === 'cover' && dims.height > dims.width) warnings.push(`当前图片为 ${dims.width}×${dims.height}，B 站封面建议使用 4:3 横屏图（推荐 1200×900）。`);
+      if (slot === 'icon' && Math.abs(dims.width - dims.height) > Math.max(dims.width, dims.height) * 0.08) warnings.push(`当前图标为 ${dims.width}×${dims.height}，建议使用 1:1 方形图（推荐 500×500）。`);
+    }
+    return { saved: true, platform: p.id, kind: slot, file: target, bytes: bytes.length, mime, ...(dims || {}), warnings };
+  }
+
+  async verifyRuntime(session, { platform = 'original', layout, device = 'phone', timeoutMs } = {}) {
+    const target = platform || 'original';
+    if (target !== 'original') this.platform(target);
+    if (!DEVICES[device]) throw new UserError('不支持这个模拟设备。', 'BAD_DEVICE');
+    const resolvedLayout = resolveLayout(target, layout);
+    if (!resolvedLayout) throw new UserError(`${target} 不支持布局 ${layout}。`, 'BAD_LAYOUT');
+    const game = this.requireGame(session);
+    this.variantFiles(game, target);
+    await this.preview.start();
+    return runRuntimeCheck({
+      preview: this.preview,
+      gameKey: game.key,
+      platform: target,
+      layout: resolvedLayout,
+      device,
+      home: this.home,
+      playwrightOverride: this.playwrightOverride,
+      timeoutMs,
+    });
   }
 
   saveThumb(session, data) {
@@ -1267,6 +1365,37 @@ function imageType(data) {
   if (data[0] === 0xff && data[1] === 0xd8) return 'image/jpeg';
   if (data.subarray(0, 4).toString('latin1') === '\x89PNG') return 'image/png';
   if (data.subarray(0, 4).toString('latin1') === 'RIFF' && data.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+  return null;
+}
+
+function imageDimensions(data) {
+  const mime = imageType(data);
+  if (mime === 'image/png' && data.length >= 24) {
+    return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
+  }
+  if (mime === 'image/jpeg') {
+    let i = 2;
+    while (i + 9 < data.length) {
+      if (data[i] !== 0xff) break;
+      const marker = data[i + 1];
+      if (marker === 0xd9 || marker === 0xda) break;
+      const len = data.readUInt16BE(i + 2);
+      if (len < 2 || i + 2 + len > data.length) break;
+      if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
+        return { height: data.readUInt16BE(i + 5), width: data.readUInt16BE(i + 7) };
+      }
+      i += 2 + len;
+    }
+  }
+  if (mime === 'image/webp' && data.length >= 30) {
+    const chunk = data.toString('ascii', 12, 16);
+    if (chunk === 'VP8 ' && data.length >= 30) return { width: data.readUInt16LE(26) & 16383, height: data.readUInt16LE(28) & 16383 };
+    if (chunk === 'VP8L' && data.length >= 25) {
+      const b = data.readUInt32LE(21);
+      return { width: (b & 16383) + 1, height: ((b >>> 14) & 16383) + 1 };
+    }
+    if (chunk === 'VP8X' && data.length >= 30) return { width: data.readUIntLE(24, 3) + 1, height: data.readUIntLE(27, 3) + 1 };
+  }
   return null;
 }
 

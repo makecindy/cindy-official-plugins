@@ -13,7 +13,13 @@
       "description": "Bilibili・TapTap Play・Xiaohongshu・Douyin Xiaozhan における準備状況と公開状態を読み取り専用で確認します。"
     },
     "check_game": {
-      "description": "ゲームファイル、容量制限、プラットフォーム規約を読み取り専用で検査します。実行画面の検査はワークベンチで行います。"
+      "description": "ゲームファイル、容量制限、プラットフォーム規約を静的検査します（読み取り専用）。実行時の画面検査には verify_runtime を使用します。"
+    },
+    "verify_runtime": {
+      "description": "内蔵プレビューサーバー（プラットフォーム CSP・セーフエリア・SDK モック付き）で読み取り専用の実行時スモーク検査を行い、previewUrl・白画面/エラー/404/CSP・UI 重なり・SDK ログを返します。"
+    },
+    "set_platform_material": {
+      "description": "指定プラットフォームにローカルのカバーまたはアイコン画像を紐付けます（path 省略で現在の素材状態を確認）。Bilibili・Xiaohongshu・Douyin Xiaozhan は JPG/PNG、TapTap Play は 600×800 WebP（300 KiB 以下）に対応します。"
     },
     "get_game_data": {
       "description": "現在のゲームの運営データを読み取り専用で取得します。TapTap Play と Bilibili に対応し、Xiaohongshu と Douyin Xiaozhan は非対応です。"

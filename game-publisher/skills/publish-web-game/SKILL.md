@@ -23,8 +23,8 @@ description: 当用户说要把网页游戏上架、发布、迁移或适配到 
 
 1. **绑定并检查现状**：若会话尚未绑定游戏目录，先调用 `get_publish_status({ dir })`（需要预览时也可调 `open_workbench({ dir, preview: platform })`）；再调用 `check_game({ platform })` 读出所有阻断项（`error`）和适配提醒（`warn`）。
 2. **开启平台隔离目录并适配**：调用 `start_platform_edit({ platform })`，拿到独立可编辑目录 `dir`、当前 `issues` 和平台要点 `guide`。仅在 `dir` 里完成最小化适配修改（有 `.conflicts.json` 时结合 `.conflicts/platform/` 合并）。
-3. **检查并保存平台版本**：调用 `check_game({ platform })` 确认所有 `error` 已清零且关键适配提醒已处理，再调用 `save_platform_edit({ platform })`。没有保存就无法打包或上传。
-4. **打包预检**：调用 `build_platform_package({ platform })` 完成打包与官方预检（不会上传）。若缺少官方工具或未登录，按下方对应平台指引引导安装/登录。
+3. **静态检查、运行时实测并保存平台版本**：调用 `check_game({ platform })` 确认所有 `error` 已清零且关键适配提醒已处理，再调用 `save_platform_edit({ platform })`。接着优先调用 `verify_runtime({ platform })` 直接借用发行台内置的平台 CSP、安全区和 SDK 模拟（`window.toy` / `window.xhs.miniTool` / `window.dy`）做无头实测（验证无白屏、无报错、无 404/CSP 拦截、无安全区控件遮挡），需要深度交互验收时也可直接访问它返回的 `previewUrl`，**不必自己重复手写各平台的 mock SDK 测试页**。如需绑定 9:16 抖音封面、4:3 B 站封面、小红书封面/图标或 TapTap Play 600×800 WebP 封面，直接调用 `set_platform_material({ platform, kind, path })` 绑定进发行台（抖音上传时会自动附带 `--cover`）。
+4. **打包预检**：调用 `build_platform_package({ platform })` 完成打包与官方预检（不会上传），核对返回的 `bytes`、`verification`（`passed` / `unconfirmed`）与 `issues`（含 `official-skipped` 提示）。若缺少官方工具或未登录，按下方对应平台指引引导安装/登录。
 5. **直接在对话里完成上传 / 导出 / 提审**：
    - 用户明确要上传、生成预览、提交审核或发布时，直接调用 `publish_game({ platform, step, title, visibility, workId })`（Cindy 会在当前对话弹出原生逐次确认，用户点同意即可直接执行，并返回预览链接、作品编号和结果）：
      - **B 站**：先 `publish_game({ platform: "bilibili", step: "preview" })` 生成预览链接给用户看，用户确认后再 `publish_game({ platform: "bilibili", step: "submit" })` 提交审核。

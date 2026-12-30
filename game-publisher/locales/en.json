@@ -13,7 +13,13 @@
       "description": "Read-only overview of readiness, CLI/login status, and publishing state across Bilibili, TapTap Play, Xiaohongshu, and Douyin Xiaozhan."
     },
     "check_game": {
-      "description": "Inspect game files, package budgets, and platform rules (read-only). Runtime visual checks run in the workbench."
+      "description": "Static inspection of game files, package budgets, and platform rules (read-only). Use verify_runtime for live runtime smoke checks."
+    },
+    "verify_runtime": {
+      "description": "Run a read-only runtime smoke check through the built-in preview server (with platform CSP, safe areas, and SDK shims) and return previewUrl, blank/error/404/CSP diagnostics, control overlaps, and SDK logs."
+    },
+    "set_platform_material": {
+      "description": "Bind a local cover or icon image to a platform (or inspect bound artwork when path is omitted). Supports JPG/PNG for Bilibili, Xiaohongshu, and Douyin Xiaozhan (auto-passed as --cover on Douyin upload), and 600×800 WebP (≤ 300 KiB) for TapTap Play."
     },
     "get_game_data": {
       "description": "Read-only analytics for the current game on TapTap Play (funnel, retention, loading, FPS, errors, comments) or Bilibili (daily PV, UV, D1 retention, engagement). Not supported on Xiaohongshu or Douyin Xiaozhan."

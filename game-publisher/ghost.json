@@ -60,7 +60,7 @@
     },
     {
       "name": "check_game",
-      "description": "检查游戏文件、包体大小和平台规则。只读，不含运行画面；运行画面在工作台的“检查”里看。",
+      "description": "静态检查游戏文件、包体大小和平台规则（只读）。需要检查真实运行画面、报错、CSP 与安全区遮挡时请调用 verify_runtime。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -75,6 +75,95 @@
             "description": "省略则检查原版"
           }
         },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "verify_runtime",
+      "description": "使用游戏发行台内置预览服务（含平台 CSP、安全区与 SDK 模拟）执行只读运行时冒烟检查，返回 previewUrl、白屏/报错/资源 404/CSP 拦截、安全区控件遮挡及 SDK 事件摘要。未装浏览器引擎时仍返回可用的 previewUrl 供外部验收。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": [
+              "original",
+              "taptap",
+              "bilibili",
+              "xiaohongshu",
+              "douyin"
+            ],
+            "description": "要检查的平台版本，省略则检查 original"
+          },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "immersive",
+              "normal",
+              "video",
+              "capsule",
+              "legacy",
+              "creator",
+              "half",
+              "feed",
+              "detail"
+            ],
+            "description": "可选，平台模拟布局（如抖音 feed/detail、B 站 immersive/normal/video、小红书 capsule/half）"
+          },
+          "device": {
+            "type": "string",
+            "enum": [
+              "phone",
+              "se",
+              "pro",
+              "ipad",
+              "desktop"
+            ],
+            "description": "可选，模拟设备，默认 phone (390×844)"
+          },
+          "dir": {
+            "type": "string",
+            "description": "网页游戏文件夹的绝对路径，可省略"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "set_platform_material",
+      "description": "为指定平台绑定本地封面或图标素材，或省略 path 查询当前已绑定的素材状态。B 站/小红书/抖音小站支持 JPG/PNG（抖音小站上传时自动附带 --cover）；TapTap Play 封面须为 600×800 WebP（≤ 300 KiB）。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": [
+              "bilibili",
+              "taptap",
+              "xiaohongshu",
+              "douyin"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "cover",
+              "icon"
+            ],
+            "description": "素材类型：cover（封面，默认）或 icon（图标；抖音小站与 TapTap Play 仅支持 cover）"
+          },
+          "path": {
+            "type": "string",
+            "description": "本地图片文件路径（绝对路径或相对于游戏目录）；省略时仅查询已绑定素材"
+          },
+          "dir": {
+            "type": "string",
+            "description": "网页游戏文件夹的绝对路径，可省略"
+          }
+        },
+        "required": [
+          "platform"
+        ],
         "additionalProperties": false
       }
     },

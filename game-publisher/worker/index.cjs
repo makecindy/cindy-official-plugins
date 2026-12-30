@@ -44,6 +44,8 @@ const methods = {
   startEdit: (p) => service.startEdit(p.session, p.platform),
   saveEdit: (p) => service.saveEdit(p.session, p.platform),
   publishSession: (p) => service.publishSession(p.session, p),
+  verifyRuntime: (p) => service.verifyRuntime(p.session, p),
+  setMaterial: (p) => service.setPlatformMaterial(p.session, p),
 };
 
 const reply = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);

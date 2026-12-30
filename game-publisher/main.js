@@ -471,6 +471,18 @@ async function tool(msg) {
     return { opened: true, previewRequested:game&&preview||null, game: game && { title: game.title, dir: game.dir } };
   }
   if (msg.tool === 'check_game') return { game: { title: game.title, dir: game.dir }, ...(await worker('check', { session, platform }, msg.callId)) };
+  if (msg.tool === 'verify_runtime') {
+    const { layout, device } = msg.args || {};
+    const result = await worker('verifyRuntime', { session, platform: platform || 'original', layout, device }, msg.callId);
+    return { game: { title: game.title, dir: game.dir }, ...result };
+  }
+  if (msg.tool === 'set_platform_material') {
+    const { kind, path: filePath } = msg.args || {};
+    if (filePath !== undefined && context.workdir_is_read_only) throw fail('当前任务是只读的，不能修改平台素材。');
+    const result = await worker('setMaterial', { session, platform, kind, filePath, workdir: context.workdir }, msg.callId);
+    if (filePath !== undefined) channel.postMessage({ type: 'changed', session });
+    return { game: { title: game.title, dir: game.dir }, ...result };
+  }
   if (msg.tool === 'get_publish_status') {
     const state = await worker('state', { session, refresh: true }, msg.callId);
     return {

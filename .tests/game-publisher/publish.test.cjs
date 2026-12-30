@@ -1803,3 +1803,112 @@ test('外部地址扫描忽略 JS 模板字符串反引号，小红书模拟好�
   assert.equal(tapView.workId,'block-drift');
   assert.equal(tapView.url,'https://play.taptap.com/g/mp2u39-block-drift');
 });
+
+test('verifyRuntime 返回内置预览 URL、校验参数并在缺少浏览器引擎时优雅降级',async()=>{
+  put('index.html',HTML);
+  put('game.js','window.dy?.watchSafeArea?.(()=>{});');
+  put('openplay.json',JSON.stringify({orientation:'portrait',customDetailEntryButton:true}));
+  const noPw=new Service({open:()=>{},playwright:false});
+  try{
+    noPw.bind(S,dir);
+    const res=await noPw.verifyRuntime(S,{platform:'douyin',layout:'feed',device:'phone'});
+    assert.equal(res.platform,'douyin');
+    assert.equal(res.layout,'feed');
+    assert.equal(res.device.width,390);
+    assert.equal(res.device.height,844);
+    assert.equal(res.runtime.executed,false);
+    assert.equal(res.runtime.reason,'no-playwright');
+    assert.match(res.previewUrl,/^http:\/\/127\.0\.0\.1:\d+\/[^/]+\/g\/[0-9a-f]{16}\/douyin\/index\.html\?/);
+    const pageRes=await fetch(res.previewUrl);
+    assert.equal(pageRes.status,200);
+    const html=await pageRes.text();
+    assert.match(html,/platforms\.js\?[^"]*customBtn=1/);
+    assert.match(pageRes.headers.get('content-security-policy')||'',/default-src http:\/\/127\.0\.0\.1:\d+/);
+    await assert.rejects(noPw.verifyRuntime(S,{platform:'douyin',layout:'capsule'}),code('BAD_LAYOUT'));
+    await assert.rejects(noPw.verifyRuntime(S,{platform:'douyin',device:'watch'}),code('BAD_DEVICE'));
+    await assert.rejects(noPw.verifyRuntime(S,{platform:'unknown'}),code('BAD_PLATFORM'));
+  }finally{
+    noPw.close();
+  }
+});
+
+test('setPlatformMaterial 支持 JPG/PNG/WebP 校验、宽高解析、旧格式替换、抖音 --cover 透传与 TapTap 封面写入',async()=>{
+  const pngWithSize=(w,h)=>{
+    const buf=Buffer.alloc(33);
+    Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]).copy(buf,0);
+    buf.writeUInt32BE(13,8);
+    buf.write('IHDR',12,'ascii');
+    buf.writeUInt32BE(w,16);
+    buf.writeUInt32BE(h,20);
+    return buf;
+  };
+  const webp600x800=()=>{
+    const buf=Buffer.alloc(40);
+    buf.write('RIFF',0,'ascii');
+    buf.writeUInt32LE(buf.length-8,4);
+    buf.write('WEBP',8,'ascii');
+    buf.write('VP8X',12,'ascii');
+    buf.writeUInt32LE(10,16);
+    buf.writeUIntLE(599,24,3);
+    buf.writeUIntLE(799,27,3);
+    return buf;
+  };
+  const game=service.current(S);
+  const before=service.setPlatformMaterial(S,{platform:'douyin'});
+  assert.equal(before.cover.saved,false);
+
+  const landscapePath=path.join(dir,'dy-wide.png');
+  fs.writeFileSync(landscapePath,pngWithSize(1600,900));
+  const r1=service.setPlatformMaterial(S,{platform:'douyin',kind:'cover',filePath:'dy-wide.png'});
+  assert.equal(r1.saved,true);
+  assert.equal(r1.mime,'image/png');
+  assert.equal(r1.width,1600);
+  assert.equal(r1.height,900);
+  assert.ok(r1.warnings.some(w=>w.includes('9:16')));
+
+  const portraitPath=path.join(dir,'dy-tall.png');
+  fs.writeFileSync(portraitPath,pngWithSize(1080,1920));
+  const r2=service.setPlatformMaterial(S,{platform:'douyin',kind:'cover',filePath:portraitPath});
+  assert.equal(r2.saved,true);
+  assert.equal(r2.warnings.length,0);
+  const uiMat=service.materials(S,{gameKey:game.key,platform:'douyin'});
+  assert.match(uiMat.cover,/^data:image\/png;base64,/);
+
+  // 切换为 JPG 封面时清理旧 PNG，避免冲突；CLI 上传自动携带 --cover
+  const jpgBuf=Buffer.from([0xff,0xd8,0xff,0xc0,0,17,8,0x07,0x80,0x04,0x38,3,1,17,0,2,17,1,3,17,1,0xff,0xd9]);
+  const jpgPath=path.join(dir,'dy-tall.jpg');
+  fs.writeFileSync(jpgPath,jpgBuf);
+  const r3=service.setPlatformMaterial(S,{platform:'douyin',kind:'cover',filePath:'dy-tall.jpg'});
+  assert.equal(r3.mime,'image/jpeg');
+  assert.equal(r3.width,1080);
+  assert.equal(r3.height,1920);
+  assert.equal(fs.existsSync(r2.file),false);
+  assert.equal(fs.existsSync(r3.file),true);
+
+  install(['douyin-interact-bridge-cli']);
+  setMode({'douyin-interact-bridge-cli':{taskId:'dy-cov-1'}});
+  const up=await service.publishSession(S,{platform:'douyin',step:'upload'});
+  assert.equal(up.ok,true);
+  const upCall=calls().filter(c=>c.name==='douyin-interact-bridge-cli'&&c.args[0]==='upload').at(-1);
+  assert.equal(upCall.args[upCall.args.indexOf('--cover')+1],r3.file);
+
+  // 错误场景拦截：抖音不支持 icon、B 站图标超 512 KB、不存在文件、非法内容
+  assert.throws(()=>service.setPlatformMaterial(S,{platform:'douyin',kind:'icon',filePath:jpgPath}),code('BAD_KIND'));
+  assert.throws(()=>service.setPlatformMaterial(S,{platform:'douyin',kind:'cover',filePath:'missing.jpg'}),code('NO_FILE'));
+  const bigIcon=path.join(dir,'big-icon.png');
+  fs.writeFileSync(bigIcon,Buffer.concat([pngWithSize(500,500),Buffer.alloc(520*1024)]));
+  assert.throws(()=>service.setPlatformMaterial(S,{platform:'bilibili',kind:'icon',filePath:bigIcon}),code('TOO_LARGE'));
+
+  // TapTap Play 仅接受 600x800 WebP <= 300 KiB，并写入平台版本不动原版
+  makePlay();
+  fs.rmSync(path.join(dir,'cover.webp'),{force:true});
+  const playCoverPath=path.join(dir,'new-cover.webp');
+  fs.writeFileSync(playCoverPath,webp600x800());
+  assert.throws(()=>service.setPlatformMaterial(S,{platform:'taptap',kind:'cover',filePath:jpgPath}),code('BAD_COVER'));
+  const tapRes=service.setPlatformMaterial(S,{platform:'taptap',kind:'cover',filePath:'new-cover.webp'});
+  assert.equal(tapRes.saved,true);
+  assert.equal(tapRes.width,600);
+  assert.equal(tapRes.height,800);
+  assert.equal(fs.existsSync(path.join(dir,'cover.webp')),false);
+  assert.equal(service.setPlatformMaterial(S,{platform:'taptap'}).cover.saved,true);
+});
