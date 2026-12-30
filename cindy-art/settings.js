@@ -181,6 +181,7 @@
   var lastSavedOverrides = {};
   var fallbacks = {};
   var lastSavedFallbacks = {};
+  var pendingEdits = {};
   var writeQueue = Promise.resolve();
   var editRevision = 0;
   var loadRevision = 0;
@@ -894,7 +895,7 @@
           modelId: syncBtn.dataset.modelId,
           ...(syncBtn.dataset.providerId ? { providerId: syncBtn.dataset.providerId } : {})
         };
-        persistPreferences();
+        persistPreferences(capability.key);
       });
     }
 
@@ -925,7 +926,7 @@
               else delete fallbacks[capability.key];
             }
           }
-          persistPreferences();
+          persistPreferences(capability.key);
         });
       });
       var clearBtn = popover.querySelector && popover.querySelector('.model-clear-btn');
@@ -935,7 +936,7 @@
           closeAllPopovers();
           delete overrides[capability.key];
           delete fallbacks[capability.key];
-          persistPreferences();
+          persistPreferences(capability.key);
         });
       }
     }
@@ -962,7 +963,7 @@
             });
             fallbacks[capability.key] = [chosen].concat(rest).slice(0, MAX_FALLBACKS);
           }
-          persistPreferences();
+          persistPreferences(capability.key);
         });
       });
     }
@@ -994,23 +995,69 @@
     CAPABILITIES.forEach(renderRow);
   }
 
-  function persistPreferences() {
-    var revision = ++editRevision;
-    var nextOverrides = {};
-    var nextFallbacks = {};
+  function legacyOverrideFromKv(kv, capability) {
+    var id = kv[capability.type + 'ModelId'];
+    var providerId = kv[capability.type + 'ModelProviderId'];
+    return typeof id === 'string' && id.trim()
+      ? { modelId: id.trim(), ...(typeof providerId === 'string' && providerId.trim() ? { providerId: providerId.trim() } : {}) }
+      : null;
+  }
+
+  function snapshotSavedFromState() {
+    var savedOverrides = {};
+    var savedFallbacks = {};
     CAPABILITIES.forEach(function (capability) {
-      var value = overrides[capability.key];
-      if (value) nextOverrides[capability.key] = value;
-      var fb = fallbacks[capability.key];
-      if (value && Array.isArray(fb) && fb.length > 0) {
-        nextFallbacks[capability.key] = fb.slice(0, MAX_FALLBACKS);
+      var configured = configuredOverrideFromState(capability);
+      if (configured) {
+        savedOverrides[capability.key] = configured;
+        var list = configuredFallbacksFromState(capability, configured);
+        if (list.length > 0) savedFallbacks[capability.key] = list;
       }
     });
+    return { overrides: savedOverrides, fallbacks: savedFallbacks };
+  }
+
+  function persistPreferences(changedKey) {
+    var revision = ++editRevision;
+    var keysToRecord = changedKey ? [changedKey] : CAPABILITIES.map(function (c) { return c.key; });
+    keysToRecord.forEach(function (key) {
+      var value = overrides[key];
+      var fb = fallbacks[key];
+      pendingEdits[key] = {
+        override: value ? JSON.parse(JSON.stringify(value)) : null,
+        fallback: value && Array.isArray(fb) && fb.length > 0
+          ? JSON.parse(JSON.stringify(fb.slice(0, MAX_FALLBACKS)))
+          : null
+      };
+    });
+    var editsSnapshot = JSON.parse(JSON.stringify(pendingEdits));
     writeQueue = writeQueue.then(async function () {
       setStatus(t('saving'), false);
       var kv = await readKvForWrite();
-      kv.modelOverrides = nextOverrides;
-      if (Object.keys(nextFallbacks).length > 0) kv.fallbackModels = nextFallbacks;
+      var mergedOverrides = kv.modelOverrides && typeof kv.modelOverrides === 'object' && !Array.isArray(kv.modelOverrides)
+        ? JSON.parse(JSON.stringify(kv.modelOverrides))
+        : {};
+      CAPABILITIES.forEach(function (capability) {
+        if (!Object.prototype.hasOwnProperty.call(mergedOverrides, capability.key)) {
+          var legacy = legacyOverrideFromKv(kv, capability);
+          if (legacy) mergedOverrides[capability.key] = legacy;
+        }
+      });
+      var mergedFallbacks = kv.fallbackModels && typeof kv.fallbackModels === 'object' && !Array.isArray(kv.fallbackModels)
+        ? JSON.parse(JSON.stringify(kv.fallbackModels))
+        : {};
+      Object.keys(editsSnapshot).forEach(function (key) {
+        var edit = editsSnapshot[key];
+        if (edit.override) mergedOverrides[key] = edit.override;
+        else delete mergedOverrides[key];
+        if (edit.override && Array.isArray(edit.fallback) && edit.fallback.length > 0) {
+          mergedFallbacks[key] = edit.fallback;
+        } else {
+          delete mergedFallbacks[key];
+        }
+      });
+      kv.modelOverrides = mergedOverrides;
+      if (Object.keys(mergedFallbacks).length > 0) kv.fallbackModels = mergedFallbacks;
       else delete kv.fallbackModels;
       delete kv.imageModelId;
       delete kv.imageModelProviderId;
@@ -1018,20 +1065,19 @@
       delete kv.videoModelProviderId;
       var response = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
       if (!response.ok) throw new Error('kv write failed');
-      state.modelOverrides = nextOverrides;
-      if (Object.keys(nextFallbacks).length > 0) state.fallbackModels = nextFallbacks;
-      else delete state.fallbackModels;
-      delete state.imageModelId;
-      delete state.imageModelProviderId;
-      delete state.videoModelId;
-      delete state.videoModelProviderId;
-      lastSavedOverrides = JSON.parse(JSON.stringify(nextOverrides));
-      lastSavedFallbacks = JSON.parse(JSON.stringify(nextFallbacks));
+      state = kv;
+      var synced = snapshotSavedFromState();
+      lastSavedOverrides = JSON.parse(JSON.stringify(synced.overrides));
+      lastSavedFallbacks = JSON.parse(JSON.stringify(synced.fallbacks));
       if (revision !== editRevision) return;
+      pendingEdits = {};
+      overrides = JSON.parse(JSON.stringify(synced.overrides));
+      fallbacks = JSON.parse(JSON.stringify(synced.fallbacks));
       render();
       setStatus('', false);
     }).catch(function () {
       if (revision !== editRevision) return;
+      pendingEdits = {};
       overrides = JSON.parse(JSON.stringify(lastSavedOverrides));
       fallbacks = JSON.parse(JSON.stringify(lastSavedFallbacks));
       render();

@@ -1711,3 +1711,52 @@ test('settings refresh waits on in-flight writes and never reverts newer selecti
     'true',
   );
 });
+
+test('settings save merges only modified capabilities and preserves defaults/fallbacks saved concurrently in chat', async () => {
+  const catalogs = {
+    image: [
+      { id: 'img-1', name: 'Img 1', providerId: 'openai', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'img-2', name: 'Img 2', providerId: 'xd', modalities: { input: ['text', 'image'], output: ['image'] } },
+    ],
+    video: [
+      { id: 'vid-1', name: 'Vid 1', providerId: 'openai', modalities: { input: ['text', 'image'], output: ['video'] } },
+      { id: 'vid-2', name: 'Vid 2', providerId: 'xd', modalities: { input: ['text', 'image'], output: ['video'] } },
+    ],
+  };
+  const preferences = { unrelated: 'keep' };
+  const settings = await createSettingsHarness(preferences, catalogs);
+  const runtime = createHarness(preferences, catalogs);
+
+  // While settings page is already open, user saves video.generate via saveAsDefault in chat
+  // and another capability also has a fallback model in KV.
+  const chatRes = await runtime.call('gen_video', {
+    prompt: 'ocean waves',
+    model: 'vid-1',
+    saveAsDefault: true,
+  });
+  assert.equal(chatRes.ok, true);
+  assert.equal(chatRes.result.defaultSaved, true);
+  preferences.fallbackModels = {
+    'video.generate': [{ modelId: 'vid-2', providerId: 'xd' }],
+  };
+
+  // User returns to the already-open settings page and sets image.generate (and its backup).
+  await settings.choose('image.generate', 'img-1', 'openai');
+  await settings.chooseBackup('image.generate', 'img-2', 'xd');
+
+  // Both the externally saved video.generate (primary + fallback) and the settings edit are preserved.
+  assert.deepEqual(preferences.modelOverrides, {
+    'video.generate': { modelId: 'vid-1', providerId: 'openai' },
+    'image.generate': { modelId: 'img-1', providerId: 'openai' },
+  });
+  assert.deepEqual(preferences.fallbackModels, {
+    'video.generate': [{ modelId: 'vid-2', providerId: 'xd' }],
+    'image.generate': [{ modelId: 'img-2', providerId: 'xd' }],
+  });
+  assert.equal(preferences.unrelated, 'keep');
+  // Open settings UI also reflects the merged video.generate selection after saving.
+  assert.equal(
+    settings.row('video.generate').choices.find((c) => c.dataset.modelId === 'vid-1').selected,
+    'true',
+  );
+});
