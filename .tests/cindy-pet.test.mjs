@@ -1099,7 +1099,7 @@ test('pet.html waits for painted frames, fades in gently when motion is allowed,
   assert.equal(reduced.appEl.style.transition, 'none');
 });
 
-test('pet.html applies activity reset quietly on scope switch without false task-done celebration', async () => {
+test('pet.html cancels a pending completion when the idle activity is reset on scope switch', async () => {
   const main = createMainHarness();
   const view = createPetViewHarness({ callTool: main.callTool, origin: 'cindy-mcp-app://scope-switch' });
   await view.flushMicrotasks();
@@ -1111,7 +1111,9 @@ test('pet.html applies activity reset quietly on scope switch without false task
   const mascot = view.appEl.children[0];
   assert.equal(mascot.dataset.task, 'running');
 
-  // Switching to an idle session with reset: true must not trigger a task-done celebration.
+  // Queue the normal delayed completion, then reset the same idle state for a new session.
+  // The stale completion must be cancelled before it can celebrate in the new session.
+  view.sendComposerPetEvent({ kind: 'activity', state: 'idle' });
   view.sendComposerPetEvent({ kind: 'activity', state: 'idle', reset: true });
   await view.advanceTimers(500);
   assert.equal(mascot.dataset.task, undefined);
