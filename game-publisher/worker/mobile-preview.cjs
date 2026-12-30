@@ -8,6 +8,7 @@ const POSTER_CANDIDATES = [
 ];
 
 const VARIANT_META = {
+  itch: { name: 'itch.io', short: 'itch.io', color: '#fa5c5c' },
   taptap: { name: 'TapTap Play', short: 'TapTap', color: '#0f9f94' },
   bilibili: {
     name: 'B 站', short: 'B 站', color: '#fb7299', defaultLayout: 'immersive',

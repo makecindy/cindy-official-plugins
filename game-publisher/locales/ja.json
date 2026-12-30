@@ -1,7 +1,7 @@
 {
   "name": "Game Publishing Studio",
-  "description": "チャットやワークベンチから Web ゲームの試遊・各プラットフォーム向け最適化・パッケージ作成・アップロード（Bilibili Toy / TapTap Play / Xiaohongshu / Douyin Xiaozhan）とデータ確認を行います。",
-  "whenToUse": "Web ミニゲームの試遊、チェック、Bilibili・TapTap Play・Xiaohongshu・Douyin Xiaozhan への最適化・パッケージ化・エクスポート・アップロード・審査提出・公開、公開状態の確認、または Bilibili と TapTap Play のプレイヤーデータやコメントを確認したいときに使用します。",
+  "description": "チャットやワークベンチから Web ゲームの試遊・各プラットフォーム向け最適化・パッケージ作成・アップロード（Bilibili Toy / TapTap Play / Xiaohongshu / Douyin Xiaozhan）とデータ確認を行います。 itch.io の HTML5 にも対応します。",
+  "whenToUse": "Web ミニゲームの試遊、チェック、Bilibili・TapTap Play・Xiaohongshu・Douyin Xiaozhan への最適化・パッケージ化・エクスポート・アップロード・審査提出・公開、公開状態の確認、または Bilibili と TapTap Play のプレイヤーデータやコメントを確認したいときに使用します。 itch.io の HTML5 にも対応します。",
   "taskView": {
     "title": "Game Publishing Studio"
   },
@@ -10,7 +10,7 @@
       "description": "右サイドバーに Game Publishing Studio ワークベンチを開きます。dir でゲームフォルダを指定、sample で内蔵サンプルに切替、preview で指定プラットフォームの試遊へ直行できます。"
     },
     "get_publish_status": {
-      "description": "Bilibili・TapTap Play・Xiaohongshu・Douyin Xiaozhan における準備状況と公開状態を読み取り専用で確認します。"
+      "description": "Bilibili・TapTap Play・Xiaohongshu・Douyin Xiaozhan における準備状況と公開状態を読み取り専用で確認します。 itch.io の HTML5 にも対応します。"
     },
     "check_game": {
       "description": "ゲームファイル、容量制限、プラットフォーム規約を静的検査します（読み取り専用）。実行時の画面検査には verify_runtime を使用します。"
@@ -34,16 +34,22 @@
       "description": "指定プラットフォーム向けのパッケージを生成し、公式事前チェックを実行します（アップロードなし）。"
     },
     "export_platform_package": {
-      "description": "Bilibili・Xiaohongshu・Douyin Xiaozhan 向けのローカル ZIP パッケージをチャット内で直接書き出します（アップロードなし）。"
+      "description": "Bilibili・Xiaohongshu・Douyin Xiaozhan 向けのローカル ZIP パッケージをチャット内で直接書き出します（アップロードなし）。 itch.io の HTML5 にも対応します。"
     },
     "publish_game": {
-      "description": "Bilibili、TapTap Play、小紅書、Douyin に配信します。小紅書ではチャットのカードでプロジェクトの許可、QR ログイン、プレビュー、審査申請を行います。awaiting_user は未申請です。upload はファイルの送信のみです。"
+      "description": "Bilibili、TapTap Play、小紅書、Douyin に配信します。小紅書ではチャットのカードでプロジェクトの許可、QR ログイン、プレビュー、審査申請を行います。awaiting_user は未申請です。upload はファイルの送信のみです。 itch.io はチャットで作品とチャンネルを確認し、butler でアップロードします。status は照会専用です。公開設定は別途確認してください。"
     },
     "red_session_read": {
       "description": "配信カードでこのプロジェクトの小紅書ログイン状況、作品、素材、審査状況を確認します。"
     },
     "red_session_action": {
       "description": "配信カードからログインやキャンセル、下書きの保存、プレビューや審査申請の確認、ワークベンチの起動を行います。"
+    },
+    "itch_session_read": {
+      "description": "butler の認証と itch.io のチャンネル状況を確認します。"
+    },
+    "itch_session_action": {
+      "description": "チャットで itch.io の認証、書き出し、アップロードの確認と結果の照合を行います。"
     }
   }
 }

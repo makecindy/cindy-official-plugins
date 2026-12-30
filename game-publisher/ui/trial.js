@@ -5,8 +5,9 @@ const THEME_LABEL = {
   bilibili:'B 站 Toy · 樱粉小电视',
   xiaohongshu:'小红书 · 纯白画报笔记',
   douyin:'抖音小站 · 暗夜霓虹',
+  itch:'itch.io · HTML5 网页试玩',
   original:'原版游戏',
-  compare:'四端同屏对比',
+  compare:'五端同屏对比',
 };
 const row = (...children) => el('div',{class:'trial-row'},...children);
 const inspectorGroup=(...nodes)=>el('section',{class:'inspect-group'},...nodes);
@@ -124,8 +125,9 @@ function syncPlatformPicker(selection,onPick) {
     ['bilibili','B 站','互动容器 · 沉浸与普通模式'],
     ['xiaohongshu','小红书','小工具 · 笔记预览与窗口适配'],
     ['douyin','抖音小站','互动内容 · Feed 与详情双场景'],
+    ['itch','itch.io','HTML5 网页游戏 · butler 上传'],
     ['original','原版游戏','仅运行项目原件'],
-    ['compare','四端对比','同屏查看四个平台']
+    ['compare','五端对比','同屏查看五个平台']
   ];
   const mark=platformMark;
   const menu=el('div',{id:'platform-list',popover:'auto','aria-label':'选择试玩平台'},...choices.map(([id,label,note])=>
@@ -189,7 +191,7 @@ function playPage() {
         wall ? pickOne('对比设备',[['review','评审五屏'],['wide','手机、平板与电脑']],prefs.wall,v=>update({wall:v}))
           : devicePicker(prefs,device)),
       row(studio&&!prefs.compare?trialBtn(prefs.lang==='en'?'EN':'中',()=>update({lang:prefs.lang==='en'?'zh-CN':'en'}),'切换游戏语言'):'',
-        ...[['safe','安全区'],['rail','平台按钮'],['drawer','调试台']].filter(([k])=>(variant.id!=='original'||prefs.compare||k!=='rail')&&(!prefs.compare||k!=='drawer')).map(([k,title])=>
+        ...[['safe','安全区'],['rail','平台按钮'],['drawer','调试台']].filter(([k])=>(!['itch','original'].includes(variant.id)||prefs.compare||k!=='rail')&&(!prefs.compare||k!=='drawer')).map(([k,title])=>
           toolIcon(k,title,()=>toggle(k),prefs[k])))
     ];
   };
@@ -233,12 +235,12 @@ function comparePlatforms(platform,device) {
   disposeTrial();
   const shell=el('div',{id:'trial',class:'compare-shell'});
   const grid=el('div',{class:'platform-grid'});
-  const peers=['taptap','bilibili','xiaohongshu','douyin'].map(id=>{
+  const peers=['taptap','bilibili','xiaohongshu','douyin','itch'].map(id=>{
     const v=state.variants.find(x=>x.id===id);
     const peer=buildTrial(v,false,device,true);
     const launch=button('单独试玩',()=>platform(id));
     const options=layoutOptions(id,view.device);
-    const layout=id==='taptap'?miniText('App 预览'):id==='bilibili'&&view.device==='desktop'?miniText('Web'):
+    const layout=id==='itch'?miniText('HTML5'):id==='taptap'?miniText('App 预览'):id==='bilibili'&&view.device==='desktop'?miniText('Web'):
       pickOne(platformOf(id).name+'布局',options,peer.layout(),next=>peer.layout(next));
     peer.onLayout=next=>{if(layout.tagName==='SELECT')layout.value=next;};
     const title=row(glyph(id),el('strong',{},platformOf(id).name),layout,el('span',{class:'grow'}),launch);

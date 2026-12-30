@@ -32,9 +32,14 @@ const ICONS = {
   reload: 'M16 10a6 6 0 1 1-1.8-4.3M16 3v3.2h-3.2', folder: 'M3 5h5l1.5 2H17v9H3z', chat: 'M3.5 4h13v9.5H9L5.5 17v-3.5h-2z', heart: 'M10 16.5S3.5 12.6 3.5 8A3.4 3.4 0 0 1 10 6.6 3.4 3.4 0 0 1 16.5 8c0 4.6-6.5 8.5-6.5 8.5z',
 };
 const icon = (name) => svg('svg', { viewBox: '0 0 20 20', class: 'icon', 'aria-hidden': 'true' }, svg('path', { d: ICONS[name] }));
-const BRANDS = { bilibili: ['B', '#fb7299'], taptap: ['T', '#0f9f94'], xiaohongshu: ['红', '#ff2442'], douyin: ['抖', '#fe2c55'] };
+const BRANDS = { itch: ['i', '#e54c58'], bilibili: ['B', '#fb7299'], taptap: ['T', '#0f9f94'], xiaohongshu: ['红', '#ff2442'], douyin: ['抖', '#fe2c55'] };
 function brandLogo(id, size = 18) {
   const s = String(size);
+  if (id === 'itch') {
+    return svg('svg', { width:s,height:s,viewBox:'0 0 32 32',fill:'#e54c58',class:'brand-svg','aria-hidden':'true' },
+      svg('path',{d:'M6 5h20l4 7a3.5 3.5 0 0 1-7 0 3.5 3.5 0 0 1-7 0 3.5 3.5 0 0 1-7 0 3.5 3.5 0 0 1-7 0Z'}),
+      svg('path',{'fill-rule':'evenodd',d:'M5 16q2 1 4-1 4 3 7 0 4 3 7 0 2 2 4 1v11H5Zm8 2v7l7-3.5Z'}));
+  }
   if (id === 'taptap') {
     return svg('svg', { width: s, height: s, viewBox: '0 0 24 24', fill: 'none', class: 'brand-svg', 'aria-hidden': 'true' },
       svg('rect', { x: '2', y: '2', width: '20', height: '20', rx: '6', fill: '#0f9f94' }),

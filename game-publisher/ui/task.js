@@ -145,7 +145,7 @@ function loadInsight(refresh = false) {
   const source = dataSource();
   const key = `${source}/${state.game.key}/${view.days}/${view.demo}`;
   if (!refresh && insightKey === key) return;
-  if(source==='xiaohongshu'||source==='douyin'){insightKey=key;insight={state:'external'};return;}
+  if(source==='xiaohongshu'||source==='douyin'||source==='itch'){insightKey=key;insight={state:'external'};return;}
   insightKey = key;
   insight = { state: 'loading' };
   call('data', { platform: source, days: view.days, demo: view.demo, refresh }, { timeout: 130_000 })
@@ -379,12 +379,13 @@ function renderEmpty() {
     ['bilibili', 'B 站 Toy'],
     ['xiaohongshu', '小红书'],
     ['douyin', '抖音小站'],
+    ['itch', 'itch.io'],
   ];
-  $('empty').replaceChildren(el('div', { class: 'welcome' }, el('div', {}, el('h1', {}, '一个游戏，四个平台'), el('p', {}, '选一个能在浏览器里打开的游戏文件夹。先试玩和检查，再分别打包、上传，之后回来看玩家数据。'),
+  $('empty').replaceChildren(el('div', { class: 'welcome' }, el('div', {}, el('h1', {}, '一个游戏，五个平台'), el('p', {}, '选一个能在浏览器里打开的游戏文件夹。先试玩和检查，再分别打包、上传，之后回来看玩家数据。'),
     el('div', { class: 'welcome-platforms' }, ...platPills.map(([id, label]) => el('span', { class: 'welcome-plat', 'data-platform': id }, brandLogo(id, 14), el('span', {}, label)))),
     el('div', { class: 'actions' }, button('选择游戏文件夹', pick, { kind: 'primary', image: 'folder' }), button('先玩示例游戏', sample, { image: 'play' }))),
-  el('div', { class: 'orbit', 'aria-hidden': 'true' }, svg('svg', { viewBox: '0 0 300 240' }, ...[30, 90, 150, 210].map((y) => svg('path', { d: `M70,120C150,120 150,${y} 236,${y}` })), ...[30, 90, 150, 210].map((y, i) => svg('circle', { r: 3.5, opacity: 0, class: 'mote' }, svg('animateMotion', { dur: '2.6s', begin: `${i * 0.45}s`, repeatCount: 'indefinite', path: `M70,120C150,120 150,${y} 236,${y}` }), svg('animate', { attributeName: 'opacity', values: '0;1;1;0', keyTimes: '0;0.12;0.88;1', dur: '2.6s', begin: `${i * 0.45}s`, repeatCount: 'indefinite' })))),
-    el('span', { class: 'orbit-game' }, icon('play')), ...['taptap', 'bilibili', 'xiaohongshu', 'douyin'].map(glyph))),
+  el('div', { class: 'orbit', 'aria-hidden': 'true' }, svg('svg', { viewBox: '0 0 300 240' }, ...[24, 72, 120, 168, 216].map((y) => svg('path', { d: `M70,120C150,120 150,${y} 236,${y}` })), ...[24, 72, 120, 168, 216].map((y, i) => svg('circle', { r: 3.5, opacity: 0, class: 'mote' }, svg('animateMotion', { dur: '2.6s', begin: `${i * 0.45}s`, repeatCount: 'indefinite', path: `M70,120C150,120 150,${y} 236,${y}` }), svg('animate', { attributeName: 'opacity', values: '0;1;1;0', keyTimes: '0;0.12;0.88;1', dur: '2.6s', begin: `${i * 0.45}s`, repeatCount: 'indefinite' })))),
+    el('span', { class: 'orbit-game' }, icon('play')), ...['taptap', 'bilibili', 'xiaohongshu', 'douyin', 'itch'].map(glyph))),
   ...(state.recent.length ? [heading('最近的游戏'), el('div', { class: 'tiles' }, ...state.recent.map(gameTile))] : []));
 }
 
@@ -440,8 +441,8 @@ function projectRoute(p){
     p.next?.kind==='cindy'?p.next.label:releaseLabel(p);
   const current=p.stages.findIndex(s=>!s.done);
   const badgeTone=blockers?'poor':p.tone==='done'?'done':warnings?'warn':'';
-  const badgeText=blockers?blockers+' 项待修':p.tone==='done'?'已完成':p.headline;
-  const sub=p.account?p.account+(p.build?' · '+sizeText(p.build.bytes):''):p.id==='bilibili'?'Toy 容器 · 4∶3 动态封面':p.id==='xiaohongshu'?'严格离线 CSP · 胶囊与半屏':p.id==='douyin'?'Feed + 详情双场景 · 9∶16 封面':'开放发布沙盒 · 五屏评审';
+  const badgeText=blockers?blockers+' 项待修':p.tone==='done'?(p.id==='itch'?'已上传':'已完成'):p.headline;
+  const sub=p.account?p.account+(p.build?' · '+sizeText(p.build.bytes):''):p.id==='bilibili'?'Toy 容器 · 4∶3 动态封面':p.id==='xiaohongshu'?'严格离线 CSP · 胶囊与半屏':p.id==='douyin'?'Feed + 详情双场景 · 9∶16 封面':p.id==='itch'?'HTML5 网页试玩 · butler 上传':'开放发布沙盒 · 五屏评审';
   const meta=p.build?sizeText(p.build.bytes)+' · '+ago(p.build.createdAt):p.files?sizeText(p.size)+' · '+p.files+' 个文件':'尚未打包';
   return el('article',{class:'plat-tile','data-platform':p.id},
     el('div',{class:'tile-top'},
@@ -549,8 +550,8 @@ function dataPage() {
   const pickSource = (id) => { view.demo=false; view.source = id; loadInsight(); render(true); };
   const pickDays = (days) => { view.days = days; loadInsight(); render(true); };
   const ready = insight?.state === 'ready';
-  const sources=segmented(['taptap','bilibili','xiaohongshu','douyin'].map(id=>[id,platformOf(id).name,glyph(id)]),source,pickSource,'平台');
-  if(source==='xiaohongshu'||source==='douyin')return [['bar',source,()=>el('div',{class:'toolbar'},sources)],['body',source,()=>insightGate(false)]];
+  const sources=segmented(['taptap','bilibili','xiaohongshu','douyin','itch'].map(id=>[id,platformOf(id).name,glyph(id)]),source,pickSource,'平台');
+  if(source==='xiaohongshu'||source==='douyin'||source==='itch')return [['bar',source,()=>el('div',{class:'toolbar'},sources)],['body',source,()=>insightGate(false)]];
   return [
     ['bar', [source, view.days, view.demo, insight?.state], () => el('div', { class: 'toolbar' }, sources, segmented([[1, source === 'bilibili' ? '昨天' : '今天'], [7, '7 天'], [30, '30 天']], view.days, pickDays, '时间'), el('span', { class: 'grow' }),
       el('button', { onclick: () => { view.demo = !view.demo; loadInsight(); render(true); } }, view.demo ? '退出示例' : '看示例数据'),
@@ -664,7 +665,7 @@ function platformDetail(p) {
     return el('label', {}, f.label, input, f.key === 'workId' ? el('small', {}, p.id === 'douyin' ? '填上未投稿任务的编号后，上传会直接更新该草稿；已投稿的作品不能覆盖更新。' : '填上以后，发布会更新那个作品，也能在这里看它的数据。') : '');
   };
   const hint = p.next?.kind !== 'action' ? '' : p.id === 'taptap' ? 'TapTap Play 没有草稿，发布后所有人都能玩到。' : p.id === 'douyin' && p.next?.step === 'publish' ? '抖音小站每个作品只能投稿一次，投稿后不能再覆盖更新。' : '';
-  const accountText = p.account || (p.applyLink ? '已登录（未开通资格）' : (p.id === 'xiaohongshu' || p.id === 'douyin') ? (p.needsTool ? '未安装工具（可导出压缩包）' : '未登录（可导出压缩包）') : '未登录');
+  const accountText = p.account || (p.applyLink ? '已登录（未开通资格）' : (p.id === 'xiaohongshu' || p.id === 'douyin' || p.id === 'itch') ? (p.needsTool ? '未安装工具（可导出压缩包）' : '未登录（可导出压缩包）') : '未登录');
   const facts = [['账号', accountText], ['平台版本', p.files ? sizeText(p.size) : '还没有'], ['安装包', p.build ? `${sizeText(p.build.bytes)}，${ago(p.build.createdAt)}` : '还没打包'], [p.id === 'douyin' ? '任务编号' : '作品编号', p.workId || '首次上传后生成']].slice(0, p.id === 'bilibili' || p.id === 'douyin' || (p.id === 'taptap' && p.workId) ? 4 : 3);
   return el('article', { class: 'detail' },
     el('header', {}, channelArt[p.id]?channelCover(p.id,state.game):overviewCover(state.game,'medium'), el('div', {}, el('span', { class: 'detail-name' }, glyph(p.id), p.name), el('h1', {}, p.headline), p.detail ? el('p', { class: 'soft' }, p.detail) : '')),
@@ -692,6 +693,7 @@ function insightGate(compact) {
   const s = insight?.state;
   const source = dataSource();
   const { name } = platformOf(source);
+  if(source==='itch')return el('section',{class:'gate'},el('b',{},'在 itch.io 创作后台查看访问与下载数据'),el('a',{class:'button primary',href:'https://itch.io/dashboard',target:'_blank',rel:'noopener noreferrer'},'打开创作后台 ↗'));
   if(source==='xiaohongshu')return el('section',{class:'gate'},el('div',{},el('b',{},'小红书小工具暂不提供接口化玩家数据'),el('p',{class:'soft'},'小红书通过官方工具上传和提审，作品访问和互动数据需前往创作服务平台查看。')),el('div',{class:'actions'},el('a',{class:'button primary',href:channelArt[source].url,target:'_blank',rel:'noopener noreferrer'},'打开创作服务平台 ↗'),button('查看发布进度',()=>go('publish',{platform:'xiaohongshu'}))));
   if(source==='douyin')return el('section',{class:'gate'},el('div',{},el('b',{},'抖音小站暂不提供接口化玩家数据'),el('p',{class:'soft'},'抖音小站官方工具目前不提供播放与留存统计，请前往抖音小站门户查看；但你可以直接在本工作台查看云端处理进度和真机预览码。')),el('div',{class:'actions'},button('查看云端进度与真机码',()=>go('versions',{versionPlatform:'douyin'}),{kind:'primary'}),el('a',{class:'button',href:channelArt[source].url,target:'_blank',rel:'noopener noreferrer'},'打开抖音小站门户 ↗')));
   const show = { loading: ['正在读取数据…', ''], install: [`装好 ${name} 官方工具后就能看数据`, ['让 Cindy 安装', 'install']], login: [`登录 ${name} 后就能看数据`, ['让 Cindy 打开登录页', 'login']], unpublished: [`发布到 ${name} 后，这里会显示玩家数据`, null], error: [insight?.message || '没有取到数据', null] }[s] || ['正在读取数据…', ''];

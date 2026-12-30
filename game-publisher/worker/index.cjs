@@ -5,7 +5,24 @@ const { Service } = require('./service.cjs');
 const service = new Service();
 const sessionUI = require('./red-session.cjs');
 service.red.onSessionLogin=params=>reply({method:'red.session.login',params});
+const itch = new (require('./itch-session.cjs').ItchSession)(service);
+itch.notify=params=>reply({method:'itch.session.login',params});
 const methods = {
+  itchPage:p=>itch.open(p),
+  itchState:p=>itch.state(p),
+  itchRemote:p=>itch.remote(p),
+  itchConnect:p=>itch.connect(p),
+  itchCancel:p=>itch.cancel(p),
+  itchReceipt:p=>itch.receipt(p),
+  itchPrepare:p=>itch.prepare(p),
+  itchStart:p=>itch.start(p),
+  itchExport:p=>{itch.get(p,true);return service.exportPackage(p.session,'itch',p.gameKey);},
+  itchResolve:p=>{
+    const {g}=itch.get(p,true);
+    const a=service.attempts(g,'itch').at(-1);
+    if (!a || a.id!==p.attemptId || a.state!=='unknown') return {ok:false};
+    return service.resolveUnknown(p.session,'itch',p.succeeded===true);
+  },
   redLoginReceipt: p => service.red.loginReceipt(p),
   redPage: p => sessionUI.open(service,p),
   redResume: p => service.red.connect({...p,resume:true}),
@@ -95,6 +112,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     reply({ id: request.id, result: { ok: false, code: known ? error.code : 'INTERNAL', message: known ? error.message : `处理时出错：${error.message}`.slice(0, 300) } });
   }
 }).on('close', () => {
+  itch.active?.job.cancel();
   service.close();
   process.exit(0);
 });

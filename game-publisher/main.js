@@ -2,7 +2,7 @@
 const channel = new BroadcastChannel('game-publisher');
 const seen = new Map();
 const DIRECT = new Set(['redDraft','redReviewStatus','redPoll', 'redForm', 'redResult', 'xhsCapabilities', 'materials', 'guide', 'state', 'sample', 'check', 'build', 'follow', 'export', 'reveal', 'settings', 'resolve', 'switch', 'thumb', 'data', 'history', 'douyinCloud', 'quality', 'shot', 'image', 'saveVersion', 'stopShare']);
-const LONG = new Set(['redLoginReceipt','redRetry','redPrepare','redConnect','redForm','redStart','build', 'follow', 'prepare', 'run', 'publishSession', 'data', 'history', 'douyinCloud', 'quality']);
+const LONG = new Set(['itchPrepare','itchStart','redLoginReceipt','redRetry','redPrepare','redConnect','redForm','redStart','build', 'follow', 'prepare', 'run', 'publishSession', 'data', 'history', 'douyinCloud', 'quality']);
 const EDIT_TOOLS = { start_platform_edit: 'startEdit', save_platform_edit: 'saveEdit' };
 
 const fail = (message, code = 'FAILED') => Object.assign(new Error(message), { code });
@@ -142,9 +142,10 @@ const CARD_THEMES={
   taptap:{name:'TapTap Play',short:'TapTap',color:'#0f9f94'},
   bilibili:{name:'B 站',short:'B 站',color:'#fb7299'},
   xiaohongshu:{name:'小红书',short:'小红书',color:'#ff2442'},
+  itch:{name:'itch.io',short:'itch.io',color:'#fa5c5c'},
   douyin:{name:'抖音小站',short:'抖音',color:'#fe2c55'},
 };
-const CARD_ORDER=['taptap','bilibili','xiaohongshu','douyin'];
+const CARD_ORDER=['taptap','bilibili','xiaohongshu','douyin','itch'];
 const CARD_CSS='<style>'
   +'*{box-sizing:border-box}'
   +'button,a{font:inherit;color:inherit;margin:0;padding:0;border:0;background:var(--bg,transparent);cursor:pointer;text-decoration:none;-webkit-user-select:none;user-select:none;transition:background-color var(--motion-fast,120ms) var(--motion-ease-out,ease-out),border-color var(--motion-fast,120ms) var(--motion-ease-out,ease-out)}'
@@ -189,6 +190,7 @@ function platformBrief(plat,isSel,color){
     const tone=plat.tone==='warn'?'warn':live?'good':'ready';
     return {text:plat.workId?plat.headline:plat.account?'可发布':'待连接',color:cardToneColor(STATUS_COLOR[tone]),status:live?'success':'waiting'};
   }
+  if(plat.id==='itch' && plat.tone==='done')return {text:'已上传',color:cardToneColor(STATUS_COLOR.good),status:'success'};
   if(plat.tone==='done')return {text:plat.next?.kind==='reveal'?'已导出':'已上线',color:cardToneColor(STATUS_COLOR.good),status:'success'};
   if(plat.tone==='busy')return {text:'处理中',color:cardToneColor(STATUS_COLOR.busy),status:'running'};
   const errCount=Array.isArray(plat.issues)?plat.issues.filter(i=>i.level==='error').length:0;
@@ -351,7 +353,7 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
       }else if(step.kind==='build')await worker('build',params);
       else if(step.kind==='export'){
         await worker('export',params);
-        note=variant==='douyin'?'ZIP 已导出到电脑，请前往抖音小站门户手动上传。':'ZIP 已导出到电脑，请在小红书后台导入。';
+        note=variant==='itch'?'已导出 itch.io HTML5 ZIP，尚未上传。':variant==='douyin'?'ZIP 已导出到电脑，请前往抖音小站门户手动上传。':'ZIP 已导出到电脑，请在小红书后台导入。';
       }else if(step.kind==='action'){
         await publish({...params,step:step.step},mobilePageId);
         note='已开始处理，稍后点刷新查看结果。';
@@ -444,7 +446,7 @@ async function trialAction(msg) {
   const {sessionId:session,actionId,clickId,mobilePageId,callId}=msg;
   if(session&&callId&&!sessionCards.has(session))sessionCards.set(session,callId);
   const ack=(status,note)=>clickId && cindy.send({type:'card-action-ack',clickId,status,note});
-  const release=/^release:([0-9a-f]{16}):(bilibili|taptap|xiaohongshu|douyin):([a-z]+)$/.exec(actionId);
+  const release=/^release:([0-9a-f]{16}):(bilibili|taptap|xiaohongshu|douyin|itch):([a-z]+)$/.exec(actionId);
   if(session && release) {
     if(activeReleases.has(session))return ack('rejected','正在处理，请稍等。');
     activeReleases.add(session);
@@ -457,7 +459,7 @@ async function trialAction(msg) {
     } finally {activeReleases.delete(session);}
     return;
   }
-  if(!session || !/^trial:(original|open|wall|platforms|taptap|bilibili|xiaohongshu|douyin|stop)$/.test(actionId)) return;
+  if(!session || !/^trial:(original|open|wall|platforms|taptap|bilibili|xiaohongshu|douyin|itch|stop)$/.test(actionId)) return;
   await ack('accepted');
   const kind=actionId.slice(6);
   const prev=cardMeta.get(callId)||{};
@@ -483,7 +485,7 @@ async function trialAction(msg) {
       }
       const nextMeta={...prev,title,hasGame,platforms,platformsOpen:nextOpen};
       setCardMeta(callId,nextMeta);
-      const note=prev.note||(hasGame===false?'先选择游戏文件夹或点击内置示例即可体验':'点「试玩」直接体验，点「切换平台」可切四端并发布');
+      const note=prev.note||(hasGame===false?'先选择游戏文件夹或点击内置示例即可体验':'点「试玩」直接体验，点「切换平台」可切五端并发布');
       await trialCard(callId,note,false,nextOpen?'':(prev.releaseHtml||''),nextMeta);
     } else {
       const wall=kind==='wall';
@@ -503,10 +505,10 @@ async function trialAction(msg) {
         const msgNote=wall
           ?'已在右侧工作台打开'+(theme?' '+theme.short+' ':'')+'五屏对比视图'
           :theme
-            ?'当前：'+theme.name+' · 点「切换平台」可切四端'
+            ?'当前：'+theme.name+' · 点「切换平台」可切五端'
             :prev.hasGame===false&&kind==='open'
               ?'先选择游戏文件夹或点击内置示例即可体验'
-              :'点「试玩」直接体验，点「切换平台」可切四端并发布';
+              :'点「试玩」直接体验，点「切换平台」可切五端并发布';
         const nextMeta={...prev,platform:theme?variant:kind==='original'?null:prev.platform||null,wall,platformsOpen:false,releaseHtml:'',pill:null,note:msgNote};
         setCardMeta(callId,nextMeta);
         await trialCard(callId,msgNote,false,'',nextMeta);
@@ -522,9 +524,10 @@ async function tool(msg) {
   if (!context.workdir_is_local) throw fail('这个任务在另一台电脑上运行，请在那台电脑的 Cindy 里使用。');
   const session = context.session_id;
   if(msg.tool==='red_session_read'||msg.tool==='red_session_action')return sessionAction(msg,session,context);
+  if(msg.tool==='itch_session_read'||msg.tool==='itch_session_action')return itchAction(msg,session,context);
   const {preview,sample}=msg.args;
   if(msg.tool==='open_workbench'){
-    if(preview!==undefined && !['original','taptap','bilibili','xiaohongshu','douyin'].includes(preview))throw fail('请选择有效的试玩平台。');
+    if(preview!==undefined && !['original','taptap','bilibili','xiaohongshu','douyin','itch'].includes(preview))throw fail('请选择有效的试玩平台。');
     if((sample!==undefined && typeof sample!=='boolean') || (sample && dir))throw fail('示例游戏和自选文件夹只能选一个。');
   }
   let snapshot = null;
@@ -559,7 +562,7 @@ async function tool(msg) {
       ?'先选择游戏文件夹或点击内置示例即可体验'
       :activePlatform
         ?'当前：'+CARD_THEMES[activePlatform].name+' · 点「试玩」体验或「切换平台」发布'
-        :'点「试玩」直接体验，点「切换平台」可切四端并发布';
+        :'点「试玩」直接体验，点「切换平台」可切五端并发布';
     const meta={title:game?.title||'',hasGame:Boolean(game),platform:activePlatform,wall:false,platformsOpen:false,releaseHtml:'',platforms:snapshot?.platforms||null,note};
     setCardMeta(msg.callId,meta);
     await supersedePrevCard(session,msg.callId,prevCardId);
@@ -609,8 +612,17 @@ async function tool(msg) {
     return { game: { title: game.title, dir: game.dir }, ...result };
   }
   if (msg.tool === 'publish_game') {
-    if (context.workdir_is_read_only) throw fail('当前任务是只读的，不能上传或发布。');
+    if (context.workdir_is_read_only && !(platform==='itch' && msg.args.step==='status')) throw fail('当前任务是只读的，不能上传或发布。');
     const { step, title, visibility, workId, submitForReview } = msg.args || {};
+    if(platform==='itch'&&step!=='export'){
+      if(step && !['upload','status','publish'].includes(step))throw fail('itch.io 支持 upload、status 和 export。');
+      const currentState=await worker('state',{session},msg.callId);
+      if(currentState.game?.dir!==game.dir)throw fail('游戏已切换，请重新选择。');
+      const status=step==='status', flow=crypto.randomUUID();
+      const {html}=await worker('itchPage',{session,gameKey:currentState.game.key,flow,status,project:workId,channel:msg.args.channel,version:msg.args.version},msg.callId);
+      const message='《'+game.title+'》itch.io '+(status?'频道进度':'发布')+'卡片已打开，尚未上传。';
+      return {content:[{type:'text',text:message}],structuredContent:{ok:true,platform,state:'awaiting_user',message},_meta:{view:{html}}};
+    }
     if(step==='status'&&platform!=='xiaohongshu')throw fail('请使用查询发布状态工具查看其他平台。');
     if(step==='retry'){
       if(platform!=='xiaohongshu'||!msg.args.retryChoices||!title)throw fail('仅支持核对小红书被拒绝的原申请。');
@@ -662,6 +674,7 @@ async function followRedLogin({session,gameKey,flow}={}){
 }
 
 cindy.onHostMessage(async (msg) => {
+  if(msg.type==='event'&&msg.name==='node-notification'&&msg.method==='itch.session.login')return followItch(msg.params);
   if(msg.type==='event'&&msg.name==='node-notification'&&msg.method==='red.session.login')return followRedLogin(msg.params);
   if (msg.type === 'event' && msg.name === 'card-action') return trialAction(msg);
   if (msg.type !== 'tool-call') return;
@@ -670,7 +683,7 @@ cindy.onHostMessage(async (msg) => {
     if(msg.tool==='publish_game'&&!result?._meta?.view)result={structuredContent:result,content:[{type:'text',text:JSON.stringify(result)}]};
     cindy.send({type:'tool-result',callId:msg.callId,ok:true,result});
   } catch (error) {
-    if(msg.tool==='red_session_read'||msg.tool==='red_session_action'){
+    if(['itch_session_read','itch_session_action','red_session_read','red_session_action'].includes(msg.tool)){
       cindy.send({type:'tool-result',callId:msg.callId,ok:true,result:{isError:true,content:[{type:'text',text:error.message}],_meta:{code:error.code}}});
     }else cindy.send({type:'tool-result',callId:msg.callId,ok:false,message:error.message});
   }
@@ -727,5 +740,50 @@ async function sessionAction(msg,session,context){
   // Fallback after a suspended plugin resumes. An ordinary signed-in view
   // has no unused login receipt, so reopening it cannot trigger another turn.
   if((action==='redPoll'&&data.state==='ready')||(action==='redResume'&&data.ready))void followRedLogin(p);
+  return {content:[{type:'text',text:'已处理'}],_meta:{data}};
+}
+
+async function followItch({session,gameKey,flow}={}) {
+  if(!session || !gameKey || !flow || !cindy.targets?.send)return;
+  try{
+    const {ref}=await worker('itchReceipt',{session,gameKey,flow});
+    if(!ref)return;
+    channel.postMessage({type:'changed',session});
+    await cindy.targets.send({target:{kind:'task',id:session},requestKey:'itch-login-'+ref,delivery:'steer',
+      text:'【游戏发行台自动跟进】itch.io 官方授权成功，原卡片可以核对项目和频道。请简短告知作者，尚未上传，无需重复开卡。'});
+  }catch{ /* The card also observes the local authorization. */ }
+}
+async function itchAction(msg,session,context) {
+  const {action,gameKey,flow,project,channel:destChannel,version,attemptId}=msg.args;
+  if(!/^[a-f0-9]{16}$/.test(gameKey)||!/^[a-f0-9-]{36}$/.test(flow))throw fail('请重新打开发布卡片。');
+  const p={session,gameKey,flow};
+  const dest={project,channel:destChannel,version};
+  const run=(method,params={})=>worker(method,{...p,...params},msg.callId);
+  let data;
+  if(msg.tool==='itch_session_read'){
+    if(action==='status') data=await run('itchRemote',dest);
+    else if(action==='state'){
+      data=await run('itchState');
+      if(data.connected)void followItch(p);
+    }else throw fail('请使用有效的查询。');
+  }else{
+    if(context.workdir_is_read_only)throw fail('当前任务是只读的。');
+    if(action==='login') data=await run('itchConnect');
+    else if(action==='cancel') data=await run('itchCancel');
+    else if(action==='export') data=await run('itchExport');
+    else if(action==='upload'){
+      const prepared=await run('itchPrepare',dest);
+      const answer=await cindy.confirm(prepared.confirm);
+      if(!answer?.ok || !answer.confirmed)throw fail('已取消，没有上传。','CANCELLED');
+      data=await run('itchStart',{ticket:prepared.ticket});
+    }else if(action==='received'||action==='missing'){
+      const succeeded=action==='received';
+      const answer=await cindy.confirm({body:succeeded?'确认已在 itch.io 后台看到这次上传？':'确认后台没有收到这次上传？解除保护后可重新上传。',confirmText:'确认核对结果'});
+      if(!answer?.ok || !answer.confirmed)throw fail('核对已取消。');
+      data=await run('itchResolve',{attemptId,succeeded});
+      if(!data.ok)throw fail('记录已经变化，请刷新。');
+    }else throw fail('不支持这项操作。');
+    channel.postMessage({type:'changed',session});
+  }
   return {content:[{type:'text',text:'已处理'}],_meta:{data}};
 }

@@ -16,7 +16,7 @@ const { analyseFiles, Versions } = require('./library.cjs');
 const { normalizeStats, sampleStats, normalizeToyStats, sampleToyStats, normalizeQuality } = require('./insight.cjs');
 const { qr } = require('./qr.cjs');
 
-const PLATFORMS = ['bilibili', 'taptap', 'xiaohongshu', 'douyin'].map((id) => require(`../platforms/${id}.cjs`));
+const PLATFORMS = ['bilibili', 'taptap', 'xiaohongshu', 'douyin', 'itch'].map((id) => require(`../platforms/${id}.cjs`));
 const byId = new Map(PLATFORMS.map((p) => [p.id, p]));
 const STATUS_TTL = 120_000;
 const TICKET_TTL = 150_000;
@@ -371,6 +371,7 @@ class Service {
   }
 
   async prepareAction(session, id, stepId, gameKey) {
+    if (id==='itch') throw new UserError('请通过对话卡片核对频道后上传。','BAD_STEP');
     const game = this.requireGame(session, gameKey);
     const platform = this.platform(id);
     this.forget(game, id);
@@ -552,6 +553,7 @@ class Service {
 
   exportPackage(session, id, gameKey, digest) {
     if (id === 'bilibili') return this.exportToy(session, gameKey, digest);
+    if (id === 'itch') return this.exportLocalZip(session, id, gameKey, digest);
     if (id === 'douyin') return this.exportLocalZip(session, 'douyin', gameKey, digest);
     const game = this.requireGame(session, gameKey);
     const platform = this.platform(id);
@@ -576,6 +578,10 @@ class Service {
   async publishSession(session, { platform: id, step, title, visibility, workId, submitForReview, exportOnly } = {}) {
     const game = this.requireGame(session);
     const platform = this.platform(id);
+    if (id==='itch') {
+      if (!exportOnly && step!=='export') throw new UserError('请在对话卡片中核对作品。','BAD_STEP');
+      return {ok:true,mode:'export',platform:id,...this.exportLocalZip(session,id,game.key),consoleUrl:platform.consoleUrl,message:platform.exportSummary};
+    }
     const patch = {};
     if (typeof title === 'string' && title.trim()) patch.title = title;
     if (typeof visibility === 'string' && visibility.trim()) patch.visibility = visibility;
@@ -822,6 +828,16 @@ class Service {
     const errors = errorsIn(plan.issues);
     if (errors.length) return result('todo', `有 ${errors.length} 个问题要先解决`, cindy('fix', '让 Cindy 修复'), { issues: plan.issues });
     if (!status) return result('busy', '正在查看登录状态', null, { issues: plan.issues });
+    if (platform.id === 'itch') {
+      const uploaded=attempts.findLast(a=>a.step==='itchPush');
+      const same=uploaded?.state==='done' && uploaded.digest===plan.packageHash;
+      const next=cindy('itch',same?'核对频道或更新':'在对话中发布');
+      const extra={issues:plan.issues,alternate:{kind:'export',step:'export',label:'导出 ZIP'},workId:uploaded?.dest?.project,url:uploaded?.dest?.url};
+      base.stages.splice(2,1,{label:'授权',done:!!status.loggedIn},{label:'上传',done:same});
+      if (same) return result('done','已上传，公开状态待核对',next,{...extra,detail:uploaded.message});
+      if (!status.installed) return {...install(),...extra};
+      return result('ready',status.loggedIn?'可核对项目并上传':'连接 itch.io',next,{...extra,detail:'用 butler 上传 HTML5，首次需要保存项目草稿并设置网页试玩。'});
+    }
     if (platform.id === 'xiaohongshu' && !status.installed) {
       return {...install(),issues:plan.issues,alternate:{kind:'export',step:'export',label:'导出 ZIP'}};
     }
@@ -1116,7 +1132,7 @@ class Service {
     return fs.readdirSync(dir).filter((n) => /^[0-9a-f]{16}\.json$/.test(n)).map((n) => ({ key: n.slice(0, 16), ...F.readJson(path.join(dir, n), {}) }))
       .filter((r) => r.key !== except && r.dir && r.openedAt && fs.existsSync(r.dir)).sort((x, y) => (x.openedAt < y.openedAt ? 1 : -1)).slice(0, 12)
       .map((r) => ({ key: r.key, title: r.title || path.basename(r.dir), dir: r.dir, openedAt: r.openedAt, thumb: this.thumbOf(r.key),
-        published: PLATFORMS.filter((p) => (r.platforms?.[p.id]?.attempts || []).some((x) => x.state === 'done' && x.step !== 'preview')).map((p) => p.id) }));
+        published: PLATFORMS.filter((p) => (r.platforms?.[p.id]?.attempts || []).some((x) => x.state === 'done' && !['preview','export','itchPush'].includes(x.step))).map((p) => p.id) }));
   }
 
   switchGame(session, key) {

@@ -1,10 +1,10 @@
 # 游戏发行台（Game Publishing Studio）
 
-在 Cindy 的对话或右侧工作台中，直接完成 HTML5 网页小游戏的试玩、多平台自动适配、打包预检与上传发布，支持 **B 站 Toy**、**TapTap Play**、**小红书小工具** 和 **抖音小站**，同时保持原始游戏文件不被覆盖。
+在 Cindy 的对话或右侧工作台中，直接完成 HTML5 网页小游戏的试玩、多平台自动适配、打包预检与上传发布，支持 **B 站 Toy**、**TapTap Play**、**小红书小工具**、**抖音小站** 和 **itch.io**，同时保持原始游戏文件不被覆盖。
 
 ## 主要能力
 
-- **四端隔离适配与自动合并**：通过 `start_platform_edit` / `save_platform_edit` 为 B 站、TapTap Play、小红书、抖音小站分别维护独立平台版本；原版更新时自动合并，冲突时停下提示。
+- **五端隔离适配与自动合并**：通过 `start_platform_edit` / `save_platform_edit` 为 B 站、TapTap Play、小红书、抖音小站、itch.io 分别维护独立平台版本；原版更新时自动合并，冲突时停下提示。
 - **贴近真实 App 的多端试玩**：支持 B 站（普通 / 沉浸 / 边看边玩）、TapTap Play（真实 App 外壳与演示接手遥测）、小红书（胶囊 / 独立按钮 / 创作预览 / 半屏）、抖音小站（Feed 推荐流 / 详情页双场景与 `dy.*` SDK 模拟）的窗口与安全区模拟、四端并排对比以及局域网手机试玩。
 - **从对话发起发布**：小红书会打开工作台核对账号和资料。可在对话调用 `check_game`、`build_platform_package`、`export_platform_package` 与 `publish_game`（逐次原生授权确认），完整记录回执、预览链接与作品/任务编号。
 - **官方 CLI 衔接**：
@@ -29,3 +29,13 @@
 ```sh
 node --test .tests/game-publisher.test.mjs
 ```
+
+## itch.io 网页游戏
+
+在对话中说「发布到 itch.io」，卡片会复用本机 [butler](https://itch.io/docs/butler/) 授权。首次点击授权后，在官网同意，卡片会自动继续。macOS 和 Linux 的集成登录需要 Python 3 或 Expect，也可在终端执行 `butler login` 后刷新。无需向对话发送任何凭据。
+
+1. 在[新建作品页](https://itch.io/game/new)选择 HTML，保存草稿，将作品网址填入卡片。默认频道为 `html5`。
+2. 核对频道与版本，等待本地预检，再确认增量上传。更新已公开的频道可能立即影响玩家。如果未拿到回执，先核对后台再决定是否重试。
+3. 在[创作后台](https://itch.io/dashboard)勾选文件可在浏览器中运行，试玩后选择公开范围。上传回执仅证明文件提交结果。参见[官方网页游戏要求](https://itch.io/docs/creators/html5)。
+
+也可从工作台内嵌试玩、检查或导出 ZIP。只导出时无需安装 butler 或登录。

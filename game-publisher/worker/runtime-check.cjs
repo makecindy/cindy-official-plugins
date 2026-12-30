@@ -14,6 +14,7 @@ const DEVICES = {
 
 const DEFAULT_LAYOUT = {
   original: 'none',
+  itch: 'none',
   taptap: 'none',
   bilibili: 'immersive',
   xiaohongshu: 'capsule',
@@ -22,6 +23,7 @@ const DEFAULT_LAYOUT = {
 
 const ALLOWED_LAYOUTS = {
   original: ['none'],
+  itch: ['none'],
   taptap: ['none'],
   bilibili: ['immersive', 'normal', 'video'],
   xiaohongshu: ['capsule', 'legacy', 'creator', 'half'],

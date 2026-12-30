@@ -1,11 +1,11 @@
 ---
 name: publish-web-game
-description: 当用户说要把网页游戏上架、发布、迁移或适配到 B 站、TapTap Play、小红书或抖音小站，或要修复平台发布问题、合并改动、安装登录官方工具时使用。
+description: 当用户说要把网页游戏上架、发布、迁移或适配到 B 站、TapTap Play、小红书、抖音小站或 itch.io，或要修复平台发布问题、合并改动、安装登录官方工具时使用。
 ---
 
 # 游戏发行台：平台自动适配与发布协助
 
-配合插件 `game-publisher` 的工具使用。工具用 `ghost_call({ghost_id:"game-publisher", tool:"…", args:{…}})` 调用，平台编号是 `bilibili`、`taptap`、`xiaohongshu`、`douyin`。
+配合插件 `game-publisher` 的工具使用。工具用 `ghost_call({ghost_id:"game-publisher", tool:"…", args:{…}})` 调用，平台编号是 `bilibili`、`taptap`、`xiaohongshu`、`douyin`、`itch`。
 
 ## 底线
 
@@ -31,6 +31,7 @@ description: 当用户说要把网页游戏上架、发布、迁移或适配到 
      - **TapTap Play**：先提醒用户 Play 没有草稿、发布即公开，再调用 `publish_game({ platform: "taptap", step: "publish" })`；若用户明确要求同时提交推荐评审，传入 `submitForReview: true`（对应 `--submit-review`）。
      - **小红书**：调用 `publish_game({ platform: "xiaohongshu" })` 在当前对话显示发布卡片，不先调用 open_workbench。只查询进度时用 step: "status"，不启动扫码。工作台仅在用户主动选择时打开。返回 `awaiting_user` 时仅提示用户在对话卡片内继续，不能声称已上传或提审。扫码成功后由插件主动回到原对话，直接报告核对结果和下一步，不要求用户再说“扫完了”，不重复打开卡片或提交。由发行台处理本机当前项目的管理确认、扫码、账号与资料核对、可选手机试玩和提审。不要索取或转发登录二维码和授权码，不代用户接受条款、切换定价或开启赞赏。
        - 明确只传包时用 `step:"upload"`。仅导出时用 `export_platform_package`。只有文件编号时仍未提审。收到作品编号和成功提审回执后才报告已提审，上线状态以小红书回读为准。任何中断先核对作品状态，避免重复提交。
+     - **itch.io** 用 publish_game({platform:"itch"}) 在对话打开发布卡片。已有网址可传 workId，channel 默认 html5，version 可选。step:"status" 只读核对频道，不发起登录。只要包时用 export_platform_package。不要自动上传。
      - **抖音小站**：先 `publish_game({ platform: "douyin", step: "upload" })`（或省略 `step` 自动走下一步）上传调试包并引导用户在抖音 App 扫码验收；确认无误后再 `publish_game({ platform: "douyin", step: "publish" })` 打开投稿页（务必提醒用户**每个互动内容仅可投稿一次，投稿后不可覆盖更新**）。
        - 若本机未安装 `douyin-interact-bridge-cli`、尚未登录或返回 `reason: "not-whitelisted"`（`40380` 未开通使用资格），工具会自动导出合规 ZIP 到本机并返回抖音小站门户链接（及邀请码申请问卷链接）。可按下方指引征得同意后安装/登录 CLI，或把本地 ZIP 交给用户前往抖音小站门户手动上传。
        - 也可单独调用 `export_platform_package({ platform: "douyin" })` 仅导出合规 ZIP。
@@ -51,6 +52,14 @@ description: 当用户说要把网页游戏上架、发布、迁移或适配到 
 - **存档与页面关闭**：云存档可优先尝试 `window.toy?.getCloudStorage / setCloudStorage`（捕获未授权/离线异常并降级到 `localStorage`）；可注册 `window.toy?.onPageClose?.(cb)` 在离开时及时保存进度。
 - **打包与资源限制**：入口 `index.html` 解压后 ≤ 1 MiB（内嵌大脚本/图片拆成独立文件），常规总包 ≤ 50 MB，资源全部使用相对路径，避免未经 B 站授权的外部请求域名。
 - **官方工具与数据**：官方 CLI 叫 `toy`（Windows：`irm https://boss.hdslb.com/toy-cli/toy/install.ps1 | iex`；macOS/Linux：`curl -fsSL https://boss.hdslb.com/toy-cli/toy/install.sh | bash`，先看脚本再运行）。登录用 `toy login`（无权限到 https://www.bilibili.com/toy/intro 申请）。数据用 `get_game_data({platform:"bilibili", days})` 读取，截至昨天，次日留存晚 2 天结算。
+
+## itch.io 网页游戏
+
+- 检查根目录 index.html、资源路径大小写、普通 iframe 下的触屏和键盘启动。用 verify_runtime 在 phone 和 desktop 试跑。平台副本可自动解除已识别的 TapTap 启动等待。
+- 缺少 butler 时先征得同意，再按 https://itch.io/docs/butler/installing.html 安装到当前用户目录。保留同目录动态库。默认查找 PATH 和 ~/.local/share/itch-butler。未安装也可导出 ZIP。
+- 用户点击授权后由官方 butler 完成浏览器 OAuth，回到同一张卡片。不要索取密码、令牌、回调 URL 或授权文件。登录成功只简短提示用户核对项目，不再开卡。
+- 首次在 https://itch.io/game/new 创建 HTML 草稿，填写作品网址。确认频道和版本后用 butler 增量上传。中断或回执不全时先核对后台，不能盲目重发。
+- 上传成功只报告频道和构建编号，附作品页和 https://itch.io/dashboard 。提示在后台为对应文件勾选 This file will be played in the browser，核对移动端、内容声明和实际试玩，再由作者选择 Public。不能根据构建成功推断已公开。
 
 ## 小红书（`xiaohongshu` · 小工具）适配规范
 

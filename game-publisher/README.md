@@ -1,10 +1,10 @@
 # Game Publishing Studio (游戏发行台)
 
-Playtest, adapt, package, and publish HTML5 web games to **Bilibili Toy**, **TapTap Play**, **Xiaohongshu MiniTool**, and **Douyin Xiaozhan** directly inside Cindy—either from chat or from the side workbench—without mutating your original game files.
+Playtest, adapt, package, and publish HTML5 web games to **Bilibili Toy**, **TapTap Play**, **Xiaohongshu MiniTool**, **Douyin Xiaozhan**, and **itch.io** directly inside Cindy—either from chat or from the side workbench—without mutating your original game files.
 
 ## Highlights
 
-- **Isolated per-platform variants**: `start_platform_edit` / `save_platform_edit` maintain separate overlays per platform (`bilibili`, `taptap`, `xiaohongshu`, `douyin`) and automatically merge upstream updates from your original game while flagging conflicts.
+- **Isolated per-platform variants**: `start_platform_edit` / `save_platform_edit` maintain separate overlays per platform (`bilibili`, `taptap`, `xiaohongshu`, `douyin`, `itch`) and automatically merge upstream updates from your original game while flagging conflicts.
 - **Multi-platform preview & safe-area simulation**: Preview games across realistic Bilibili (normal / immersive / video-split), TapTap Play (real App shell + demo takeover telemetry), Xiaohongshu (capsule / legacy / creator / half-screen), and Douyin Xiaozhan (Feed / Detail dual-scene + `dy.*` mock SDK) viewports, including side-by-side comparison and LAN mobile preview.
 - **In-session end-to-end publishing**: Run `check_game`, `build_platform_package`, `export_platform_package`, and `publish_game` directly in chat with explicit per-call confirmation, receipts, preview links, and work IDs.
 - **Official CLI integration**:
@@ -25,3 +25,13 @@ Run the plugin test suite from the repository root:
 ```sh
 node --test .tests/game-publisher.test.mjs
 ```
+
+## itch.io HTML5
+
+Ask Cindy to publish to itch.io. The chat card uses [butler](https://itch.io/docs/butler/) on this computer. It reuses local authorization or lets you approve access in your browser. On Unix, the integrated login uses Python 3 or Expect for a terminal. You can also run `butler login` manually and refresh. No credentials go into chat.
+
+1. [Save an HTML project draft](https://itch.io/game/new) and enter its project URL in the card. The default channel is `html5`.
+2. Check the project and channel, then confirm the upload. The plugin runs a local dry run, checks the remote channel again and uploads only changes. An update to an existing public channel can reach players immediately. If the result is uncertain, check the dashboard before trying again.
+3. In the [dashboard](https://itch.io/dashboard), mark the uploaded file as playable in the browser, test the page and choose visibility. An upload receipt alone does not establish public access. See [HTML5 requirements](https://itch.io/docs/creators/html5).
+
+The optional workbench includes an embedded preview and ZIP export. Local export works without butler or login.

@@ -1,7 +1,7 @@
 {
   "name": "游戏发行台",
-  "description": "在对话或工作台直接试玩、自动适配、打包并上传网页游戏到 B 站、TapTap Play、小红书和抖音小站，并查看玩家数据。",
-  "whenToUse": "用户想试玩、检查网页小游戏，或说要把游戏上架、发布、上传、提交审核、迁移、适配到 B 站、TapTap Play、小红书、抖音小站时；想直接在对话里完成适配、打包、导出和上传发布，查看发布状态，或分析 B 站、TapTap Play 的玩家数据和评论时。",
+  "description": "在对话或工作台直接试玩、自动适配、打包并上传网页游戏到 B 站、TapTap Play、小红书、抖音小站和 itch.io，并查看玩家数据。",
+  "whenToUse": "用户想试玩、检查网页小游戏，或说要把游戏上架、发布、上传、提交审核、迁移、适配到 B 站、TapTap Play、小红书、抖音小站、itch.io 时；想直接在对话里完成适配、打包、导出和上传发布，查看发布状态，或分析 B 站、TapTap Play 的玩家数据和评论时。",
   "taskView": {
     "title": "游戏发行台"
   },
@@ -10,7 +10,7 @@
       "description": "在当前任务右侧打开游戏发行台工作台。仅在需要工作台或本地试玩时调用。小红书发布直接调用 publish_game。传 dir 可选定游戏文件夹，sample 可切换到本地示例，preview 可直达试玩。使用本机 Node 预览，Play 会从 play.taptap.com 获取并在用户目录缓存官方预览界面，不上传游戏。"
     },
     "get_publish_status": {
-      "description": "查看当前游戏在 B 站、TapTap Play、小红书、抖音小站的准备和发布状态。只读。"
+      "description": "查看当前游戏在 B 站、TapTap Play、小红书、抖音小站的准备和发布状态。只读。 也支持 itch.io HTML5。"
     },
     "check_game": {
       "description": "静态检查游戏文件、包体大小和平台规则（只读）。需要检查真实运行画面、报错、CSP 与安全区遮挡时请调用 verify_runtime。"
@@ -34,16 +34,22 @@
       "description": "为指定平台打包并执行官方预检（不会上传）。适配保存后可直接调用，核对包体大小和官方检查结果。"
     },
     "export_platform_package": {
-      "description": "在对话里直接导出指定平台的本机 ZIP 安装包（不上传），适用于小红书后台导入、抖音小站门户上传或 B 站手动上传。"
+      "description": "在对话里直接导出指定平台的本机 ZIP 安装包（不上传），适用于小红书后台导入、抖音小站门户上传或 B 站手动上传。 也支持 itch.io HTML5。"
     },
     "publish_game": {
-      "description": "发布游戏到 B 站、TapTap Play、小红书和抖音小站。小红书默认在当前对话展示发布卡片，无需打开工作台，登录有效则复用，否则在卡片扫码。step=status 打开进度卡片，不启动登录。用户确认项目管理、扫码并核对资料后由官方 CLI 提审。awaiting_user 仅代表等待用户操作。显式 upload 仅上传包，export 仅导出。 小红书 retry 仅限原样重试一次 30 分钟内明确被拒的已确认新作。"
+      "description": "发布游戏到 B 站、TapTap Play、小红书和抖音小站。小红书默认在当前对话展示发布卡片，无需打开工作台，登录有效则复用，否则在卡片扫码。step=status 打开进度卡片，不启动登录。用户确认项目管理、扫码并核对资料后由官方 CLI 提审。awaiting_user 仅代表等待用户操作。显式 upload 仅上传包，export 仅导出。 小红书 retry 仅限原样重试一次 30 分钟内明确被拒的已确认新作。 itch.io 通过 butler 在对话核对授权、网址及频道，确认后上传，status 仅查询。上传不代表公开。"
     },
     "red_session_read": {
       "description": "发布卡片查询本项目的登录、作品、素材和审核进度。"
     },
     "red_session_action": {
       "description": "仅由当前发布卡片操作连接、取消扫码、保存资料、确认试玩或提审、打开工作台。"
+    },
+    "itch_session_read": {
+      "description": "读取本机 butler 授权状态和 itch.io 频道进度。"
+    },
+    "itch_session_action": {
+      "description": "在对话卡片授权、导出、确认上传到 itch.io 或核对上次回执。"
     }
   }
 }

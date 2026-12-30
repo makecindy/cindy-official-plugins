@@ -2,12 +2,12 @@
   "schemaVersion": 3,
   "id": "game-publisher",
   "name": "游戏发行台",
-  "version": "0.19.1",
+  "version": "0.20.0",
   "author": "xuzini-xzn",
   "minCindyVersion": "0.1.212",
-  "releaseNotes": "小红书支持在对话中扫码登录、手机试玩、提审和自动跟进。新增抖音小站发布、运行检查和素材设置，改进手机端试玩卡片与 TapTap Play 发布流程。",
-  "description": "在对话或工作台直接试玩、自动适配、打包并上传网页游戏到 B 站、TapTap Play、小红书和抖音小站，并查看玩家数据。",
-  "whenToUse": "用户想试玩、检查网页小游戏，或说要把游戏上架、发布、上传、提交审核、迁移、适配到 B 站、TapTap Play、小红书、抖音小站时；想直接在对话里完成适配、打包、导出和上传发布，查看发布状态，或分析 B 站、TapTap Play 的玩家数据和评论时。",
+  "releaseNotes": "新增 itch.io 对话发布。支持官方 butler 授权、HTML5 预检、频道增量上传和回执核对，也可离线导出 ZIP。",
+  "description": "在对话或工作台直接试玩、自动适配、打包并上传网页游戏到 B 站、TapTap Play、小红书、抖音小站和 itch.io，并查看玩家数据。",
+  "whenToUse": "用户想试玩、检查网页小游戏，或说要把游戏上架、发布、上传、提交审核、迁移、适配到 B 站、TapTap Play、小红书、抖音小站、itch.io 时；想直接在对话里完成适配、打包、导出和上传发布，查看发布状态，或分析 B 站、TapTap Play 的玩家数据和评论时。",
   "readme": {
     "en": "README.md",
     "zh-CN": "README.zh-CN.md"
@@ -38,7 +38,8 @@
               "taptap",
               "bilibili",
               "xiaohongshu",
-              "douyin"
+              "douyin",
+              "itch"
             ],
             "description": "查看指定平台的试玩界面时传入"
           },
@@ -52,7 +53,7 @@
     },
     {
       "name": "get_publish_status",
-      "description": "查看当前游戏在 B 站、TapTap Play、小红书、抖音小站的准备和发布状态。只读。",
+      "description": "查看当前游戏在 B 站、TapTap Play、小红书、抖音小站的准备和发布状态。只读。 也支持 itch.io HTML5。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -76,7 +77,8 @@
               "bilibili",
               "taptap",
               "xiaohongshu",
-              "douyin"
+              "douyin",
+              "itch"
             ],
             "description": "省略则检查原版"
           }
@@ -97,7 +99,8 @@
               "taptap",
               "bilibili",
               "xiaohongshu",
-              "douyin"
+              "douyin",
+              "itch"
             ],
             "description": "要检查的平台版本，省略则检查 original"
           },
@@ -212,7 +215,8 @@
               "bilibili",
               "taptap",
               "xiaohongshu",
-              "douyin"
+              "douyin",
+              "itch"
             ]
           }
         },
@@ -234,7 +238,8 @@
               "bilibili",
               "taptap",
               "xiaohongshu",
-              "douyin"
+              "douyin",
+              "itch"
             ]
           }
         },
@@ -256,7 +261,8 @@
               "bilibili",
               "taptap",
               "xiaohongshu",
-              "douyin"
+              "douyin",
+              "itch"
             ]
           },
           "dir": {
@@ -272,7 +278,7 @@
     },
     {
       "name": "export_platform_package",
-      "description": "在对话里直接导出指定平台的本机 ZIP 安装包（不上传），适用于小红书后台导入、抖音小站门户上传或 B 站手动上传。",
+      "description": "在对话里直接导出指定平台的本机 ZIP 安装包（不上传），适用于小红书后台导入、抖音小站门户上传或 B 站手动上传。 也支持 itch.io HTML5。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -281,7 +287,8 @@
             "enum": [
               "bilibili",
               "xiaohongshu",
-              "douyin"
+              "douyin",
+              "itch"
             ]
           },
           "dir": {
@@ -297,7 +304,7 @@
     },
     {
       "name": "publish_game",
-      "description": "发布游戏到 B 站、TapTap Play、小红书和抖音小站。小红书默认在当前对话展示发布卡片，无需打开工作台，登录有效则复用，否则在卡片扫码。step=status 打开进度卡片，不启动登录。用户确认项目管理、扫码并核对资料后由官方 CLI 提审。awaiting_user 仅代表等待用户操作。显式 upload 仅上传包，export 仅导出。 小红书 retry 仅限原样重试一次 30 分钟内明确被拒的已确认新作。",
+      "description": "发布游戏到 B 站、TapTap Play、小红书和抖音小站。小红书默认在当前对话展示发布卡片，无需打开工作台，登录有效则复用，否则在卡片扫码。step=status 打开进度卡片，不启动登录。用户确认项目管理、扫码并核对资料后由官方 CLI 提审。awaiting_user 仅代表等待用户操作。显式 upload 仅上传包，export 仅导出。 小红书 retry 仅限原样重试一次 30 分钟内明确被拒的已确认新作。 itch.io 通过 butler 在对话核对授权、网址及频道，确认后上传，status 仅查询。上传不代表公开。",
       "approval": "each-call",
       "parameters": {
         "type": "object",
@@ -308,7 +315,8 @@
               "bilibili",
               "taptap",
               "xiaohongshu",
-              "douyin"
+              "douyin",
+              "itch"
             ]
           },
           "step": {
@@ -322,7 +330,7 @@
               "retry",
               "status"
             ],
-            "description": "省略时自动执行该平台的下一步（B 站先 preview 再 submit，Play 为 publish，小红书直接在对话中连接与提审，status 仅用于打开小红书进度卡片，抖音小站先 upload 再 publish 否则自动导出 ZIP）。retry 需填写原名称和 retryChoices，不得改定价或权限。"
+            "description": "省略时自动执行该平台的下一步（B 站先 preview 再 submit，Play 为 publish，小红书直接在对话中连接与提审，status 只读打开小红书或 itch.io 进度卡片，抖音小站先 upload 再 publish 否则自动导出 ZIP）。retry 需填写原名称和 retryChoices，不得改定价或权限。"
           },
           "title": {
             "type": "string",
@@ -338,7 +346,7 @@
           },
           "workId": {
             "type": "string",
-            "description": "可选，B 站更新已有作品或抖音小站更新未投稿任务时填入编号"
+            "description": "可选，B 站更新已有作品或抖音小站更新未投稿任务时填入编号。itch.io 填作者/作品或作品页网址，也可在卡片填写。"
           },
           "submitForReview": {
             "type": "boolean",
@@ -389,6 +397,14 @@
               "advancedAbilities"
             ],
             "additionalProperties": false
+          },
+          "channel": {
+            "type": "string",
+            "description": "itch.io 上传频道，默认 html5。"
+          },
+          "version": {
+            "type": "string",
+            "description": "itch.io 可选版本号，如 1.0.0。"
           }
         },
         "required": [
@@ -548,6 +564,89 @@
         ],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "itch_session_read",
+      "description": "读取本机 butler 授权状态和 itch.io 频道进度。",
+      "approval": "auto",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "gameKey": {
+            "type": "string"
+          },
+          "flow": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "state",
+              "status"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "gameKey",
+          "flow"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "itch_session_action",
+      "description": "在对话卡片授权、导出、确认上传到 itch.io 或核对上次回执。",
+      "approval": "each-call",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "gameKey": {
+            "type": "string"
+          },
+          "flow": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "attemptId": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "login",
+              "cancel",
+              "upload",
+              "export",
+              "received",
+              "missing"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "gameKey",
+          "flow"
+        ],
+        "additionalProperties": false
+      }
     }
   ],
   "taskView": {
@@ -582,7 +681,7 @@
       {
         "dir": "skills/publish-web-game",
         "name": "publish-web-game",
-        "description": "当用户说要把网页游戏上架、发布、迁移或适配到 B 站、TapTap Play、小红书或抖音小站，或要修复平台发布问题、合并改动、安装登录官方工具时使用。"
+        "description": "当用户说要把网页游戏上架、发布、迁移或适配到 B 站、TapTap Play、小红书、抖音小站或 itch.io，或要修复平台发布问题、合并改动、安装登录官方工具时使用。"
       }
     ]
   },
@@ -612,6 +711,16 @@
           ]
         },
         "red_session_action": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "itch_session_read": {
+          "visibility": [
+            "app"
+          ]
+        },
+        "itch_session_action": {
           "visibility": [
             "app"
           ]

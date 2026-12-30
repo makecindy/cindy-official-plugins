@@ -120,7 +120,7 @@
 #page .share {border:1px solid var(--line);margin:0;box-shadow:0 8px 48px #0003}
 #toast {z-index:90}
 .platform-grid {height:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));background:var(--canvas);gap:1px}
-@media(min-width:1320px) {.platform-grid {grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(min-width:1320px) {.platform-grid {grid-template-columns:repeat(5,minmax(0,1fr))}}
 .platform-grid>section {min-width:0;display:flex;flex-direction:column;box-shadow:0 0 0 1px var(--edge)}
 .platform-grid>section>.trial-row {padding:10px 14px;background:var(--card);font-size:13px}
 .platform-grid>section>.trial-row button {font-size:12px;padding:3px 9px;min-height:28px}

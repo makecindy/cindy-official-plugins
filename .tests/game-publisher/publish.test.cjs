@@ -429,12 +429,12 @@ test('游戏自带封面时直接用它，换游戏后仍能在列表里看到',
   assert.match(service.thumbImage(S, seen.thumb).image, /^data:image\/webp/);
 });
 
-test('当前四个平台就绪，旧的未知平台记录和遗留目录不影响使用', async () => {
+test('当前五个平台就绪，旧的未知平台记录和遗留目录不影响使用', async () => {
   put('.publish/platforms/legacy-channel/project/game/index.html', 'old');
   const game = service.current(S);
   service.updateRecord(game, 'legacy-channel', (item) => { item.attempts.push({ step: 'draft', state: 'done', at: '2026-12-01' }); });
   const state = await service.state(S);
-  assert.deepEqual(state.platforms.map((p) => p.id), ['bilibili', 'taptap', 'xiaohongshu', 'douyin']);
+  assert.deepEqual(state.platforms.map((p) => p.id), ['bilibili', 'taptap', 'xiaohongshu', 'douyin', 'itch']);
   assert.equal(state.activity.length, 0);
   assert.throws(() => service.startEdit(S, 'legacy-channel'), code('BAD_PLATFORM'));
   assert.equal(fs.readFileSync(path.join(dir, '.publish/platforms/legacy-channel/project/game/index.html'), 'utf8'), 'old');
@@ -2514,4 +2514,117 @@ test('小红书审核进度在手机卡片显示实际状态，进入对话时�
   assert.equal(sent[0].target.id,S);
   assert.match(sent[0].text,/step=status/);
   assert.ok(!h.requests.some(r=>r.method==='publishSession'||r.method==='redStart'));
+});
+
+const {ItchSession,target:itchTarget}=require('../../game-publisher/worker/itch-session.cjs');
+const itchCli=require('../../game-publisher/platforms/itch.cjs');
+const {oauthURL}=require('../../game-publisher/worker/itch-login.cjs');
+
+test('itch.io 只接受作品网址、合法频道及 butler 官方回调',()=>{
+  assert.equal(itchTarget({project:'https://Artist.itch.io/demo/'}).project,'artist/demo');
+  assert.equal(itchTarget({project:'artist/demo'}).channel,'html5');
+  for(const project of ['https://x.itch.io.evil.com/game','artist/demo?key=123','--help/demo','a/b:c','a/../b']){
+    assert.throws(()=>itchTarget({project}),code('INVALID'));
+  }
+  for(const channel of ['--help','foo:bar','with space'])assert.throws(()=>itchTarget({project:'a/b',channel}),code('INVALID'));
+  const url='https://itch.io/user/oauth?client_id=butler&response_type=token&scope=wharf&redirect_uri=http%3A%2F%2F127.0.0.1%3A45678%2Foauth%2Fcallback';
+  assert.ok(oauthURL(url));
+  assert.equal(oauthURL(url.replace('127.0.0.1','evil.com')),null);
+  assert.equal(oauthURL(url+'&scope=other'),null);
+  assert.equal(oauthURL(url.replace('itch.io','itch.io.evil.org')),null);
+});
+
+test('itch.io 支持无 CLI 导出，独立 iframe 启动仅修改目标副本',async()=>{
+  const js='const embedded=parent!==window;\nconst session={running:!embedded};\n// __g:1 __h';
+  put('game.js',js);
+  const g=service.current(S);
+  assert.match(service.analyse(g,'itch').files.get('game.js').toString(),/embedded=false/);
+  assert.equal(fs.readFileSync(path.join(dir,'game.js'),'utf8'),js);
+  assert.equal(service.analyse(g,'taptap').files.get('game.js').toString(),js);
+  const r=await service.publishSession(S,{platform:'itch',exportOnly:true});
+  assert.equal(r.mode,'export');
+  assert.ok(fs.existsSync(r.file));
+  assert.equal(writes().length,0);
+  await assert.rejects(service.publishSession(S,{platform:'itch',step:'upload'}),code('BAD_STEP'));
+  await assert.rejects(service.prepareAction(S,'itch','itchPush',g.key),code('BAD_STEP'));
+  assert.ok(itchCli.checks(new Map([['a'.repeat(241),Buffer.from('')],['secret.pem',Buffer.from('')]])).every(i=>i.level==='error'));
+});
+
+function itchSetup(t) {
+  const p={session:S,gameKey:service.current(S).key,flow:require('node:crypto').randomUUID(),project:'artist/demo',channel:'html5',version:'1.2.3'};
+  const fake={identity:'A',head:null,writes:[],pending:null};
+  t.mock.method(itchCli,'find',()=>({command:'butler',prefix:[]}));
+  t.mock.method(itchCli,'verify',async()=>({direct:true,issues:[],verification:'butler-dry-run'}));
+  const app=new ItchSession(service,{identity:()=>fake.identity,run:async(tool,args)=>{
+    const json=value=>({code:0,stdout:'{"type":"log"}\n'+JSON.stringify({type:'result',value})+'\n',stderr:''});
+    if(args[1]==='status')return json({target:'artist/demo',channels:[{name:'html5',head:fake.head,pending:fake.pending}]});
+    fake.writes.push(args);
+    return fake.response||json({buildId:321,skipped:false,dryRun:false,channel:'html5'});
+  }});
+  app.open(p);
+  return {app,p,fake};
+}
+test('itch.io 授权跟进仅一次，进度卡、跨会话和过期卡均不能写入',async t=>{
+  const {app,p}=itchSetup(t);
+  let finish,notifications=0;
+  app.login=(tool,done)=>{finish=done;return {started:Promise.resolve({url:'https://itch.io'})};};
+  app.notify=()=>notifications++;
+  await app.connect(p);finish(true);
+  assert.equal(notifications,1);
+  assert.ok(app.receipt(p).ref);
+  assert.ok(!app.receipt(p).ref);
+  assert.throws(()=>app.state({...p,session:'another'}),code('STALE'));
+  const q={...p,flow:'read',status:true};
+  app.open(q);
+  await assert.rejects(app.prepare(q),code('READ_ONLY'));
+  assert.throws(()=>app.connect(q),code('READ_ONLY'));
+  app.flows.get(p.flow).expires=0;
+  assert.throws(()=>app.state(p),code('STALE'));
+});
+
+test('itch.io 确认绑定账号、频道、包指纹与本地源文件，过期或并发更新不能上传',async t=>{
+  const {app,p,fake}=itchSetup(t);
+  let a=await app.prepare(p);
+  fake.identity='B';
+  await assert.rejects(app.start({...p,ticket:a.ticket}),code('STALE'));
+  a=await app.prepare(p);
+  fake.head={id:123,state:'completed'};
+  await assert.rejects(app.start({...p,ticket:a.ticket}),code('STALE'));
+  a=await app.prepare(p);
+  fs.appendFileSync(service.record(service.current(S)).platforms.itch.build.path,'changed');
+  await assert.rejects(app.start({...p,ticket:a.ticket}),code('STALE'));
+  a=await app.prepare(p);
+  put('game.js','new game');
+  await assert.rejects(app.start({...p,ticket:a.ticket}),code('STALE'));
+  fake.pending={id:456};
+  await assert.rejects(app.prepare(p),code('BUSY'));
+  assert.equal(fake.writes.length,0);
+});
+
+test('itch.io 上传和状态回读、重复防护、频道可见性保持独立',async t=>{
+  const {app,p,fake}=itchSetup(t);
+  const a=await app.prepare(p);
+  assert.match(a.confirm.body,/artist\.itch\.io\/demo/);
+  assert.equal(fake.writes.length,0);
+  await app.start({...p,ticket:a.ticket});
+  await app.lastJob;
+  assert.equal(fake.writes.length,1);
+  assert.deepEqual(fake.writes[0].slice(3),['artist/demo:html5','--if-changed','--userversion','1.2.3']);
+  assert.equal(last('itch').receipt.buildId,321);
+  fake.head={id:321,state:'completed'};
+  await assert.rejects(app.start({...p,ticket:a.ticket}),code('STALE'));
+  await assert.rejects(app.prepare(p),code('DUPLICATE'));
+  assert.doesNotMatch(service.view(service.current(S),itchCli).headline,/已上线/);
+  assert.equal(fake.writes.length,1);
+});
+
+test('itch.io 中断后禁止重发，CLI 日志和授权信息不写入回执',async t=>{
+  const {app,p,fake}=itchSetup(t);
+  fake.response={code:1,timedOut:true,stdout:'secret',stderr:'secret'};
+  const a=await app.prepare(p);
+  await app.start({...p,ticket:a.ticket});await app.lastJob;
+  assert.equal(last('itch').state,'unknown');
+  assert.doesNotMatch(JSON.stringify(last('itch')),/secret/);
+  await assert.rejects(app.prepare(p),code('UNKNOWN_RESULT'));
+  assert.equal(fake.writes.length,1);
 });
