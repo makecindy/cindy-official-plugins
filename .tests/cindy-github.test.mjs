@@ -10120,7 +10120,7 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
     });
     assert.equal(createAttempts[1].targetSessionId, undefined);
     // Dedicated schedule created from publishedHere carries inherited ordinary fix/push authorization (excluding force-push & merge).
-    assert.match(createAttempts[1].prompt, /已继承对该 PR 分支常规修复与推送的授权（不含强推与合并）/);
+    assert.match(createAttempts[1].prompt, /已继承对该 PR 分支常规修复与推送、基于事实回复评审意见以及标记已处理或已过时评审线程为已解决的授权（不含强推与合并）/);
     // Source card shows live following + Open follow-up task button, and suppresses archive button on multi-PR source session.
     const pr2Html = rt.lastCard(pr2.callId).html;
     assert.match(pr2Html, /data-ghost-live-label="跟进中"/);
@@ -10208,7 +10208,7 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
     const restartedId = savedCard(rt, adopted.callId).scheduleId;
     assert.ok(restartedId);
     assert.equal(rows.get(restartedId).targetSessionId, 'dedicated-s-3');
-    assert.match(rows.get(restartedId).prompt, /已继承对该 PR 分支常规修复与推送的授权（不含强推与合并）/);
+    assert.match(rows.get(restartedId).prompt, /已继承对该 PR 分支常规修复与推送、基于事实回复评审意见以及标记已处理或已过时评审线程为已解决的授权（不含强推与合并）/);
   }
 
   // 5) independentFollow=true and goal_active=true natively start dedicated sessions and skip source rename.
@@ -10271,7 +10271,7 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
     assert.equal(rt.agentRuns.length, 0);
     assert.equal(savedCard(rt, unfollowed.callId).scheduleTargetSessionId, 'dedicated-s-2');
     assert.equal(rows.get('sch-2').targetSessionId, 'dedicated-s-2');
-    assert.match(rows.get('sch-2').prompt, /已继承对该 PR 分支常规修复与推送的授权（不含强推与合并）/);
+    assert.match(rows.get('sch-2').prompt, /已继承对该 PR 分支常规修复与推送、基于事实回复评审意见以及标记已处理或已过时评审线程为已解决的授权（不含强推与合并）/);
   }
 
   // 6b) Viewing an existing PR (not publishedHere) and starting dedicated follow-up via per-PR independentFollow
@@ -10291,7 +10291,7 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
     await rt.click(viewed.callId, 'prset:followMode:independent');
     await rt.click(viewed.callId, 'pr:follow');
     assert.equal(rows.get('sch-1').targetSessionId, 'dedicated-s-1');
-    assert.doesNotMatch(rows.get('sch-1').prompt, /已继承对该 PR 分支常规修复与推送的授权/);
+    assert.doesNotMatch(rows.get('sch-1').prompt, /已继承对该 PR 分支常规修复与推送/);
     assert.match(rows.get('sch-1').prompt, /首次运行时用 pr_card 接管本 PR 卡片/);
 
     const adopted = await rt.tool({
@@ -10314,7 +10314,7 @@ test('native dedicatedSession provisions independent follow-up for multi-PR sess
     const restartedId = savedCard(rt, adopted.callId).scheduleId;
     assert.ok(restartedId);
     assert.equal(rows.get(restartedId).targetSessionId, 'dedicated-s-2');
-    assert.doesNotMatch(rows.get(restartedId).prompt, /已继承对该 PR 分支常规修复与推送的授权/);
+    assert.doesNotMatch(rows.get(restartedId).prompt, /已继承对该 PR 分支常规修复与推送/);
     assert.match(rows.get(restartedId).prompt, /首次运行时用 pr_card 接管本 PR 卡片/);
 
     const adoptedAgain = await rt.tool({
@@ -15795,8 +15795,10 @@ test('same-session published PR follow-up carries publishFixAuth in prompt and p
   // 1) Published PR in same session (independentFollow=false) gets prPublishedFollowPrompt across locales,
   //    retains scheduleDefaults / card-id extraction, and supports native Pause/Resume + model sync.
   for (const [locale, expectedAuth, expectedCardPrefix] of [
-    ['zh-CN', /本任务发布了该 PR，已有对该 PR 分支常规修复与推送的授权（不含强推与合并）/, 'PR 卡片：'],
-    ['en', /This task published this PR and holds authorization for ordinary \(non-force-push\) fix commits and pushes to this PR’s branch \(not force-push or merge\)/, 'PR card: '],
+    ['zh-CN', /本任务发布了该 PR，已有对该 PR 分支常规修复与推送、基于事实回复评审意见以及标记已处理或已过时评审线程为已解决的授权（不含强推与合并）/, 'PR 卡片：'],
+    ['en', /This task published this PR and holds authorization for ordinary \(non-force-push\) fix commits and pushes to this PR’s branch, factual review replies, and resolving handled or outdated review threads on this PR \(not force-push or merge\)/, 'PR card: '],
+    ['ja', /このタスクはこの PR を公開しており、この PR ブランチへの通常の修正コミットとプッシュ、レビューコメントへの事実に基づく返信、および対応済みまたは古いレビュースレッドの解決権限を持っています（強制プッシュとマージは除く）/, 'PR カード：'],
+    ['ko', /이 작업은 이 PR을 게시했으며 이 PR 브랜치에 대한 일반 수정 커밋 및 푸시, 리뷰 코멘트에 대한 사실 기반 답글 작성, 처리되었거나 오래된 리뷰 스레드 해결 권한을 보유합니다\(강제 푸시 및 병합 제외\)/, 'PR 카드: '],
   ]) {
     const { hostApi, rows } = followScheduler();
     const rt = createPrRuntime({
@@ -15854,8 +15856,30 @@ test('same-session published PR follow-up carries publishFixAuth in prompt and p
     assert.equal(card.following, true);
     assert.ok(card.scheduleId);
     assert.equal(card.publishFixAuth, undefined);
-    assert.doesNotMatch(rows.get(card.scheduleId).prompt, /已有对该 PR 分支常规修复与推送的授权/);
+    assert.doesNotMatch(rows.get(card.scheduleId).prompt, /已有对该 PR 分支常规修复与推送/);
     assert.ok(card.scheduleDefaults, 'plain prFollowPrompt still preserves card provenance');
+  }
+
+  // 3) Pre-upgrade persisted schedules with earlier publishFixAuth prompt wording remain recognized by isCardFollowPrompt.
+  {
+    const rt = createPrRuntime({ locale: 'zh-CN', github: prGraphql({ number: 217 }) });
+    const card = { id: 'card-legacy-1', repo: 'octo/repo', pr: { number: 217 } };
+    const dir = '/tmp/cindy-github/skills/pr';
+    const legacyPrompts = [
+      `使用 PR 技能跟进 https://github.com/octo/repo/pull/217（后台轮次）。先阅读 ${dir}/SKILL.md 并按第 5 节执行。PR 卡片：${card.id}。本任务发布了该 PR，已有对该 PR 分支常规修复与推送的授权（不含强推与合并）。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。`,
+      `使用 PR 技能跟进 https://github.com/octo/repo/pull/217（后台轮次）。先阅读 ${dir}/SKILL.md 并按第 5 节执行。首次运行时用 pr_card 接管本 PR 卡片。本任务由原发布任务解耦而来，已继承对该 PR 分支常规修复与推送的授权（不含强推与合并）。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。`,
+      `Follow https://github.com/octo/repo/pull/217 with the PR Skill (background round). Read ${dir}/SKILL.md and follow section 5. PR card: ${card.id}. This task published this PR and holds authorization for ordinary (non-force-push) fix commits and pushes to this PR’s branch (not force-push or merge). Respect the user’s instructions in this task and keep replies and notifications in this task’s language.`,
+      `Follow https://github.com/octo/repo/pull/217 with the PR Skill (background round). Read ${dir}/SKILL.md and follow section 5. On the first round, call pr_card to adopt this PR card in this task. This task was decoupled from the publishing task and inherits authorization for ordinary (non-force-push) fix commits and pushes to this PR’s branch (not force-push or merge). Respect the user’s instructions in this task and keep replies and notifications in this task’s language.`,
+      `PR スキルで https://github.com/octo/repo/pull/217 をフォローします（バックグラウンドラウンド）。${dir}/SKILL.md を読み、セクション 5 に従って実行してください。PR カード：${card.id}。このタスクはこの PR を公開しており、この PR ブランチへの通常の修正コミットとプッシュの権限を持っています（強制プッシュとマージは除く）。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。`,
+      `PR スキルで https://github.com/octo/repo/pull/217 をフォローします（バックグラウンドラウンド）。${dir}/SKILL.md を読み、セクション 5 に従って実行してください。初回実行時は pr_card でこの PR カードを引き継いでください。このタスクは元の公開タスクから分離されており、この PR ブランチへの通常の修正コミットとプッシュの権限を引き継いでいます（強制プッシュとマージは除く）。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。`,
+      `PR 스킬로 https://github.com/octo/repo/pull/217 을(를) 추적합니다(백그라운드 라운드). ${dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. PR 카드: ${card.id}. 이 작업은 이 PR을 게시했으며 이 PR 브랜치에 대한 일반 수정 커밋 및 푸시 권한을 보유합니다(강제 푸시 및 병합 제외). 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.`,
+      `PR 스킬로 https://github.com/octo/repo/pull/217 을(를) 추적합니다(백그라운드 라운드). ${dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. 첫 실행 시 pr_card로 이 PR 카드를 이 작업으로 인수하세요. 이 작업은 원래 게시 작업에서 분리되었으며 이 PR 브랜치에 대한 일반 수정 커밋 및 푸시 권한을 상속합니다(강제 푸시 및 병합 제외). 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.`,
+    ];
+    for (const legacyPrompt of legacyPrompts) {
+      assert.equal(rt.context.isCardFollowPrompt(legacyPrompt, card, dir), true);
+    }
+    assert.equal(rt.context.extractCardIdFromFollowPrompt(legacyPrompts[0]), card.id);
+    assert.equal(rt.context.extractCardIdFromFollowPrompt(legacyPrompts[2]), card.id);
   }
 });
 

@@ -22,3 +22,14 @@ test('PR follow-up guidance separates readiness from authorization to pause', ()
   assert.match(schedule.prompt, /SKILL\.md.*section 5/);
   assert.match(setup, /Do not add or forward[^\n]+as a schedule stop instruction/);
 });
+
+test('PR follow-up guidance includes factual review replies and thread resolution under publish fix authorization', () => {
+  const skill = read('SKILL.md');
+  const fixRound = read('references/fix-round.md');
+
+  assert.match(skill, /factual review replies, and resolving handled or outdated review threads on that PR reuse that authorization without asking again each round/);
+  assert.match(skill, /not pushing or resolving threads/);
+  assert.match(fixRound, /publish fix authorization.*post short, factual review replies and resolve handled or outdated threads/s);
+  assert.match(fixRound, /no extra per-round confirmation needed for short, factual replies and thread resolution/);
+  assert.match(fixRound, /read-only follow-up reports the threads without resolving them/);
+});
