@@ -33,6 +33,13 @@ function makeFakeChild() {
   return child;
 }
 
+// Fake children carry no real handles and maintenance deadlines are unref'd.
+// Hold the test event loop open so timer-driven operations still run on Windows.
+function holdEventLoop(t) {
+  const keepAlive = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(keepAlive));
+}
+
 function startWorker(env) {
   const child = spawn(process.execPath, [workerPath], {
     env: testEnv(env),
@@ -240,7 +247,8 @@ test('cli maintenance refuses an update when the resolved path differs from the 
   assert.equal(commandCalls, 0);
 });
 
-test('cli maintenance bounds update checks with one total deadline', async () => {
+test('cli maintenance bounds update checks with one total deadline', async (t) => {
+  holdEventLoop(t);
   const signals = [];
   const manager = createCliMaintenance({
     resolveKiroChoice: (options) => new Promise((resolve) => {
@@ -302,7 +310,8 @@ test('cli maintenance binds post-update verification to the updated path', async
   assert.deepEqual(verifiedPaths, ['/fake/A/kiro-cli']);
 });
 
-test('cli maintenance times out updates, kills the child, and rejects unverifiable updates', async () => {
+test('cli maintenance times out updates, kills the child, and rejects unverifiable updates', async (t) => {
+  holdEventLoop(t);
   const child = makeFakeChild();
   let killedSignal = null;
   const notifications = [];
