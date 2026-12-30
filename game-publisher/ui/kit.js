@@ -166,8 +166,11 @@ function call(method, params = {}, { timeout = 60_000 } = {}) {
   const reqId = crypto.randomUUID();
   return new Promise((resolve, reject) => {
     const message = { type: 'request', reqId, method, params: { ...params, session } };
+    // Keep QR images, account details and review receipts out of other task views.
+    const replies = ['redPoll','redForm','redResult','redReviewStatus'].includes(method) ? new BroadcastChannel('game-publisher-red-'+reqId) : null;
+    if (replies) replies.onmessage = ({data}) => pending.get(reqId)?.done(data);
     const repeat = setInterval(() => { wake(); channel.postMessage(message); }, 900);
-    const finish = (done) => { clearInterval(repeat); clearTimeout(timer); pending.delete(reqId); done(); };
+    const finish = (done) => { clearInterval(repeat); clearTimeout(timer); replies?.close(); pending.delete(reqId); done(); };
     const timer = setTimeout(() => finish(() => reject(new Error('Cindy 没有回应，请稍后再试。'))), timeout);
     pending.set(reqId, {
       ack: () => clearInterval(repeat),

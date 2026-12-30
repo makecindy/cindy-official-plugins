@@ -46,6 +46,7 @@ class Service {
     this.playwrightOverride = playwright;
     this.home = T.dataHome();
     this.games = new Map();
+    this.red = new (require('./red-publish.cjs').RedPublish)(this);
     this.statuses = new Map();
     this.analyses = new Map();
     this.signatures = new Map();
@@ -806,7 +807,7 @@ class Service {
       build: effectiveBuild ? { verification: effectiveBuild.verification, direct: Boolean(effectiveBuild.direct), bytes: effectiveBuild.bytes, ...(effectiveBuild.unpackedBytes != null ? { unpackedBytes: effectiveBuild.unpackedBytes } : {}), files: effectiveBuild.files, createdAt: effectiveBuild.createdAt } : null,
       history: attempts.slice(-6).reverse().map((a) => ({
         stepId:a.step, digest:a.digest || null, current:!!build && a.buildId===build.id && a.settings===key,
-        step: a.step==='export'?'导出 ZIP':platform.steps({ build: { direct: true } }).find((s) => s.id === a.step)?.label || a.step, state: a.state, at: a.endedAt || a.startedAt, message: a.message || a.receipt?.summary || '', url: a.receipt?.url || null,
+        step: a.step==='redSubmit'?'小红书提审':a.step==='redPreview'?'小红书试玩':a.step==='export'?'导出 ZIP':platform.steps({ build: { direct: true } }).find((s) => s.id === a.step)?.label || a.step, state: a.state, at: a.endedAt || a.startedAt, message: a.message || a.receipt?.summary || '', url: a.receipt?.url || null,
       })),
     };
     const result = (tone, headline, next, more = {}) => ({ ...base, tone, headline, next, issues: [], ...more });
@@ -821,6 +822,26 @@ class Service {
     const errors = errorsIn(plan.issues);
     if (errors.length) return result('todo', `有 ${errors.length} 个问题要先解决`, cindy('fix', '让 Cindy 修复'), { issues: plan.issues });
     if (!status) return result('busy', '正在查看登录状态', null, { issues: plan.issues });
+    if (platform.id === 'xiaohongshu' && !status.installed) {
+      return {...install(),issues:plan.issues,alternate:{kind:'export',step:'export',label:'导出 ZIP'}};
+    }
+    if (platform.id === 'xiaohongshu' && status.installed && !status.cliWindowsFchmod) {
+      const submitted=attempts.slice().reverse().find(a=>a.step==='redSubmit' && a.state==='done' && a.receipt?.workId && a.digest===plan.packageHash);
+      const next={kind:'red',label:submitted?'查看审核进度':'发布到小红书'};
+      const extra={issues:plan.issues,alternate:{kind:'export',step:'export',label:'导出 ZIP'}};
+      base.stages.splice(2,1,{label:'登录',done:status.loggedIn===true},{label:'送审',done:Boolean(submitted)});
+      if(submitted){
+        const phase=submitted.review?.phase;
+        const headline={live:'已上线',reviewing:'审核中',approved:'审核通过，等待上线',rejected:'审核未通过',withdrawn:'已撤回',offline:'已下架',different:'平台版本已变化'}[phase]||'已提交审核';
+        const tone=['rejected','withdrawn','offline','different'].includes(phase)?'warn':'done';
+        const detail=phase?'上次查询 · v'+submitted.receipt.version+' · 作品编号 '+submitted.receipt.workId:submitted.receipt.summary;
+        return result(tone,headline,next,{...extra,workId:submitted.receipt.workId,detail});
+      }
+      if(last?.state==='failed' && last.step?.startsWith('red'))return result('warn','上次没有成功',next,{...extra,detail:last.message});
+      if(status.agentManagement==='off')return result('todo','首次连接小红书',next,{...extra,detail:'允许管理本项目后，用小红书 App 扫码登录。'});
+      if(!status.loggedIn)return result('todo','登录小红书',next,{...extra,detail:'扫码后继续，不需要打开浏览器。'});
+      return result('ready','可以发布到小红书',next,{...extra,detail:'确认资料后自动打包、上传并提交审核。'});
+    }
     if (needTool) return { ...install(), issues: plan.issues };
     if (status.blocked && !platform.toolOptional) return result('warn', '账号还没开通', { kind: 'link', url: status.blocked.url, label: status.blocked.label }, { detail: status.blocked.text, issues: plan.issues });
     const loginNeeded = !platform.toolOptional || status.loggedIn;
@@ -1380,7 +1401,7 @@ class Service {
 
   stopShare() { this.preview.stopShare(); return { ok: true }; }
 
-  close() { this.preview.stop(); }
+  close() { this.red.close(); this.preview.stop(); }
 }
 
 function imageType(data) {

@@ -1,0 +1,28 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{font:14px/1.6 system-ui;margin:16px;color:light-dark(#222,#eee);color-scheme:light dark;overflow-wrap:anywhere}button{font:inherit}</style>
+<body><div role="status">正在打开游戏发行台…</div><button hidden>重试</button>
+<script type="module">
+import {App} from '@modelcontextprotocol/ext-apps';
+const note=document.querySelector('div'),retry=document.querySelector('button');
+let app;
+async function connect(){
+  retry.hidden=true;
+  await app?.close().catch(()=>{});
+  app=new App({name:'游戏发行台',version:'0.19.1'});
+  app.onhostcontextchanged=c=>{if(c.theme)document.body.style.colorScheme=c.theme;};
+  app.ontoolresult=async r=>{
+    const html=r._meta?.view?.html;
+    if(r.isError||typeof html!=='string'){
+      const record=r.structuredContent;
+      note.textContent=record?.message||record?.detail||record?.state||r.content?.[0]?.text||'请在对话里查看处理结果。';
+      return;
+    }
+    await app.close();
+    document.open();document.write(html);document.close();
+  };
+  try{await app.connect(undefined,{timeout:10000,maxTotalTimeout:10000});}
+  catch{note.textContent='连接未完成，请重试。';retry.hidden=false;}
+}
+retry.onclick=connect;
+connect();
+</script></body></html>

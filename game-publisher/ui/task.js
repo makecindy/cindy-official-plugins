@@ -39,6 +39,7 @@ $('send-now').onclick = () => attempt(null, () => {
     : view.tab === 'publish' ? (view.platform || view.variant)
     : view.tab === 'check' && view.checkVariant !== 'original' ? view.checkVariant
     : view.variant;
+  if(target==='xiaohongshu' && platformOf(target)?.next?.kind==='red')return openRedPublish(state.game.key);
   const host = $('trial')?.openRelease ? $('trial') : $('overview-release')?.openRelease ? $('overview-release') : null;
   if (host) return host.openRelease(target, false);
   go('publish', { platform: target || 'taptap' });
@@ -77,7 +78,7 @@ channel.onmessage = ({ data }) => {
     channel.postMessage({type:'trialAck',session,nonce:data.nonce});
     if(lastTrial===data.nonce)return;
     lastTrial=data.nonce;
-    load().then(()=>{if(state?.game && lastTrial===data.nonce)go('play',{variant:data.variant,device:data.wall?'all':'phone'});});
+    load().then(()=>{if(state?.game && lastTrial===data.nonce){if(data.redKey && data.redKey===state.game.key)openRedPublish(data.redKey);else go('play',{variant:data.variant,device:data.wall?'all':'phone'});}});
   }
   if (data?.session === session && data.type === 'stopTrial') {lastTrial=null;if(view.tab==='play') { disposeTrial(); $('page').replaceChildren(); go('home'); }}
   if (data?.type === 'ack') pending.get(data.reqId)?.ack();
@@ -503,7 +504,7 @@ function checkPage() {
     ['verdict', [view.checkVariant, checked?.at, checking, state.platforms.map((p) => p.issues)], () => [
       segmented([['original', '原版'], ...state.platforms.map((p) => [p.id, p.name, glyph(p.id)])], view.checkVariant, choose, '检查哪个版本'),
       el('section', { class: `verdict ${verdict?.[1] || ''}` }, el('div', {}, el('h1', {}, verdict ? verdict[0] : checking ? '正在四种屏幕上运行…' : '在四种屏幕上跑一遍'),
-        el('p', { class: 'soft' }, checked ? [...checked.notes, platform==='xiaohongshu'?'请在小红书后台核对勾选权限，用同一份 ZIP 在 iOS 和 Android 复测。':platform==='bilibili'?'请在 B 站 App 预览中核对实际安全区和已授权域名。':platform==='douyin'?'请在抖音小站 CLI 模拟器或抖音 App 扫码复测 Feed、详情页安全区与真机音频。':platform==='taptap'?'仍需核对 TapTap 官方检查结果和真实试玩链接。':'', checked.unsaved ? '检查的是 Cindy 正在修改、还没保存的版本。' : ''].filter(Boolean).join(' ') : '会检查白屏、报错、画面超出、缺少文件、联网、包体大小和平台规则。')),
+        el('p', { class: 'soft' }, checked ? [...checked.notes, platform==='xiaohongshu'?'请在发布面板核对权限，用「手机试玩」在 iOS 和 Android 复测。':platform==='bilibili'?'请在 B 站 App 预览中核对实际安全区和已授权域名。':platform==='douyin'?'请在抖音小站 CLI 模拟器或抖音 App 扫码复测 Feed、详情页安全区与真机音频。':platform==='taptap'?'仍需核对 TapTap 官方检查结果和真实试玩链接。':'', checked.unsaved ? '检查的是 Cindy 正在修改、还没保存的版本。' : ''].filter(Boolean).join(' ') : '会检查白屏、报错、画面超出、缺少文件、联网、包体大小和平台规则。')),
       el('div', { class: 'actions' }, checked?.issues.length ? button('让 Cindy 修复', () => askCindy(platform, 'fix', checked.issues), { kind: 'primary' }) : '', button(checked ? '重新检查' : '开始检查', runCheck, { kind: checked?.issues.length ? '' : 'primary', image: 'check' })))]],
     ['strip', checkRun, () => el('div', { id: 'check-stage', class: 'stage filmstrip' })],
     ...(checked ? [['found', [checked.at, view.level], () => {
@@ -527,7 +528,7 @@ function checkPage() {
       return el('button', { class: 'card', 'aria-pressed': String(p.id === view.checkVariant), onclick: () => { choose(p.id); scrollTo({ top: 0, behavior: calm.matches ? 'auto' : 'smooth' }); } }, el('span', { class: 'card-top' }, glyph(p.id), el('b', {}, p.name)), el('span', { class: `card-state ${bad ? 'poor' : 'good'}` }, bad ? `${bad} 个必须改` : found.length ? `本地 ${found.length} 项提醒` : '静态检查无阻断'), el('small', {}, `${sizeText(p.size)}，${p.files} 个文件`));
     }))]],
     ['deep', [view.checkVariant,quality,largest,pack?.digest,state.platforms[1].needsTool], () => [el('div', { class: 'split' }, view.checkVariant==='taptap'?el('section', {}, heading('TapTap 官方实测'), qualityBlock(quality)):
-      channelArt[view.checkVariant]?el('section',{},heading(view.checkVariant==='bilibili'?'Toy 容器验收':view.checkVariant==='douyin'?'抖音小站验收':'小工具验收'),el('p',{class:'soft gap'},view.checkVariant==='bilibili'?'分别测试普通、沉浸和视频半屏。沉浸模式默认隐藏评论栏。请在 App 核对顶部工具栏和底部安全区。':view.checkVariant==='douyin'?'分别验证 Feed 推荐流与详情页双场景，核对顶部/底部/右侧 ≥ 44pt 安全区避让与离线零外链，再扫码真机复测。':'用同一份 ZIP 在创作服务平台和真机验证，检查权限、离线资源与宿主按钮。'),channelLinks(view.checkVariant)):'',
+      channelArt[view.checkVariant]?el('section',{},heading(view.checkVariant==='bilibili'?'Toy 容器验收':view.checkVariant==='douyin'?'抖音小站验收':'小工具验收'),el('p',{class:'soft gap'},view.checkVariant==='bilibili'?'分别测试普通、沉浸和视频半屏。沉浸模式默认隐藏评论栏。请在 App 核对顶部工具栏和底部安全区。':view.checkVariant==='douyin'?'分别验证 Feed 推荐流与详情页双场景，核对顶部/底部/右侧 ≥ 44pt 安全区避让与离线零外链，再扫码真机复测。':'用「手机试玩」扫码验证权限、离线资源与宿主按钮。'),channelLinks(view.checkVariant)):'',
       el('section', {}, heading((pack?.name||'原版')+' · 最大的文件'), bars(largest.map((f) => ({ name: f.file||f.rel, value: f.bytes, text: sizeText(f.bytes), tip: [`占整个包的 ${percent(f.bytes / (pack?.size||state.game.pack.total))}`] }))))),
       view.checkVariant==='taptap' && quality.report?.shots.length ? el('div', { class: 'shots' }, ...quality.report.shots.map((x) => el('figure', {}, shotImage(x), el('figcaption', {}, x.label)))) : '']],
   ];
@@ -633,6 +634,8 @@ function platformActions(p, run = async work=>{await work();await load();}, game
   const id = p.id;
   const upload = (step) => () => call('publish', { platform: id, step, gameKey }, { timeout: 180_000 });
   const out = [];
+  if (n?.kind === 'red') out.push(button(n.label,()=>openRedPublish(gameKey),{kind:'primary'}));
+  if (id==='xiaohongshu' && p.agentManagement==='on' && p.tone!=='busy') out.push(act('关闭项目管理',()=>call('redDisable',{gameKey}),''));
   if (n?.kind === 'cindy') out.push(button(n.label, () => askCindy(id, n.task, n.task === 'fix' ? p.issues : undefined), { kind: 'primary' }));
   if (n?.kind === 'build') out.push(act(n.label, () => call('build', { platform: id, gameKey }, { timeout: 150_000 })));
   if (n?.kind === 'export') out.push(act(n.label, () => call('export', { platform: id, gameKey })));
@@ -645,7 +648,8 @@ function platformActions(p, run = async work=>{await work();await load();}, game
     if (p.consoleUrl) out.push(el('a', { class: 'button primary', href: p.consoleUrl }, '打开平台后台'));
     out.push(act('后台有，已成功', () => call('resolve', { platform: id, succeeded: true }), ''), act('后台没有', () => call('resolve', { platform: id, succeeded: false }), ''));
   }
-  if (p.alternate) out.push(act(p.alternate.label, upload(p.alternate.step), ''));
+  if (p.alternate?.kind==='export') out.push(act('导出 ZIP',async()=>{await call('build',{platform:id,gameKey},{timeout:150000});return call('export',{platform:id,gameKey});},''));
+  else if (p.alternate) out.push(act(p.alternate.label, upload(p.alternate.step), ''));
   if (p.applyLink?.url) out.push(el('a', { class: 'button', href: p.applyLink.url, target: '_blank', rel: 'noopener noreferrer' }, p.applyLink.label || '申请资格'));
   if (p.url) out[n?.kind === 'action' ? 'unshift' : 'push'](el('a', { class: 'button', href: p.url }, p.tone === 'done' ? '打开' : '打开预览'));
   return out;
@@ -688,7 +692,7 @@ function insightGate(compact) {
   const s = insight?.state;
   const source = dataSource();
   const { name } = platformOf(source);
-  if(source==='xiaohongshu')return el('section',{class:'gate'},el('div',{},el('b',{},'小红书小工具暂不提供接口化玩家数据'),el('p',{class:'soft'},'小红书官方工具目前只支持检查、打包与上传，作品访问和互动数据需前往创作服务平台查看。')),el('div',{class:'actions'},el('a',{class:'button primary',href:channelArt[source].url,target:'_blank',rel:'noopener noreferrer'},'打开创作服务平台 ↗'),button('查看发布进度',()=>go('publish',{platform:'xiaohongshu'}))));
+  if(source==='xiaohongshu')return el('section',{class:'gate'},el('div',{},el('b',{},'小红书小工具暂不提供接口化玩家数据'),el('p',{class:'soft'},'小红书通过官方工具上传和提审，作品访问和互动数据需前往创作服务平台查看。')),el('div',{class:'actions'},el('a',{class:'button primary',href:channelArt[source].url,target:'_blank',rel:'noopener noreferrer'},'打开创作服务平台 ↗'),button('查看发布进度',()=>go('publish',{platform:'xiaohongshu'}))));
   if(source==='douyin')return el('section',{class:'gate'},el('div',{},el('b',{},'抖音小站暂不提供接口化玩家数据'),el('p',{class:'soft'},'抖音小站官方工具目前不提供播放与留存统计，请前往抖音小站门户查看；但你可以直接在本工作台查看云端处理进度和真机预览码。')),el('div',{class:'actions'},button('查看云端进度与真机码',()=>go('versions',{versionPlatform:'douyin'}),{kind:'primary'}),el('a',{class:'button',href:channelArt[source].url,target:'_blank',rel:'noopener noreferrer'},'打开抖音小站门户 ↗')));
   const show = { loading: ['正在读取数据…', ''], install: [`装好 ${name} 官方工具后就能看数据`, ['让 Cindy 安装', 'install']], login: [`登录 ${name} 后就能看数据`, ['让 Cindy 打开登录页', 'login']], unpublished: [`发布到 ${name} 后，这里会显示玩家数据`, null], error: [insight?.message || '没有取到数据', null] }[s] || ['正在读取数据…', ''];
   return el('section', { class: `gate ${compact ? 'compact' : ''}` }, el('div', {}, el('b', {}, show[0]), compact ? '' : el('p', { class: 'soft' }, source === 'bilibili' ? '包括每天的访问次数、访问人数、次日留存，以及点赞、收藏、评论和分享。' : '包括展示和游玩漏斗、时长、回访、加载速度、真机帧率、来源、语言、报错和玩家评论。')),

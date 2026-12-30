@@ -1,8 +1,8 @@
 'use strict';
 const channel = new BroadcastChannel('game-publisher');
 const seen = new Map();
-const DIRECT = new Set(['xhsCapabilities', 'materials', 'guide', 'state', 'sample', 'check', 'build', 'follow', 'export', 'reveal', 'settings', 'resolve', 'switch', 'thumb', 'data', 'history', 'douyinCloud', 'quality', 'shot', 'image', 'saveVersion', 'stopShare']);
-const LONG = new Set(['build', 'follow', 'prepare', 'run', 'publishSession', 'data', 'history', 'douyinCloud', 'quality']);
+const DIRECT = new Set(['redDraft','redReviewStatus','redPoll', 'redForm', 'redResult', 'xhsCapabilities', 'materials', 'guide', 'state', 'sample', 'check', 'build', 'follow', 'export', 'reveal', 'settings', 'resolve', 'switch', 'thumb', 'data', 'history', 'douyinCloud', 'quality', 'shot', 'image', 'saveVersion', 'stopShare']);
+const LONG = new Set(['redLoginReceipt','redRetry','redPrepare','redConnect','redForm','redStart','build', 'follow', 'prepare', 'run', 'publishSession', 'data', 'history', 'douyinCloud', 'quality']);
 const EDIT_TOOLS = { start_platform_edit: 'startEdit', save_platform_edit: 'saveEdit' };
 
 const fail = (message, code = 'FAILED') => Object.assign(new Error(message), { code });
@@ -56,8 +56,34 @@ async function ask({ session, platform, task, issues }, reqId) {
   return { sent: true };
 }
 
-async function handle(method, params, reqId) {
+async function handle(method, params, reqId, sessionCard=false) {
   if (!params?.session) throw fail('请从任务右侧打开“游戏发行台”。');
+  if (method === 'redDisable') {
+    const args={session:params.session,gameKey:params.gameKey};
+    const g=await worker('redDisable',args);
+    const a=await cindy.confirm({body:'关闭《'+g.title+'》的小红书项目管理？账号仍会保持登录，其他游戏不受影响。',confirmText:'关闭管理'});
+    if(!a?.ok||!a.confirmed)throw fail('已取消。','CANCELLED');
+    return worker('redDisable',{...args,allow:true});
+  }
+  if (method === 'redConnect') {
+    const args={session:params.session,gameKey:params.gameKey,flow:params.flow,sessionCard,switchAccount:!!params.switchAccount};
+    const r=await worker('redConnect',args);
+    if(r.logoutConsent){
+      const answer=await cindy.confirm({body:'切换账号会退出本机小红书官方工具的当前账号，其他使用这个工具的项目也将切换账号。要退出并重新扫码吗？',confirmText:'退出并扫码'});
+      if(!answer?.ok||!answer.confirmed)throw fail('未切换账号。','CANCELLED');
+      return worker('redConnect',{...args,logout:true});
+    }
+    if(!r.consent)return r;
+    const answer=await cindy.confirm({body:'允许游戏发行台管理《'+r.title+'》的小红书发布？仅为本机这个项目开启，可在发行台关闭。登录后可查看账号和作品，上传和提审前还会确认。\n'+r.dir,confirmText:'允许并继续'});
+    if(!answer?.ok || !answer.confirmed)throw fail('没有开启项目管理。','CANCELLED');
+    return worker('redConnect',{...args,allow:true});
+  }
+  if (method === 'redPublish') {
+    const prepared=await worker('redPrepare',params);
+    const answer=await cindy.confirm(prepared.confirm);
+    if(!answer?.ok||!answer.confirmed)throw fail('已取消，未上传。','CANCELLED');
+    return worker('redStart',{session:params.session,gameKey:params.gameKey,formId:params.formId,flow:params.flow,ticket:prepared.ticket});
+  }
   if (method === 'pick') return pick(params);
   if (method === 'publish') return publish(params);
   if (method === 'restore') return restore(params);
@@ -73,8 +99,8 @@ async function handle(method, params, reqId) {
 }
 
 const pendingTrials = new Map();
-function requestTrial(session,variant,wall) {
-  const request={type:'trial',session,variant,wall,nonce:crypto.randomUUID()};
+function requestTrial(session,variant,wall,redKey) {
+  const request={type:'trial',session,variant,wall,redKey,nonce:crypto.randomUUID()};
   pendingTrials.set(session,request);
   channel.postMessage(request);
   setTimeout(()=>{if(pendingTrials.get(session)===request)pendingTrials.delete(session);},15000);
@@ -96,6 +122,13 @@ channel.onmessage = async ({ data }) => {
     reply = { type: 'reply', reqId: data.reqId, ok: true, value: await handle(data.method, data.params, data.reqId) };
   } catch (error) {
     reply = { type: 'reply', reqId: data.reqId, ok: false, code: error.code, message: error.message };
+  }
+  if (['redPoll','redForm','redResult','redReviewStatus'].includes(data.method)) {
+    seen.delete(data.reqId);
+    const replies=new BroadcastChannel('game-publisher-red-'+data.reqId);
+    replies.postMessage(reply);
+    replies.close();
+    return;
   }
   seen.set(data.reqId, reply);
   if (seen.size > 80) seen.delete(seen.keys().next().value);
@@ -151,6 +184,11 @@ function cardStatusTag(tone,label,statusCode){
 function platformBrief(plat,isSel,color){
   if(isSel)return {text:'预览中',color:cardToneColor(color),status:'success'};
   if(!plat)return {text:'试玩',color:'var(--text-secondary)',status:'queued'};
+  if(plat.id==='xiaohongshu' && plat.next?.kind==='red'){
+    const live=plat.headline==='已上线';
+    const tone=plat.tone==='warn'?'warn':live?'good':'ready';
+    return {text:plat.workId?plat.headline:plat.account?'可发布':'待连接',color:cardToneColor(STATUS_COLOR[tone]),status:live?'success':'waiting'};
+  }
   if(plat.tone==='done')return {text:plat.next?.kind==='reveal'?'已导出':'已上线',color:cardToneColor(STATUS_COLOR.good),status:'success'};
   if(plat.tone==='busy')return {text:'处理中',color:cardToneColor(STATUS_COLOR.busy),status:'running'};
   const errCount=Array.isArray(plat.issues)?plat.issues.filter(i=>i.level==='error').length:0;
@@ -273,7 +311,7 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
     const refreshIcon=isRefresh?'<span data-ghost-icon="refresh-cw" style="display:inline-flex;width:12px;height:12px">↻</span>':'';
     return '<button data-ghost-action="release:'+expectedKey+':'+id+':'+code+'" '
       +(isPri?'data-ghost-primary ':'')
-      +'data-ghost-restore-workspace data-ghost-pending-label="处理中" aria-label="'+cardText(label)+'" style="'+CARD_BTN+(isPri?CARD_PRI:CARD_SEC)+'">'
+      +(id==='xiaohongshu'?'':'data-ghost-restore-workspace ')+'data-ghost-pending-label="处理中" aria-label="'+cardText(label)+'" style="'+CARD_BTN+(isPri?CARD_PRI:CARD_SEC)+'">'
       +refreshIcon+cardText(label)+'</button>';
   };
   let state=await read(command==='refresh');
@@ -285,7 +323,7 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
       const t=CARD_THEMES[id]||CARD_THEMES.taptap;
       const brief=platformBrief(p,false,t.color);
       const tileStyle=CARD_TILE+'border:1px solid var(--border-default,rgba(128,128,128,.22));color:inherit;--bg:rgba(128,128,128,.04);--hover:color-mix(in srgb,'+t.color+' 10%,transparent)';
-      return '<button data-ghost-action="release:'+expectedKey+':'+id+':show" data-ghost-row data-ghost-restore-workspace data-ghost-pending-label="打开中" aria-label="发布到 '+cardText(p.name)+' · '+cardText(brief.text)+'" style="'+tileStyle+'">'
+      return '<button data-ghost-action="release:'+expectedKey+':'+id+':show" data-ghost-row '+(id==='xiaohongshu'?'':'data-ghost-restore-workspace ')+'data-ghost-pending-label="打开中" aria-label="发布到 '+cardText(p.name)+' · '+cardText(brief.text)+'" style="'+tileStyle+'">'
         +'<span style="display:inline-flex;align-items:center;gap:6px;min-width:0;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+cardDot(t.color,brief.status)+cardText(p.name)+'</span>'
         +'<span data-ghost-row-end style="font-size:11px;white-space:nowrap;flex:none;color:'+brief.color+'"><span style="'+SR_ONLY+'"> · </span>'+cardText(brief.text)+'</span>'
         +'</button>';
@@ -305,7 +343,12 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
     const step=[p.next,p.alternate].find(item=>item&&releaseCode(item)===command);
     if(!step)note='发布状态有变化，请查看最新一步。';
     else{
-      if(step.kind==='build')await worker('build',params);
+      if(step.kind==='red' && variant==='xiaohongshu'){
+        const sent=await cindy.targets.send({target:{kind:'task',id:session},requestKey:'red-'+(msg.clickId||crypto.randomUUID()),
+          text:'请用游戏发行台 publish_game 在当前对话打开小红书'+(p.workId?'进度卡片（step=status）':'发布卡片')+'，核对游戏编号 '+expectedKey+'，不要打开工作台或自动提交。'});
+        if(!sent?.accepted)throw fail('请直接在当前对话说“发布到小红书”。');
+        note='请在对话里的小红书发布卡片继续。';
+      }else if(step.kind==='build')await worker('build',params);
       else if(step.kind==='export'){
         await worker('export',params);
         note=variant==='douyin'?'ZIP 已导出到电脑，请前往抖音小站门户手动上传。':'ZIP 已导出到电脑，请在小红书后台导入。';
@@ -325,8 +368,8 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
   const t=CARD_THEMES[variant]||CARD_THEMES.taptap;
   const actions=[];
   for(const step of [p.next,p.alternate]){
-    if(!step||!['build','action','follow','cindy','export'].includes(step.kind))continue;
-    const label=step.kind==='build'?'打包发布':step.kind==='export'?'导出 ZIP 到电脑':step.label;
+    if(!step||!['build','action','follow','cindy','export','red'].includes(step.kind))continue;
+    const label=step.kind==='red'?(p.workId?'查看审核进度':'在对话中发布'):step.kind==='build'?'打包发布':step.kind==='export'?'导出 ZIP 到电脑':step.label;
     actions.push(button(variant,releaseCode(step),label,step===p.next));
   }
   if(p.url&&/^https:\/\//i.test(p.url)){
@@ -478,6 +521,7 @@ async function tool(msg) {
   if (!context?.session_id) throw fail('没有找到当前任务。');
   if (!context.workdir_is_local) throw fail('这个任务在另一台电脑上运行，请在那台电脑的 Cindy 里使用。');
   const session = context.session_id;
+  if(msg.tool==='red_session_read'||msg.tool==='red_session_action')return sessionAction(msg,session,context);
   const {preview,sample}=msg.args;
   if(msg.tool==='open_workbench'){
     if(preview!==undefined && !['original','taptap','bilibili','xiaohongshu','douyin'].includes(preview))throw fail('请选择有效的试玩平台。');
@@ -567,6 +611,24 @@ async function tool(msg) {
   if (msg.tool === 'publish_game') {
     if (context.workdir_is_read_only) throw fail('当前任务是只读的，不能上传或发布。');
     const { step, title, visibility, workId, submitForReview } = msg.args || {};
+    if(step==='status'&&platform!=='xiaohongshu')throw fail('请使用查询发布状态工具查看其他平台。');
+    if(step==='retry'){
+      if(platform!=='xiaohongshu'||!msg.args.retryChoices||!title)throw fail('仅支持核对小红书被拒绝的原申请。');
+      const currentState=await worker('state',{session},msg.callId);
+      if(currentState.game?.dir!==game.dir)throw fail('当前游戏已切换。');
+      const {version,...choices}=msg.args.retryChoices;
+      const result=await worker('redRetry',{session,gameKey:currentState.game.key,title,version,choices},msg.callId);
+      channel.postMessage({type:'changed',session});
+      return {ok:result.state==='done',platform,...result};
+    }
+    if(platform==='xiaohongshu' && step!=='export' && step!=='upload'){
+      const currentState=await worker('state',{session},msg.callId);
+      if(currentState.game?.dir!==game.dir)throw fail('游戏已切换，请重新选择。');
+      const flow=crypto.randomUUID(), status=step==='status';
+      const {html}=await worker('redPage',{session,gameKey:currentState.game.key,flow,status},msg.callId);
+      const message='《'+currentState.game.title+'》小红书'+(status?'进度':'发布')+'卡片已在对话中打开。本次未上传或提审。';
+      return {content:[{type:'text',text:message}],structuredContent:{ok:true,state:'awaiting_user',platform,game:{title:currentState.game.title},message},_meta:{view:{html}}};
+    }
     const result = await worker('publishSession', {
       session, platform, step, title, visibility, workId,
       ...(typeof submitForReview === 'boolean' ? { submitForReview } : {}),
@@ -577,12 +639,93 @@ async function tool(msg) {
   throw fail('没有这个工具。');
 }
 
+async function followRedLogin({session,gameKey,flow}={}){
+  if(!session||!flow||!/^[a-f0-9]{16}$/.test(gameKey)||typeof cindy.targets?.send!=='function')return;
+  try{
+    const receipt=await worker('redLoginReceipt',{session,gameKey,flow});
+    if(!receipt || !/^[0-9a-f]{32}$/.test(receipt.ref))return;
+    const labels={
+      reviewing:'正在审核，无需再次提交',live:'已上线',approved:'审核通过，等待上线',
+      rejected:'审核未通过',withdrawn:'已撤回',offline:'已下架',pending:'等待平台更新',
+      different:'平台版本与提审版本不同，需核对',form:'当前账号暂无本项目的提审记录，请在原卡片核对资料',
+      otherAccount:'当前账号与原提审账号不同，请先核对账号',unavailable:'暂时无法取得审核结果',
+      unverified:'登录流程已结束，但尚未确认账号'
+    };
+    if(!Object.hasOwn(labels,receipt.phase))return;
+    const version=/^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(receipt.version)?' v'+receipt.version:'';
+    const text='【游戏发行台自动跟进】小红书'+(receipt.phase==='unverified'?'扫码结束':'登录成功')+'，当前项目'+version+' '+labels[receipt.phase]+'。'
+      +'请向作者简短说明结果和下一步。仅在需要时只读核对游戏编号 '+gameKey+'，不要重复打开卡片、上传或提审。';
+    channel.postMessage({type:'changed',session});
+    const sent=await cindy.targets.send({target:{kind:'task',id:session},requestKey:'red-login-'+receipt.ref,delivery:'steer',text});
+    if(!sent?.accepted)console.warn('小红书登录跟进未被接收，结果仍可在发布卡片查看。');
+  }catch{console.warn('小红书登录跟进暂不可用，结果仍可在发布卡片查看。');}
+}
+
 cindy.onHostMessage(async (msg) => {
+  if(msg.type==='event'&&msg.name==='node-notification'&&msg.method==='red.session.login')return followRedLogin(msg.params);
   if (msg.type === 'event' && msg.name === 'card-action') return trialAction(msg);
   if (msg.type !== 'tool-call') return;
   try {
-    cindy.send({ type: 'tool-result', callId: msg.callId, ok: true, result: await tool(msg) });
+    let result=await tool(msg);
+    if(msg.tool==='publish_game'&&!result?._meta?.view)result={structuredContent:result,content:[{type:'text',text:JSON.stringify(result)}]};
+    cindy.send({type:'tool-result',callId:msg.callId,ok:true,result});
   } catch (error) {
-    cindy.send({ type: 'tool-result', callId: msg.callId, ok: false, message: error.message });
+    if(msg.tool==='red_session_read'||msg.tool==='red_session_action'){
+      cindy.send({type:'tool-result',callId:msg.callId,ok:true,result:{isError:true,content:[{type:'text',text:error.message}],_meta:{code:error.code}}});
+    }else cindy.send({type:'tool-result',callId:msg.callId,ok:false,message:error.message});
   }
 });
+
+// Page-only operations never accept a directory, a session, a command or
+// permission flags from the view. Each operation forwards only its own fields.
+async function sessionAction(msg,session,context){
+  const {action,gameKey,flow,formId,attemptId,loginId,appId,fields,art,preview,switchAccount}=msg.args;
+  if(!/^[a-f0-9]{16}$/.test(gameKey)||!/^[a-f0-9-]{36}$/.test(flow))throw fail('请重新打开发布卡片。');
+  const p={session,gameKey,flow};
+  const run=(name,args={})=>worker(name,{...p,...args},msg.callId);
+  let data;
+  if(msg.tool==='red_session_read'){
+    switch(action){
+      case 'redResume':{
+        const r=await run('redResume');
+        data=r.consent?{consent:true}:r;
+        break;
+      }
+      case 'redPoll':data=await run(action,{loginId});break;
+      case 'redForm':data=await run(action,{resumeJob:msg.args.resumeJob===true});break;
+      case 'redReviewStatus':data=await run(action,{formId,appId});break;
+      case 'redResult':data=await run(action,{formId,attemptId});break;
+      case 'image':data=await run('redImage');break;
+      case 'materials':data=await run(action,{platform:'xiaohongshu'});break;
+      default:throw fail('不支持这项查询。');
+    }
+  }else{
+    if(context.workdir_is_read_only)throw fail('当前任务是只读的。');
+    switch(action){
+      case 'redConnect':
+        if(loginId)await run('redPoll',{loginId,cancel:true});
+        data=await handle(action,{...p,switchAccount:switchAccount===true},msg.callId,true);break;
+      case 'redCancel':data=await run('redPoll',{loginId,cancel:true});break;
+      case 'redSave':
+      case 'redPublish':
+        if(action==='redPublish' && typeof preview!=='boolean')throw fail('请选择试玩或提审。');
+        data=await run('redSave',{fields,formId,art});
+        if(action==='redPublish')data=await handle(action,{...p,formId,fields,preview});
+        channel.postMessage({type:'changed',session});
+        break;
+      case 'workbench':{
+        const current=await run('state');
+        if(current.game?.key!==gameKey)throw fail('游戏已切换。');
+        data=await cindy.taskView({sessionId:session});
+        if(!data?.ok)throw fail('请在桌面端打开工作台。');
+        data={opened:true};
+        break;
+      }
+      default:throw fail('不支持这项操作。');
+    }
+  }
+  // Fallback after a suspended plugin resumes. An ordinary signed-in view
+  // has no unused login receipt, so reopening it cannot trigger another turn.
+  if((action==='redPoll'&&data.state==='ready')||(action==='redResume'&&data.ready))void followRedLogin(p);
+  return {content:[{type:'text',text:'已处理'}],_meta:{data}};
+}

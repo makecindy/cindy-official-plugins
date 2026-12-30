@@ -19,7 +19,7 @@ description: 当用户说要把网页游戏上架、发布、迁移或适配到 
 
 ## 用户说「上架 / 适配 / 上传到 B 站、小红书、TapTap Play 或抖音小站」时的端到端流程
 
-当用户在对话里说「我想把这个游戏上架到 B 站 / 小红书 / TapTap Play / 抖音小站」「帮我适配并上传」等需求时，**直接在当前对话里闭环完成，不必把用户赶去工作台**：
+当用户在对话里说「我想把这个游戏上架到 B 站 / 小红书 / TapTap Play / 抖音小站」「帮我适配并上传」等需求时，小红书连接与提审在插件内核对，其他平台可在对话中完成：
 
 1. **绑定并检查现状**：若会话尚未绑定游戏目录，先调用 `get_publish_status({ dir })`（需要预览时也可调 `open_workbench({ dir, preview: platform })`）；再调用 `check_game({ platform })` 读出所有阻断项（`error`）和适配提醒（`warn`）。
 2. **开启平台隔离目录并适配**：调用 `start_platform_edit({ platform })`，拿到独立可编辑目录 `dir`、当前 `issues` 和平台要点 `guide`。仅在 `dir` 里完成最小化适配修改（有 `.conflicts.json` 时，按 `conflictDetails` / `.conflicts/summary.json` 合并：内容冲突在 `.conflicts/platform/` 保留原平台版，删除冲突仍保持删除并把更新后的原版文件放在 `.conflicts/source/` 供按需参考）。
@@ -29,11 +29,8 @@ description: 当用户说要把网页游戏上架、发布、迁移或适配到 
    - 用户明确要上传、生成预览、提交审核或发布时，直接调用 `publish_game({ platform, step, title, visibility, workId })`（Cindy 会在当前对话弹出原生逐次确认，用户点同意即可直接执行，并返回预览链接、作品编号和结果）：
      - **B 站**：先 `publish_game({ platform: "bilibili", step: "preview" })` 生成预览链接给用户看，用户确认后再 `publish_game({ platform: "bilibili", step: "submit" })` 提交审核。
      - **TapTap Play**：先提醒用户 Play 没有草稿、发布即公开，再调用 `publish_game({ platform: "taptap", step: "publish" })`；若用户明确要求同时提交推荐评审，传入 `submitForReview: true`（对应 `--submit-review`）。
-     - **小红书**：调用 `publish_game({ platform: "xiaohongshu" })`。
-       - 若本机已安装 `redminitool`、当前游戏目录已开启 Agent 托管且已登录，工具会直接通过 CLI 上传并返回 `fileId`；
-       - 若返回 `reason: "agent-management-off"`，说明 `redminitool` 已安装但当前项目默认关闭了 Agent 托管（按官方规则不得私自开启）。先向用户说明：是否同意为当前项目开启托管（`redminitool agent-management on --project <dir>`）？用户同意后开启，若未登录再执行 `redminitool login --json`（保持进程运行，把 stderr 的 `AUTH_PROMPT:` 二维码/授权码/链接展示给用户完成一次扫码，凭据会持久化在本机无需每次重登），然后重新调用 `publish_game({ platform: "xiaohongshu" })` 即可直传；若用户不想开启托管，则把已导出的本机 ZIP 路径和创作服务平台链接交给用户自行导入，**严禁控制用户鼠标或浏览器 UI 代为导包**。
-       - 若返回 `reason: "cli-windows-fchmod"`，说明命中小红书官方 CLI（`@skillbuilder/minitool-cli`）在原生 Windows 下的已知 `fchmod` 兼容问题；不要尝试修改用户本机目录权限或折腾重装，直接把已导出且通过本地预检的 ZIP 路径与创作服务平台链接交给用户手动导入（或提醒用户在 macOS / WSL 下可走 CLI 直传）。
-       - 也可单独调用 `export_platform_package({ platform: "xiaohongshu" })` 仅导出合规 ZIP。
+     - **小红书**：调用 `publish_game({ platform: "xiaohongshu" })` 在当前对话显示发布卡片，不先调用 open_workbench。只查询进度时用 step: "status"，不启动扫码。工作台仅在用户主动选择时打开。返回 `awaiting_user` 时仅提示用户在对话卡片内继续，不能声称已上传或提审。扫码成功后由插件主动回到原对话，直接报告核对结果和下一步，不要求用户再说“扫完了”，不重复打开卡片或提交。由发行台处理本机当前项目的管理确认、扫码、账号与资料核对、可选手机试玩和提审。不要索取或转发登录二维码和授权码，不代用户接受条款、切换定价或开启赞赏。
+       - 明确只传包时用 `step:"upload"`。仅导出时用 `export_platform_package`。只有文件编号时仍未提审。收到作品编号和成功提审回执后才报告已提审，上线状态以小红书回读为准。任何中断先核对作品状态，避免重复提交。
      - **抖音小站**：先 `publish_game({ platform: "douyin", step: "upload" })`（或省略 `step` 自动走下一步）上传调试包并引导用户在抖音 App 扫码验收；确认无误后再 `publish_game({ platform: "douyin", step: "publish" })` 打开投稿页（务必提醒用户**每个互动内容仅可投稿一次，投稿后不可覆盖更新**）。
        - 若本机未安装 `douyin-interact-bridge-cli`、尚未登录或返回 `reason: "not-whitelisted"`（`40380` 未开通使用资格），工具会自动导出合规 ZIP 到本机并返回抖音小站门户链接（及邀请码申请问卷链接）。可按下方指引征得同意后安装/登录 CLI，或把本地 ZIP 交给用户前往抖音小站门户手动上传。
        - 也可单独调用 `export_platform_package({ platform: "douyin" })` 仅导出合规 ZIP。

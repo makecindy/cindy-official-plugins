@@ -3,7 +3,24 @@ const readline = require('node:readline');
 const { Service } = require('./service.cjs');
 
 const service = new Service();
+const sessionUI = require('./red-session.cjs');
+service.red.onSessionLogin=params=>reply({method:'red.session.login',params});
 const methods = {
+  redLoginReceipt: p => service.red.loginReceipt(p),
+  redPage: p => sessionUI.open(service,p),
+  redResume: p => service.red.connect({...p,resume:true}),
+  redImage: p => sessionUI.artwork(service,p),
+  redSave: p => sessionUI.save(service,p),
+  redDisable: p => service.red.disable(p),
+  redConnect: p => service.red.connect(p),
+  redPoll: p => service.red.poll(p),
+  redForm: p => service.red.form(p),
+  redDraft: p => service.red.saveDraft(p),
+  redReviewStatus: p => service.red.reviewStatus(p),
+  redPrepare: p => service.red.prepare(p),
+  redRetry: p => service.red.retry(p),
+  redStart: p => service.red.start(p),
+  redResult: p => service.red.result(p),
   state: (p) => {
     const res = service.state(p.session, { refresh: Boolean(p.refresh) });
     if (p.cardId) res.prevCardId = service.trackSessionCard(p.session, p.cardId).prev;

@@ -37,7 +37,13 @@
       "description": "Export a local compliant ZIP package for Bilibili, Xiaohongshu, or Douyin Xiaozhan directly in chat without uploading."
     },
     "publish_game": {
-      "description": "Upload, generate a preview, submit for review, or publish directly from chat (ensuring a fresh build). Supports preview/submit on Bilibili, publish on TapTap Play, CLI upload or automatic ZIP export on Xiaohongshu, and CLI upload/publish or automatic ZIP export on Douyin Xiaozhan."
+      "description": "Publish to Bilibili, TapTap Play, Xiaohongshu or Douyin. Xiaohongshu opens a card in this conversation for project consent, QR login, preview and review submission. awaiting_user is not a receipt. Explicit upload only uploads the package."
+    },
+    "red_session_read": {
+      "description": "Read the current project’s Xiaohongshu sign-in, listings, artwork and review status in the publishing card."
+    },
+    "red_session_action": {
+      "description": "Connect or cancel sign-in, save a draft, confirm preview or submission, or open the workbench from the publishing card."
     }
   }
 }

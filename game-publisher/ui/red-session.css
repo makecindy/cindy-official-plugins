@@ -1,0 +1,28 @@
+*{box-sizing:border-box}
+:root{color-scheme:light dark;--card:light-dark(#fff,#202124);--text:light-dark(#202125,#f1f2f6);--line:light-dark(#e6e6e9,#404145);--fill:light-dark(#f3f4f6,#303136);--good:light-dark(#167442,#6bdb99);--poor:light-dark(#c02136,#ff8992)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+body{margin:0;font:14px/1.5 system-ui,sans-serif;color:var(--text);background:var(--card)}
+#opening{padding:18px}
+button{padding:6px 12px;font:inherit;font-weight:500;color:inherit;border:0;border-radius:9px;background:var(--fill);cursor:pointer}
+button.link{background:transparent}
+button:hover{filter:brightness(.94)}
+button:disabled{opacity:.55;cursor:wait}
+dialog.red-publish{position:static;width:100%;margin:0;max-height:none;border:0;box-shadow:none;border-radius:0;overflow:visible}
+.red-publish .red-mark{font:bold 9px/25px system-ui;color:white;background:#e51a40;letter-spacing:-1px;text-align:center;width:28px;border-radius:8px}
+.red-publish .red-body{overflow:visible}
+.red-publish .red-notice{max-height:none}
+.red-publish .red-footer{flex-wrap:wrap;gap:7px}
+.red-publish .red-footer .link{margin-right:auto;padding:3px}
+.red-publish .red-account b{word-break:break-all;min-width:0}
+.red-publish .red-qr img{max-width:226px}
+.red-publish .red-options{gap:8px}
+.red-publish h2{font-size:15px}
+.red-publish .red-result small{overflow-wrap:anywhere}
+@container(max-width:350px){
+  .red-publish header{gap:6px}
+  .red-publish .red-footer{gap:5px}
+  .red-publish .red-footer button{padding-inline:7px}
+  .red-publish .red-steps span{width:16px;height:16px}
+  .red-publish .red-steps li:not(:last-child):after{margin:0 3px}
+}

@@ -1,5 +1,5 @@
 'use strict';
-const { test, beforeEach, after } = require('node:test');
+const { test, beforeEach, afterEach, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -74,6 +74,10 @@ beforeEach(() => {
   put('game.js', 'let a = 1;\nlet b = 2;\nlet c = 3;\nlet d = 4;\nlet e = 5;\n');
   service = newService();
   service.bind(S, dir);
+});
+afterEach(async () => {
+  // state() starts background CLI probes. Drain them before resetting the shared fake CLI log.
+  await Promise.all([...service.statuses.values()].map(entry=>entry.promise));
 });
 after(() => {
   for (const s of services) s.close();
@@ -1022,8 +1026,9 @@ test('小红书预检和直传资格分别计算，变更后失效，记录仍�
   await service.build(S,'xiaohongshu');
   const before=view();
   assert.equal(before.build.verification,'passed');
-  assert.equal(before.next.kind,'export');
-  assert.equal(before.alternate,null);
+  assert.equal(before.next.kind,'red');
+  assert.equal(before.alternate.kind,'export');
+  assert.equal(before.build.direct,false);
   service.exportPackage(S,'xiaohongshu');
   assert.equal(view().history[0].current,true);
   assert.equal(view().history[0].digest,before.digest);
@@ -2165,4 +2170,348 @@ test('平台删掉的 TapTap 专属文件在原版更新后不再复活进 work/
   assert.ok(saved.deleted.includes('game.json'));
   const built=await service.build(S,'douyin');
   assert.equal(built.ok,true);
+});
+
+const redContext=()=>({session:S,gameKey:service.current(S).key,flow:'test-flow'});
+const redMode=(additional={})=>setMode({redminitool:{flow:true,loggedIn:true,...additional}});
+async function redForm(mode={}){
+  redMode(mode);
+  const p=redContext();
+  const info=await service.red.form(p);
+  for(const kind of ['icon','cover']){
+    const image='data:image/jpeg;base64,'+Buffer.concat([Buffer.from('ffd8','hex'),Buffer.alloc(24,kind==='icon'?1:2),Buffer.from('ffd9','hex')]).toString('base64');
+    service.materials(S,{gameKey:p.gameKey,platform:'xiaohongshu',kind,image});
+  }
+  return {...p,formId:info.formId,fields:{appName:'测试游戏',version:'1.0.0',category:'game',slogan:'开局就跑',priceMode:'free'}};
+}
+async function redRun(p){
+  const pre=await service.red.prepare(p);
+  const job=await service.red.start({...p,ticket:pre.ticket});
+  await service.running.get(p.gameKey+'/xiaohongshu').job;
+  return service.red.result({...p,...job});
+}
+test('小红书仅经项目确认开启，扫码隔离到发起窗口，登录后复用，有单独关闭入口',async()=>{
+  setMode({redminitool:{disabled:true,scan:650,flow:true}});
+  const p=redContext();
+  assert.equal((await service.red.connect(p)).consent,true);
+  assert.equal(calls().some(c=>c.args[0]==='login'||c.args[0]==='agent-management'),false);
+  const r=await service.red.connect({...p,allow:true});
+  assert.ok(r.loginId);
+  assert.throws(()=>service.red.poll({...p,...r,session:'other'}),code('EXPIRED'));
+  let sawCode=false;
+  for(let i=0;i<80;i++){
+    const poll=service.red.poll({...p,...r});
+    if(poll.userCode==='123456' && poll.image.startsWith('data:image/png'))sawCode=true;
+    if(poll.state==='ready')break;
+    await new Promise(resolve=>setTimeout(resolve,30));
+  }
+  assert.ok(sawCode);
+  assert.equal(service.red.poll({...p,...r}).state,'ready');
+  assert.equal((await service.red.connect(p)).ready,true);
+  assert.equal(calls().filter(c=>c.args[0]==='login').length,1);
+  assert.ok(!JSON.stringify(service.record(service.current(S))).includes('123456'));
+  assert.ok(calls().filter(c=>c.name==='redminitool').every(c=>c.cwd===fs.realpathSync(dir)));
+  assert.equal((await service.red.disable({...p,allow:true})).disabled,true);
+  assert.equal((await service.red.connect(p)).consent,true);
+});
+test('小红书取消扫码可清除二维码，不能跨项目授权',async()=>{
+  redMode({loggedIn:false,scan:20000});
+  const p=redContext();
+  await assert.rejects(service.red.connect({...p,gameKey:'other'}),code('STALE'));
+  const r=await service.red.connect(p);
+  assert.equal(service.red.poll({...p,...r,cancel:true}).state,'failed');
+  assert.equal(service.red.poll({...p,...r}).image,undefined);
+  assert.equal(writes().length,0);
+});
+test('小红书预览复用包与图标，提审单独确认，回执只记已提审，重复请求拦截',async()=>{
+  const p=await redForm();
+  const r=await redRun({...p,preview:true});
+  assert.ok(r.previewImage,r.message);
+  assert.equal(writes().length,2);
+  const result=await redRun(p);
+  assert.equal(result.appId,'red-id',result.message);
+  assert.equal(writes().length,3);
+  assert.equal(service.view(service.current(S),service.platform('xiaohongshu')).headline,'已提交审核');
+  await assert.rejects(service.red.prepare(p),code('DUPLICATE'));
+  assert.equal(calls().filter(c=>c.args[0]==='submit'&&c.args.includes('--yes')).length,1);
+});
+test('小红书重名、未选定价、版本未递增和账号切换均阻止提审',async()=>{
+  const apps=[{appId:'old',appName:'测试游戏',version:'1.0.0',status:2}];
+  const p=await redForm({apps});
+  await assert.rejects(service.red.prepare({...p,fields:{...p.fields,priceMode:''}}),/首次发布/);
+  await assert.rejects(service.red.prepare(p),code('DUPLICATE'));
+  p.fields.appId='old';
+  await assert.rejects(service.red.prepare(p),/版本号/);
+  p.fields.version='1.0.1';
+  const pre=await service.red.prepare(p);
+  assert.match(pre.confirm.body,/沿用原收费/);
+  redMode({apps,creator:'other'});
+  await assert.rejects(service.red.start({...p,ticket:pre.ticket}),code('ACCOUNT_CHANGED'));
+  assert.equal(writes().length,0);
+});
+test('小红书上传文件摘要异常不提交，提审断网不重投',async()=>{
+  const p=await redForm({mismatch:true});
+  const a=await redRun(p);
+  assert.equal(a.state,'failed');
+  assert.match(a.message,/回执/);
+  redMode({uncertain:true});
+  const b=await redRun(p);
+  assert.equal(b.state,'unknown');
+  await assert.rejects(service.red.prepare(p),code('UNKNOWN_RESULT'));
+});
+test('小红书切换登录账号前单独确认，确认后才退出并开始扫码',async()=>{
+  redMode({scan:20000});
+  const p={...redContext(),switchAccount:true};
+  assert.equal((await service.red.connect(p)).logoutConsent,true);
+  assert.equal(calls().some(c=>c.args[0]==='logout'),false);
+  const r=await service.red.connect({...p,logout:true});
+  assert.ok(r.loginId);
+  assert.equal(calls().filter(c=>c.args[0]==='logout').length,1);
+  service.red.poll({...p,...r,cancel:true});
+});
+test('小红书试玩无需封面、图标、定价与提审信息，且不创建作品',async()=>{
+  redMode();
+  const p=redContext();
+  const {formId}=await service.red.form(p);
+  const fields={appName:'云轨飞驰',version:'1.0.0'};
+  const r=await redRun({...p,formId,preview:true,fields});
+  assert.ok(r.previewImage,r.message);
+  assert.equal(writes().length,1);
+  assert.equal(calls().some(c=>c.args[0]==='submit'),false);
+  await assert.rejects(service.red.prepare({...p,formId,fields}),/简介/);
+});
+test('小红书从本地资料建议短简介，草稿按作者隔离，定价和授权不自动恢复',async()=>{
+  put('game.json',JSON.stringify({title:'云轨飞驰',hint:'压绿箭头加速 · 连续避障 · 飞跃断桥'}));
+  redMode();
+  const p=redContext();
+  const f=await service.red.form(p);
+  assert.equal(f.defaults.slogan,'压绿箭头加速，连续避障');
+  service.red.saveDraft({...p,formId:f.formId,fields:{appName:'云轨飞驰',version:'1.0.2',slogan:'三连加速',category:'game',reward:true,priceMode:'paid',userCode:'private',authorizations:['apiCloudStore']}});
+  const again=await service.red.form(p);
+  assert.deepEqual(again.draft,{appId:'',appName:'云轨飞驰',version:'1.0.2',slogan:'三连加速',category:'game'});
+  redMode({creator:'other'});
+  assert.equal((await service.red.form(p)).draft,undefined);
+});
+test('小红书根据同账号同作品同版本显示审核结果，旧版本在线不代表新版本通过',async()=>{
+  const p=await redForm();
+  service.red.saveDraft(p);
+  const r=await redRun(p);
+  assert.equal(r.appId,'red-id',r.message);
+  const refreshed=await service.red.form(p);
+  assert.equal(refreshed.lastSubmitted,true);
+  assert.equal(refreshed.draft,undefined);
+  const q={...p,formId:refreshed.formId,appId:r.appId};
+  for(const [version,auditStatus,expected] of [['0.1.0',2,'different'],['1.0.0',1,'reviewing'],['1.0.0',3,'rejected'],['1.0.0',2,'live']]){
+    redMode({apps:[{appId:q.appId,status:2,version,auditStatus}]});
+    assert.equal((await service.red.reviewStatus(q)).phase,expected);
+  }
+  assert.equal(service.view(service.current(S),service.platform('xiaohongshu')).headline,'已上线');
+  redMode({creator:'other'});
+  await assert.rejects(service.red.reviewStatus(q),code('ACCOUNT_CHANGED'));
+  assert.equal(calls().filter(c=>c.args[0]==='submit'&&c.args.includes('--yes')).length,1);
+});
+test('小红书只分类提审失败原因，不输出服务端原文',()=>{
+  const {classification,explain}=require('../../game-publisher/worker/red-submit.cjs');
+  assert.equal(classification({code:0,success:true}),null);
+  const sample=classification({code:123,msg:'需要实名认证 private-value'});
+  assert.deepEqual(sample,{reason:'realname',code:'123'});
+  assert.deepEqual(classification({success:false,code:'private-value',message:'secret'}),{reason:'unknown',code:''});
+  assert.match(explain('RED_SUBMIT_REASON:realname:123\n'),/实名认证/);
+  assert.doesNotMatch(explain('generic private-value'),/private-value/);
+});
+test('小红书原样重试需匹配已确认内容，拒绝价格变动、重复请求和未明确失败的请求',async()=>{
+  const p=await redForm({redReject:true});
+  const req={...redContext(),title:p.fields.appName,version:p.fields.version,choices:{priceMode:'free',reward:false,advancedAbilities:[],authorizations:[]}};
+  await assert.rejects(service.red.retry(req),code('NOT_RETRYABLE'));
+  service.red.saveDraft(p);
+  const result=await redRun(p);
+  assert.equal(result.state,'failed');assert.match(result.message,/实名认证/);
+  await assert.rejects(service.red.retry({...req,choices:{...req.choices,reward:true}}),code('STALE'));
+  redMode({apps:[{appId:'duplicate',appName:p.fields.appName}]});
+  await assert.rejects(service.red.retry(req),code('DUPLICATE'));
+  redMode({redReject:true});
+  assert.equal((await service.red.retry(req)).state,'failed');
+  await assert.rejects(service.red.retry(req),code('NOT_RETRYABLE'));
+  assert.equal(calls().filter(c=>c.args[0]==='submit'&&c.args.includes('--yes')).length,2);
+});
+
+test('小红书对话卡片首次打开才启动扫码，重载只恢复同一张码，进度入口不触发登录',async()=>{
+  const ui=require('../../game-publisher/worker/red-session.cjs');
+  const p=redContext();
+  redMode({loggedIn:false,scan:20000});
+  const status=await ui.open(service,{...p,status:true});
+  assert.ok(status.html.includes('redResume'));
+  assert.deepEqual(await service.red.connect({...p,resume:true}),{needsLogin:true});
+  assert.equal(calls().some(c=>c.args[0]==='login'),false);
+  const {html}=await ui.open(service,p);
+  const {loginId}=await service.red.connect({...p,resume:true});
+  assert.ok(loginId);
+  try{
+    assert.ok(!html.includes(loginId)&&!html.includes('123456')&&!html.includes(dir));
+    assert.ok(!ui.page({title:'</script><script>unexpected()</script>'},'flow',false).includes('<script>unexpected()'));
+    await assert.rejects(service.red.connect({...p,flow:'other',resume:true}),code('BUSY'));
+    assert.throws(()=>service.red.poll({...p,flow:'other',loginId}),code('EXPIRED'));
+    const same=await service.red.connect({...p,resume:true});
+    assert.equal(same.loginId,loginId);
+  }finally{
+    service.red.poll({...p,loginId,cancel:true});
+    await service.red.login.closed;
+  }
+  assert.equal(writes().length,0);
+});
+test('小红书不同卡片互不覆盖表单，不能跨卡片保存、提交或读取试玩码',async()=>{
+  const p=await redForm();
+  const f2=await service.red.form({...p,flow:'card2'});
+  assert.notEqual(f2.formId,p.formId);
+  assert.throws(()=>service.red.saveDraft({...p,flow:'card2'}),code('EXPIRED'));
+  assert.throws(()=>service.red.result({...p,flow:'card2'}),code('EXPIRED'));
+  await assert.rejects(service.red.prepare({...p,flow:'card2'}),code('EXPIRED'));
+  assert.equal(service.red.saveDraft(p).saved,true);
+  assert.equal(writes().length,0);
+});
+test('小红书发布直接返回对话页面，页面查询无法写入，正式提审需要独立确认',async()=>{
+  const game={title:'游戏',key:'0123456789abcdef',dir},log=[];
+  let response,entry,confirmed=false;
+  const cindy={
+    onHostMessage(fn){entry=fn;},send(m){response=m;},
+    confirm:async()=>({ok:true,confirmed}),
+    taskView:async()=>assert.fail('不应打开工作台'),
+    node:{request:async({method,params})=>{
+      log.push({method,params});
+      const value=({state:{game},redPage:{html:'<main>test</main>'},redPoll:{image:'secret',userCode:'123456'},
+        redPrepare:{ticket:'once',confirm:{body:'确认提审'}},redStart:{attemptId:'ok'},redSave:{saved:true}})[method];
+      return {ok:true,result:{ok:true,value}};
+    }}
+  };
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8'),{
+    cindy,crypto:require('node:crypto'),BroadcastChannel:class{postMessage(){}},setTimeout(){}});
+  const invoke=async(tool,args,ro=false)=>{
+    await entry({type:'tool-call',tool,callId:'one',args:{...args,session_context:{session_id:S,workdir_is_local:true,workdir_is_read_only:ro}}});
+    return response.result;
+  };
+  const card=await invoke('publish_game',{platform:'xiaohongshu'});
+  assert.equal(card._meta.view.html,'<main>test</main>');
+  assert.equal(card.structuredContent.state,'awaiting_user');
+  const {flow,gameKey}=log.at(-1).params;
+  const q={flow,gameKey,action:'redPoll',loginId:'k',cancel:true,session:'fake'};
+  const r=await invoke('red_session_read',q);
+  assert.equal(r._meta.data.userCode,'123456');
+  assert.doesNotMatch(JSON.stringify(r.content),/123456|secret/);
+  assert.equal(log.at(-1).params.session,S);
+  assert.equal(log.at(-1).params.cancel,undefined);
+  const request={flow,gameKey,action:'redPublish',formId:'form',preview:false,fields:{}};
+  assert.equal((await invoke('red_session_read',request)).isError,true);
+  assert.equal((await invoke('red_session_action',request,true)).isError,true);
+  assert.equal((await invoke('red_session_action',request))._meta.code,'CANCELLED');
+  assert.ok(!log.some(x=>x.method==='redStart'));
+  confirmed=true;
+  assert.equal((await invoke('red_session_action',request))._meta.data.attemptId,'ok');
+  assert.equal(log.at(-1).params.flow,flow);
+  assert.equal(log.at(-1).params.ticket,'once');
+});
+
+test('小红书对话重载恢复正在上传的任务和试玩码，无第二次上传',async()=>{
+  const p={...await redForm(),preview:true};
+  const pre=await service.red.prepare(p);
+  const {attemptId}=await service.red.start({...p,ticket:pre.ticket});
+  const job=service.running.get(p.gameKey+'/xiaohongshu').job;
+  const q={...p,resumeJob:true};
+  assert.equal((await service.red.form(q)).recover,attemptId);
+  await job;
+  const form=await service.red.form(q);
+  assert.equal(form.recover,attemptId);
+  assert.ok(service.red.result({...p,attemptId}).previewImage);
+  assert.equal((await service.red.form({...q,flow:'other'})).recover,undefined);
+  assert.equal(calls().filter(c=>c.args[0]==='preview'&&c.args.includes('--yes')).length,1);
+});
+
+test('小红书扫码后主动跟进原对话，卡片未挂载也能核对版本，重载和轮询只通知一次',async()=>{
+  const ui=require('../../game-publisher/worker/red-session.cjs');
+  const p=await redForm();
+  const done=await redRun(p);
+  const base=writes().length;
+  redMode({loggedIn:false,scan:100,apps:[{appId:done.appId,version:'1.0.0',auditStatus:1,status:1}]});
+  let entry,received;
+  const sent=[];
+  const cindy={onHostMessage(fn){entry=fn;},targets:{async send(m){sent.push(m);return {accepted:true,taskId:S};}},
+    node:{async request({method,params}){
+      assert.equal(method,'redLoginReceipt');
+      const value=await service.red.loginReceipt(params);
+      return {ok:true,result:{ok:true,value}};
+    }}};
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8'),{
+    cindy,crypto:require('node:crypto'),BroadcastChannel:class{postMessage(){}},console});
+  const event=new Promise(resolve=>{service.red.onSessionLogin=params=>resolve({type:'event',name:'node-notification',method:'red.session.login',params});});
+  await ui.open(service,redContext());
+  await service.red.login.closed;
+  received=await event;
+  assert.deepEqual(received.params,redContext());
+  assert.equal(await service.red.loginReceipt({...p,session:'other'}),null);
+  await Promise.all([entry(received),entry(received)]);
+  await service.red.connect({...p,resume:true});
+  await entry(received);
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].target.kind,'task');
+  assert.equal(sent[0].target.id,S);
+  assert.equal(sent[0].delivery,'steer');
+  assert.match(sent[0].text,/登录成功.*1\.0\.0.*正在审核/);
+  assert.doesNotMatch(JSON.stringify(sent),/123456|data:image|author1|auth-qr|登录二维码/);
+  assert.ok(!JSON.stringify(sent).includes(service.red.login.id));
+  assert.equal(writes().length,base);
+  assert.equal(service.view(service.current(S),service.platform('xiaohongshu')).headline,'审核中');
+});
+test('小红书扫码跟进隔离工作台、取消、换项目和不同账号',async()=>{
+  const p=redContext(),events=[];
+  service.red.onSessionLogin=m=>events.push(m);
+  redMode({loggedIn:false,scan:100});
+  await service.red.connect(p);
+  await service.red.login.closed;
+  assert.equal(events.length,0);
+  redMode({loggedIn:false,scan:2000});
+  const r=await service.red.connect({...p,sessionCard:true});
+  service.red.poll({...p,...r,cancel:true});
+  await service.red.login.closed;
+  assert.equal(events.length,0);
+  redMode({loggedIn:false,scan:100});
+  await service.red.connect({...p,sessionCard:true});
+  await service.red.login.closed;
+  service.useSample(S);
+  assert.equal(await service.red.loginReceipt(events[0]),null);
+  service.bind(S,dir);
+  service.updateRecord(service.current(S),'xiaohongshu',item=>{item.red={owner:'someone-else',appId:'not-ours',version:'1.0.0'};});
+  redMode({loggedIn:false,scan:100});
+  await service.red.connect({...p,sessionCard:true});
+  await service.red.login.closed;
+  const claim=await service.red.loginReceipt(events[1]);
+  assert.equal(claim.phase,'otherAccount');
+  assert.equal(claim.version,undefined);
+  assert.equal(calls().filter(c=>c.args.includes('not-ours')).length,0);
+});
+
+test('小红书提审保留 set_platform_material 配置的 PNG 图标和 JPEG 封面扩展名',async()=>{
+  const p=await redForm();
+  const filePath=path.join(root,'red-icon.png');
+  fs.writeFileSync(filePath,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64'));
+  service.setPlatformMaterial(S,{platform:'xiaohongshu',kind:'icon',filePath});
+  const result=await redRun(p);
+  assert.equal(result.state,'done',result.message);
+  const images=calls().filter(c=>c.name==='redminitool'&&c.args[0]==='upload'&&c.args.includes('--yes')&&c.args.includes('image'));
+  assert.deepEqual(images.map(c=>path.basename(c.args[c.args.indexOf('--file')+1])),['icon.png','cover.jpg']);
+});
+test('小红书审核进度在手机卡片显示实际状态，进入对话时不打开工作台',async()=>{
+  const platform={id:'xiaohongshu',name:'小红书',headline:'审核中',tone:'done',workId:'red-id',next:{kind:'red',label:'查看审核进度'}};
+  const h=cardHarness(platform);
+  const sent=[];
+  h.cindy.targets={send:async m=>{sent.push(m);return {accepted:true};}};
+  await h.click('trial:original');
+  const row=h.lastCard().split('<button ').find(s=>s.includes(h.release('show'))).split('</button>')[0];
+  assert.ok(row.includes('审核中')&&!row.includes('已上线')&&!row.includes('data-ghost-restore-workspace'));
+  await h.click(h.release('show'));
+  const action=h.lastCard().split('<button ').find(s=>s.includes(h.release('red'))).split('</button>')[0];
+  assert.ok(action.includes('查看审核进度')&&!action.includes('data-ghost-restore-workspace'));
+  await h.click(h.release('red'));
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].target.id,S);
+  assert.match(sent[0].text,/step=status/);
+  assert.ok(!h.requests.some(r=>r.method==='publishSession'||r.method==='redStart'));
 });

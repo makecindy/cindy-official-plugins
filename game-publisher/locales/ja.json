@@ -37,7 +37,13 @@
       "description": "Bilibili・Xiaohongshu・Douyin Xiaozhan 向けのローカル ZIP パッケージをチャット内で直接書き出します（アップロードなし）。"
     },
     "publish_game": {
-      "description": "チャット内から直接アップロード・プレビュー生成・審査提出・公開を行います。Bilibili は preview/submit、TapTap Play は publish、Xiaohongshu は CLI 直接アップロードまたは自動 ZIP 書き出し、Douyin Xiaozhan は CLI upload/publish または自動 ZIP 書き出しに対応します。"
+      "description": "Bilibili、TapTap Play、小紅書、Douyin に配信します。小紅書ではチャットのカードでプロジェクトの許可、QR ログイン、プレビュー、審査申請を行います。awaiting_user は未申請です。upload はファイルの送信のみです。"
+    },
+    "red_session_read": {
+      "description": "配信カードでこのプロジェクトの小紅書ログイン状況、作品、素材、審査状況を確認します。"
+    },
+    "red_session_action": {
+      "description": "配信カードからログインやキャンセル、下書きの保存、プレビューや審査申請の確認、ワークベンチの起動を行います。"
     }
   }
 }

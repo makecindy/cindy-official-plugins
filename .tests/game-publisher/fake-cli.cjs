@@ -81,7 +81,47 @@ if (name === 'toy') {
     out(report);
   } else if (args[0] === 'status') out({ game: { community: { url: 'https://example.test/g1', snapshot: 's1' } } });
 } else if (name === 'redminitool') {
-  if (mode.fchmod) err('EPERM: operation not permitted, fchmod');
+  const next=value=>fs.writeFileSync(path.join(home,'mode.json'),JSON.stringify({redminitool:{...mode,...value}}));
+  if(args[0]==='agent-management'){
+    next({disabled:args[1]==='off'});out({data:{agentManagement:args[1]}});
+  }else if(args[0]==='logout'){
+    next({loggedIn:false});out({data:{loggedOut:true}});
+  }else if(args[0]==='login' && mode.scan){
+    const tmp=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'redminitool-login-'));
+    const qrCodePath=path.join(tmp,'auth-qr.png');
+    fs.writeFileSync(qrCodePath,Buffer.from('89504e470d0a1a0a','hex'));
+    const cleanup=()=>fs.rmSync(tmp,{recursive:true,force:true});
+    process.once('exit',cleanup);process.once('SIGTERM',()=>process.exit(1));
+    process.stderr.write('AUTH_PRO');
+    setTimeout(()=>process.stderr.write('MPT:'+JSON.stringify({qrCodePath,userCode:'123456',expiresAt:Date.now()+30000})+'\n'),20);
+    setTimeout(()=>{next({loggedIn:true});out({authenticated:true});},mode.scan);
+  }else if (mode.flow && mode.loggedIn && !mode.disabled) {
+    const file=args[args.indexOf('--file')+1];
+    if(args[0]==='auth')out({data:{status:'authenticated',identitySnapshot:{displayName:'作者'}}});
+    else if(args[0]==='whoami')out({data:{creatorId:mode.creator||'author1',displayName:'作者'}});
+    else if(args[0]==='config')out({data:{categories:[{code:'game',name:'休闲玩法'}],authorizations:[{code:'apiCloudStore'}],advancedAbilityOptions:[{code:'apiCloudStore'}],configs:{canSetReward:'true'}}});
+    else if(args[0]==='list')out({data:{apps:mode.apps||[],total:mode.apps?.length||0}});
+    else if(args[0]==='status')out({data:mode.apps?.[0]});
+    else if(args[0]==='upload'){
+      const x=fs.readFileSync(file),hash=alg=>require('node:crypto').createHash(alg).update(x).digest('hex');
+      const meta={md5:hash('md5'),sha256:hash('sha256')};
+      out({data:has('--dry-run')?{dryRun:true,file:meta}:{...meta,fileId:'id-'+path.basename(file),...(mode.mismatch?{md5:'wrong'}:{})}});
+    }else if(args[0]==='preview'||args[0]==='submit'){
+      const body=JSON.parse(fs.readFileSync(file,'utf8'));
+      if(!body.pkgFileId||args[0]==='submit'&&!body.iconFileId||!body.md5||!body.version||('source' in body))err('bad payload');
+      else if(has('--dry-run'))out({data:{dryRun:true}});
+      else if(!has('--yes'))err('confirmation missing');
+      else if(args[0]==='preview'){
+        fs.writeFileSync(args[args.indexOf('--qr-out')+1],'preview');
+        out({data:{previewUrl:'https://example.test/preview'}});
+      }else if(mode.redReject){
+        process.stderr.write('RED_SUBMIT_REASON:realname:4567\n');
+        out({ok:false,error:{code:'API_REJECTED',message:'服务端拒绝请求，请检查参数与账号权限'}},1);
+      }else if(mode.uncertain)err('network timeout');
+      else if(!body.coverFileId||!body.categories?.length||!body.appId&&body.paySetting?.payMode!==0)err('missing fields');
+      else out({data:{appId:body.appId||'red-id'}});
+    }else err('unsupported');
+  }else if (mode.fchmod) err('EPERM: operation not permitted, fchmod');
   else if (mode.disabled) out({ ok: false, error: { code: 'CAPABILITY_DISABLED', message: '当前项目未开启 Agent 托管。请停止管理操作，由用户决定是否开启。' } }, 1);
   else if (args[0] === 'auth') out(mode.unavailable ? { status: 'unavailable', reason: 'keychain_locked' } : mode.loggedIn ? { status: 'authenticated', nickname: '小红书作者' } : { status: 'anonymous' });
   else if (mode.dry && has('--dry-run')) out({ data: { dryRun: true } });

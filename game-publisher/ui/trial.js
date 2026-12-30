@@ -1108,7 +1108,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
       results.replaceChildren(...(hits.length?hits.map(hit=>el('div',{},row(el('b',{},hit.title),el('code',{},hit.method)),miniText(hit.file))):[miniText('没有找到已知接口。动态调用和第三方封装仍需真机检查。')]));
     },error=>results.replaceChildren(miniText(error.message)));
     return [inspectorGroup(groupTitle('接口与权限线索',count,trialBtn('重新扫描',showPane)),results,
-      miniText('按文件内容匹配接口名，可能命中注释或未使用的代码。请在创作服务平台核对实际使用的权限。')),
+      miniText('按文件内容匹配接口名，可能命中注释或未使用的代码。请在发布面板核对实际使用的权限。')),
       inspectorGroup(groupTitle('授权与降级'),miniText('模拟拒绝数据授权后，触发游戏里的云存储或排行榜，再查看日志。此操作不会修改账号权限。'),
       el('label',{class:'state-switch'},'拒绝数据授权',el('input',{type:'checkbox',checked:active.denied,onchange:e=>{active.denied=e.target.checked;active.results=null;env(active);}})),
       trialBtn('查看调用日志',()=>openPane('日志'))),channelLinks(id)];
@@ -1132,10 +1132,10 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
   function publication(){
     const target=platformOf(id);
     const steps=red?[
-      ['作品资料','准备图标、封面和简介，核对权限。','笔记'],
-      ['检查 ZIP','检查入口、离线资源和体积。','自检'],
-      ['上传与真机预览','在创作服务平台上传，使用小红书扫码验证。'],
-      ['提审与挂载','在后台完成审核流程。通过后可在笔记中挂载小工具。']
+      ['连接账号','点「发布到小红书」，首次允许管理本项目，按提示扫码登录。'],
+      ['核对资料','名称、简介和图片会自动填入，核对账号与发布目标。','笔记'],
+      ['手机试玩（可选）','点「手机试玩」，用小红书 App 扫试玩码。试玩不会提审。'],
+      ['提交审核','确认定价与权限后提交。点「查看审核进度」核对该版本是否上线。','版本']
     ]:dy?[
       ['9∶16 竖屏封面','准备 1080 × 1920 竖屏封面（JPG/PNG ≤ 10 MB），上传新作品会自动带上。','小站'],
       ['检查离线包与双场景','确认离线无外链、零文本输入、Feed 与详情安全区避让及压缩包小于 50 MB。','自检'],
@@ -1154,7 +1154,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
         trialBtn('设置与记录',()=>go('publish',{platform:id})))),
       ...(bili?[toyExport(target)]:dy?[douyinExport(target)]:[]),
       inspectorGroup(groupTitle('操作指南'),el('ol',{class:'channel-flow'},...steps.map(([title,note,tab],i)=>el('li',{},el('span',{},i+1),el('div',{},row(el('b',{},title),el('span',{class:'grow'}),tab?trialBtn('查看',()=>openPane(tab)):''),miniText(note))))),
-        miniText(dy?'如账号尚未开通资格（40380），可先导出压缩包到抖音小站门户手动上传。':'工作台素材需在平台后台单独上传。')),
+        miniText(red?'发行台通过小红书官方工具打包并上传，确认提审时会带上图标和封面。':dy?'如账号尚未开通资格（40380），可先导出压缩包到抖音小站门户手动上传。':'工作台素材需在平台后台单独上传。')),
       channelLinks(id)];
   }
   function openHub() {
@@ -1450,7 +1450,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     const versionLabel=el('input',{'aria-label':'版本备注',placeholder:'版本备注（可选）',maxlength:48,value:active.versionNote||'',oninput:e=>{active.versionNote=e.target.value;},onkeydown:e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();saveSnapshotBtn.click();}}});
     return [
       inspectorGroup(groupTitle(red?'小工具版本':bili?'Toy 链接':dy?'抖音小站链接':'试玩链接',trialBtn('刷新',()=>{if(tap)loadLive();if(dy)loadDouyinCloud({notify:true,refresh:true});return load(true);})),
-      red?el('a',{href:channelArt[id].url,target:'_blank',rel:'noopener noreferrer'},'在创作服务平台查看审核与版本 ↗'):url?el('a',{class:'button',href:url},bili?'打开 Toy 链接':dy?'打开抖音小站作品页':link?.public?'打开公开版本':'打开试玩链接'):miniText(bili?'当前包暂无预览链接。旧包链接不会用于本次验收。':dy?'当前版本还没有上传到抖音小站。上传后可在此打开作品页并生成真机预览码。':'暂无可用的平台试玩链接。'),
+      red?trialBtn(target?.next?.kind==='red'?target.next.label:'查看发布进度',()=>target?.next?.kind==='red'?openRedPublish(state.game.key):go('publish',{platform:id})):url?el('a',{class:'button',href:url},bili?'打开 Toy 链接':dy?'打开抖音小站作品页':link?.public?'打开公开版本':'打开试玩链接'):miniText(bili?'当前包暂无预览链接。旧包链接不会用于本次验收。':dy?'当前版本还没有上传到抖音小站。上传后可在此打开作品页并生成真机预览码。':'暂无可用的平台试玩链接。'),
       bili?el('a',{href:channelArt[id].url,target:'_blank',rel:'noopener noreferrer'},'前往 Toy 发布后台 ↗'):dy?el('a',{href:channelArt[id].url,target:'_blank',rel:'noopener noreferrer'},'前往抖音小站门户 ↗'):'',
       nativeChannel?miniText('局域网扫码仅打开本机游戏文件。平台真机体验请使用官方预览。'):'',
       row(trialBtn('局域网扫码试玩',()=>dock.querySelector('[aria-label="扫码试玩"]').click()),url?trialBtn('复制链接',async()=>{await navigator.clipboard.writeText(url);toast('链接已复制');}):''),
@@ -1617,6 +1617,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
 
 function releaseLabel(p) {
   if(!p)return '选平台发布';
+  if(p.next?.kind==='red')return p.next.label;
   if(p.next?.kind==='action')return p.next.step==='preview'?'上传预览':p.next.label;
   if(p.tone==='done')return '发布结果';
   if(p.tone==='busy')return '发布进度';
@@ -1675,7 +1676,7 @@ function attachRelease(root,dock,variant,gameKey) {
       el('h3',{},el('i',{class:'lamp '+p.tone}),message||p.headline),
       p.detail?el('p',{},p.detail):'',facts.length?el('small',{},facts.join(' · ')):''),
       note?el('p',{class:'release-note'},note):'',
-      channelArt[p.id]?el('p',{class:'release-note'},p.id==='bilibili'?'另备 4∶3 封面与方形图标。本机素材需在 Toy 后台单独上传。':p.id==='douyin'?'另备 9∶16 竖屏封面（1080 × 1920，≤ 10 MB）。本机保存后上传新作品会自动带上。':'封面与图标需另行上传。请在创作服务平台核对权限、扫码验收并提审。'):'',
+      channelArt[p.id]?el('p',{class:'release-note'},p.id==='bilibili'?'另备 4∶3 封面与方形图标。本机素材需在 Toy 后台单独上传。':p.id==='douyin'?'另备 9∶16 竖屏封面（1080 × 1920，≤ 10 MB）。本机保存后上传新作品会自动带上。':'连接账号后可在发行台内选择图标和封面、生成试玩码并提审。'):'',
       errors.length?issueList(errors.slice(0,3)):'',
       el('div',{class:'actions'},...actions),
       !busy?button('换个平台',()=>choose(null),{kind:'link'}):'');
@@ -1704,6 +1705,7 @@ function attachRelease(root,dock,variant,gameKey) {
     if(!valid()||busy)return;
     target=id;message='';stamp='';
     const p=id&&platformOf(id);
+    if(id==='xiaohongshu'&&p?.next?.kind==='red'){if(sheet.open)sheet.close();return openRedPublish(gameKey);}
     show();
     if(!act)return;
     if(p?.next?.kind==='action' && p.tone==='ready'){
