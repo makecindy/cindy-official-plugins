@@ -1,7 +1,7 @@
 {
   "name": "Game Publisher",
-  "description": "チャットやワークベンチから Web ゲームの試遊・各プラットフォーム向け最適化・パッケージ作成・アップロード（Bilibili Toy / TapTap Play / Xiaohongshu）とデータ確認を行います。",
-  "whenToUse": "Web ミニゲームの試遊、チェック、Bilibili・TapTap Play・Xiaohongshu への最適化・パッケージ化・エクスポート・アップロード・審査提出・公開、公開状態の確認、または Bilibili と TapTap Play のプレイヤーデータやコメントを確認したいときに使用します。",
+  "description": "チャットやワークベンチから Web ゲームの試遊・各プラットフォーム向け最適化・パッケージ作成・アップロード（Bilibili Toy / TapTap Play / Xiaohongshu / Douyin Xiaozhan）とデータ確認を行います。",
+  "whenToUse": "Web ミニゲームの試遊、チェック、Bilibili・TapTap Play・Xiaohongshu・Douyin Xiaozhan への最適化・パッケージ化・エクスポート・アップロード・審査提出・公開、公開状態の確認、または Bilibili と TapTap Play のプレイヤーデータやコメントを確認したいときに使用します。",
   "taskView": {
     "title": "Game Publisher"
   },
@@ -10,13 +10,13 @@
       "description": "右サイドバーに Game Publisher ワークベンチを開きます。dir でゲームフォルダを指定、sample で内蔵サンプルに切替、preview で指定プラットフォームの試遊へ直行できます。"
     },
     "get_publish_status": {
-      "description": "Bilibili・TapTap Play・Xiaohongshu における準備状況と公開状態を読み取り専用で確認します。"
+      "description": "Bilibili・TapTap Play・Xiaohongshu・Douyin Xiaozhan における準備状況と公開状態を読み取り専用で確認します。"
     },
     "check_game": {
       "description": "ゲームファイル、容量制限、プラットフォーム規約を読み取り専用で検査します。実行画面の検査はワークベンチで行います。"
     },
     "get_game_data": {
-      "description": "現在のゲームの運営データを読み取り専用で取得します。TapTap Play と Bilibili に対応し、Xiaohongshu は非対応です。"
+      "description": "現在のゲームの運営データを読み取り専用で取得します。TapTap Play と Bilibili に対応し、Xiaohongshu と Douyin Xiaozhan は非対応です。"
     },
     "start_platform_edit": {
       "description": "指定プラットフォーム専用の独立コピーを開き、編集用フォルダ dir・課題 issues・最適化ガイド guide を返します。元ファイルは変更しません。"
@@ -28,10 +28,10 @@
       "description": "指定プラットフォーム向けのパッケージを生成し、公式事前チェックを実行します（アップロードなし）。"
     },
     "export_platform_package": {
-      "description": "Bilibili または Xiaohongshu 向けのローカル ZIP パッケージをチャット内で直接書き出します（アップロードなし）。"
+      "description": "Bilibili・Xiaohongshu・Douyin Xiaozhan 向けのローカル ZIP パッケージをチャット内で直接書き出します（アップロードなし）。"
     },
     "publish_game": {
-      "description": "チャット内から直接アップロード・プレビュー生成・審査提出・公開を行います。Bilibili は preview/submit、TapTap Play は publish、Xiaohongshu は CLI 直伝または自動 ZIP 書き出しに対応します。"
+      "description": "チャット内から直接アップロード・プレビュー生成・審査提出・公開を行います。Bilibili は preview/submit、TapTap Play は publish、Xiaohongshu は CLI 直接アップロードまたは自動 ZIP 書き出し、Douyin Xiaozhan は CLI upload/publish または自動 ZIP 書き出しに対応します。"
     }
   }
 }

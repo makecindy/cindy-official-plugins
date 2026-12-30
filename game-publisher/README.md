@@ -1,16 +1,17 @@
 # Game Publisher (一游多发)
 
-Playtest, adapt, package, and publish HTML5 web games to **Bilibili Toy**, **TapTap Play**, and **Xiaohongshu MiniTool** directly inside Cindy—either from chat or from the side workbench—without mutating your original game files.
+Playtest, adapt, package, and publish HTML5 web games to **Bilibili Toy**, **TapTap Play**, **Xiaohongshu MiniTool**, and **Douyin Xiaozhan** directly inside Cindy—either from chat or from the side workbench—without mutating your original game files.
 
 ## Highlights
 
-- **Isolated per-platform variants**: `start_platform_edit` / `save_platform_edit` maintain separate overlays per platform (`bilibili`, `taptap`, `xiaohongshu`) and automatically merge upstream updates from your original game while flagging conflicts.
-- **Multi-platform preview & safe-area simulation**: Preview games across realistic Bilibili (normal / immersive / video-split), TapTap Play (real App shell + demo takeover telemetry), and Xiaohongshu (capsule / legacy / creator / half-screen) viewports, including side-by-side comparison and LAN mobile preview.
+- **Isolated per-platform variants**: `start_platform_edit` / `save_platform_edit` maintain separate overlays per platform (`bilibili`, `taptap`, `xiaohongshu`, `douyin`) and automatically merge upstream updates from your original game while flagging conflicts.
+- **Multi-platform preview & safe-area simulation**: Preview games across realistic Bilibili (normal / immersive / video-split), TapTap Play (real App shell + demo takeover telemetry), Xiaohongshu (capsule / legacy / creator / half-screen), and Douyin Xiaozhan (Feed / Detail dual-scene + `dy.*` mock SDK) viewports, including side-by-side comparison and LAN mobile preview.
 - **In-session end-to-end publishing**: Run `check_game`, `build_platform_package`, `export_platform_package`, and `publish_game` directly in chat with explicit per-call confirmation, receipts, preview links, and work IDs.
 - **Official CLI integration**:
   - **TapTap Play**: Bundled `taptap-play` CLI + `playwright-core` (collected via `binary-dependencies.json` at package time) for official checks, self-check reports, publishing, playtests, and analytics.
   - **Bilibili Toy**: Integrates with the official `toy` CLI for preview links, review submission, whitelist checks (`TOY_AUTH_DENIED`), and daily analytics, plus local ZIP export.
   - **Xiaohongshu MiniTool**: Extracts inline scripts, enforces offline/CSP/classic-script checks, supports local ZIP export, and integrates with the official `redminitool` CLI (per-project `cwd` & `agent-management` status detection, plus graceful fallback on the Windows `fchmod` compatibility issue).
+  - **Douyin Xiaozhan**: Enforces offline/zero-external-link and text-input checks, supports 9:16 portrait cover materials, local compliant ZIP export (< 50 MB), and integrates with the official `douyin-interact-bridge-cli` (`auth status --require-access`, `40380` whitelist detection, `check`, `upload`, and single-shot `publish`, while preserving `.douyin-interact-bridge-cli/state.json`).
 - **Analytics**: Read-only player funnel, retention, performance, and comments for TapTap Play and daily PV/UV/retention/engagement for Bilibili.
 
 ## Development & Verification

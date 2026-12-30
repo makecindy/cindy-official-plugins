@@ -100,7 +100,7 @@ function awayFromPlay(files) {
   const { usesSdk, names, usesHost } = playFeatures(files);
   const out = [];
   if (usesSdk) out.push(issue('warn', 'play-sdk', 'TapTap 专属功能在这里不能用', `${names.length ? names.join('、') : 'TapTap 平台功能'}离开 TapTap Play 后没有数据。可以让 Cindy 隐藏入口，或换成本机版本。`));
-  if (usesHost) out.push(issue('warn', 'play-host', '在当前平台可能卡在起点不动', '游戏仍在等待 TapTap Play 的启动信号（__h），在 B 站和小红书的容器或预览里不会收到，应改成打开就能玩。'));
+  if (usesHost) out.push(issue('warn', 'play-host', '在当前平台可能卡在起点不动', '游戏仍在等待 TapTap Play 的启动信号（__h），在 B 站、小红书和抖音小站的容器或预览里不会收到，应改成打开就能玩。'));
   return out;
 }
 
@@ -118,6 +118,12 @@ function platformAdaptationChecks(files, platform) {
     const hasXhsSafe = /\bgetWindowInfo\b|\bmenuButtons\b/.test(code);
     if (!hasXhsSafe && !hasCssSafe) {
       return [issue('warn', 'xhs-safe-area', '还没适配小红书胶囊与安全区', '建议读取 window.xhs.miniTool.getWindowInfo() 的 safeArea 和 menuButtons，避免右上角胶囊与刘海遮挡顶部界面。')];
+    }
+  }
+  if (platform === 'douyin') {
+    const hasDySafe = /\bdy\b[\s\S]{0,80}\b(?:watchSafeArea|getSafeArea|onSafeAreaChange)\b|\b(?:watchSafeArea|getSafeArea|onSafeAreaChange)\b/.test(code);
+    if (!hasDySafe && !hasCssSafe) {
+      return [issue('warn', 'dy-safe-area', '还没适配抖音小站安全区', '建议调用 dy.watchSafeArea() 避让 Feed 顶部栏、右侧赞藏评转热区（≥ 44pt）和底部文案区。')];
     }
   }
   return [];

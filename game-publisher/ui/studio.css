@@ -8,9 +8,11 @@
 #work[data-platform=taptap],#work [data-side=taptap] {--signal:#008571;--play:#007866;--tint:color-mix(in srgb,var(--signal) 10%,var(--card))}
 #work[data-platform=bilibili],#work [data-side=bilibili] {--signal:#007ea8;--play:#006f9d;--tint:color-mix(in srgb,var(--signal) 10%,var(--card))}
 #work[data-platform=xiaohongshu],#work [data-side=xiaohongshu] {--signal:#d53256;--play:#c52548;--tint:color-mix(in srgb,var(--signal) 10%,var(--card))}
+#work[data-platform=douyin],#work [data-side=douyin] {--signal:#5b47e0;--play:#4b37cf;--tint:color-mix(in srgb,var(--signal) 10%,var(--card))}
 :root[data-dark] #work[data-platform=taptap],:root[data-dark] #work [data-side=taptap] {--signal:#62d3bd;--play:#79e0cc;--tint:color-mix(in srgb,var(--signal) 10%,var(--card))}
 :root[data-dark] #work[data-platform=bilibili],:root[data-dark] #work [data-side=bilibili] {--signal:#72d8fc;--play:#86ddff;--tint:color-mix(in srgb,var(--signal) 10%,var(--card))}
 :root[data-dark] #work[data-platform=xiaohongshu],:root[data-dark] #work [data-side=xiaohongshu] {--signal:#ff819c;--play:#ff93ad;--tint:color-mix(in srgb,var(--signal) 10%,var(--card))}
+:root[data-dark] #work[data-platform=douyin],:root[data-dark] #work [data-side=douyin] {--signal:#9888ff;--play:#ada0ff;--tint:color-mix(in srgb,var(--signal) 10%,var(--card))}
 #work>.top,#work:has(.play-studio)>.top {display:flex;flex-wrap:nowrap;align-items:center;height:var(--bar);gap:6px;background:var(--card);border-bottom:1px solid var(--edge);margin:0;padding:0 11px;backdrop-filter:none}
 #work .switcher {max-width:min(16vw,185px);min-width:46px;padding:4px 7px;gap:6px;color:var(--dim)}
 #work .switcher .art {display:none}
@@ -117,7 +119,8 @@
 #page .sec-share {position:absolute;left:14px;right:auto;bottom:42px;z-index:10;max-width:calc(100% - 28px);width:388px}
 #page .share {border:1px solid var(--line);margin:0;box-shadow:0 8px 48px #0003}
 #toast {z-index:90}
-.platform-grid {height:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:var(--canvas);gap:1px}
+.platform-grid {height:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));background:var(--canvas);gap:1px}
+@media(min-width:1320px) {.platform-grid {grid-template-columns:repeat(4,minmax(0,1fr))}}
 .platform-grid>section {min-width:0;display:flex;flex-direction:column;box-shadow:0 0 0 1px var(--edge)}
 .platform-grid>section>.trial-row {padding:10px 14px;background:var(--card);font-size:13px}
 .platform-grid>section>.trial-row button {font-size:12px;padding:3px 9px;min-height:28px}

@@ -24,6 +24,7 @@ const methods = {
   thumb: (p) => service.saveThumb(p.session, p.image),
   data: (p) => service.data(p.session, { platform: p.platform || 'taptap', days: p.days, demo: p.demo === true, refresh: p.refresh === true }),
   history: (p) => service.liveVersions(p.session),
+  douyinCloud: (p) => service.douyinCloud(p.session, { qr: p.qr === true, refresh: p.refresh === true }),
   guide: (p) => service.playGuide(p.session),
   quality: (p) => service.startQuality(p.session,p.quick === true),
   image: (p) => service.thumbImage(p.session, p.id),

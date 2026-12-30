@@ -22,17 +22,25 @@ function auditPackage(target){
     auditLine('外部地址线索',m.hosts.length?m.hosts.length+' 个':'未检出'),
     m.hosts.length?el('div',{class:'audit-hosts'},...m.hosts.map(host=>el('code',{},host))):'',
     miniText('请核对实际请求和已授权域名。字符串扫描无法识别所有动态请求。'));
+  if(target.id==='douyin')return inspectorGroup(groupTitle('抖音小站包',miniText(target.files+' 个文件')),
+    auditMeter('解压后',target.size,256*mb,'256 MiB'),auditMeter('文件数',target.files,10000,'10000 个'),
+    auditLine('官方 CLI check',({passed:'检查通过',failed:'有阻断项'})[build?.verification]||'未确认'),
+    auditLine('外部地址线索',m.hosts?.length?m.hosts.length+' 个':'未检出'),
+    m.hosts?.length?el('div',{class:'audit-hosts'},...m.hosts.map(host=>el('code',{},host))):'',
+    miniText('最终 ZIP 须小于 50 MB，素材本地离线、零外链。'));
   return inspectorGroup(groupTitle('开放发布检查'),auditLine('TapTap CLI',({passed:'检查通过',failed:'有阻断项'})[build?.verification]||'未确认'),
     auditLine('平台目录',auditBytes(target.size)),auditLine('入口直接引用估算',auditBytes(m.first)),
     miniText('本地自检和 SDK 模拟独立运行。打包时才调用官方 check。'));
 }
 function auditChecklist(target,key,open){
-  const red=target.id==='xiaohongshu',bili=target.id==='bilibili';
+  const red=target.id==='xiaohongshu',bili=target.id==='bilibili',dy=target.id==='douyin';
   const entries=red?[
     ...(target.metrics?.hits||[]).map(h=>['核对 '+h.title+' · '+h.method,'权限',h.file]),
     ['上传时已勾选实际使用的权限','权限'],['拒绝授权后仍可用','权限'],['iOS 真机检查全屏与半屏','窗口'],['Android 真机检查离线启动与恢复','窗口']
   ]:bili?[
     ['普通与沉浸模式下控件可点','容器'],['横竖屏切换后安全区正确','容器'],['已核对视频联动需求','视频'],['已核对云存档和榜单降级','云端'],['已用官方预览核对可见范围','发布']
+  ]:dy?[
+    ['Feed 首屏可玩并上报 deferFeedReady','场景'],['详情页避让顶栏与右侧 ≥ 44pt 左滑区','场景'],['已核对离线无外链与零文本输入','自检'],['云存档先读后存且 ≤ 500 KB','云档'],['已准备 9∶16 竖屏封面并扫码复测','小站']
   ]:[
     ['演示可接管，重开后正常计分','运行'],['存档恢复后可继续玩','存档'],['已核对官方试玩版本','版本']
   ];
@@ -54,18 +62,18 @@ function auditChecklist(target,key,open){
 function auditHistory(target){
   const stateLabel={running:'进行中',failed:'失败',done:'成功',unknown:'结果未知'};
   const items=target.history||[];
-  return inspectorGroup(groupTitle(target.id==='bilibili'?'Toy 预览与送审':target.id==='xiaohongshu'?'离线包与上传':'公开发布记录',miniText('本机记录')),
+  return inspectorGroup(groupTitle(target.id==='bilibili'?'Toy 预览与送审':target.id==='xiaohongshu'?'离线包与上传':target.id==='douyin'?'抖音小站上传与投稿':'公开发布记录',miniText('本机记录')),
     auditLine('当前内容',target.digest?.slice(0,10)||'—'),auditLine('本次打包',target.build?auditBytes(target.build.bytes)+' · '+ago(target.build.createdAt):'尚未打包'),
     ...(items.length?items.map(a=>el('div',{class:'audit-receipt'},
       auditLine(a.step,stateLabel[a.state]||'待确认',a.state==='failed'?'poor':''),
       miniText([ago(a.at),a.current?'当前打包':a.digest?.slice(0,10)||'早期记录'].join(' · ')),
       a.message?miniText(a.message):'')):[miniText('还没有通过本机工作台执行过此平台操作。')]),
-    target.id==='bilibili'?miniText('生成预览和提交审核分开记录。审核状态请在 Toy 后台确认。'):target.id==='xiaohongshu'?miniText('导出和上传分开记录。审核、上架与回退请在创作服务平台确认。'):'');
+    target.id==='bilibili'?miniText('生成预览和提交审核分开记录。审核状态请在 Toy 后台确认。'):target.id==='xiaohongshu'?miniText('导出和上传分开记录。审核、上架与回退请在创作服务平台确认。'):target.id==='douyin'?miniText('上传调试包与打开投稿页分开记录。每个互动内容仅可投稿一次，不可覆盖更新。'):'');
 }
 function auditCost(target){
   const m=target?.metrics;
   if(!m)return '';
   return inspectorGroup(groupTitle('平台资源',miniText('静态估算')),auditLine('入口及直接引用',auditBytes(m.first)),
-    ...(target.id==='xiaohongshu'?[auditLine('最终 ZIP',auditBytes(target.build?.bytes)),auditLine('解压文本合计',auditBytes(m.text)),auditLine('最长 Base64 估算',m.base64?auditBytes(m.base64):'未检出大段编码'),miniText('建议 ZIP ≤ 2 MiB，单个文本 ≤ 2 MiB，文本合计 ≤ 5 MiB。')]:[auditLine('解压资源',auditBytes(target.size)),auditLine('外部地址线索',m.hosts.length+' 个')]),
+    ...(target.id==='xiaohongshu'?[auditLine('最终 ZIP',auditBytes(target.build?.bytes)),auditLine('解压文本合计',auditBytes(m.text)),auditLine('最长 Base64 估算',m.base64?auditBytes(m.base64):'未检出大段编码'),miniText('建议 ZIP ≤ 2 MiB，单个文本 ≤ 2 MiB，文本合计 ≤ 5 MiB。')]:[auditLine('解压资源',auditBytes(target.size)),auditLine('外部地址线索',(m.hosts?.length||0)+' 个')]),
     el('details',{class:'audit-files'},el('summary',{},'体积最大的文件'),...m.largest.map(x=>auditLine(x.file,auditBytes(x.bytes)))));
 }

@@ -90,10 +90,7 @@ function startWork(game, id, stateFiles = []) {
     writeTree(path.join(side, 'platform'), new Map([[rel, fs.readFileSync(inside(path.join(root, 'files'), rel))]]));
   }
   if (result.conflicts.length) writeJson(path.join(work, '.conflicts.json'), result.conflicts);
-  for (const name of stateFiles) {
-    const saved = path.join(platformDir(game, id), 'state', name);
-    if (fs.existsSync(saved)) fs.copyFileSync(saved, path.join(work, name));
-  }
+  for (const name of stateFiles) loadState(game, id, work, name);
   return { dir: work, resumed: false, conflicts: result.conflicts, merged: result.merged };
 }
 
@@ -145,7 +142,9 @@ function loadState(game, id, to, name) {
   const original = path.join(game.root, name);
   const source = fs.existsSync(saved) ? saved : original;
   if (!fs.existsSync(source)) return false;
-  fs.copyFileSync(source, path.join(to, name));
+  const target = path.join(to, name);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.copyFileSync(source, target);
   return true;
 }
 

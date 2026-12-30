@@ -11,11 +11,17 @@ const fakeHome = path.join(root, 'fake');
 fs.mkdirSync(bin);
 fs.mkdirSync(fakeHome);
 const originalPath = process.env.PATH;
+const originalHome = process.env.HOME;
+const originalUserProfile = process.env.USERPROFILE;
+const testUserHome = path.join(root, 'userhome');
+fs.mkdirSync(testUserHome, { recursive: true });
+process.env.HOME = testUserHome;
+process.env.USERPROFILE = testUserHome;
 process.env.GAME_PUBLISHER_HOME = path.join(root, 'home');
 process.env.APPDATA = path.join(root, 'appdata');
 process.env.LOCALAPPDATA = path.join(root, 'local');
 process.env.FAKE_CLI_HOME = fakeHome;
-const TOOLS = ['toy', 'taptap-play', 'redminitool'];
+const TOOLS = ['toy', 'taptap-play', 'redminitool', 'douyin-interact-bridge-cli'];
 for (const name of TOOLS) {
   fs.writeFileSync(path.join(bin, `${name}.js`), `process.argv.splice(2, 0, ${JSON.stringify(name)}); require(${JSON.stringify(path.join(__dirname, 'fake-cli.cjs'))});`);
 }
@@ -69,7 +75,13 @@ beforeEach(() => {
   service = newService();
   service.bind(S, dir);
 });
-after(() => { for (const s of services) s.close(); fs.rmSync(root, { recursive: true, force: true }); });
+after(() => {
+  for (const s of services) s.close();
+  process.env.PATH = originalPath;
+  if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
+  if (originalUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = originalUserProfile;
+  fs.rmSync(root, { recursive: true, force: true });
+});
 
 test('B 站：预览、提交、记住作品编号、再次发布走更新', async () => {
   assert.equal((await service.build(S, 'bilibili')).ok, true);
@@ -413,15 +425,15 @@ test('游戏自带封面时直接用它，换游戏后仍能在列表里看到',
   assert.match(service.thumbImage(S, seen.thumb).image, /^data:image\/webp/);
 });
 
-test('只剩三个平台，旧的抖音记录和文件不影响使用', async () => {
-  put('.publish/platforms/douyin/project/game/index.html', 'old');
+test('当前四个平台就绪，旧的未知平台记录和遗留目录不影响使用', async () => {
+  put('.publish/platforms/legacy-channel/project/game/index.html', 'old');
   const game = service.current(S);
-  service.updateRecord(game, 'douyin', (item) => { item.attempts.push({ step: 'draft', state: 'done', at: '2026-12-01' }); });
+  service.updateRecord(game, 'legacy-channel', (item) => { item.attempts.push({ step: 'draft', state: 'done', at: '2026-12-01' }); });
   const state = await service.state(S);
-  assert.deepEqual(state.platforms.map((p) => p.id), ['bilibili', 'taptap', 'xiaohongshu']);
+  assert.deepEqual(state.platforms.map((p) => p.id), ['bilibili', 'taptap', 'xiaohongshu', 'douyin']);
   assert.equal(state.activity.length, 0);
-  assert.throws(() => service.startEdit(S, 'douyin'), code('BAD_PLATFORM'));
-  assert.equal(fs.readFileSync(path.join(dir, '.publish/platforms/douyin/project/game/index.html'), 'utf8'), 'old');
+  assert.throws(() => service.startEdit(S, 'legacy-channel'), code('BAD_PLATFORM'));
+  assert.equal(fs.readFileSync(path.join(dir, '.publish/platforms/legacy-channel/project/game/index.html'), 'utf8'), 'old');
 });
 
 test('同时看多个屏幕时只有一个画面占用自动刷新连接', async () => {
@@ -438,15 +450,15 @@ function platformPreview(platform, layout, {device='phone',width=390,height=844,
   const events = new Map(), values = new Map(), messages = [];
   const parent = { postMessage:m=>messages.push(m) };
   const globals = {
-    document:{ currentScript:{src:'http://localhost/platforms.js?platform='+platform+'&game=test&layout='+layout+'&height='+screenHeight+'&device='+device+(profile?'&profile='+encodeURIComponent(JSON.stringify(profile)):'')} },
+    document:{ currentScript:{src:'http://localhost/platforms.js?platform='+platform+'&game=test&layout='+layout+'&height='+screenHeight+'&device='+device+(profile?'&profile='+encodeURIComponent(JSON.stringify(profile)):'')}, dispatchEvent:()=>{} },
     localStorage:{ getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v) },
     addEventListener:(k,fn)=>events.set(k,fn),dispatchEvent:e=>events.get(e.type)?.(e),
     parent,innerWidth:width,innerHeight:height,devicePixelRatio:2,URL,TextEncoder,Event,structuredClone,
-    setInterval:()=>{},queueMicrotask,crypto:require('node:crypto'),
+    setInterval:()=>{},queueMicrotask,crypto:require('node:crypto'),performance:{now:()=>42},
   };
   globals.window=globals;
   vm.runInNewContext(service.preview.platforms,globals);
-  return { api:globals.toy || globals.xhs.miniTool, messages,
+  return { api:globals.toy || globals.dy || globals.xhs.miniTool, messages,
     send:(cmd,data={},source=parent)=>events.get('message')({source,data:{__trial:1,cmd,...data}}) };
 }
 
@@ -1216,4 +1228,396 @@ test('B 站 TOY_AUTH_DENIED 识别为白名单未开通并阻断上传，指向�
   assert.equal(v.next.url,'https://www.bilibili.com/toy/intro');
   await service.build(S,'bilibili');
   await assert.rejects(service.prepareAction(S,'bilibili','preview'),code('BLOCKED'));
+});
+
+test('抖音小站静态检查识别 TapTap 协议、安全区与文本输入，隔离适配不动原版且导包不需登录',async()=>{
+  install([]);
+  put('index.html',HTML+'<input type="text" id="name">');
+  put('game.js','parent.postMessage({__g:1,type:"ready"},"*");addEventListener("message",e=>{if(e.data?.__h)start();});');
+  const before=service.check(S,'douyin').issues.map(i=>i.id);
+  assert.ok(before.includes('play-host')&&before.includes('dy-safe-area')&&before.includes('dy-input'));
+  const edit=service.startEdit(S,'douyin');
+  assert.ok(Array.isArray(edit.guide)&&edit.guide.some(g=>g.includes('watchSafeArea')));
+  fs.writeFileSync(path.join(edit.dir,'index.html'),HTML);
+  fs.writeFileSync(path.join(edit.dir,'game.js'),'window.dy?.watchSafeArea?.(()=>{});');
+  service.saveEdit(S,'douyin');
+  const after=service.check(S,'douyin').issues.map(i=>i.id);
+  assert.ok(!after.includes('play-host')&&!after.includes('dy-safe-area')&&!after.includes('dy-input'));
+  assert.match(fs.readFileSync(path.join(dir,'index.html'),'utf8'),/<input/);
+  const exported=await service.publishSession(S,{platform:'douyin',exportOnly:true});
+  assert.equal(exported.ok,true);
+  assert.equal(exported.mode,'export');
+  assert.ok(fs.statSync(exported.file).size===exported.bytes&&exported.bytes>0);
+  assert.equal(exported.consoleUrl,'https://creator.douyin.com/doubridge');
+  assert.equal(calls().length,0);
+});
+
+test('抖音小站 dy.* Mock SDK 支持 Feed/详情双场景切换、云存档 500 KB 上限、安全区遮挡检测与 9:16 封面裁剪',async()=>{
+  const {api,send,messages}=platformPreview('douyin','feed',{width:390,height:844});
+  const lifecycles=[];
+  api.onLifecycleChange(e=>lifecycles.push(e));
+  assert.equal(lifecycles[0].type,'init');
+  assert.equal(lifecycles[0].scene,'feed');
+  const done=api.deferFeedReady();
+  done();
+  assert.ok(messages.some(m=>m.type==='ready'));
+  let safeSnap=null;
+  const sub=api.watchSafeArea(s=>{safeSnap=s;});
+  assert.ok(safeSnap&&safeSnap.safeArea.top>40&&safeSnap.safeArea.right<390);
+  api.enterDetail();
+  assert.equal(lifecycles.at(-1).scene,'detail');
+  assert.ok(messages.some(m=>m.type==='layout'&&m.data.layout==='detail'));
+  assert.ok(safeSnap.safeArea.right>390*0.8);
+  sub.unsubscribe();
+  send('background',{on:true});
+  assert.equal(lifecycles.at(-1).type,'hide');
+  assert.equal((await api.loadArchive()).exist,false);
+  assert.equal((await api.saveArchive('{"score":99}')).ok,true);
+  const loaded=await api.loadArchive();
+  assert.equal(loaded.ok,true);
+  assert.equal(loaded.code,0);
+  assert.equal(loaded.exist,true);
+  assert.equal(loaded.archive,'{"score":99}');
+  assert.equal(typeof loaded.updateTime,'number');
+  assert.equal(loaded.logid,'local-mock');
+  assert.equal((await api.saveArchive('x'.repeat(501*1024))).ok,false);
+  send('env',{layout:'detail',denied:false,offline:true});
+  assert.equal((await api.loadArchive()).ok,false);
+
+  const vm=require('node:vm');
+  const g=vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/viewport.js'),'utf8')+';trialViewport');
+  const controls=[{left:340,top:420,right:382,bottom:460}];
+  assert.ok(g.overlaps('douyin',g.douyin('phone',390,844,'feed'),controls).includes('右侧安全区'));
+  assert.ok(g.overlaps('douyin',g.douyin('phone',390,844,'detail'),controls).includes('右侧左滑避让区'));
+  const {centerCrop,channelArt}=vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/materials.js'),'utf8')+'\n;({centerCrop,channelArt})',{});
+  assert.deepEqual([...channelArt.douyin.cover],[1080,1920]);
+  assert.deepEqual([...centerCrop(1600,900,...channelArt.douyin.cover,50)],[546.875,0,506.25,900]);
+});
+
+test('抖音小站 CLI 状态机：40380 白名单未开通与未登录自动降级导出，开通后 check -> upload（带封面与 state.json）-> publish（兼容退出码 7）',async()=>{
+  install([]);
+  const noCli=await service.publishSession(S,{platform:'douyin'});
+  assert.equal(noCli.ok,true);
+  assert.equal(noCli.mode,'export');
+  assert.equal(noCli.reason,'no-tool');
+
+  install(['douyin-interact-bridge-cli']);
+  setMode({'douyin-interact-bridge-cli':{denied:true}});
+  const denied=await service.publishSession(S,{platform:'douyin',step:'upload'});
+  assert.equal(denied.ok,true);
+  assert.equal(denied.mode,'export');
+  assert.equal(denied.reason,'not-whitelisted');
+  assert.match(denied.applyUrl,/wj\.toutiao\.com/);
+  const blockedView=service.view(service.current(S),service.platform('douyin'));
+  assert.equal(blockedView.applyLink.url,'https://wj.toutiao.com/q/v2/7714997696545046591/tq44Q4V1/414b/#/');
+  assert.match(blockedView.detail||'',/40380|已导出/);
+  assert.notEqual(blockedView.next?.kind,'link');
+  await assert.rejects(service.publishSession(S,{platform:'douyin',step:'publish'}),code('BLOCKED'));
+
+  setMode({'douyin-interact-bridge-cli':{anonymous:true}});
+  const noLogin=await service.publishSession(S,{platform:'douyin'});
+  assert.equal(noLogin.ok,true);
+  assert.equal(noLogin.mode,'export');
+  assert.equal(noLogin.reason,'not-logged-in');
+
+  setMode({'douyin-interact-bridge-cli':{publishCode:7,taskId:'dy-task-88'}});
+  const jpg='data:image/jpeg;base64,'+Buffer.from([0xff,0xd8,0xff,0xe0,0,16,74,70,73,70,0,1,1,0,0,1,0,1,0,0,0xff,0xd9]).toString('base64');
+  service.materials(S,{gameKey:service.current(S).key,platform:'douyin',kind:'cover',image:jpg});
+
+  const up=await service.publishSession(S,{platform:'douyin',title:'抖音测试作品'});
+  assert.equal(up.ok,true);
+  assert.equal(up.mode,'upload');
+  assert.equal(up.step,'upload');
+  assert.equal(up.workId,'dy-task-88');
+  assert.match(up.url,/^https:\/\/creator\.douyin\.com/);
+  const uploadCall=calls().filter(c=>c.name==='douyin-interact-bridge-cli'&&c.args[0]==='upload').at(-1);
+  assert.ok(uploadCall.args.includes('--title')&&uploadCall.args.includes('抖音测试作品'));
+  assert.ok(uploadCall.args.includes('--cover'));
+  assert.ok(fs.existsSync(path.join(dir,'.publish','platforms','douyin','state','.douyin-interact-bridge-cli','state.json')));
+
+  const pub=await service.publishSession(S,{platform:'douyin'});
+  assert.equal(pub.ok,true);
+  assert.equal(pub.mode,'upload');
+  assert.equal(pub.step,'publish');
+  assert.equal(pub.workId,'dy-task-88');
+  const publishCall=calls().filter(c=>c.name==='douyin-interact-bridge-cli'&&c.args[0]==='publish').at(-1);
+  assert.ok(publishCall.args.includes('--task')&&publishCall.args.includes('dy-task-88'));
+  await assert.rejects(service.data(S,{platform:'douyin'}),code('NO_DATA'));
+
+  put('game.js','window.dy?.watchSafeArea?.(()=>{});console.log(2);');
+  const up2=await service.publishSession(S,{platform:'douyin'});
+  assert.equal(up2.ok,true);
+  assert.equal(up2.step,'upload');
+  const updateCall=calls().filter(c=>c.name==='douyin-interact-bridge-cli'&&c.args[0]==='upload').at(-1);
+  assert.ok(updateCall.args.includes('--task')&&updateCall.args.includes('dy-task-88'));
+  assert.ok(calls().filter(c=>c.name==='douyin-interact-bridge-cli').every(c=>!c.args.includes('--lane')));
+});
+
+test('抖音小站手机卡片支持打开试玩、离线导出、40380 申请链接与 CLI 上传投稿切换',async()=>{
+  const p={id:'douyin',name:'抖音小站',headline:'可以导出',applyLink:{url:'https://wj.toutiao.com/q/v2/7714997696545046591/tq44Q4V1/414b/#/',label:'申请抖音小站资格'},next:{kind:'export',step:'export',label:'导出 ZIP'}};
+  const h=cardHarness(p);
+  await h.click('trial:douyin');
+  assert.ok(h.lastCard().includes(h.release('export')));
+  assert.ok(h.lastCard().includes('申请抖音小站资格'));
+  await h.click(h.release('export'));
+  assert.equal(h.requests.filter(r=>r.method==='export').length,1);
+  assert.equal(h.requests.some(r=>r.method==='run'),false);
+  p.next={kind:'action',step:'upload',label:'上传到抖音小站'};
+  await h.click(h.release('refresh'));
+  assert.ok(h.lastCard().includes(h.release('upload')));
+});
+
+test('抖音小站登录/失效/40380 双向状态切换不会卡死 UI 或误触发 NO_LOGIN',async()=>{
+  install(['douyin-interact-bridge-cli']);
+  const game=service.current(S);
+  // 1. CLI 已装但未登录，且本地 check 返回 0：打包后 build.direct 必须为 false，UI 给导出按钮而非报错的上传按钮
+  setMode({'douyin-interact-bridge-cli':{anonymous:true,checkLocalOk:true}});
+  const b1=await service.build(S,'douyin',game.key);
+  assert.equal(b1.ok,true);
+  const v1=service.view(game,service.platform('douyin'));
+  assert.equal(v1.build.direct,false);
+  assert.equal(v1.next.kind,'export');
+
+  // 2. 用户随后登录并开通白名单、刷新状态：UI 主动提示可重新打包直传
+  setMode({'douyin-interact-bridge-cli':{account:'已开通创作者'}});
+  await service.status('douyin',true,game.dir);
+  const v2=service.view(game,service.platform('douyin'));
+  assert.equal(v2.next.kind,'build');
+  assert.match(v2.headline,/直传/);
+  await service.build(S,'douyin',game.key);
+  const v3=service.view(game,service.platform('douyin'));
+  assert.equal(v3.build.direct,true);
+  assert.equal(v3.next.kind,'action');
+  assert.equal(v3.next.step,'upload');
+
+  // 3. 登录态过期或变成 40380 后刷新：UI 立刻降级为导出 ZIP（附带申请链接），publishSession 也平滑导出不抛 NO_LOGIN
+  setMode({'douyin-interact-bridge-cli':{denied:true}});
+  await service.status('douyin',true,game.dir);
+  const v4=service.view(game,service.platform('douyin'));
+  assert.equal(v4.build.direct,false);
+  assert.equal(v4.next.kind,'export');
+  assert.ok(v4.applyLink&&/wj\.toutiao\.com/.test(v4.applyLink.url));
+  const fallback=await service.publishSession(S,{platform:'douyin',step:'upload'});
+  assert.equal(fallback.ok,true);
+  assert.equal(fallback.mode,'export');
+  assert.equal(fallback.reason,'not-whitelisted');
+});
+
+test('抖音小站协议细节：30 字标题截断、官方 check warnings/errors、已投稿不可覆盖提示、禁用资源告警、离线 CSP 与大封面',async()=>{
+  install(['douyin-interact-bridge-cli']);
+  const game=service.current(S);
+  // 1. 静态检查同时命中 input + .webp + .ogg + .woff2，且不对 checkbox/range 或 SVG xmlns 误报
+  put('index.html','<!doctype html><meta name="viewport" content="width=device-width"><svg xmlns="http://www.w3.org/2000/svg"></svg><input type="text"><input type="checkbox"><input type="range"><script src="game.js"></script>');
+  put('game.js','window.dy?.watchSafeArea?.(()=>{});');
+  put('hero.webp',Buffer.from('webp'));
+  put('bgm.ogg',Buffer.from('ogg'));
+  put('font.woff2',Buffer.from('woff2'));
+  const ids=service.check(S,'douyin').issues.map(i=>i.id);
+  assert.ok(ids.includes('dy-input')&&ids.includes('dy-webp')&&ids.includes('dy-ogg')&&ids.includes('dy-woff2'));
+  assert.ok(!ids.includes('external'));
+  put('index.html','<!doctype html><meta name="viewport" content="width=device-width"><svg xmlns="http://www.w3.org/2000/svg"></svg><input type="checkbox"><input type="range"><script src="game.js"></script>');
+  fs.rmSync(path.join(dir,'hero.webp'));
+  fs.rmSync(path.join(dir,'bgm.ogg'));
+  fs.rmSync(path.join(dir,'font.woff2'));
+  assert.equal(service.check(S,'douyin').issues.length,0);
+
+  // 2. 预览模式强制下发抖音离线 CSP（即使不带 ?check=1）
+  await service.preview.start();
+  const res=await fetch(service.preview.base(game.key,'douyin')+'index.html');
+  assert.equal(res.status,200);
+  const csp=res.headers.get('content-security-policy')||'';
+  assert.match(csp,/default-src http:\/\/127\.0\.0\.1:\d+/);
+
+  // 3. 官方 check 失败解析 rule/line/fix；通过时保留 warnings
+  setMode({'douyin-interact-bridge-cli':{block:true}});
+  const badBuild=await service.build(S,'douyin',game.key);
+  assert.equal(badBuild.ok,false);
+  assert.match(badBuild.issues[0].title,/h5\.external-url/);
+  assert.match(badBuild.issues[0].detail,/建议：/);
+  assert.equal(badBuild.issues[0].file,'index.html:12');
+
+  setMode({'douyin-interact-bridge-cli':{warnings:[{rule:'perf.audio',file:'game.js',line:3,message:'音频建议 44.1kHz',fix:'转 MP3'}]}});
+  const warnBuild=await service.build(S,'douyin',game.key);
+  assert.equal(warnBuild.ok,true);
+  assert.equal(warnBuild.issues.length,1);
+  assert.equal(warnBuild.issues[0].level,'warn');
+  assert.match(warnBuild.issues[0].title,/perf\.audio/);
+
+  // 4. 超过 30 字的标题在设置和 --title 均截断到 30 字
+  const longTitle='一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十超过三十字';
+  const upLong=await service.publishSession(S,{platform:'douyin',title:longTitle});
+  assert.equal(upLong.ok,true);
+  const longCall=calls().filter(c=>c.name==='douyin-interact-bridge-cli'&&c.args[0]==='upload').at(-1);
+  const passedTitle=longCall.args[longCall.args.indexOf('--title')+1];
+  assert.equal(passedTitle.length,30);
+
+  // 5. 已投稿作品再 upload 时返回清晰中文提示
+  setMode({'douyin-interact-bridge-cli':{alreadyPublished:true}});
+  put('game.js','window.dy?.watchSafeArea?.(()=>{});console.log(3);');
+  const blockedUp=await service.publishSession(S,{platform:'douyin',step:'upload'});
+  assert.equal(blockedUp.ok,false);
+  assert.match(blockedUp.message,/已经投稿.*清空/);
+
+  // 6. 1080x1920 高细节 JPEG（2.2 MB base64）可正常保存到抖音封面素材，超 4 MB 被拒
+  const bigJpg=Buffer.concat([Buffer.from([0xff,0xd8,0xff,0xe0]),Buffer.alloc(1_700_000,0x42),Buffer.from([0xff,0xd9])]);
+  const bigDataUrl='data:image/jpeg;base64,'+bigJpg.toString('base64');
+  assert.ok(bigDataUrl.length>2_000_000&&bigDataUrl.length<4_000_000);
+  assert.equal(service.materials(S,{gameKey:game.key,platform:'douyin',kind:'cover',image:bigDataUrl}).saved,true);
+  const hugeDataUrl='data:image/jpeg;base64,'+Buffer.alloc(3_200_000,0x42).toString('base64');
+  assert.throws(()=>service.materials(S,{gameKey:game.key,platform:'douyin',kind:'cover',image:hugeDataUrl}));
+
+  // 7. 根目录已有 .douyin-interact-bridge-cli/state.json 在 startEdit -> saveEdit 后保留
+  const rootStateDir=path.join(dir,'.douyin-interact-bridge-cli');
+  fs.mkdirSync(rootStateDir,{recursive:true});
+  fs.writeFileSync(path.join(rootStateDir,'state.json'),JSON.stringify({task_id:'pre-existing-9'}));
+  fs.rmSync(path.join(dir,'.publish','platforms','douyin','state'),{recursive:true,force:true});
+  const edit=service.startEdit(S,'douyin');
+  assert.ok(fs.existsSync(path.join(edit.dir,'.douyin-interact-bridge-cli','state.json')));
+  service.saveEdit(S,'douyin');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'.publish','platforms','douyin','state','.douyin-interact-bridge-cli','state.json'),'utf8')).task_id,'pre-existing-9');
+});
+
+test('抖音小站 dy.* SDK 边缘用例：UTF-8 500 KB 限制、setBtnVisibility、双形态 unsubscribe 与 readProfile 校验',async()=>{
+  const {api,send,messages}=platformPreview('douyin','feed',{width:390,height:844});
+  let callsCount=0;
+  const off=api.watchSafeArea(()=>{callsCount+=1;});
+  assert.equal(callsCount,1);
+  api.refreshSafeArea();
+  assert.equal(callsCount,2);
+  off();
+  api.refreshSafeArea();
+  assert.equal(callsCount,2);
+
+  await api.setBtnVisibility(false);
+  assert.ok(messages.some(m=>m.type==='btnVisibility'&&m.data===false));
+
+  // 中文每字 3 字节：180,000 字 = 540,000 字节 > 512,000 字节，必须按 UTF-8 字节拒绝
+  const tooBigZh=await api.saveArchive('中'.repeat(180_000));
+  assert.equal(tooBigZh.ok,false);
+  assert.ok(tooBigZh.code&&tooBigZh.logid);
+
+  send('env',{layout:'feed',denied:true,offline:false});
+  const deniedArchive=await api.loadArchive();
+  assert.equal(deniedArchive.ok,false);
+  assert.equal(deniedArchive.code,1006);
+  assert.equal(deniedArchive.logid,'local-mock');
+
+  const vm=require('node:vm');
+  const vp=vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/viewport.js'),'utf8')+';trialViewport');
+  const validJson=JSON.stringify(vp.douyin('phone',390,844,'detail'));
+  const parsed=vp.readProfile('douyin',validJson);
+  assert.equal(parsed.scene,'detail');
+  assert.equal(parsed.windowWidth,390);
+  assert.deepEqual({...vp.edges('douyin',parsed)},{top:93,bottom:68,left:16,right:44});
+  assert.throws(()=>vp.readProfile('douyin','{"windowWidth":390,"windowHeight":844}'));
+});
+
+test('抖音小站跨端发现路径与真实 CLI 1.3.1 协议：Win LOCALAPPDATA 发现、“还没登录”识别与清空任务号后走 --new',async()=>{
+  const prevLocal=process.env.LOCALAPPDATA;
+  const customLocal=path.join(root,'custom-local-'+count);
+  const winDir=path.join(customLocal,'Programs','douyin-interact-bridge-cli');
+  fs.mkdirSync(winDir,{recursive:true});
+  try{
+    if(process.platform==='win32'){
+      install([]);
+      fs.writeFileSync(path.join(winDir,'douyin-interact-bridge-cli.js'),`process.argv.splice(2, 0, "douyin-interact-bridge-cli"); require(${JSON.stringify(path.join(__dirname,'fake-cli.cjs'))});`);
+      fs.writeFileSync(path.join(winDir,'douyin-interact-bridge-cli.cmd'),`@"%~dp0\\node.exe" "%~dp0\\douyin-interact-bridge-cli.js" %*\r\n`);
+      process.env.LOCALAPPDATA=customLocal;
+      const found=service.platform('douyin').find();
+      assert.ok(found&&found.path.endsWith('douyin-interact-bridge-cli.js'));
+    }else{
+      install([]);
+      const localBin=path.join(testUserHome,'.local','bin');
+      fs.mkdirSync(localBin,{recursive:true});
+      const posixBin=path.join(localBin,'douyin-interact-bridge-cli');
+      fs.writeFileSync(posixBin,'#!/bin/sh\nexit 0\n',{mode:0o755});
+      try{
+        const found=service.platform('douyin').find();
+        assert.ok(found&&found.path===posixBin);
+      }finally{
+        fs.rmSync(posixBin,{force:true});
+      }
+    }
+    install(['douyin-interact-bridge-cli']);
+    assert.ok(service.platform('douyin').loginPattern.test('还没登录'));
+    setMode({'douyin-interact-bridge-cli':{taskId:'dy-first-1'}});
+    const first=await service.publishSession(S,{platform:'douyin',title:'首版作品'});
+    assert.equal(first.ok,true);
+    assert.equal(first.workId,'dy-first-1');
+    // 清空 workId 后，虽然 state.json 仍在平台状态中，但重新上传作为新作品必须带 --new 避免 CLI 报退出码 2
+    service.saveSettings(S,'douyin',{workId:''});
+    put('game.js','window.dy?.watchSafeArea?.(()=>{});console.log(88);');
+    setMode({'douyin-interact-bridge-cli':{taskId:'dy-second-2'}});
+    const second=await service.publishSession(S,{platform:'douyin',title:'新作品二号'});
+    assert.equal(second.ok,true);
+    const newCall=calls().filter(c=>c.name==='douyin-interact-bridge-cli'&&c.args[0]==='upload').at(-1);
+    assert.ok(newCall.args.includes('--new'),'Expected --new when state.json exists but workId cleared: '+JSON.stringify(newCall.args));
+    assert.ok(newCall.args.includes('--title')&&newCall.args.includes('新作品二号'));
+  }finally{
+    process.env.LOCALAPPDATA=prevLocal;
+  }
+});
+
+test('抖音小站云端进度、作品列表与真机预览二维码（含权限/登录/过期/非法二维码防御）',async()=>{
+  // 1. 未安装 CLI -> no-tool
+  install([]);
+  const noTool=await service.douyinCloud(S);
+  assert.equal(noTool.state,'no-tool');
+  assert.equal(noTool.consoleUrl,'https://creator.douyin.com/doubridge');
+
+  // 2. 40380 白名单未开通 -> blocked（refresh: true 跳过缓存重新探测）
+  install(['douyin-interact-bridge-cli']);
+  setMode({'douyin-interact-bridge-cli':{denied:true}});
+  const blocked=await service.douyinCloud(S,{refresh:true});
+  assert.equal(blocked.state,'blocked');
+  assert.match(blocked.message,/40380/);
+  assert.ok(blocked.applyUrl);
+
+  // 3. 未登录 -> login
+  setMode({'douyin-interact-bridge-cli':{anonymous:true}});
+  const anon=await service.douyinCloud(S,{refresh:true});
+  assert.equal(anon.state,'login');
+
+  // 4. 正常登录 + 绑定任务 + 云端列表 + 进度 + 真机预览 PNG 校验
+  setMode({'douyin-interact-bridge-cli':{stageText:'处理成功',publishStatusText:'未投稿',version:'1.0.3'}});
+  service.saveSettings(S,'douyin',{workId:'dy-task-1'});
+  const ready=await service.douyinCloud(S,{qr:true,refresh:true});
+  assert.equal(ready.state,'ready');
+  assert.equal(ready.taskId,'dy-task-1');
+  assert.equal(ready.current.stage,'处理成功');
+  assert.equal(ready.current.publishStatus,'未投稿');
+  assert.equal(ready.current.version,'1.0.3');
+  assert.equal(ready.current.url,'https://creator.douyin.com/doubridge/task/dy-task-1');
+  assert.equal(ready.tasks.length,2);
+  assert.equal(ready.tasks[0].published,false);
+  assert.equal(ready.tasks[1].published,true);
+  assert.ok(ready.qrImage && ready.qrImage.startsWith('data:image/png;base64,'));
+  assert.equal(ready.qrError,null);
+
+  // 5. 非法二维码文件（非图片 magic bytes）必须拦截，不泄露文本内容
+  setMode({'douyin-interact-bridge-cli':{qrBad:true}});
+  const badQr=await service.douyinCloud(S,{qr:true});
+  assert.equal(badQr.state,'ready');
+  assert.equal(badQr.qrImage,null);
+  assert.ok(badQr.qrError);
+
+  // 5b. 无 qr_path 时回退使用 preview_schema 生成本机 SVG 二维码矩阵
+  setMode({'douyin-interact-bridge-cli':{qrSchema:true}});
+  const schemaQr=await service.douyinCloud(S,{qr:true});
+  assert.equal(schemaQr.state,'ready');
+  assert.equal(schemaQr.qrImage,null);
+  assert.ok(Array.isArray(schemaQr.qrCode) && schemaQr.qrCode.length>0,'Expected SVG QR matrix fallback from preview_schema');
+  assert.equal(schemaQr.qrError,null);
+
+  // 5c. upload.explain 正确解释 requires_confirmation 历史草稿冲突
+  const dyPlatform=require(path.join(__dirname,'../../game-publisher/platforms/douyin.cjs'));
+  const uploadStep=dyPlatform.steps({build:{direct:true}}).find(s=>s.id==='upload');
+  const explainMsg=uploadStep.explain({requires_confirmation:true,task_id:'dy-draft-9',error:'检测到本地已有未投稿的历史草稿'});
+  assert.match(explainMsg,/dy-draft-9/);
+
+  // 6. list 返回退出码 4（中途登录过期）自动失效缓存并退回 login 状态
+  setMode({'douyin-interact-bridge-cli':{listExpired:true}});
+  const expired=await service.douyinCloud(S);
+  assert.equal(expired.state,'login');
+  assert.equal(service.statuses.has(service.statusKey('douyin',dir)),false);
 });

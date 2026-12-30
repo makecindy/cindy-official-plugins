@@ -182,7 +182,7 @@ class Preview {
         delete headers['x-content-type-options'];
         rules['Content-Security-Policy'] = rules['Content-Security-Policy'].replace(/; frame-ancestors .+$/, '');
         Object.assign(headers, rules);
-      } else if (checking || variant === 'xiaohongshu') {
+      } else if (checking || variant === 'xiaohongshu' || variant === 'douyin') {
         const policy = this.getPolicy(variant, this.origin);
         if (policy) headers['content-security-policy'] = policy;
       }
@@ -207,13 +207,13 @@ class Preview {
 
   inject(html, gameKey, variant, frame, { live, touch, play, params }) {
     const query = new URLSearchParams({ frame });
-    if (variant==='xiaohongshu'||variant==='bilibili')query.set('platform',variant);
+    if (['xiaohongshu', 'bilibili', 'douyin'].includes(variant)) query.set('platform', variant);
     if (touch) query.set('touch', '1');
     if (params.has('check')) query.set('check','1');
     if (live) query.set('events', `${this.origin}/${this.token}/events/${gameKey}/${variant}`);
     let tag = `<script src="${this.origin}/${this.token}/probe.js?${query.toString().replace(/&/g, '&amp;')}"></script>`;
     if (play) tag = playPolicy.STUDIO_PREVIEW + '<script>' + this.probe.replace('new URL(document.currentScript.src).searchParams', 'new URLSearchParams(location.search)') + '</script>';
-    if (variant === 'bilibili' || variant === 'xiaohongshu') {
+    if (['bilibili', 'xiaohongshu', 'douyin'].includes(variant)) {
       if (variant==='bilibili') {
         html=html.replace(/<script\b[^>]*?\ssrc\s*=\s*(["'])(?:https?:)?\/\/s1\.hdslb\.com\/bfs\/seed\/toy\/app\/sdk\/toy-sdk\.js(?:\?[^"']*)?\1[^>]*>\s*<\/script\s*>/gi,'');
       }
@@ -258,6 +258,17 @@ class Preview {
 }
 
 function mobileWall() {
-  return '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:8px;background:#151519;color:white;font:13px system-ui}main{display:grid;gap:8px;grid-template-columns:repeat(6,1fr)}section{grid-column:span 2;min-width:0;text-align:center}section:nth-child(n+4){grid-column:span 3}div{height:40vh;position:relative;overflow:hidden}iframe{position:absolute;top:50%;left:50%;border:none;border-radius:18px}a{color:inherit}</style><main></main><a href="./index.html">单屏试玩</a><script>for(const [w,h] of [[320,568],[390,844],[430,932],[626,890],[890,626]]){const s=document.createElement("section"),v=document.createElement("div"),f=document.createElement("iframe");f.width=w;f.height=h;f.src="./index.html";v.append(f);s.append(w+"×"+h,v);document.querySelector("main").append(s);new ResizeObserver(()=>f.style.transform="translate(-50%,-50%) scale("+Math.min(v.clientWidth/w,v.clientHeight/h)+")").observe(v)}</script>';
+  return '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>五屏同步预览 · 一游多发</title><style>'
+    + ':root{color-scheme:light;--bg:#f7f7f8;--card:#ffffff;--text:#18181b;--mute:#71717a;--edge:rgba(0,0,0,.08);--accent:#0f9f94;--dot:rgba(0,0,0,.065)}'
+    + '*{box-sizing:border-box}body{margin:0;background:var(--bg);background-image:radial-gradient(var(--dot) 1px,transparent 1px);background-size:18px 18px;color:var(--text);font:13px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif}'
+    + 'header{position:sticky;top:0;z-index:4;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;background:var(--card);border-bottom:1px solid var(--edge)}'
+    + 'header strong{font-size:13.5px;font-weight:650}header a{display:inline-flex;align-items:center;padding:5px 12px;border-radius:999px;background:var(--accent);color:#fff;font-size:12px;font-weight:600;text-decoration:none}'
+    + 'main{display:grid;gap:10px;padding:12px;grid-template-columns:repeat(6,1fr)}'
+    + 'section{grid-column:span 2;min-width:0;background:var(--card);border:1px solid var(--edge);border-radius:12px;padding:8px;box-shadow:0 2px 8px rgba(0,0,0,.04)}'
+    + 'section:nth-child(n+4){grid-column:span 3}section b{display:block;font-size:11px;font-weight:600;color:var(--mute);margin-bottom:6px;text-align:center;font-variant-numeric:tabular-nums}'
+    + 'section div{height:38vh;position:relative;overflow:hidden;border-radius:8px;background:var(--bg)}'
+    + 'iframe{position:absolute;top:50%;left:50%;border:none;border-radius:16px;box-shadow:0 0 0 1px var(--edge),0 8px 20px rgba(0,0,0,.12)}'
+    + '</style><header><strong>一游多发 · 五屏同步预览</strong><a href="./index.html">单屏试玩</a></header><main></main>'
+    + '<script>for(const [name,w,h] of [["小屏手机",320,568],["主流手机",390,844],["大屏手机",430,932],["折叠屏",626,890],["横屏",890,626]]){const s=document.createElement("section"),b=document.createElement("b"),v=document.createElement("div"),f=document.createElement("iframe");b.textContent=name+" · "+w+"×"+h;f.width=w;f.height=h;f.src="./index.html";v.append(f);s.append(b,v);document.querySelector("main").append(s);new ResizeObserver(()=>f.style.transform="translate(-50%,-50%) scale("+Math.min((v.clientWidth-8)/w,(v.clientHeight-8)/h)+")").observe(v)}</script>';
 }
 module.exports = { Preview };

@@ -70,4 +70,67 @@ if (name === 'toy') {
   else if (mode.dry && has('--dry-run')) out({ data: { dryRun: true } });
   else if (mode.upload && args[0] === 'upload' && has('--yes')) out({ data: { fileId: 'xhs-pkg-1' } });
   else err('CAPABILITY_DISABLED 小工具管理能力暂未开放');
+} else if (name === 'douyin-interact-bridge-cli') {
+  if (args[0] === 'auth' && args[1] === 'status') {
+    if (mode.denied) out({ ok: false, logged_in: true, access_granted: false, status_code: '40380', message: '尚未开通抖音小站使用资格' }, 1);
+    else if (mode.anonymous) out({ ok: false, logged_in: false, error: '未登录，请执行 douyin-interact-bridge-cli login --json' }, 4);
+    else out({ ok: true, logged_in: true, access_granted: true, nickname: mode.account || '抖音创作者' });
+  } else if (args[0] === 'check') {
+    if (mode.checkLocalOk) out({ ok: true, errors: [], warnings: mode.warnings || [] }, 0);
+    else if (mode.anonymous) out({ ok: false, error: '未登录' }, 4);
+    else if (mode.denied) out({ ok: false, status_code: '40380', message: '尚未开通资格' }, 1);
+    else if (mode.block) out({ ok: false, errors: [{ rule: 'h5.external-url', file: 'index.html', line: 12, message: '禁止加载外部资源', fix: '将外链资源打包到本地' }], warnings: mode.warnings || [] }, 5);
+    else out({ ok: true, errors: [], warnings: mode.warnings || [] });
+  } else if (args[0] === 'upload') {
+    effect('upload', () => {
+      if (mode.alreadyPublished) return out({ ok: false, error: '作品 dy-task-88 已经投稿，投稿后不能再换包' }, 2);
+      const stateDir = path.join(args[1], '.douyin-interact-bridge-cli');
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(path.join(stateDir, 'state.json'), JSON.stringify({ task_id: mode.taskId || 'dy-task-1' }));
+      out({ ok: true, task_id: mode.taskId || 'dy-task-1', preview_url: 'https://creator.douyin.com/doubridge/preview/dy-task-1' });
+    });
+  } else if (args[0] === 'publish') {
+    effect('publish', () => {
+      const code = mode.publishCode ?? 0;
+      out({ ok: true, task_id: mode.taskId || 'dy-task-1', publish_url: 'https://creator.douyin.com/doubridge/publish/dy-task-1' }, code);
+    });
+  } else if (args[0] === 'list') {
+    if (mode.listExpired) out({ ok: false, error: '还没登录' }, 4);
+    else out({
+      ok: true,
+      tasks: mode.tasks || [
+        { task_id: 'dy-task-1', title: '当前测试游戏', stage_text: '处理成功', publish_status_text: '未投稿', url: 'https://creator.douyin.com/doubridge/task/dy-task-1', version: '1.0.2' },
+        { task_id: 'dy-task-2', title: '已上线旧作', stage_text: '处理成功', publish_status_text: '已投稿', published: true, url: 'https://creator.douyin.com/doubridge/task/dy-task-2', version: '1.0.0' },
+      ],
+    });
+  } else if (args[0] === 'status') {
+    if (mode.statusExpired) out({ ok: false, error: '还没登录' }, 4);
+    else {
+      const idx = args.indexOf('--task');
+      const id = idx >= 0 ? args[idx + 1] : (mode.taskId || 'dy-task-1');
+      out({
+        ok: true,
+        url: `https://creator.douyin.com/doubridge/task/${id}`,
+        publish_status_text: mode.publishStatusText || '未投稿',
+        fail_reason: mode.failReason || '',
+        task: {
+          task_id: id,
+          stage_text: mode.stageText || '处理成功',
+          version: mode.version || '1.0.2',
+        },
+      });
+    }
+  } else if (args[0] === 'real-device-preview') {
+    if (mode.qrFail) out({ ok: false, error: '版本仍在处理中，暂不能生成真机预览码' }, 5);
+    else if (mode.qrSchema) out({ ok: true, task_id: args[1], preview_schema: 'snssdk1128://microgame?app_id=tt_mock_123' });
+    else {
+      const qrFile = path.join(home, mode.qrBad ? 'dy-qr-bad.txt' : 'dy-qr.png');
+      if (mode.qrBad) {
+        fs.writeFileSync(qrFile, 'not a png');
+      } else {
+        fs.writeFileSync(qrFile, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==', 'base64'));
+      }
+      out({ ok: true, task_id: args[1], qr_path: qrFile });
+    }
+  }
 }

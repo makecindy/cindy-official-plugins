@@ -1,7 +1,7 @@
 {
   "name": "一游多发",
-  "description": "在对话或工作台直接试玩、自动适配、打包并上传网页游戏到 B 站、TapTap Play 和小红书，并查看玩家数据。",
-  "whenToUse": "用户想试玩、检查网页小游戏，或说要把游戏上架、发布、上传、提交审核、迁移、适配到 B 站、TapTap Play、小红书时；想直接在对话里完成适配、打包、导出和上传发布，查看发布状态，或分析 B 站、TapTap Play 的玩家数据和评论时。",
+  "description": "在对话或工作台直接试玩、自动适配、打包并上传网页游戏到 B 站、TapTap Play、小红书和抖音小站，并查看玩家数据。",
+  "whenToUse": "用户想试玩、检查网页小游戏，或说要把游戏上架、发布、上传、提交审核、迁移、适配到 B 站、TapTap Play、小红书、抖音小站时；想直接在对话里完成适配、打包、导出和上传发布，查看发布状态，或分析 B 站、TapTap Play 的玩家数据和评论时。",
   "taskView": {
     "title": "一游多发"
   },
@@ -10,13 +10,13 @@
       "description": "在当前任务右侧打开一游多发工作台。用户想试玩、检查或发布网页游戏时先调用。传 dir 可选定游戏文件夹，sample 可切换到本地示例，preview 可直达试玩。"
     },
     "get_publish_status": {
-      "description": "查看当前游戏在 B 站、TapTap Play、小红书的准备和发布状态。只读。"
+      "description": "查看当前游戏在 B 站、TapTap Play、小红书、抖音小站的准备和发布状态。只读。"
     },
     "check_game": {
       "description": "检查游戏文件、包体大小和平台规则。只读，不含运行画面；运行画面在工作台的“检查”里看。"
     },
     "get_game_data": {
-      "description": "读取当前游戏的运营数据，只读。TapTap Play 有漏斗、时长、回访、加载、帧率、来源、语言、报错和评论；B 站有每天的 PV、UV、次日留存和互动量。小红书暂不支持。"
+      "description": "读取当前游戏的运营数据，只读。TapTap Play 有漏斗、时长、回访、加载、帧率、来源、语言、报错和评论；B 站有每天的 PV、UV、次日留存和互动量。小红书和抖音小站暂不支持。"
     },
     "start_platform_edit": {
       "description": "开始适配或修改某个平台的独立版本，返回可编辑文件夹 dir、检查结果 issues 和该平台适配要点 guide。原来的游戏文件不受影响。改完必须调用 check_game 验证并调用 save_platform_edit 保存。"
@@ -28,10 +28,10 @@
       "description": "为指定平台打包并执行官方预检（不会上传）。适配保存后可直接调用，核对包体大小和官方检查结果。"
     },
     "export_platform_package": {
-      "description": "在对话里直接导出指定平台的本机 ZIP 安装包（不上传），适用于小红书后台导入或 B 站手动上传。"
+      "description": "在对话里直接导出指定平台的本机 ZIP 安装包（不上传），适用于小红书后台导入、抖音小站门户上传或 B 站手动上传。"
     },
     "publish_game": {
-      "description": "直接在当前对话里把游戏上传、生成预览、提交审核或公开发布到目标平台（自动确保最新打包，无需切到工作台）。B 站支持 preview 和 submit；TapTap Play 为 publish；小红书支持直传时 upload，否则自动导出合规 ZIP。"
+      "description": "直接在当前对话里把游戏上传、生成预览、提交审核或公开发布到目标平台（自动确保最新打包，无需切到工作台）。B 站支持 preview 和 submit；TapTap Play 为 publish；小红书支持直传时 upload 否则自动导出 ZIP；抖音小站支持 CLI upload 与 publish，未装 CLI 或未过白名单时自动导出合规 ZIP。"
     }
   }
 }

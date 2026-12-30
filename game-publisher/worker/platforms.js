@@ -1,14 +1,15 @@
 (() => {
   'use strict';
   const q = new URL(document.currentScript.src).searchParams;
-  const frame = q.get('frame'), red = q.get('platform') === 'xiaohongshu';
-  const key = ['gp', q.get('game'), q.get('platform'), q.has('wall') ? q.get('device') : 'single'].join('/');
+  const platformId = q.get('platform');
+  const frame = q.get('frame'), red = platformId === 'xiaohongshu', dy = platformId === 'douyin';
+  const key = ['gp', q.get('game'), platformId, q.has('wall') ? q.get('device') : 'single'].join('/');
   const emit = (type, data) => parent.postMessage({ __gamePublisher: 1, type, frame, data }, '*');
   const log = text => emit('log', text);
   const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
   const record = v => !!v && typeof v === 'object' && !Array.isArray(v);
   const invalid = (message = '参数无效', code = 10001) => { throw Object.assign(new Error(message), { code }); };
-  const empty = () => ({ cache: {}, cloud: {}, rows: [], boards: {} });
+  const empty = () => ({ cache: {}, cloud: {}, rows: [], boards: {}, ...(dy ? { archive: null } : {}) });
   let db = empty();
   try { db = JSON.parse(localStorage.getItem(key)) || db; } catch { log('本地存储不可用'); }
   let denied = q.has('denied'), offline = q.has('offline'), layout = q.get('layout');
@@ -24,7 +25,7 @@
     if (denied) invalid('未授权', rank ? 1005 : 1006);
     if (offline) invalid('模拟离线', rank ? 2002 : 2001);
   };
-  const listeners = { container: new Set(), player: new Set(), close: new Set(), motion: new Set() };
+  const listeners = { container: new Set(), player: new Set(), close: new Set(), motion: new Set(), lifecycle: new Set(), safeArea: new Set(), windowResize: new Set() };
   function subscribe(name, fn, current) {
     if (typeof fn !== 'function') throw new TypeError('需要回调函数');
     listeners[name].add(fn);
@@ -54,18 +55,33 @@
 
   const device=q.get('device') || 'phone';
   let screenHeight=Number(q.get('height'));
-  const profile=q.has('profile')?trialViewport.readProfile(red,q.get('profile')):null;
+  let dyScene = layout === 'detail' ? 'detail' : 'feed';
+  const profile=q.has('profile')?trialViewport.readProfile(dy ? 'douyin' : red,q.get('profile')):null;
   function geometry() {
     return profile?structuredClone(profile):trialViewport.xhs(device,innerWidth,innerHeight,layout,screenHeight,devicePixelRatio);
   }
-  const container=()=>profile&&!red?structuredClone(profile):trialViewport.bilibili(device,innerWidth,innerHeight,layout,screenHeight||innerHeight);
-  const desktop=!red && container().deviceType==='desktop';
+  function dyGeometry() {
+    return profile?structuredClone(profile):trialViewport.douyin(device,innerWidth,innerHeight,dyScene,screenHeight||innerHeight);
+  }
+  const dySafeSnapshot = () => {
+    const g = dyGeometry();
+    return { safeArea: g.safeArea, avoidAreas: g.avoidAreas || [], hasAvoidAreas: Boolean(g.hasAvoidAreas) };
+  };
+  const container=()=>profile&&!red&&!dy?structuredClone(profile):trialViewport.bilibili(device,innerWidth,innerHeight,layout,screenHeight||innerHeight);
+  const desktop=!red && !dy && container().deviceType==='desktop';
   const nativeOnly=new Set(['getContainerState','onContainerChange','setContainerMode','onPlayerChange','getPlayerState','setPlayerState','onPageClose']);
   function requireApp() {
     if (desktop) invalid('unsupported · 仅 B 站 App 支持');
   }
   let lastContainer = container();
   function resize() {
+    if (dy) {
+      const g = dyGeometry();
+      emit('geometry', g);
+      notify('safeArea', { safeArea: g.safeArea, avoidAreas: g.avoidAreas || [], hasAvoidAreas: Boolean(g.hasAvoidAreas) });
+      notify('windowResize', { windowWidth: innerWidth, windowHeight: innerHeight });
+      return;
+    }
     const next = container(), fields = Object.keys(next).filter(k => JSON.stringify(next[k]) !== JSON.stringify(lastContainer[k]));
     lastContainer = next;
     emit('geometry', red ? geometry() : next);
@@ -197,7 +213,85 @@
     const done = (k,r) => { try { options[k]?.(r); } finally { options.complete?.(r); } };
     job.then(v => done('success',v), e => done('fail',e));
   };
-  if (red) {
+  if (dy) {
+    let feedReadyFired = false;
+    const switchDyScene = (next) => {
+      if (next !== 'feed' && next !== 'detail') return;
+      if (dyScene === next) return;
+      dyScene = next;
+      layout = next;
+      emit('layout', { layout: next });
+      resize();
+      notify('lifecycle', { type: 'scene', visible: !background, scene: dyScene });
+    };
+    window.dy = {
+      deferFeedReady() {
+        return () => {
+          if (feedReadyFired) return;
+          feedReadyFired = true;
+          log('deferFeedReady ✓');
+          emit('ready', { ms: Math.round(performance.now()) });
+        };
+      },
+      onLifecycleChange(fn) {
+        if (typeof fn !== 'function') throw new TypeError('需要回调函数');
+        listeners.lifecycle.add(fn);
+        fn({ type: 'init', visible: !background, scene: dyScene });
+      },
+      offLifecycleChange(fn) {
+        if (fn) listeners.lifecycle.delete(fn); else listeners.lifecycle.clear();
+      },
+      getSafeArea: dySafeSnapshot,
+      onSafeAreaChange(fn) { if (typeof fn === 'function') listeners.safeArea.add(fn); },
+      offSafeAreaChange(fn) { if (fn) listeners.safeArea.delete(fn); else listeners.safeArea.clear(); },
+      watchSafeArea(fn) {
+        if (typeof fn !== 'function') {
+          const noop = () => {};
+          noop.unsubscribe = noop;
+          return noop;
+        }
+        listeners.safeArea.add(fn);
+        fn(dySafeSnapshot());
+        const off = () => { listeners.safeArea.delete(fn); };
+        off.unsubscribe = off;
+        return off;
+      },
+      refreshSafeArea() { notify('safeArea', dySafeSnapshot()); },
+      onWindowResize(fn) { if (typeof fn === 'function') listeners.windowResize.add(fn); },
+      offWindowResize(fn) { if (fn) listeners.windowResize.delete(fn); else listeners.windowResize.clear(); },
+      enterDetail() { log('enterDetail ✓'); switchDyScene('detail'); },
+      exitDetail() { log('exitDetail ✓'); switchDyScene('feed'); },
+      setBtnVisibility(show) { const visible = Boolean(show); emit('btnVisibility', visible); log(visible ? '显示进入详情按钮' : '隐藏进入详情按钮'); return Promise.resolve(); },
+      vibrateShort(opts) { emit('haptic', '轻振'); log('vibrateShort ✓'); const r = { errMsg: 'vibrateShort:ok' }; opts?.success?.(r); opts?.complete?.(r); },
+      vibrateLong(opts) { emit('haptic', '长振'); log('vibrateLong ✓'); const r = { errMsg: 'vibrateLong:ok' }; opts?.success?.(r); opts?.complete?.(r); },
+      loadArchive() {
+        return Promise.resolve().then(() => {
+          cloud();
+          const exist = typeof db.archive === 'string';
+          log('loadArchive ✓');
+          return exist
+            ? { ok: true, code: 0, exist: true, archive: db.archive, updateTime: db.updateTime || Date.now(), logid: 'local-mock' }
+            : { ok: true, code: 0, exist: false, archive: '', updateTime: 0, logid: 'local-mock' };
+        }).catch((error) => {
+          log('loadArchive · 失败 · ' + error.message);
+          return { ok: false, code: error.code || 10001, logid: 'local-mock', error: error.message };
+        });
+      },
+      saveArchive(text) {
+        return Promise.resolve().then(() => {
+          cloud();
+          const value = String(text ?? '');
+          if (new TextEncoder().encode(value).length > 500 * 1024) invalid('云存档超过 500 KB 上限');
+          persist({ ...db, archive: value, updateTime: Date.now() });
+          log('saveArchive ✓');
+          return { ok: true, code: 0, logid: 'local-mock' };
+        }).catch((error) => {
+          log('saveArchive · 失败 · ' + error.message);
+          return { ok: false, code: error.code || 10001, logid: 'local-mock', error: error.message };
+        });
+      },
+    };
+  } else if (red) {
     sdk.onGyroscopeChange = fn => { subscribe('motion',fn); };
     sdk.offGyroscopeChange = fn => {
       if (fn !== undefined && typeof fn !== 'function') throw new TypeError('需要回调函数');
@@ -217,10 +311,17 @@
     if (m.cmd === 'env') {
       denied=m.denied;offline=m.offline;
       if (Number.isFinite(m.screenHeight))screenHeight=m.screenHeight;
-      if (!profile)layout=m.layout;
+      if (!profile) {
+        const nextLayout = m.layout;
+        layout = nextLayout;
+        if (dy && (nextLayout === 'feed' || nextLayout === 'detail') && nextLayout !== dyScene) {
+          dyScene = nextLayout;
+          notify('lifecycle', { type: 'scene', visible: !background, scene: dyScene });
+        }
+      }
       if(!profile) launchOptions.miniToolEnv.buildVersion = layout === 'legacy' ? 9540001 : 9550001;
       resize();
-      if (red) dispatchEvent(new Event('resize'));
+      if (red || dy) dispatchEvent(new Event('resize'));
     }
     if (m.cmd === 'close') notify('close');
     if (m.cmd === 'video') setPlayer(m.value);
@@ -232,12 +333,18 @@
       background = m.on;
       for (const [prop,val] of [['hidden',background],['visibilityState',background ? 'hidden':'visible']]) Object.defineProperty(document,prop,{ configurable:true,value:val });
       document.dispatchEvent(new Event('visibilitychange'));
+      if (dy) notify('lifecycle', { type: background ? 'hide' : 'show', visible: !background, scene: dyScene, ...(!background ? { showOptions: {} } : {}) });
       log(background ? '进入后台' : '回到前台');
     }
     if (m.cmd === 'save') {
       try { persist(m.value || empty()); location.reload(); } catch (err) { log(err.message); emit('failure',err.message); }
     }
     if (m.cmd === 'test') {
+      if (dy) {
+        Promise.allSettled([Promise.resolve(window.dy.getSafeArea()), window.dy.loadArchive().then((r) => { if (!r?.ok) throw new Error(r?.error || '失败'); return r; })])
+          .then((results) => emit('result', [['getSafeArea', results[0].status === 'fulfilled' ? '通过' : results[0].reason?.message], ['loadArchive', results[1].status === 'fulfilled' ? '通过' : results[1].reason?.message]]));
+        return;
+      }
       const tries = red ? ['getLaunchOptions','getWindowInfo','getStorageInfo','queryCloudStorage','getMyRank'] : ['getContainerState','getPlayerState','getUserProfile','getCloudStorage','getMyRank'];
       Promise.allSettled(tries.map(k => sdk[k]())).then(results => emit('result',results.map((v,i) => [tries[i],v.status === 'fulfilled' ? '通过' : v.reason?.errMsg || v.reason?.message])));
     }

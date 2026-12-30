@@ -1,5 +1,13 @@
 'use strict';
-const trialPrefs = { sdk:false, lang:'zh-CN', rail:true, safe:false, drawer:true, wall:'review', pane:'运行', layouts:{ bilibili:'immersive', xiaohongshu:'capsule' },halfRatio:75 };
+const trialPrefs = { sdk:false, lang:'zh-CN', rail:true, safe:false, drawer:true, drawerWidth:364, wall:'review', pane:'运行', layouts:{ bilibili:'immersive', xiaohongshu:'capsule', douyin:'feed' },halfRatio:75 };
+const THEME_LABEL = {
+  taptap:'TapTap Play · 青绿精工',
+  bilibili:'B 站 Toy · 樱粉小电视',
+  xiaohongshu:'小红书 · 纯白画报笔记',
+  douyin:'抖音小站 · 暗夜霓虹',
+  original:'原版游戏',
+  compare:'四端同屏对比',
+};
 const row = (...children) => el('div',{class:'trial-row'},...children);
 const inspectorGroup=(...nodes)=>el('section',{class:'inspect-group'},...nodes);
 const groupTitle=(title,...actions)=>row(el('h3',{},title),el('span',{class:'grow'}),...actions);
@@ -71,12 +79,11 @@ const studioPaths={
   quiet:'M2 8h3l4-4v12l-4-4H2zM13 7l5 6M13 13l5-6',
   compare:'M3 3v14h14M6 13V9M10 13V4M14 13V7',
   demo:'M3 5h14v10H3zM10 2v3M6.5 9v2M13.5 9v2',
+  music:'M11.5 3.5v9.2a2.8 2.8 0 1 1-2-2.68V5.2l7-1.7v3l-5 1.2',
 };
 const studioIcon=name=>svg('svg',{viewBox:'0 0 20 20',class:'icon','aria-hidden':'true'},svg('path',{d:studioPaths[name]||ICONS[name]}));
 function platformMark(id){
-  if(id==='original'||id==='compare')return studioIcon(id==='original'?'monitor':'wall');
-  return id==='taptap'?el('span',{class:'play-symbol','aria-hidden':'true'},icon('play')):
-    el('span',{class:'channel-mark '+id},studioIcon(id==='bilibili'?'tv':'note'));
+  return brandLogo(id,18);
 }
 function toolIcon(name,title,action,on) {
   return el('button',{class:'studio-icon',title,'aria-label':title,'aria-pressed':on==null?null:String(on),onclick:e=>attempt(e.currentTarget,action)},studioIcon(name));
@@ -89,9 +96,54 @@ function writeText(node,value) {
 const lastPaneByPlatform=new Map();
 function selectTrialPlatform(id) {
   if(!trialPrefs.compare)lastPaneByPlatform.set(view.variant,trialPrefs.pane);
-  trialPrefs.pane=lastPaneByPlatform.get(id) || (id==='bilibili'?'动态':id==='xiaohongshu'?'笔记':'运行');
+  trialPrefs.pane=lastPaneByPlatform.get(id) || (id==='bilibili'?'动态':id==='xiaohongshu'?'笔记':id==='douyin'?'小站':'运行');
   view.variant=id;
   trialPrefs.compare=false;
+}
+
+function syncPlatformPicker(selection,onPick) {
+  const host=$('platforms');
+  if(!host || host.dataset.selected===selection)return;
+  const pick = onPick || (id => {
+    if(id==='compare'){
+      if(!trialPrefs.compare)lastPaneByPlatform.set(view.variant,trialPrefs.pane);
+      trialPrefs.compare=true;
+      if(view.device==='all')view.device=trialPrefs.last||'phone';
+      go('play');
+      return;
+    }
+    if(view.tab==='publish' && id!=='original'){go('publish',{platform:id});return;}
+    if(view.tab==='check'){go('check',{checkVariant:id});return;}
+    if(view.tab==='versions'){go('versions',{versionPlatform:id});return;}
+    if(view.tab==='data' && id!=='original'){go('data',{source:id,demo:false});return;}
+    selectTrialPlatform(id);
+    go('play');
+  });
+  const choices = [
+    ['taptap','Play Studio','TapTap Play · App 预览与 SDK'],
+    ['bilibili','B 站','互动容器 · 沉浸与普通模式'],
+    ['xiaohongshu','小红书','小工具 · 笔记预览与窗口适配'],
+    ['douyin','抖音小站','互动内容 · Feed 与详情双场景'],
+    ['original','原版游戏','仅运行项目原件'],
+    ['compare','四端对比','同屏查看四个平台']
+  ];
+  const mark=platformMark;
+  const menu=el('div',{id:'platform-list',popover:'auto','aria-label':'选择试玩平台'},...choices.map(([id,label,note])=>
+    el('button',{'data-target':id,'aria-pressed':String(id===selection),onclick:()=>{
+      menu.hidePopover();pick(id);$('platform-trigger')?.focus({preventScroll:true});
+    }},mark(id),el('span',{},el('b',{},label),miniText(note)),id===selection?studioIcon('tick'):'')));
+  const selected=choices.find(x=>x[0]===selection)||choices[0];
+  const trigger=el('button',{id:'platform-trigger',popovertarget:menu.id,title:'切换平台','aria-label':'切换平台，当前为'+selected[1]},
+    mark(selected[0]),el('strong',{},selected[1]),el('i',{class:'caret'}));
+  menu.addEventListener('keydown',e=>{
+    if(!['ArrowUp','ArrowDown','Home','End'].includes(e.key))return;
+    e.preventDefault();
+    const list=[...menu.children],pos=list.indexOf(document.activeElement);
+    list[e.key==='Home'?0:e.key==='End'?list.length-1:(pos+(e.key==='ArrowUp'?-1:1)+list.length)%list.length].focus();
+  });
+  menu.addEventListener('toggle',()=>{if(menu.matches(':popover-open'))menu.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});});
+  host.dataset.selected = selection;
+  host.replaceChildren(trigger,menu);
 }
 
 function playPage() {
@@ -119,34 +171,9 @@ function playPage() {
     render();
   };
   const selection = prefs.compare ? 'compare' : variant.id;
-  if ($('platforms').dataset.selected !== selection) {
-    const choices = [
-      ['taptap','Play Studio','TapTap Play · App 预览与 SDK'],
-      ['bilibili','B 站','互动容器 · 沉浸与普通模式'],
-      ['xiaohongshu','小红书','小工具 · 笔记预览与窗口适配'],
-      ['original','原版游戏','仅运行项目原件'],
-      ['compare','三端对比','同屏查看三个平台']
-    ];
-    const mark=platformMark;
-    const menu=el('div',{id:'platform-list',popover:'auto','aria-label':'选择试玩平台'},...choices.map(([id,label,note])=>
-      el('button',{'data-target':id,'aria-pressed':String(id===selection),onclick:()=>{
-        menu.hidePopover();platform(id);$('platform-trigger').focus({preventScroll:true});
-      }},mark(id),el('span',{},el('b',{},label),miniText(note)),id===selection?icon('check'):'')));
-    const selected=choices.find(x=>x[0]===selection);
-    const trigger=el('button',{id:'platform-trigger',popovertarget:menu.id,title:'切换平台','aria-label':'切换平台，当前为'+selected[1]},
-      mark(selection),el('strong',{},selected[1]),el('i',{class:'caret'}));
-    menu.addEventListener('keydown',e=>{
-      if(!['ArrowUp','ArrowDown','Home','End'].includes(e.key))return;
-      e.preventDefault();
-      const list=[...menu.children],pos=list.indexOf(document.activeElement);
-      list[e.key==='Home'?0:e.key==='End'?list.length-1:(pos+(e.key==='ArrowUp'?-1:1)+list.length)%list.length].focus();
-    });
-    menu.addEventListener('toggle',()=>{if(menu.matches(':popover-open'))menu.querySelector('[aria-pressed=true]').focus({preventScroll:true});});
-    $('platforms').dataset.selected = selection;
-    $('platforms').replaceChildren(trigger,menu);
-  }
+  syncPlatformPicker(selection, platform);
   $('work').dataset.platform = selection;
-  $('send-now').hidden = !prefs.compare;
+  syncTopPublish(selection);
   const modeItems=[['open','开放发布'],['sdk','第一方 SDK']];
   const mode=prefs.sdk?'sdk':'open';
   const switchMode=v=>{
@@ -157,23 +184,19 @@ function playPage() {
   const controls = () => {
     deviceSizer?.disconnect();
     return [
-    row(el('div',{class:'layout-toggle'},toolIcon('phone','单屏',()=>{prefs.compare=false;device(wall?prefs.last||'phone':view.device);},!wall&&!prefs.compare),
-      toolIcon('wall','五屏对比',()=>device('all'),wall)),
-      wall ? pickOne('对比设备',[['review','评审五屏'],['wide','手机、平板与电脑']],prefs.wall,v=>update({wall:v}))
-        : devicePicker(prefs,device),
-      el('span',{class:'grow'}),
-      studio&&!prefs.compare ? el('div',{class:'mode-choice'},
-        segmented(modeItems,mode,switchMode,'选择运行模式'),pickOne('试玩模式',modeItems,mode,switchMode)) :
-      !prefs.compare&&['bilibili','xiaohongshu'].includes(variant.id)?el('div',{id:'layout-choice',class:'mode-choice'}):''),
-    row(studio&&!prefs.compare?trialBtn(prefs.lang==='en'?'EN':'中',()=>update({lang:prefs.lang==='en'?'zh-CN':'en'}),'切换游戏语言'):'',
-      ...[['safe','安全区'],['rail','平台按钮'],['drawer','调试台']].filter(([k])=>(variant.id!=='original'||prefs.compare||k!=='rail')&&(!prefs.compare||k!=='drawer')).map(([k,title])=>
-        toolIcon(k,title,()=>toggle(k),prefs[k])))
+      row(el('div',{class:'layout-toggle'},toolIcon('phone','单屏',()=>{prefs.compare=false;device(wall?prefs.last||'phone':view.device);},!wall&&!prefs.compare),
+        toolIcon('wall','五屏对比',()=>device('all'),wall)),
+        wall ? pickOne('对比设备',[['review','评审五屏'],['wide','手机、平板与电脑']],prefs.wall,v=>update({wall:v}))
+          : devicePicker(prefs,device)),
+      row(studio&&!prefs.compare?trialBtn(prefs.lang==='en'?'EN':'中',()=>update({lang:prefs.lang==='en'?'zh-CN':'en'}),'切换游戏语言'):'',
+        ...[['safe','安全区'],['rail','平台按钮'],['drawer','调试台']].filter(([k])=>(variant.id!=='original'||prefs.compare||k!=='rail')&&(!prefs.compare||k!=='drawer')).map(([k,title])=>
+          toolIcon(k,title,()=>toggle(k),prefs[k])))
     ];
   };
   const key = [state.game.key,variant.id,prefs.compare?state.variants.map(v=>[v.url,v.changed]):[variant.url,variant.changed],view.device,prefs.wall,prefs.lang,prefs.sdk,prefs.compare];
   return [
     ['tools',[...key,prefs.safe,prefs.rail,prefs.drawer],controls],
-    ['trial',key,()=>prefs.compare?comparePlatforms(platform,device):buildTrial(variant,wall,device)],
+    ['trial',key,()=>prefs.compare?comparePlatforms(platform,device):buildTrial(variant,wall,device,false,{platform,modeItems,mode,switchMode})],
     ...(shareCode && state.share && shareDismissed !== shareCode.url && shareContext === (prefs.compare ? 'compare' : variant.id) ? [['share',[shareCode.url,shareContext],()=>el('div',{class:'share'},qrCode(shareCode.code),
       el('div',{},el('h2',{},'用手机扫码玩 · '+(state.variants.find(v=>v.id===state.share.variant)?.name || '')),
       el('p',{class:'soft'},'同一 Wi-Fi 下打开游戏文件，30 分钟有效。桌面调试环境和存档不会传到手机。'),
@@ -181,8 +204,12 @@ function playPage() {
   ];
 }
 
-function viewportNote(red,r){
-  const g=r.geo;
+function viewportNote(kind,r){
+  const g=r.geo, red=kind===true||kind==='xiaohongshu', dy=kind==='douyin';
+  if(dy){
+    if(r.profile)return '参数回放 · '+(g.scene==='detail'?'详情页':'Feed 推荐流');
+    return g.scene==='detail'?'详情页 · 右侧预留 ≥ 44pt 防止左滑进主页':'Feed 推荐流 · 避让顶部栏、右侧赞藏评转与底部文案区';
+  }
   if(red){
     const gesture='左滑热区 '+g.gestureArea.width+' px';
     if(r.profile)return '参数回放 · '+gesture;
@@ -198,13 +225,15 @@ function viewportNote(red,r){
   return (r.layout==='video'?'视频半屏':'普通模式')+' · 底部互动栏估算 '+trialViewport.toyBarHeight+' px';
 }
 function layoutOptions(id,device){
+  if(id==='douyin')return [['feed','Feed 流'],['detail','详情页']];
   return id==='bilibili'?[['normal','普通'],['immersive','沉浸'],...(trialViewport.type(device)==='phone'?[['video','边看边玩']]:[])]:
     [['capsule','胶囊'],['legacy','独立按钮'],['creator','创作预览'],['half','半屏']];
 }
 function comparePlatforms(platform,device) {
   disposeTrial();
-  const grid=el('div',{id:'trial',class:'platform-grid'});
-  const peers=['taptap','bilibili','xiaohongshu'].map(id=>{
+  const shell=el('div',{id:'trial',class:'compare-shell'});
+  const grid=el('div',{class:'platform-grid'});
+  const peers=['taptap','bilibili','xiaohongshu','douyin'].map(id=>{
     const v=state.variants.find(x=>x.id===id);
     const peer=buildTrial(v,false,device,true);
     const launch=button('单独试玩',()=>platform(id));
@@ -217,37 +246,80 @@ function comparePlatforms(platform,device) {
     grid.append(item);
     return peer;
   });
-  grid.previewPicture=()=>peers[0].previewPicture();
-  const release=attachRelease(grid,null,'original',state.game.key);
-  const sync=grid.syncRelease;
-  grid.syncRelease=()=>{sync();for(const peer of peers)peer.syncRelease();};
-  grid.applyPrefs=k=>{for(const peer of peers)peer.applyPrefs(k);};
+  shell.append(grid);
+  shell.previewPicture=()=>peers[0].previewPicture();
+  const release=attachRelease(shell,null,'original',state.game.key);
+  const sync=shell.syncRelease;
+  shell.syncRelease=()=>{sync();for(const peer of peers)peer.syncRelease();};
+  shell.applyPrefs=k=>{for(const peer of peers)peer.applyPrefs(k);};
   disposeTrial=()=>{release();for(const peer of peers)peer.dispose();disposeTrial=()=>{};};
-  return grid;
+  return shell;
 }
 
-function buildTrial(variant,wall,device,peer=false) {
+function buildTrial(variant,wall,device,peer=false,host=null) {
   if(!peer)disposeTrial();
-  const p = peer?{...trialPrefs,sdk:false,drawer:false,pane:'运行'}:trialPrefs, id = variant.id, tap = id==='taptap', red = id==='xiaohongshu', bili = id==='bilibili';
+  const p = peer?{...trialPrefs,sdk:false,drawer:false,pane:'运行'}:trialPrefs, id = variant.id, tap = id==='taptap', red = id==='xiaohongshu', bili = id==='bilibili', dy = id==='douyin';
   const game = state.game, sdk = tap && p.sdk;
-  const nativeChannel=bili||red;
-  const primaryPane=bili?'动态':red?'笔记':'运行';
-  const windowPane=bili?'容器':'窗口';
-  const storagePane=bili?'云端':red?'存储':'存档';
+  const nativeChannel=bili||red||dy;
+  const primaryPane=bili?'动态':red?'笔记':dy?'小站':'运行';
+  const windowPane=bili?'容器':dy?'场景':'窗口';
+  const storagePane=bili?'云端':red?'存储':dy?'云档':'存档';
   const material=nativeChannel&&!peer?channelMaterials(id,game,()=>active,()=>{if(root.isConnected && p.pane===primaryPane){showPane();fit(active);}}):null;
   if(comparison?.key!==game.key)comparison=null;
   const ids = !wall ? [view.device] : p.wall==='review' ? ['small','phone','large','fold','wide'] : ['small','phone','land','tablet','desktop'];
   const root = el('div',{id:peer?'compare-'+id:'trial',class:'trial play-studio '+(wall?'multi ':'')+(peer?'peer':''),'data-kind':id,'data-compact':!p.drawer});
+  if(!peer && p.drawerWidth)root.style.setProperty('--drawer-w',p.drawerWidth+'px');
   const stage = el('div',{class:'trial-stage stage'}), dock = row(), panel = el('aside',{class:'trial-panel'});
   const tabs = el('div',{class:'trial-row trial-tabs'}), content = el('div',{class:'trial-content'});
+  const tabIndicator = el('i',{class:'tab-indicator','aria-hidden':'true'});
   const heading = el('strong'), badge = miniText('加载中'), surface = el('div',{class:'trial-work'},stage,dock);
-  root.append(surface,panel);
+  const resizer = !peer ? el('div',{class:'trial-resizer',role:'separator','aria-orientation':'vertical','aria-label':'调整右侧调试台宽度',title:'拖动调整调试台宽度'}) : null;
+  if(resizer){
+    let dragging=false;
+    const stopDrag=()=>{
+      if(!dragging)return;
+      dragging=false;
+      resizer.classList.remove('dragging');
+      document.body.style.cursor='';
+      for(const r of records)r.frame.style.pointerEvents='';
+    };
+    resizer.addEventListener('pointerdown',e=>{
+      if(e.button!==0)return;
+      dragging=true;
+      resizer.classList.add('dragging');
+      resizer.setPointerCapture(e.pointerId);
+      document.body.style.cursor='col-resize';
+      for(const r of records)r.frame.style.pointerEvents='none';
+    });
+    resizer.addEventListener('pointermove',e=>{
+      if(!dragging)return;
+      const w=Math.round(Math.max(290,Math.min(520,root.getBoundingClientRect().right-e.clientX)));
+      p.drawerWidth=w;
+      root.style.setProperty('--drawer-w',w+'px');
+      syncTabIndicator();
+    });
+    resizer.addEventListener('pointerup',stopDrag);
+    resizer.addEventListener('pointercancel',stopDrag);
+    root.append(surface,resizer,panel);
+  } else {
+    root.append(surface,panel);
+  }
   const paneTitle=el('h2');
   const status=el('div',{class:'stage-status'});
   const modeLabel=el('b');
   const modeNote=el('span',{class:'stage-note'});
   const context=el('div',{class:'stage-context'+(sdk?' is-sdk':'')},el('i'),modeLabel,modeNote,el('span',{class:'grow'}),el('small'));
-  if(!peer)surface.prepend(context);
+  const stageDim=el('span',{class:'stage-dim'});
+  if(!peer){
+    const modeCtrl=tap&&host?el('div',{class:'mode-choice'},
+      segmented(host.modeItems,host.mode,host.switchMode,'选择运行模式'),
+      pickOne('试玩模式',host.modeItems,host.mode,host.switchMode)):
+      nativeChannel?el('div',{id:'layout-choice',class:'mode-choice'}):'';
+    const stageHead=el('div',{class:'stage-head'},
+      context,
+      el('div',{class:'stage-head-right'},modeCtrl,stageDim));
+    surface.prepend(stageHead);
+  }
   const health=el('button',{class:'stage-health',title:'查看运行日志',onclick:()=>{
     p.logFilter=active.errors||active.tick?.errors?'异常':'全部';
     if(!peer){openPane('日志');return;}
@@ -261,15 +333,23 @@ function buildTrial(variant,wall,device,peer=false) {
     popup.style.bottom=Math.min(innerHeight/2,innerHeight-rect.top+6)+'px';
     popup.showPopover();
   }});
+  function syncTabIndicator(){
+    const btn=tabs.querySelector('button[aria-pressed=true]');
+    if(!btn||!btn.offsetWidth)return;
+    tabIndicator.style.width=btn.offsetWidth+'px';
+    tabIndicator.style.transform='translateX('+btn.offsetLeft+'px)';
+  }
+  const tabObserver=new ResizeObserver(syncTabIndicator);
+  if(!peer)tabObserver.observe(tabs);
   tabs.setAttribute('role','group');
   tabs.setAttribute('aria-label','调试工具');
   tabs.onkeydown=e=>{
-    const buttons=[...tabs.children],i=buttons.indexOf(e.target);
+    const buttons=[...tabs.querySelectorAll('button')],i=buttons.indexOf(e.target);
     if(i<0||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
     e.preventDefault();
     const target=e.key==='Home'?0:e.key==='End'?buttons.length-1:(i+(e.key==='ArrowRight'?1:-1)+buttons.length)%buttons.length;
     buttons[target].click();
-    tabs.children[target]?.focus({preventScroll:true});
+    buttons[target]?.focus({preventScroll:true});
   };
   const launch=el('div',{class:'next-action'});
   panel.append(tabs,el('div',{class:'inspector'},row(paneTitle,el('span',{class:'grow'}),badge),content,launch));
@@ -296,7 +376,7 @@ function buildTrial(variant,wall,device,peer=false) {
   const observer = new ResizeObserver(()=>records.forEach(r=>{
     const h=r.screenHeight;
     fit(r);
-    if((bili||red&&r.layout==='half')&&r.screenHeight!==h)env(r);
+    if((bili||dy||red&&r.layout==='half')&&r.screenHeight!==h)env(r);
   }));
   const records = ids.map((name,i)=>{
     const d = trialDevices.find(d=>d.id===name);
@@ -348,7 +428,7 @@ function buildTrial(variant,wall,device,peer=false) {
   function fit(r) {
     const {d,viewport,glass,frame,overlay,bar,profile} = r;
     const rawW=d.w || Math.max(1,viewport.clientWidth-14), rawH=d.h || Math.max(1,viewport.clientHeight-14);
-    const [w,h]=profile?(red?[profile.windowWidth,profile.screenHeight]:[profile.viewport.width,profile.viewport.height])
+    const [w,h]=profile?(red?[profile.windowWidth,profile.screenHeight]:dy?[profile.windowWidth,profile.windowHeight]:[profile.viewport.width,profile.viewport.height])
       :r.rotated?[rawH,rawW]:[rawW,rawH];
     r.screenHeight=h;
     r.landscape=w>h;
@@ -373,7 +453,8 @@ function buildTrial(variant,wall,device,peer=false) {
     glass.dataset.shell=toy?.sheet?'video':toy?.mobile?'toy':half?'sheet':'';
     if(toy && d.id!=='desktop' && p.rail)toyChrome(r,toy,sys,offset);
     if(red && half && !profile && p.rail)noteSheet(r,offset,h,scale,sys);
-    if((red||bili)&&p.rail&&!profile&&d.id!=='desktop'){
+    if(dy && !profile && d.id!=='desktop' && p.rail)douyinChrome(r,sys);
+    if((red||bili||dy)&&p.rail&&!profile&&d.id!=='desktop'){
       if(sys.top>=20 && !r.landscape){
         overlay.append(el('div',{class:'system-strip'+(sys.top>34&&nativePhone?' cutout':''),style:'top:'+(-offset)+'px;height:'+sys.top+'px'},
           el('span',{},'9:41'),el('i'),el('span',{class:'reception'},el('i'),el('i'),el('i'),el('i'),el('b'))));
@@ -381,7 +462,7 @@ function buildTrial(variant,wall,device,peer=false) {
       if(sys.bottom>0)overlay.append(el('div',{class:'home-line',style:'bottom:'+(9-(toy?.bar||0))+'px'}));
     }
     const g=r.geo;
-    const edges=g?trialViewport.edges(red,g):{top:sys.top,bottom:sys.bottom,left:sys.side,right:sys.side};
+    const edges=g?trialViewport.edges(dy?'douyin':red,g):{top:sys.top,bottom:sys.bottom,left:sys.side,right:sys.side};
     const shade=(left,top,width,height,kind='')=>{
       if(width>0 && height>0)overlay.append(el('div',{class:'shade '+kind,style:boxStyle({left,top,width,height})}));
     };
@@ -392,6 +473,7 @@ function buildTrial(variant,wall,device,peer=false) {
       shade(w-edges.right,edges.top,edges.right,height-edges.top-edges.bottom);
       const a=g?.gestureArea;
       if(a)shade(a.left,a.top,a.width,a.height,'gesture');
+      if(dy&&Array.isArray(g?.avoidAreas))for(const box of g.avoidAreas)shade(box.left,box.top,box.width,box.height,'gesture');
     }
     if (!g || !(bili||red)) return;
     if(bili)return;
@@ -496,6 +578,25 @@ function buildTrial(variant,wall,device,peer=false) {
     });
     r.overlay.append(backdrop,grip);
   }
+  function douyinChrome(r,sys){
+    const {overlay}=r;
+    if(r.layout==='detail'){
+      const top=Math.max(12,sys.top+8);
+      overlay.append(el('div',{class:'dy-detail-top',style:'top:'+top+'px'},
+        el('button',{class:'dy-detail-btn',type:'button',title:'返回 Feed 推荐流',onclick:()=>{if(active!==r)focus(r);root.layout('feed');}},menuIcon('back')),
+        el('div',{class:'trial-row'},
+          el('button',{class:'dy-detail-btn',type:'button',title:'分享（本机示意）',onclick:()=>toast('分享 · 仅预览布局')},menuIcon('share')),
+          el('button',{class:'dy-detail-btn',type:'button',title:'更多（本机示意）',onclick:()=>toast('更多 · 仅预览布局')},menuIcon('more')))));
+      return;
+    }
+    const railItem=(label,iconName)=>el('div',{class:'dy-feed-btn',title:label+' · 位置示意'},menuIcon(iconName),el('span',{},label));
+    overlay.append(
+      el('div',{class:'dy-feed-rail'},railItem('赞','thumb'),railItem('评','comment'),railItem('藏','starOutline'),railItem('转','share')),
+      el('div',{class:'dy-feed-bottom'},
+        el('strong',{},'@抖音小站'),
+        el('small',{},game.title+' · Feed 推荐流预览'),
+        r.hideEnterBtn?'':el('button',{class:'dy-enter-pill',type:'button',onclick:()=>{if(active!==r)focus(r);root.layout('detail');}},'进入详情')));
+  }
   function menuIcon(name) {
     const paths={
       comment:'M2 5Q2 3 4 3H16Q18 3 18 5V13Q18 15 16 15H11L7 18V15H4Q2 15 2 13ZM6 8H14M6 11H11',
@@ -541,9 +642,9 @@ function buildTrial(variant,wall,device,peer=false) {
     if(r===active&&plot){plot.querySelector('circle')?.setAttribute('r',0);plot.querySelector('polyline')?.setAttribute('points','');plot.querySelector('polygon')?.setAttribute('points','');}
   }
   function receive(r,kind,data,studio) {
-    if (!data && data!==0 || typeof data!=='object' && typeof data!=='string') return;
+    if (!data && data!==0 && data!==false || typeof data!=='object' && typeof data!=='string' && typeof data!=='boolean') return;
     if(kind==='starting' && !tap){
-      resetMetrics(r);r.logs=[];r.events=[];r.lastGeometry=null;
+      resetMetrics(r);r.logs=[];r.events=[];r.lastGeometry=null;r.hideEnterBtn=false;
       if(active===r)logsDirty=true;
     }
     if (kind==='refresh') {
@@ -553,7 +654,7 @@ function buildTrial(variant,wall,device,peer=false) {
       setTimeout(()=>{refreshing=false;},500);
       return;
     }
-    if (kind==='loaded' && (red || bili)) {
+    if (kind==='loaded' && (red || bili || dy)) {
       env(r);
       if (r.background) sendTo(r,'background',{on:true});
     }
@@ -579,19 +680,25 @@ function buildTrial(variant,wall,device,peer=false) {
       sendTo(r,'setRail',{on:p.rail});
       fit(r);
       logs(r,r.full?'Play App 界面':'离线简化界面');
-    } else if (kind==='geometry' && (red||bili) && data.safeArea && (red?data.menuButtons&&data.gestureArea:data.viewport)) {
-      const size=red?[data.windowWidth,data.windowHeight]:[data.viewport.width,data.viewport.height];
-      const area=trialViewport.edges(red,data);
-      const geometry=[red?'窗口':'容器',({normal:'普通',immersive:'沉浸',video:'视频半屏',capsule:'胶囊',legacy:'独立按钮',creator:'创作预览',half:'半屏'})[r.layout]||r.layout,size.join(' × '),'安全区 '+[area.top,area.right,area.bottom,area.left].join('/')].join(' · ');
+    } else if (kind==='geometry' && (red||bili||dy) && data.safeArea && (red?data.menuButtons&&data.gestureArea:dy?data.windowWidth:data.viewport)) {
+      const size=red||dy?[data.windowWidth,data.windowHeight]:[data.viewport.width,data.viewport.height];
+      const area=trialViewport.edges(dy?'douyin':red,data);
+      const geometry=[red?'窗口':dy?'场景':'容器',({normal:'普通',immersive:'沉浸',video:'视频半屏',capsule:'胶囊',legacy:'独立按钮',creator:'创作预览',half:'半屏',feed:'Feed 流',detail:'详情页'})[r.layout]||r.layout,size.join(' × '),'安全区 '+[area.top,area.right,area.bottom,area.left].join('/')].join(' · ');
       if(r.lastGeometry!==geometry){logs(r,geometry);r.lastGeometry=geometry;}
       r.geo=data;
       fit(r);
     }
-    else if (kind==='layout' && bili) {
+    else if (kind==='btnVisibility' && dy) {
+      r.hideEnterBtn=!data;
+      fit(r);
+    } else if (kind==='layout' && (bili||dy)) {
       r.layout=data.layout;
+      if(dy)p.layouts.douyin=r.layout;
       root.onLayout?.(r.layout);
-      if(data.orientation==='auto')r.rotated=false;
-      else if (['portrait','landscape'].includes(data.orientation)) r.rotated=(data.orientation==='landscape')!==(r.landscape!==!!r.rotated);
+      if(bili){
+        if(data.orientation==='auto')r.rotated=false;
+        else if (['portrait','landscape'].includes(data.orientation)) r.rotated=(data.orientation==='landscape')!==(r.landscape!==!!r.rotated);
+      }
       fit(r);env(r);
       if(r===active&&(p.pane===windowPane||p.pane==='视频'))showPane();
     } else if (kind==='chrome' && studio) {
@@ -614,7 +721,7 @@ function buildTrial(variant,wall,device,peer=false) {
       }
       if (active===r && ['成就','榜单'].includes(p.pane) && !content.querySelector('input:focus,select:focus')) showPane();
     } else if (kind==='state') r.stats=data;
-    else if (kind==='ready') { r.ready=data.ms;if(r.takePicture)requestAnimationFrame(()=>r.takePicture?.());if(bili||red)fit(r);logs(r,'Ready · '+data.ms+' ms'); }
+    else if (kind==='ready') { r.ready=data.ms;if(r.takePicture)requestAnimationFrame(()=>r.takePicture?.());if(bili||red||dy)fit(r);logs(r,'Ready · '+data.ms+' ms'); }
     else if (kind==='video'&&bili) {
       if(r.video)logs(r,'视频 · '+(data.playing?'播放':'暂停')+' · '+Math.floor(data.position/1000)+' s · '+data.rate+'×'+(data.muted?' · 静音':''));
       r.video=data;updateMovie(r);
@@ -646,7 +753,7 @@ function buildTrial(variant,wall,device,peer=false) {
   const fields = {};
   const set = (k,v) => writeText(fields[k],v);
   const metric = (k,text) => el('div',{'data-metric':k},el('dt',{},text),fields[k]=el('dd',{},'—'));
-  status.append(el('i'),fields.phase=el('b'),heading,fields.dimensions=miniText(''),el('span',{class:'grow'}),fields.pulse=el('b'),health);
+  status.append(el('i'),fields.phase=el('b'),heading,fields.dimensions=miniText(''),!peer?el('span',{class:'theme-pill-sb'},THEME_LABEL[id]||id):'',el('span',{class:'grow'}),fields.pulse=el('b'),health);
   let editor, saveInfo, backupInfo, dirty, list, plot, backupBtn, restoreBtn, deleteBtn, clearBtn, writeBtn;
   const take = trialBtn('开玩',()=>sendCmd('enterHuman'));
   const takeLabel=el('span',{},'开玩');
@@ -656,7 +763,7 @@ function buildTrial(variant,wall,device,peer=false) {
   function refresh() {
     const r=active,t=r.tick||{}, c=r.chrome;
     syncLayoutChoice();
-    writeText(badge,tap ? (r.full===false?'简化界面':sdk?'第一方 SDK':r.full?'Play App':'正在加载') : id==='original'?'原版':(red?'小红书':'B 站')+(r.profile?' · 参数回放':' · 布局估算'));
+    writeText(badge,tap ? (r.full===false?'简化界面':sdk?'第一方 SDK':r.full?'Play App':'正在加载') : id==='original'?'原版':(red?'小红书':dy?'抖音小站':'B 站')+(r.profile?' · 参数回放':' · 布局估算'));
     writeText(takeLabel,c?.paused?'继续玩':c?.mode==='human'?'游玩中':'开玩');
     if(audio.dataset.muted!==String(!!c?.muted)){
       audio.dataset.muted=String(!!c?.muted);
@@ -665,9 +772,10 @@ function buildTrial(variant,wall,device,peer=false) {
       audio.replaceChildren(studioIcon(c?.muted?'quiet':'sound'),el('span',{},c?.muted?'静音':'有声'));
     }
     const waiting=tap&&(r.full==null||r.ready==null||c?.running===false&&!c.paused);
-    writeText(modeLabel,tap?(sdk?'第一方 SDK':r.full===false?'简化预览':'Play App'):bili?'B 站 Toy':red?'小红书小工具':'游戏预览');
-    writeText(modeNote,waiting?'正在载入游戏…':tap?(c?.paused?'游戏已暂停，点「继续玩」返回':c?.mode==='human'?'正在试玩，退出后可继续':sdk?'模拟账号、成就和榜单，数据只保存在本机':'点画面或「开玩」接手演示'):nativeChannel&&r.playProtocol?'检测到 TapTap 启动协议 · 需适配本平台才能开玩':r.profile?'按导入的窗口参数回放':nativeChannel&&!p.rail?'已隐藏平台控件 · 游戏视口不变':bili?(r.d.id==='desktop'?'桌面 Web':r.layout==='video'?'边看边玩 · 半屏估算':r.layout==='normal'?'普通模式 · 上下栏估算':'沉浸模式 · 顶部避让估算'):red?(r.layout==='half'?'笔记半屏 · 拖动调整模拟高度':r.layout==='creator'?'创作平台 · 全屏预览':r.layout==='legacy'?'独立按钮 · 位置估算':'胶囊容器 · 位置估算'):'仅显示游戏内容');
+    writeText(modeLabel,tap?(sdk?'第一方 SDK':r.full===false?'简化预览':'Play App'):bili?'B 站 Toy':red?'小红书小工具':dy?'抖音小站':'游戏预览');
+    writeText(modeNote,waiting?'正在载入游戏…':tap?(c?.paused?'游戏已暂停，点「继续玩」返回':c?.mode==='human'?'正在试玩，退出后可继续':sdk?'模拟账号、成就和榜单，数据只保存在本机':'点画面或「开玩」接手演示'):nativeChannel&&r.playProtocol?'检测到 TapTap 启动协议 · 需适配本平台才能开玩':r.profile?'按导入的窗口参数回放':nativeChannel&&!p.rail?'已隐藏平台控件 · 游戏视口不变':bili?(r.d.id==='desktop'?'桌面 Web':r.layout==='video'?'边看边玩 · 半屏估算':r.layout==='normal'?'普通模式 · 上下栏估算':'沉浸模式 · 顶部避让估算'):red?(r.layout==='half'?'笔记半屏 · 拖动调整模拟高度':r.layout==='creator'?'创作平台 · 全屏预览':r.layout==='legacy'?'独立按钮 · 位置估算':'胶囊容器 · 位置估算'):dy?(r.layout==='detail'?'详情页 · 右侧避让 ≥ 44pt':'Feed 推荐流 · 双场景估算'):'仅显示游戏内容');
     writeText(context.lastElementChild,r.size.textContent);
+    writeText(stageDim,r.size.textContent+(waiting?'':' · '+r.fps.textContent));
     writeText(fields.pulse,waiting?'等待采样':r.fps.textContent);
     writeText(fields.dimensions,peer?r.size.textContent:'');
     writeText(fields.phase,waiting?'加载中':tap?(c?.paused?'已暂停':c?.mode==='human'?'游玩中':'演示中'):r.background?'后台':nativeChannel&&r.playProtocol?'需适配':'运行中');
@@ -688,19 +796,19 @@ function buildTrial(variant,wall,device,peer=false) {
     set('beats',r.stats?msText(r.stats.maxGapMs):'—');
     set('mode',c?.paused?'已暂停':c?.mode==='human'?'游玩':'演示');
     set('score',r.stats?.score??r.stats?.label);set('haptic',r.haptic);
-    const area=c?.safe||(r.geo&&trialViewport.edges(red,r.geo));
+    const area=c?.safe||(r.geo&&trialViewport.edges(dy?'douyin':red,r.geo));
     const px=v=>Math.round((v||0)*100)/100;
     set('safe',area?[area.top,area.right,area.bottom,area.left].map(px).join(' / '):'—');
-    if(r.geo && (red||bili)) {
+    if(r.geo && (red||bili||dy)) {
       const buttons=Object.values(trialViewport.buttons(red,r.geo)).filter(a=>a?.height>0&&a.width>0);
       if(fields.diagram?.isConnected)drawViewport(fields.diagram,r,area,buttons);
       const limit=red?Math.max(area.top,...buttons.map(a=>a.bottom)):area.top;
-      set('screenInfo',red?r.geo.windowWidth+' × '+r.geo.windowHeight:r.geo.viewport.width+' × '+r.geo.viewport.height);
+      set('screenInfo',red||dy?r.geo.windowWidth+' × '+r.geo.windowHeight:r.geo.viewport.width+' × '+r.geo.viewport.height);
       if(red)set('dpr',px(r.geo.pixelRatio)+'×');
       set('topInset',px(area.top)+' px');
       set('bottomInset',px(area.bottom)+' px');
-      set('menuInset',red?(buttons.length?px(limit)+' px':'无按钮'):r.geo.deviceType==='desktop'?'无菜单':r.geo.immersive?'已计入顶部':'视口外');
-      set('layoutInfo',viewportNote(red,r));
+      set('menuInset',red?(buttons.length?px(limit)+' px':'无按钮'):dy?px(area.right)+' px':r.geo.deviceType==='desktop'?'无菜单':r.geo.immersive?'已计入顶部':'视口外');
+      set('layoutInfo',viewportNote(dy?'douyin':red,r));
     }
     const level=r.level?.payload||r.level;
     set('level',level?.level!=null?'关卡 '+level.level+' · '+({start:'开始',end:'结束',pass:'通过',fail:'失败'}[level.event]||level.event||'进行中'):'');
@@ -783,7 +891,7 @@ function buildTrial(variant,wall,device,peer=false) {
   function channelCheck(){
     const target=platformOf(id),issues=target.audit||target.issues;
     const errors=issues.filter(i=>i.level==='error'),warnings=issues.filter(i=>i.level!=='error');
-    return [inspectorGroup(groupTitle(red?'小工具自检':'Toy 自检',trialBtn('多屏实测',()=>{checked=null;go('check',{checkVariant:id});if(!checking)runCheck();})),
+    return [inspectorGroup(groupTitle(red?'小工具自检':dy?'抖音小站自检':'Toy 自检',trialBtn('多屏实测',()=>{checked=null;go('check',{checkVariant:id});if(!checking)runCheck();})),
       el('div',{class:'check-count'},el('span',{class:errors.length?'poor':''},errors.length+' 项需修复'),miniText(warnings.length+' 项提醒')),
       errors.length?issueList(errors):miniText(target.headline),
       warnings.length?el('details',{open:!errors.length,class:'audit-files'},el('summary',{},'优化建议'),issueList(warnings)):'',
@@ -818,11 +926,12 @@ function buildTrial(variant,wall,device,peer=false) {
       if(nativeChannel){
         const target=platformOf(id);
         return [chart,
-          inspectorGroup(groupTitle(red?'小工具窗口':'Toy 容器',trialBtn(windowPane,()=>openPane(windowPane))),
-          el('dl',{class:'telemetry'},metric('screenInfo','游戏视口'),metric('menuInset',red?'顶部避让':'顶栏位置'),
+          inspectorGroup(groupTitle(red?'小工具窗口':dy?'抖音小站场景':'Toy 容器',trialBtn(windowPane,()=>openPane(windowPane))),
+          el('dl',{class:'telemetry'},metric('screenInfo','游戏视口'),metric('menuInset',red?'顶部避让':dy?'右侧避让':'顶栏位置'),
             metric('topInset','顶部安全区'),metric('bottomInset','底部安全区'),...(red?[metric('pixels','最大画布'),metric('dpr','窗口像素比')]:[])),
           fields.layoutInfo=miniText('等待窗口数据'),
           red?(target.metrics?.webgl?miniText('小红书 WebGL 建议约 200 万像素、30 FPS，低档约 100 万、24–30 FPS。请在真机复测。'):miniText('切到半屏和后台再恢复，观察画面和输入。')):
+            dy?miniText('分别验证 Feed 推荐流与详情页切换、安全区避让和前后台恢复。'):
             row(fields.video=miniText('等待视频状态'),trialBtn('视频联动',()=>openPane('视频')))),
           inspectorGroup(groupTitle('加载与运行',trialBtn('日志',()=>openPane('日志'))),
           el('dl',{class:'telemetry'},metric('gap','最长帧间隔'),metric('paint','首次绘制'),metric('load','窗口加载'),metric('requests','加载文件'),metric('memory','JS 堆内存'),metric('errors','异常')),
@@ -833,14 +942,16 @@ function buildTrial(variant,wall,device,peer=false) {
           miniText('已记录 · '+comparison.mode+(comparison.wall?' · 多屏':' · 单屏')),
           el('div',{},comparison.device+' · '+comparison.n+' 秒平均 '+comparison.fps+' FPS，最长 '+comparison.gap+' ms'),
           miniText('当前 · '+(sdk?'第一方 SDK':'开放发布')+(wall?' · 多屏':' · 单屏')),fields.snapshot=el('div',{},'等待当前画面采样…')):'',
-        row(el('h3',{},'实时数据'),el('span',{class:'grow'}),fields.readiness=el('small',{class:'ready-mark'})),
-        el('dl',{class:'telemetry'},metric('ready','游戏就绪'),metric('paint','首次绘制'),metric('gap','最长帧间隔'),metric('beats','最大心跳间隔'),metric('mode','当前模式'),metric('score','得分'),metric('memory','JS 堆内存'),metric('errors','异常')),
-        fields.error=el('p',{class:'poor'}),fields.level=miniText(''),
-        el('div',{class:'play-insets'},el('small',{},'安全边距 · 上 / 右 / 下 / 左'),fields.safe=el('b',{})),
-        fields.troubleshoot=el('div',{class:'play-help'},miniText('等待游戏发送 Ready 消息。'),
-          trialBtn('查看日志',()=>openPane('日志'))),
-        el('details',{class:'extra-metrics'},el('summary',{},'加载和触感'),el('dl',{class:'telemetry'},metric('load','打开用时'),metric('requests','加载文件'),metric('haptic','最近触感')),miniText('包体 '+sizeText(platformOf(id)?.size??game.bytes)+' · 入口引用估算 '+auditBytes(platformOf(id)?.metrics?.first))),
-        row(button('查看自检',()=>{p.pane='自检';showPane();},{image:'check'}),button('复制诊断',copyReport,{image:'copy'}))];
+        inspectorGroup(
+          row(el('h3',{},'实时数据'),el('span',{class:'grow'}),fields.readiness=el('small',{class:'ready-mark'})),
+          el('dl',{class:'telemetry'},metric('ready','游戏就绪'),metric('paint','首次绘制'),metric('gap','最长帧间隔'),metric('beats','最大心跳间隔'),metric('mode','当前模式'),metric('score','得分'),metric('memory','JS 堆内存'),metric('errors','异常')),
+          fields.error=el('p',{class:'poor'}),fields.level=miniText(''),
+          el('div',{class:'play-insets'},el('small',{},'安全边距 · 上 / 右 / 下 / 左'),fields.safe=el('b',{})),
+          fields.troubleshoot=el('div',{class:'play-help'},miniText('等待游戏发送 Ready 消息。'),
+            trialBtn('查看日志',()=>openPane('日志')))),
+        inspectorGroup(
+          el('details',{class:'extra-metrics'},el('summary',{},'加载和触感'),el('dl',{class:'telemetry'},metric('load','打开用时'),metric('requests','加载文件'),metric('haptic','最近触感')),miniText('包体 '+sizeText(platformOf(id)?.size??game.bytes)+' · 入口引用估算 '+auditBytes(platformOf(id)?.metrics?.first))),
+          row(button('查看自检',()=>{p.pane='自检';showPane();},{image:'check'}),button('复制诊断',copyReport,{image:'copy'})))];
     }
     return [el('div',{class:'speed'},fields.fps=el('strong',{},'…'),plot),
       el('dl',{class:'telemetry'},metric('gap','最长帧间隔'),metric('load','打开用时'),metric('paint','首次绘制'),metric('memory','内存'),metric('requests','加载文件'),metric('errors','异常'),
@@ -865,8 +976,8 @@ function buildTrial(variant,wall,device,peer=false) {
     if(p.pane===windowPane||p.pane==='视频')showPane();else refresh();
   };
   function syncLayoutChoice(){
-    if(!nativeChannel||peer||!active||!root.isConnected)return;
-    const bar=$('layout-choice');
+    if(!nativeChannel||peer||!active)return;
+    const bar=root.querySelector('#layout-choice')||$('layout-choice');
     if(!bar)return;
     const r=active,device=trialViewport.type(r.d.id);
     const mode=r.profile?'参数回放':bili&&device==='desktop'?'桌面 Web':'';
@@ -876,7 +987,7 @@ function buildTrial(variant,wall,device,peer=false) {
       bar.dataset.stamp=stamp;
       bar.options=layoutOptions(id,r.d.id);
       const select=value=>{if(value!==active.layout)root.layout(value);};
-      const title=red?'小工具窗口':'Toy 容器';
+      const title=red?'小工具窗口':dy?'抖音小站场景':'Toy 容器';
       if(mode)bar.replaceChildren(miniText(mode));
       else bar.replaceChildren(segmented(bar.options,r.layout,select,title),pickOne(title,bar.options,r.layout,select));
       bar.dataset.layout=r.layout;
@@ -889,14 +1000,15 @@ function buildTrial(variant,wall,device,peer=false) {
   function drawViewport(node,r,area,buttons){
     if(node.geo===r.geo&&node.layout===r.layout&&node.height===r.screenHeight)return;
     node.geo=r.geo;node.layout=r.layout;node.height=r.screenHeight;
-    const g=r.geo,w=red?g.windowWidth:g.viewport.width,h=red?g.windowHeight:g.viewport.height;
+    const g=r.geo,w=red||dy?g.windowWidth:g.viewport.width,h=red||dy?g.windowHeight:g.viewport.height;
     const frame=bili&&!r.profile?trialViewport.toyFrame(r.d.id,w,r.screenHeight,r.layout):null;
     const y=red?g.screenTop:frame?.top||0,full=red?g.screenHeight:frame?r.screenHeight:h;
     const rect=(x,y,width,height,cls)=>svg('rect',{x,y,width:Math.max(0,width),height:Math.max(0,height),class:cls,'vector-effect':'non-scaling-stroke'});
+    const extras=dy&&Array.isArray(g.avoidAreas)?g.avoidAreas:buttons;
     node.replaceChildren(svg('svg',{viewBox:'0 0 '+w+' '+full,'aria-hidden':'true'},
       rect(0,0,w,full,'device-bounds'),rect(0,y,w,h,'game-bounds'),
       rect(area.left,y+area.top,w-area.left-area.right,h-area.top-area.bottom,'safe-bounds'),
-      ...buttons.map(a=>rect(a.left,y+a.top,a.width,a.height,'menu-bounds'))));
+      ...extras.map(a=>rect(a.left,y+a.top,a.width,a.height,'menu-bounds'))));
   }
   function platformTools() {
     const r=active;
@@ -906,13 +1018,13 @@ function buildTrial(variant,wall,device,peer=false) {
       if(!r.landscape && trialViewport.type(r.d.id)==='phone')r.layout='immersive';
       fit(r);env(r);showPane();
     };
-    const input=el('textarea',{'aria-label':'真机窗口参数',placeholder:red?'粘贴 getWindowInfo() 返回的 JSON':'粘贴 getContainerState() 返回的 JSON',spellcheck:false,maxlength:12000});
+    const input=el('textarea',{'aria-label':'真机窗口参数',placeholder:red?'粘贴 getWindowInfo() 返回的 JSON':dy?'粘贴含 windowWidth / windowHeight / safeArea 的 JSON':'粘贴 getContainerState() 返回的 JSON',spellcheck:false,maxlength:12000});
     const apply=profile=>{
       if(active!==r||!root.isConnected)return;
       r.profile=profile;
       r.geo=null;
       r.rotated=false;
-      r.layout=profile?(red?profile.screenTop>0?'half':profile.menuButtons.capsule?.width>0?'capsule':'legacy':profile.immersive?'immersive':'normal')
+      r.layout=profile?(red?profile.screenTop>0?'half':profile.menuButtons.capsule?.width>0?'capsule':'legacy':dy?profile.scene:profile.immersive?'immersive':'normal')
         :trialViewport.resolveLayout(id,r.d.id,r.d.w,r.d.h,p.layouts[id]);
       heading.textContent=profile?'参数回放':r.d.name;
       r.select.querySelector('strong').textContent=heading.textContent;
@@ -920,13 +1032,27 @@ function buildTrial(variant,wall,device,peer=false) {
     };
     const calibration=r.profile?trialBtn('退出回放',()=>apply(null)):el('details',{class:'calibrate'},
       el('summary',{},'导入真机窗口参数'),miniText('在目标 App 中调用下方接口，粘贴返回的 JSON。仅回放本次窗口数据，帧率仍由本机采样。'),
-      el('code',{},red?'await xhs.miniTool.getWindowInfo()':'await toy.getContainerState()'),input,
-      trialBtn('按参数回放',()=>apply(trialViewport.readProfile(red,input.value))));
+      el('code',{},red?'await xhs.miniTool.getWindowInfo()':dy?'({ windowWidth: innerWidth, windowHeight: innerHeight, scene: "feed", ...dy.getSafeArea() })':'await toy.getContainerState()'),input,
+      trialBtn('按参数回放',()=>apply(trialViewport.readProfile(dy?'douyin':red,input.value))));
 
-    const dimensions=el('dl',{class:'telemetry geometry-readout'},metric('screenInfo','游戏视口'),metric('menuInset',red?'整体避让至':'顶部菜单'),metric('topInset',red?'系统顶部':'顶部边距'),metric('bottomInset','底部边距'));
+    const dimensions=el('dl',{class:'telemetry geometry-readout'},metric('screenInfo','游戏视口'),metric('menuInset',red?'整体避让至':dy?'右侧避让':'顶部菜单'),metric('topInset',red?'系统顶部':'顶部边距'),metric('bottomInset','底部边距'));
     const heightLabel=el('output',{},r.ratio+'%');
     return [inspectorGroup(
-      groupTitle('窗口布局',miniText(r.profile?'参数回放':isDesktop?'Web 预览':'布局估算'),r.profile||isDesktop||red?'':trialBtn('旋转屏幕',rotate)),
+      groupTitle(dy?'场景与安全区':'窗口布局',miniText(r.profile?'参数回放':isDesktop?'Web 预览':'布局估算'),r.profile||isDesktop||red?'':dy?trialBtn(r.layout==='detail'?'切回 Feed':'进入详情',()=>root.layout(r.layout==='detail'?'feed':'detail')):trialBtn('旋转屏幕',rotate)),
+      dy&&!r.profile?el('div',{class:'dy-scene-grid',role:'group','aria-label':'抖音双场景切换'},
+        el('button',{class:'dy-scene-card','aria-pressed':String(r.layout!=='detail'),onclick:()=>root.layout('feed')},
+          el('div',{class:'dy-mini-wire','aria-hidden':'true'},
+            el('i',{class:'dy-w-top'}),
+            el('span',{class:'dy-w-rail'},el('i'),el('i'),el('i')),
+            el('span',{class:'dy-w-bot'},el('i'),el('i'))),
+          el('b',{},'Feed 推荐流'),
+          miniText('避让顶栏、右赞藏评转与底栏')),
+        el('button',{class:'dy-scene-card','aria-pressed':String(r.layout==='detail'),onclick:()=>root.layout('detail')},
+          el('div',{class:'dy-mini-wire','aria-hidden':'true'},
+            el('i',{class:'dy-w-top'}),
+            el('span',{class:'dy-w-safe44'},'44pt')),
+          el('b',{},'详情页完整局'),
+          miniText('右侧留空 ≥ 44pt 防左滑进主页'))):'',
       red&&!r.profile&&r.layout==='half'?el('label',{class:'slider-row'},'高度',el('input',{type:'range',min:50,max:95,value:r.ratio,'aria-label':'半屏高度',oninput:e=>{
         trialPrefs.halfRatio=r.ratio=Number(e.target.value);heightLabel.textContent=r.ratio+'%';fit(r);env(r);
       }}),heightLabel):'',
@@ -935,7 +1061,7 @@ function buildTrial(variant,wall,device,peer=false) {
         trialBtn(r.profile?'复制回放参数':'复制模拟参数',async()=>{if(!r.geo)throw new Error('尚未收到窗口信息');await navigator.clipboard.writeText(JSON.stringify(r.geo,null,2));toast(r.profile?'已复制回放参数':'已复制本机模拟参数');})),
       calibration,
       el('details',{class:'calibrate'},el('summary',{},'查看布局依据'),
-        miniText(red?'创作预览和半屏按发布后台模拟器。全屏右侧是分享和更多，更多仅作示意。半屏默认 75%，拖杆浮在内容上方。独立按钮参考开源预览器。新版胶囊尺寸为估算，实际位置请用 getWindowInfo 回放。':'竖屏参照 Toy 发布页手机预览。普通模式互动栏估算 44 px，沉浸模式默认隐藏，保留底部安全区。边看边玩按 375 px 宽、210 px 高的视频等比缩放。其它机型为适配值，实际以 SDK 为准。'),
+        miniText(red?'创作预览和半屏按发布后台模拟器。全屏右侧是分享和更多，更多仅作示意。半屏默认 75%，拖杆浮在内容上方。独立按钮参考开源预览器。新版胶囊尺寸为估算，实际位置请用 getWindowInfo 回放。':dy?'按抖音小站竖屏 9∶16（390×761 / 720×1560）估算。Feed 场景避让顶部栏、底部文案与右侧赞藏评转热区；详情页右侧预留 ≥ 44pt 防止触发左滑进主页。请以抖音小站 CLI 模拟器与真机扫码为准。':'竖屏参照 Toy 发布页手机预览。普通模式互动栏估算 44 px，沉浸模式默认隐藏，保留底部安全区。边看边玩按 375 px 宽、210 px 高的视频等比缩放。其它机型为适配值，实际以 SDK 为准。'),
         channelLinks(id),red?el('a',{href:'https://github.com/tankxu/xhs-minitool-preview/blob/main/assets/shell.html',target:'_blank',rel:'noopener noreferrer'},'独立按钮参考 ↗'):'')),
       ...(red?[inspectorGroup(groupTitle('陀螺仪',miniText('rad/s'),trialBtn('归零',()=>{r.motion={x:0,y:0,z:0};sendCmd('motion',{value:r.motion});showPane();})),
           ...['x','y','z'].map(k=>{
@@ -944,6 +1070,9 @@ function buildTrial(variant,wall,device,peer=false) {
               r.motion={x:0,y:0,z:0,...r.motion,[k]:Number(e.target.value)};out.textContent=r.motion[k].toFixed(1);sendCmd('motion',{value:r.motion});
             }}),out);
           }),trialBtn(r.background?'切回前台':'模拟切到后台',()=>{r.background=!r.background;sendCmd('background',{on:r.background});showPane();}))]:[]),
+      ...(dy?[inspectorGroup(groupTitle('生命周期',miniText(r.background?'后台':'前台')),
+        miniText('模拟切到后台/回到前台，验证 dy.onLifecycleChange() 是否正确暂停音频与保存进度。'),
+        trialBtn(r.background?'切回前台':'模拟切到后台',()=>{r.background=!r.background;sendCmd('background',{on:r.background});showPane();}))]:[]),
       inspectorGroup(groupTitle('接口测试',trialBtn('测试接口',()=>sendCmd('test'))),
         ...[['denied','拒绝数据授权'],['offline','云端离线']].map(([k,name])=>el('label',{class:'state-switch'},name,el('input',{type:'checkbox',checked:r[k],onchange:e=>{r[k]=e.target.checked;env(r);r.results=null;showPane();}}))),
         ...(r.results||[]).map(([k,v])=>row(miniText(k),el('span',{class:v==='通过'?'good':'poor'},v))),
@@ -959,11 +1088,12 @@ function buildTrial(variant,wall,device,peer=false) {
       video({playing:!v?.playing});
     };
     return [inspectorGroup(groupTitle('宿主视频',miniText('本机模拟')),
-      el('div',{class:'video-transport'},
-        row(fields.transport=toolIcon('play','播放',toggle),toolIcon('rewind','回到开头',()=>video({position:0})),
-          fields.timecode=el('output',{},'0:00 / 2:00'),el('span',{class:'grow'}),
-          fields.volume=toolIcon('sound','静音',()=>video({muted:!r.video?.muted}))),
-        el('input',{type:'range',min:0,max:120,value:Math.floor((r.video?.position||0)/1000),'aria-label':'视频播放位置',oninput:e=>video({position:Number(e.target.value)*1000})})),
+      el('div',{class:'bili-video-box'},
+        el('div',{class:'video-transport'},
+          row(fields.transport=toolIcon('play','播放',toggle),toolIcon('rewind','回到开头',()=>video({position:0})),
+            fields.timecode=el('output',{},'0:00 / 2:00'),el('span',{class:'grow'}),
+            fields.volume=toolIcon('sound','静音',()=>video({muted:!r.video?.muted}))),
+          el('input',{type:'range',min:0,max:120,value:Math.floor((r.video?.position||0)/1000),'aria-label':'视频播放位置',oninput:e=>video({position:Number(e.target.value)*1000})}))),
       !r.profile&&trialViewport.type(r.d.id)==='phone'?trialBtn(r.layout==='video'?'返回全屏试玩':'预览边看边玩',()=>root.layout(r.layout==='video'?'immersive':'video')):'',
       miniText('拖动进度条调试 toy.onPlayerChange。这里不播放真实视频，也不会绑定视频。')),
       inspectorGroup(groupTitle('离开页面'),miniText('触发页面关闭通知，检查作品能否保存进度并释放资源。'),trialBtn('模拟页面关闭',()=>sendCmd('close'))),
@@ -991,6 +1121,14 @@ function buildTrial(variant,wall,device,peer=false) {
         await load();toast('已导出 '+auditBytes(result.bytes)+'，未上传');
       }));
   }
+  function douyinExport(target){
+    return inspectorGroup(groupTitle('在抖音小站门户手动上传'),miniText('未安装工具或资格未开通时，可先导出抖音小站压缩包（小于 50 MB）到电脑，前往门户上传、预览并投稿。'),
+      target.audit?.some(i=>i.level==='error')?trialBtn('先解决阻断项',()=>openPane('自检')):
+      trialBtn('导出抖音小站 ZIP 到电脑',async()=>{
+        const result=await call('export',{platform:id,gameKey:game.key,digest:target.digest});
+        await load();toast('已导出 '+auditBytes(result.bytes)+'，未上传');
+      }));
+  }
   function publication(){
     const target=platformOf(id);
     const steps=red?[
@@ -998,19 +1136,25 @@ function buildTrial(variant,wall,device,peer=false) {
       ['检查 ZIP','检查入口、离线资源和体积。','自检'],
       ['上传与真机预览','在创作服务平台上传，使用小红书扫码验证。'],
       ['提审与挂载','在后台完成审核流程。通过后可在笔记中挂载小工具。']
+    ]:dy?[
+      ['9∶16 竖屏封面','准备 1080 × 1920 竖屏封面（JPG/PNG ≤ 10 MB），上传新作品会自动带上。','小站'],
+      ['检查离线包与双场景','确认离线无外链、零文本输入、Feed 与详情安全区避让及压缩包小于 50 MB。','自检'],
+      ['上传调试与真机扫码','上传调试包后，在「版本」查看云端处理进度并生成抖音 App 真机预览码。','版本'],
+      ['打开发布页投稿','真机确认无误后再打开投稿页。每个作品仅可投稿一次，投稿后不可覆盖更新。']
     ]:[
       ['动态与图标','准备横版封面和独立图标。','动态'],
       ['访问与预检','确认可见范围，检查文件和屏幕适配。','自检'],
       ['上传预览','打开 Toy 预览链接，检查评论区、横竖屏和视频联动。'],
       ['提交审核','确认预览后再送审。公开发布会产生关联动态。']
     ];
-    return [inspectorGroup(groupTitle(red?'小工具提审':'发布 Toy',miniText('当前步骤')),el('strong',{},target.headline),
+    return [inspectorGroup(groupTitle(red?'小工具提审':dy?'发布到抖音小站':'发布 Toy',miniText('当前步骤')),el('strong',{},target.headline),
+      dy?el('div',{class:'dy-alert'},'一次性投稿提示：每个互动内容在抖音小站仅可投稿一次，投稿后不可覆盖更新。请先上传调试包并用抖音 App（41.6.0+）扫码确认真机画面。'):'',
       row(target.issues?.some(issue=>issue.level==='error')?button('查看待修复项',()=>openPane('自检'),{kind:'primary'}):button(releaseLabel(target),()=>root.openRelease(id,false),{image:'send',kind:'primary'}),
         !target.issues?.some(issue=>issue.level==='error')&&(target.issues?.length||!variant.changed)?trialBtn('让 Cindy 适配'+target.name,()=>askCindy(id,'adapt',target.audit||target.issues)):'',
         trialBtn('设置与记录',()=>go('publish',{platform:id})))),
-      ...(bili?[toyExport(target)]:[]),
+      ...(bili?[toyExport(target)]:dy?[douyinExport(target)]:[]),
       inspectorGroup(groupTitle('操作指南'),el('ol',{class:'channel-flow'},...steps.map(([title,note,tab],i)=>el('li',{},el('span',{},i+1),el('div',{},row(el('b',{},title),el('span',{class:'grow'}),tab?trialBtn('查看',()=>openPane(tab)):''),miniText(note))))),
-        miniText('工作台素材需在平台后台单独上传。')),
+        miniText(dy?'如账号尚未开通资格（40380），可先导出压缩包到抖音小站门户手动上传。':'工作台素材需在平台后台单独上传。')),
       channelLinks(id)];
   }
   function openHub() {
@@ -1060,7 +1204,7 @@ function buildTrial(variant,wall,device,peer=false) {
     const save=active.save??null;
     if (!dirty) editor.value=JSON.stringify(save,null,2);
     if(nativeChannel && fields.buckets){
-      const groups=red?[['本地缓存',save?.cache],['云记录',save?.rows],['公开榜单',save?.boards]]:[['云存档',save?.cloud],['榜位',save?.boards]];
+      const groups=red?[['本地缓存',save?.cache],['云记录',save?.rows],['公开榜单',save?.boards]]:dy?[['云存档（archive）',save?.archive!=null?{archive:save.archive}:{}]]:[['云存档',save?.cloud],['榜位',save?.boards]];
       fields.buckets.replaceChildren(...groups.map(([title,values])=>{
         const count=Object.keys(values||{}).length;
         return el('details',{},el('summary',{},title+' · '+count),count?el('pre',{},JSON.stringify(values,null,2)):miniText('暂无记录，试玩游戏写入数据后会显示在这里。'));
@@ -1085,7 +1229,7 @@ function buildTrial(variant,wall,device,peer=false) {
     editor=el('textarea',{'aria-label':'存档 JSON',spellcheck:'false',oninput:()=>{dirty=true;active.pendingSave=editor.value;if(writeBtn)writeBtn.disabled=false;}},active.pendingSave||'');
     saveInfo=miniText('');backupInfo=miniText('');
     const replace=value=>{dirty=false;active.pendingSave=null;tap?sendCmd(value?'setStore':'clearStore',{value}):sendCmd('save',{value});};
-    const controls=[...(nativeChannel?[inspectorGroup(groupTitle(red?'小工具存储':'Toy 云存档与排行榜',miniText('本机模拟')),fields.buckets=el('div',{class:'db-groups'}),miniText(red?'缓存、云记录和公开榜单分别保存。好友榜由客户端展示。':'模拟单个玩家的最高分，不区分排行周期。'))]:[]),
+    const controls=[...(nativeChannel?[inspectorGroup(groupTitle(red?'小工具存储':dy?'抖音小站云存档':'Toy 云存档与排行榜',miniText('本机模拟')),fields.buckets=el('div',{class:'db-groups'}),miniText(red?'缓存、云记录和公开榜单分别保存。好友榜由客户端展示。':dy?'模拟 dy.loadArchive() / dy.saveArchive()，单份上限 500 KB，建议先读档再保存。':'模拟单个玩家的最高分，不区分排行周期。'))]:[]),
       inspectorGroup(groupTitle(tap?'本机存档':'编辑模拟数据',clearBtn=trialBtn('清空',()=>verify('清空此模拟进度？备份会保留。',()=>replace(null))),writeBtn=trialBtn('写回游戏',()=>{
       let value;
       try{value=JSON.parse(editor.value);}catch{throw new Error('存档 JSON 格式有误，请检查括号、引号和逗号。');}
@@ -1111,9 +1255,10 @@ function buildTrial(variant,wall,device,peer=false) {
     '异常':/error|fail|失败|异常|未授权|离线|blocked|resource|拒绝|不可用|denied|拦截|未开通/i,
     ...(bili?{'容器':/容器|Container|PageClose|前台|后台|Orientation/i,'视频':/视频|player|video/i,'云端':/cloud|score|rank|授权|离线/i}
       :red?{'窗口':/窗口|Window|前台|后台|陀螺仪|Gyroscope/i,'权限':/权限|授权|相机|位置|麦克风|profile|location|camera|userMedia|denied|拒绝/i,'存储':/storage|cache|cloud|rank|score|缓存|存储/i}
+      :dy?{'场景':/场景|Feed|详情|enterDetail|exitDetail|deferFeedReady|前台|后台|进入详情按钮/i,'云档':/Archive|存档|离线|授权/i}
       :tap?{'接管':/ready|init|run\b|mode|接管|暂停/i,'关卡':/level|关卡/i,'存档':/store|save|存档/i}:{}),
     'SDK':/sdk|✓|登录|授权/i,
-    ...(tap?{'触感':/haptic|触感/i}:red?{'振动':/vibrate|振动|触感/i}:{})
+    ...(tap?{'触感':/haptic|触感/i}:red||dy?{'振动':/vibrate|振动|触感/i}:{})
   };
   function visibleLogs(){
     const filter=logTypes[p.logFilter],query=logQuery.trim().toLowerCase();
@@ -1144,7 +1289,7 @@ function buildTrial(variant,wall,device,peer=false) {
     const filters=['全部',...Object.keys(logTypes)];
     if(!filters.includes(p.logFilter))p.logFilter='全部';
     logCount=miniText('');
-    const search=el('input',{type:'search',placeholder:bili?'搜索 Toy 事件或接口':red?'搜索小工具事件或接口':'搜索事件或接口','aria-label':'搜索日志',value:logQuery,oninput:()=>{logQuery=search.value;renderLogs();}});
+    const search=el('input',{type:'search',placeholder:bili?'搜索 Toy 事件或接口':red?'搜索小工具事件或接口':dy?'搜索抖音小站事件或接口':'搜索事件或接口','aria-label':'搜索日志',value:logQuery,oninput:()=>{logQuery=search.value;renderLogs();}});
     list=el('ul',{class:'trial-log'});
     renderLogs();
     const filter=segmented(filters.map(v=>[v,v]),p.logFilter||'全部',v=>{
@@ -1163,7 +1308,7 @@ function buildTrial(variant,wall,device,peer=false) {
     logEraseBtn=el('button',{class:'studio-icon',title:'清空日志','aria-label':'清空日志',onclick:()=>{active.logs=[];renderLogs();}},studioIcon('erase'));
     renderLogs();
     return [...(tap?[inspectorGroup(groupTitle('关卡分析'),fields.levels=el('ul',{class:'trial-log'}))]:[]),
-      inspectorGroup(groupTitle(peer?'当前画面':bili?'Toy 事件':red?'小工具事件':'协议与异常',logCount,
+      inspectorGroup(groupTitle(peer?'当前画面':bili?'Toy 事件':red?'小工具事件':dy?'抖音小站事件':'协议与异常',logCount,
         logCopyBtn,logEraseBtn),
         el('div',{class:'log-search'},studioIcon('lens'),search),filter,list,
         button('复制诊断',copyReport,{image:'copy'}))];
@@ -1171,7 +1316,7 @@ function buildTrial(variant,wall,device,peer=false) {
   async function copyReport(){
       const {d,tick,stats,ready,logs,errors}=active;
       const report=JSON.stringify({platform:id,device:d.name,mode:sdk?'SDK':id,lang:p.lang,comparison:tap?comparison:null,ready,score:stats?.score,maxGap:stats?.maxGapMs,
-        fps:tick?.fps,load:tick?.load,p95:tick?.p95,safe:active.chrome?.safe||(nativeChannel&&active.geo?trialViewport.edges(red,active.geo):undefined),layout:active.layout,content:platformOf(id)?.digest?.slice(0,10),samples:active.samples,errors:errors+(tick?.errors||0),logs:logs.slice(0,20)},null,2).replace(/https?:\/\/127\.0\.0\.1:\d+\/[^/]+\//g,'./');
+        fps:tick?.fps,load:tick?.load,p95:tick?.p95,safe:active.chrome?.safe||(nativeChannel&&active.geo?trialViewport.edges(dy?'douyin':red,active.geo):undefined),layout:active.layout,content:platformOf(id)?.digest?.slice(0,10),samples:active.samples,errors:errors+(tick?.errors||0),logs:logs.slice(0,20)},null,2).replace(/https?:\/\/127\.0\.0\.1:\d+\/[^/]+\//g,'./');
       try {await navigator.clipboard.writeText(report);toast('诊断已复制');}
       catch {const box=el('textarea',{readonly:true},report);content.prepend(box);box.select();toast('按 Ctrl+C 或 ⌘C 复制');}
 
@@ -1244,7 +1389,7 @@ function buildTrial(variant,wall,device,peer=false) {
       '设备与对比｜选择自适应可铺满窗口。五屏对比时点屏幕标题切换调试对象，点右上角「单独试玩」单独查看。',
       '自动刷新｜保存游戏文件后，预览会自动重载。未保存的游戏进度可能会丢失。',
       '手机试玩｜手机 Cindy 打开本次对话的试玩卡。也可以在同一 Wi-Fi 下扫码。手机只加载游戏文件，桌面模拟数据不会同步。',
-      (red?'存储':bili?'云端':'存档')+'｜先备份，再清空或修改 JSON。备份只保存在本机。切换屏幕前请先应用编辑。',
+      (red?'存储':bili?'云端':dy?'云档':'存档')+'｜先备份，再清空或修改 JSON。备份只保存在本机。切换屏幕前请先应用编辑。',
       ...(tap?['接管｜游戏向父窗口发送 __g: 1、type: ready，收到宿主的 init、run 和 mode 后启动，并持续上报 state。若一直未就绪，可在日志中检查接管消息。',
         '调试｜游戏用 window.xdPreview?.panel({ 重试: restart }) 注册动作。进入开玩模式后，点游戏里的调试按钮。',
         '开放发布｜按 game.json 中的配置模拟榜单、成就和联机。第一方 SDK 供使用 parent.xdGame.connect(window, { api: 2 }) 的游戏测试。',
@@ -1252,6 +1397,9 @@ function buildTrial(variant,wall,device,peer=false) {
       ...(bili?['视频联动｜用 window.toy.onPlayerChange 订阅宿主视频。到「视频」控制播放、进度和静音，查看游戏是否同步。',
         '容器｜使用 onContainerChange 检测沉浸模式和旋转后的安全区。通知关闭会触发 onPageClose，不会关闭工作台。',
         '存档与榜单｜可调用 getCloudStorage、setCloudStorage、submitScore 和 getMyRank。试试拒绝授权与云端离线。']:[]),
+      ...(dy?['双场景｜使用 dy.onLifecycleChange() 响应 Feed 与详情页切换，调用 dy.enterDetail() / dy.exitDetail() 或点击预览浮层切场。',
+        '安全区｜使用 dy.watchSafeArea() 避让 Feed 顶栏、底部文案与右侧 ≥ 44pt 热区；调用 dy.deferFeedReady() 上报首屏就绪。',
+        '云存档｜通过 dy.loadArchive() / dy.saveArchive() 读写云端存档（单份 ≤ 500 KB，先读档再保存），可测试离线降级。']:[]),
       ...(red?['窗口｜使用 xhs.miniTool.getWindowInfo() 读取 safeArea、menuButtons 和半屏高度。切换按钮布局，检查控件是否被遮住。',
         '陀螺仪｜调用 startGyroscope 和 onGyroscopeChange 后拖动滑块。模拟切到后台时事件会暂停。',
         '缓存与云数据｜本地缓存、云记录和榜单可在「存储」里查看。分享和发笔记仅记录调用，不会对外发送。']:[])
@@ -1267,7 +1415,7 @@ function buildTrial(variant,wall,device,peer=false) {
       {title:'运行与日志',body:'用性能对比记录同一场景的帧率、慢帧和最长间隔。切换设备后观察差值。日志按接管、关卡、存档或异常筛选，可复制筛选结果。'},
       {title:'版本与试玩链接',body:'关联已发布作品并登录后刷新线上记录。试玩链接只展示未过期且与官方快照匹配的地址。恢复本机原版不会回退已发布的内容。'}
     );
-    const search=el('input',{type:'search','aria-label':'搜索试玩指南',placeholder:tap?'搜索 CLI 创作与发布指南':red?'搜索小红书接口与试玩指南':bili?'搜索 B 站接口与试玩指南':'搜索试玩指南',value:guideState.query,oninput:()=>{
+    const search=el('input',{type:'search','aria-label':'搜索试玩指南',placeholder:tap?'搜索 CLI 创作与发布指南':red?'搜索小红书接口与试玩指南':dy?'搜索抖音小站接口与试玩指南':bili?'搜索 B 站接口与试玩指南':'搜索试玩指南',value:guideState.query,oninput:()=>{
       guideState.query=search.value;draw();content.scrollTop=0;
     }});
     const tools=el('div',{class:'guide-search'},studioIcon('lens'),search);
@@ -1293,16 +1441,17 @@ function buildTrial(variant,wall,device,peer=false) {
   let panelStamp='';
   function versionTools(){
     if(tap && liveVersions===null)loadLive();
+    if(dy && douyinCloud===null)loadDouyinCloud();
     const target=platformOf(id);
     const link=tap?liveVersions?.playtest:null;
-    const url=tap?link?.url:bili?target?.history.find(a=>a.stepId==='preview'&&a.current&&a.state==='done'&&a.url)?.url:null;
+    const url=tap?link?.url:bili?target?.history.find(a=>a.stepId==='preview'&&a.current&&a.state==='done'&&a.url)?.url:dy?(douyinCloud?.current?.url||target?.history.find(a=>['upload','publish'].includes(a.stepId)&&a.current&&a.state==='done'&&a.url)?.url):null;
     const recent=state.versions.slice(0,5);
     const saveSnapshotBtn=trialBtn('保存当前版本',async()=>{await call('saveVersion',{label:versionLabel.value.trim()});active.versionNote='';await load();toast('已保存本机版本');});
     const versionLabel=el('input',{'aria-label':'版本备注',placeholder:'版本备注（可选）',maxlength:48,value:active.versionNote||'',oninput:e=>{active.versionNote=e.target.value;},onkeydown:e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();saveSnapshotBtn.click();}}});
     return [
-      inspectorGroup(groupTitle(red?'小工具版本':bili?'Toy 链接':'试玩链接',trialBtn('刷新',()=>{if(tap)loadLive();return load(true);})),
-      red?el('a',{href:channelArt[id].url,target:'_blank',rel:'noopener noreferrer'},'在创作服务平台查看审核与版本 ↗'):url?el('a',{class:'button',href:url},bili?'打开 Toy 链接':link?.public?'打开公开版本':'打开试玩链接'):miniText(bili?'当前包暂无预览链接。旧包链接不会用于本次验收。':'暂无可用的平台试玩链接。'),
-      bili?el('a',{href:channelArt[id].url,target:'_blank',rel:'noopener noreferrer'},'前往 Toy 发布后台 ↗'):'',
+      inspectorGroup(groupTitle(red?'小工具版本':bili?'Toy 链接':dy?'抖音小站链接':'试玩链接',trialBtn('刷新',()=>{if(tap)loadLive();if(dy)loadDouyinCloud({notify:true,refresh:true});return load(true);})),
+      red?el('a',{href:channelArt[id].url,target:'_blank',rel:'noopener noreferrer'},'在创作服务平台查看审核与版本 ↗'):url?el('a',{class:'button',href:url},bili?'打开 Toy 链接':dy?'打开抖音小站作品页':link?.public?'打开公开版本':'打开试玩链接'):miniText(bili?'当前包暂无预览链接。旧包链接不会用于本次验收。':dy?'当前版本还没有上传到抖音小站。上传后可在此打开作品页并生成真机预览码。':'暂无可用的平台试玩链接。'),
+      bili?el('a',{href:channelArt[id].url,target:'_blank',rel:'noopener noreferrer'},'前往 Toy 发布后台 ↗'):dy?el('a',{href:channelArt[id].url,target:'_blank',rel:'noopener noreferrer'},'前往抖音小站门户 ↗'):'',
       nativeChannel?miniText('局域网扫码仅打开本机游戏文件。平台真机体验请使用官方预览。'):'',
       row(trialBtn('局域网扫码试玩',()=>dock.querySelector('[aria-label="扫码试玩"]').click()),url?trialBtn('复制链接',async()=>{await navigator.clipboard.writeText(url);toast('链接已复制');}):''),
       link?.code?el('div',{class:'test-link'},qrCode(link.code),miniText('版本 '+link.snapshot.slice(0,10)+(link.expiresAt?' · 有效至 '+new Date(link.expiresAt).toLocaleString():''))):'',
@@ -1310,8 +1459,9 @@ function buildTrial(variant,wall,device,peer=false) {
       ...(tap?[inspectorGroup(el('h3',{},'TapTap Play 线上版本'),...(liveVersions?.items?.length?liveVersions.items.map(v=>
         row(el('strong',{},v.id.slice(0,10)),miniText(ago(v.at||v.liveAt)),miniText(v.live?'当前在线':v.recommended?'已推荐':'历史版本'))):
         [miniText(!liveVersions?.loaded?'正在读取…':liveVersions.message||'登录并关联已发布的作品后显示。')]))]:[]),
+      ...(dy?[douyinCloudPanel({compact:true})]:[]),
       ...(target?[auditHistory(target)]:[]),
-      ...(bili?[toyExport(target)]:[]),
+      ...(bili?[toyExport(target)]:dy?[douyinExport(target)]:[]),
       inspectorGroup(groupTitle('原版快照',saveSnapshotBtn),miniText('各平台共用原版快照。恢复只修改本机原版文件。'),versionLabel,
       ...(recent.length?recent.map(v=>row(el('b',{},v.label||'自动保存'),miniText(ago(v.at)),miniText(v.current?'当前版本':sizeText(v.bytes)))):[miniText('还没有保存过版本。')]),
       trialBtn('全部版本与恢复',()=>go('versions')))];
@@ -1328,7 +1478,7 @@ function buildTrial(variant,wall,device,peer=false) {
   if(material)root.openMaterials=()=>openPane(primaryPane);
   function syncPanel(){
     const current=platformOf(id);
-    const stamp=JSON.stringify([current?.coverThumb,current?.digest,current?.build,current?.history,current?.headline,current?.tone,current?.next,liveVersions,state.versions[0],state.activity[0],state.game.thumb,state.quality?.running,state.quality?.report?.at]);
+    const stamp=JSON.stringify([current?.coverThumb,current?.digest,current?.build,current?.history,current?.headline,current?.tone,current?.next,liveVersions,dy?douyinCloud:null,state.versions[0],state.activity[0],state.game.thumb,state.quality?.running,state.quality?.report?.at]);
     if(stamp===panelStamp)return;
     panelStamp=stamp;
     if(current && !peer){
@@ -1340,27 +1490,32 @@ function buildTrial(variant,wall,device,peer=false) {
         el('span',{class:'grow'}),el('button',{class:'build-link',title:'查看版本',onclick:()=>openPane('版本')},
           studioIcon('stack'),el('span',{},current.build?'已打包':'本机版本'),studioIcon('arrow')));
     } else launch.hidden=true;
-    if(['版本','自检','提审','发布','性能','外观'].includes(p.pane))showPane();
+    if(['版本','自检','提审','发布','投稿','性能','外观'].includes(p.pane))showPane();
   }
   root.syncPanel=()=>{syncLayoutChoice();syncPanel();};
   function showPane() {
-    const check=()=>[el('h3',{},red?'小工具离线包':bili?'Toy 发布检查':'当前版本'),miniText(platformOf(id)?.headline||'原版游戏'),
+    const check=()=>[el('h3',{},red?'小工具离线包':bili?'Toy 发布检查':dy?'抖音小站检查':'当前版本'),miniText(platformOf(id)?.headline||'原版游戏'),
       ...(platformOf(id)?.issues?.length?[issueList(platformOf(id).issues)]:[]),
       trialBtn('检查这一版',()=>{checked=null;go('check',{checkVariant:id});if(!checking)runCheck();})];
     const general={'自检':channelCheck,'性能':summary,'日志':logTools,'版本':versionTools,'指南':guide};
     const panes=bili?{'动态':material?.render,'容器':platformTools,'视频':toyVideo,'云端':saves,'发布':publication,...general}:
       red?{'笔记':material?.render,'窗口':platformTools,'权限':permissions,'存储':saves,'提审':publication,...general}:
+      dy?{'小站':material?.render,'场景':platformTools,'云档':saves,'投稿':publication,...general}:
       tap?{'运行':summary,'自检':playCheck,'外观':appearance,'指南':guide,'存档':saves,'日志':logTools,'版本':versionTools,...(sdk&&{'成就':sdkTools,'榜单':sdkTools})}:{'运行':summary,'自检':check,'日志':logTools,'版本':versionTools,'指南':guide};
     if(!Object.hasOwn(panes,p.pane))p.pane=primaryPane;
     if(peer)return;
-    writeText(paneTitle,({'运行':'运行监测','动态':'Toy 动态','笔记':'笔记与个人页','视频':'视频联动','权限':'权限检查','窗口':'小工具窗口','容器':'Toy 容器','云端':'云存档与榜单','发布':'发布 Toy','提审':'小工具提审','存储':'小工具存储','性能':'运行监测','自检':'发布前自检','版本':'版本与链接','日志':'事件日志','外观':'上架外观','指南':'试玩指南','成就':'成就','榜单':'榜单','存档':'本地进度'})[p.pane]);
+    writeText(paneTitle,({'运行':'运行监测','动态':'Toy 动态','笔记':'笔记与个人页','小站':'抖音小站封面','场景':'Feed 与详情场景','云档':'云存档（500 KB）','投稿':'发布到抖音小站','视频':'视频联动','权限':'权限检查','窗口':'小工具窗口','容器':'Toy 容器','云端':'云存档与榜单','发布':'发布 Toy','提审':'小工具提审','存储':'小工具存储','性能':'运行监测','自检':'发布前自检','版本':'版本与链接','日志':'事件日志','外观':'上架外观','指南':'试玩指南','成就':'成就','榜单':'榜单','存档':'本地进度'})[p.pane]);
     if(content.dataset.pane!==p.pane)content.scrollTop=0;
     content.dataset.pane=p.pane;
     tabs.dataset.count=Object.keys(panes).length;
     if(tabs.dataset.active!==p.pane){
       tabs.dataset.active=p.pane;
-      tabs.replaceChildren(...Object.keys(panes).map(k=>el('button',{'aria-pressed':String(p.pane===k),title:k,onclick:()=>{openPane(k);content.scrollTop=0;if(matchMedia('(max-width:760px)').matches)panel.scrollIntoView({behavior:calm.matches?'auto':'smooth',block:'start'});}},el('span',{},k))));
+      tabs.replaceChildren(...Object.keys(panes).map(k=>el('button',{'aria-pressed':String(p.pane===k),title:k,onclick:()=>{openPane(k);content.scrollTop=0;if(matchMedia('(max-width:760px)').matches)panel.scrollIntoView({behavior:calm.matches?'auto':'smooth',block:'start'});}},el('span',{},k))),tabIndicator);
     }
+    requestAnimationFrame(()=>{
+      tabs.querySelector('button[aria-pressed=true]')?.scrollIntoView({inline:'nearest',block:'nearest'});
+      syncTabIndicator();
+    });
     content.replaceChildren(...panes[p.pane]());refresh();
   }
   const reload = (complete=false) => {
@@ -1373,13 +1528,13 @@ function buildTrial(variant,wall,device,peer=false) {
       showPane();
       return;
     }
-    resetMetrics(r);Object.assign(r,{logs:[],mock:null,save:null,chrome:null,results:null,background:false});
+    resetMetrics(r);Object.assign(r,{logs:[],mock:null,save:null,chrome:null,results:null,background:false,hideEnterBtn:false});
     r.fps.textContent='重载中';
     const url=new URL(r.frame.src);
     for(const [k,v] of Object.entries({safe:p.safe,noRail:!p.rail,denied:r.denied,offline:r.offline,layout:r.layout})) {
       if(v)url.searchParams.set(k,v===true?'1':v);else url.searchParams.delete(k);
     }
-    if(bili&&r.screenHeight)url.searchParams.set('height',r.screenHeight);
+    if((bili||dy)&&r.screenHeight)url.searchParams.set('height',r.screenHeight);
     if(r.profile)url.searchParams.set('profile',JSON.stringify(r.profile));else url.searchParams.delete('profile');
     r.frame.src=url.href; showPane();
   };
@@ -1405,8 +1560,8 @@ function buildTrial(variant,wall,device,peer=false) {
   }else{
     if(nativeChannel&&!peer){
       const desktop=bili&&view.device==='desktop';
-      const shortcut=button(red?'检查权限':desktop?'查看容器':'视频联动',()=>openPane(red?'权限':desktop?'容器':'视频'),{kind:'channel-shortcut'});
-      shortcut.prepend(studioIcon(red?'check':desktop?'monitor':'playback'));
+      const shortcut=button(red?'检查权限':dy?'场景与安全区':desktop?'查看容器':'视频联动',()=>openPane(red?'权限':dy?'场景':desktop?'容器':'视频'),{kind:'channel-shortcut'});
+      shortcut.prepend(studioIcon(red?'check':dy?'safe':desktop?'monitor':'playback'));
       dock.append(shortcut,el('i',{class:'dock-rule'}));
     }
     dock.append(button('重载',reload,{image:'reload'}),toolIcon('copy','复制诊断',copyReport),toolIcon('camera','截取封面',draftFrame),focusBtn);
@@ -1443,10 +1598,10 @@ function buildTrial(variant,wall,device,peer=false) {
     });
     dock.append(trigger,extras);
   }
-  const release=attachRelease(root,dock,id,game.key);
+  const release=attachRelease(root,null,id,game.key);
   root.applyPrefs=k=>{
     if(peer)p[k]=trialPrefs[k];
-    if(k==='drawer'){if(p.drawer)refresh();return;}
+    if(k==='drawer'){if(p.drawer){refresh();requestAnimationFrame(syncTabIndicator);}return;}
     for(const r of records) {
       if(!tap||k==='rail')fit(r);
       if(tap)sendTo(r,k==='safe'?'setSafe':'setRail',{on:p[k]});
@@ -1455,7 +1610,7 @@ function buildTrial(variant,wall,device,peer=false) {
   };
   focus(active);
   syncPanel();
-  root.dispose=()=>{release();clearTimeout(timer);removeEventListener('keydown',escape);observer.disconnect();for(const r of records){r.stopDrag?.();r.takePicture?.(true);r.frame.receiveTrial=null;}};
+  root.dispose=()=>{release();clearTimeout(timer);removeEventListener('keydown',escape);observer.disconnect();tabObserver.disconnect();for(const r of records){r.stopDrag?.();r.takePicture?.(true);r.frame.receiveTrial=null;}};
   if(!peer)disposeTrial=()=>{if(sdk)p.pendingHub=false;root.dispose();disposeTrial=()=>{};};
   return root;
 }
@@ -1488,6 +1643,7 @@ function attachRelease(root,dock,variant,gameKey) {
   if(shortcut)dock.append(shortcut);
   function sync() {
     if(!valid())return;
+    if(!dock && root.id==='trial' && view.tab==='play')syncTopPublish(trialPrefs.compare?'compare':variant);
     if(shortcut){
       const current=platform && platformOf(platform);
       const title=releaseLabel(current);
@@ -1510,16 +1666,16 @@ function attachRelease(root,dock,variant,gameKey) {
       return;
     }
     const nextStep=p.next?.step;
-    const note=nextStep==='publish'?'确认后会直接公开，所有人都能玩。':nextStep==='preview'?'先上传到 B 站生成预览链接，看过后再单独送审。':
-      nextStep==='submit'?'确认预览效果后再提交审核。':nextStep==='export'?'导出后在小红书后台导入 ZIP。'+(p.alternate?'也可以直接上传，随后到后台提交。':''):'';
+    const note=nextStep==='publish'?(p.id==='douyin'?'确认真机预览无误后打开发布页投稿。单个作品仅可投稿一次，投稿后不可覆盖更新。':'确认后会直接公开，所有人都能玩。'):nextStep==='upload'&&p.id==='douyin'?'先上传调试包并生成抖音 App 真机预览码，确认效果后再打开投稿页。':nextStep==='preview'?'先上传到 B 站生成预览链接，看过后再单独送审。':
+      nextStep==='submit'?'确认预览效果后再提交审核。':nextStep==='export'?(p.id==='douyin'?'导出压缩包后，前往抖音小站门户手动上传、预览并投稿。':'导出后在小红书后台导入 ZIP。'+(p.alternate?'也可以直接上传，随后到后台提交。':'')):'';
     const errors=p.issues.filter(i=>i.level==='error');
-    const facts=[p.account,p.build&&sizeText(p.build.bytes),p.workId&&'作品 '+p.workId].filter(Boolean);
+    const facts=[p.account,p.build&&sizeText(p.build.bytes),p.workId&&(p.id==='douyin'?'任务 ':'作品 ')+p.workId].filter(Boolean);
     const actions=busy?[]:platformActions(p,run,gameKey);
     body.replaceChildren(head,el('div',{class:'release-status','aria-live':'polite'},
       el('h3',{},el('i',{class:'lamp '+p.tone}),message||p.headline),
       p.detail?el('p',{},p.detail):'',facts.length?el('small',{},facts.join(' · ')):''),
       note?el('p',{class:'release-note'},note):'',
-      channelArt[p.id]?el('p',{class:'release-note'},p.id==='bilibili'?'另备 4∶3 封面与方形图标。本机素材需在 Toy 后台单独上传。':'封面与图标需另行上传。请在创作服务平台核对权限、扫码验收并提审。'):'',
+      channelArt[p.id]?el('p',{class:'release-note'},p.id==='bilibili'?'另备 4∶3 封面与方形图标。本机素材需在 Toy 后台单独上传。':p.id==='douyin'?'另备 9∶16 竖屏封面（1080 × 1920，≤ 10 MB）。本机保存后上传新作品会自动带上。':'封面与图标需另行上传。请在创作服务平台核对权限、扫码验收并提审。'):'',
       errors.length?issueList(errors.slice(0,3)):'',
       el('div',{class:'actions'},...actions),
       !busy?button('换个平台',()=>choose(null),{kind:'link'}):'');

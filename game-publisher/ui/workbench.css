@@ -21,8 +21,10 @@
 #work .channel-mark .icon {width:18px;height:18px;stroke-width:1.65}
 #work .channel-mark.bilibili {color:#139acd}
 #work .channel-mark.xiaohongshu {color:#ee4960}
+#work .channel-mark.douyin {color:#5b47e0}
 :root[data-dark] #work .channel-mark.bilibili {color:#74c9f2}
 :root[data-dark] #work .channel-mark.xiaohongshu {color:#ff788d}
+:root[data-dark] #work .channel-mark.douyin {color:#9888ff}
 #platform-trigger strong {font-size:12.5px;font-weight:600}
 #platforms .play-symbol {width:16px;height:16px;border-radius:5px}
 #work .switcher strong {font-size:12px;color:var(--dim)}
@@ -312,6 +314,7 @@
 .material-list .material-thumb {width:34px;height:34px;display:grid;place-items:center;background:var(--tint);color:var(--play);border-radius:6px;overflow:hidden}
 #work[data-platform=bilibili] .material-list .material-cover {height:26px;border-radius:3px}
 #work[data-platform=xiaohongshu] .material-list .material-cover {width:26px;margin-inline:4px;border-radius:3px}
+#work[data-platform=douyin] .material-list .material-cover {width:20px;margin-inline:7px;border-radius:3px}
 .material-list button i {width:11px;height:11px;border-radius:50%;box-shadow:inset 0 0 0 1px var(--mute)}
 .material-list button[aria-pressed=true] i {box-shadow:inset 0 0 0 3px var(--play)}
 #work .preview-artwork {max-width:92vw;max-height:91dvh;background:var(--card);color:var(--text);border:1px solid var(--edge);border-radius:10px;padding:12px;overflow:auto}

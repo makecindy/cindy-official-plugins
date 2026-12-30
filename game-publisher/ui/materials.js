@@ -1,7 +1,8 @@
 'use strict';
 const channelArt={
   bilibili:{cover:[1200,900],icon:[500,500],url:'https://www.bilibili.com/toy/publish'},
-  xiaohongshu:{cover:[900,1200],icon:[500,500],url:'https://creator.xiaohongshu.com/new/red-app'}
+  xiaohongshu:{cover:[900,1200],icon:[500,500],url:'https://creator.xiaohongshu.com/new/red-app'},
+  douyin:{cover:[1080,1920],icon:[500,500],url:'https://creator.douyin.com/doubridge',coverOnly:true}
 };
 function centerCrop(sw,sh,w,h,offset=50){
   const scale=Math.max(w/sw,h/sh);
@@ -22,7 +23,7 @@ function inspectArtwork(source,label){
   dialog.showModal();
 }
 function channelMaterials(id,game,screen,refresh){
-  const spec=channelArt[id],bili=id==='bilibili';
+  const spec=channelArt[id],bili=id==='bilibili',dy=id==='douyin';
   const request=values=>call('materials',{platform:id,gameKey:game.key,...values});
   let saved,loading,kind='cover',scene='note',crop,example;
   const valid=()=>state.game?.key===game.key;
@@ -90,27 +91,41 @@ function channelMaterials(id,game,screen,refresh){
     const cover=element('cover','channel-poster');
     const caption=crop?'裁剪中':kind==='icon'?(saved.icon?'本机图标':'图标示意'):saved.cover?'本机封面':'试玩画面示意';
     const sceneSwitch=segmented([['note','图文笔记'],['profile','个人页作品'],['entry','挂载入口']],scene,next=>{if(next==='entry'&&crop&&kind==='cover')return toast('请先保存或取消当前封面裁剪。');scene=next;if(next==='entry')kind='icon';refresh();},'展示场景');
-    const card=bili?el('div',{class:'toy-post'},cover,
-      row(iconBox,el('div',{},el('b',{},game.title),miniText('哔哩哔哩 · Toy')),el('span',{class:'grow'}),el('span',{class:'channel-link'},'打开 Toy'))):
+    const miniSvg=(d,fill='none')=>svg('svg',{viewBox:'0 0 20 20',width:13,height:13,'aria-hidden':'true',fill,stroke:'currentColor','stroke-width':1.6,'stroke-linecap':'round','stroke-linejoin':'round'},svg('path',{d}));
+    const card=bili?el('div',{class:'toy-post'},
+      el('div',{class:'bili-dyn-head'},
+        el('span',{class:'bili-dyn-av'},Array.from(game.title)[0]||'B'),
+        el('div',{class:'bili-dyn-meta'},el('b',{},game.title),miniText('互动作品 · 4∶3 动态封面')),
+        el('span',{class:'bili-dyn-tag'},'Toy')),
+      cover,
+      el('div',{class:'bili-dyn-foot'},iconBox,el('div',{class:'bili-dyn-meta'},el('b',{},game.title),miniText('哔哩哔哩 · 点开即玩')),el('span',{class:'grow'}),el('span',{class:'channel-link'},'打开 Toy')),
+      el('div',{class:'bili-dyn-actions'},
+        el('span',{},miniSvg('M13 5l4 4-4 4M17 9H9a5 5 0 0 0-5 5v1'),'转发'),
+        el('span',{},miniSvg('M4 5h12v8.5H9.5L6 16.5v-3H4z'),'评论'),
+        el('span',{class:'bili-like'},miniSvg('M7 9.5v7H4v-7zm3 0l2.2-5a1.4 1.4 0 0 1 2.5.8V8.5h3a1.4 1.4 0 0 1 1.3 1.8l-1.2 4.8a1.5 1.5 0 0 1-1.4 1.4H10z'),'点赞'))):
+      dy?el('div',{class:'douyin-scene'},cover,row(el('div',{},el('b',{},game.title),miniText('9∶16 竖屏封面 · '+Array.from(game.title).length+'/30 字')),el('span',{class:'grow'}),el('span',{class:'channel-link'},'进入详情'))):
       scene==='entry'?el('div',{class:'note-entry'},row(iconBox,el('div',{},el('b',{},game.title),miniText('小工具')),el('span',{class:'grow'}),el('span',{class:'channel-link'},'使用'))):
-      el('div',{class:'red-scene '+scene},cover,scene==='note'?row(iconBox,el('b',{},game.title),el('span',{class:'grow'}),miniText('点击使用')):el('b',{},game.title));
+      el('div',{class:'red-scene '+scene},cover,scene==='note'?el('div',{class:'xhs-note-body'},
+        el('div',{class:'xhs-note-title'},game.title),
+        el('div',{class:'xhs-attach-bar'},iconBox,el('div',{class:'xhs-attach-meta'},el('b',{},game.title),miniText('小工具 · 点开即玩')),el('span',{class:'xhs-attach-cta'},'去体验')),
+        el('div',{class:'xhs-note-foot'},el('span',{},'图文笔记展示'),el('span',{class:'xhs-heart-stat'},miniSvg('M10 16.5l-5.6-5.4a3.6 3.6 0 0 1 5.1-5.1l.5.5.5-.5a3.6 3.6 0 1 1 5.1 5.1z'),'收藏'))):el('b',{},game.title));
     const enlarge=toolIcon('focus','放大预览',()=>inspectArtwork(kind==='cover'?cover:iconBox,game.title+' · '+title+(crop?'裁剪预览':saved[kind]?'':'示意')));
     if(kind==='icon'&&!saved.icon&&!crop)enlarge.hidden=true;
-    panel.append(groupTitle(bili?'动态卡片示意':'小工具展示示意',miniText(caption),enlarge));
-    if(!bili)panel.append(sceneSwitch);
-    panel.append(bili?card:el('div',{class:'note-stage'},card));
-    if(!bili&&scene==='profile')panel.append(row(iconBox,miniText('小工具图标')));
+    panel.append(groupTitle(bili?'动态卡片示意':dy?'抖音小站封面示意':'小工具展示示意',miniText(caption),enlarge));
+    if(!bili&&!dy)panel.append(sceneSwitch);
+    panel.append(bili||dy?card:el('div',{class:'note-stage'},card));
+    if(!bili&&!dy&&scene==='profile')panel.append(row(iconBox,miniText('小工具图标')));
     const targets=el('div',{class:'material-list',role:'group','aria-label':'本机素材'});
-    for(const slot of ['cover','icon']){
+    for(const slot of (dy?['cover']:['cover','icon'])){
       const url=saved[slot]||(slot==='cover'?example:null);
       const name=slot==='cover'?'封面':'图标';
-      const ratio=slot==='icon'?'1∶1':bili?'4∶3':'3∶4';
+      const ratio=slot==='icon'?'1∶1':bili?'4∶3':dy?'9∶16':'3∶4';
       targets.append(el('button',{'aria-pressed':String(kind===slot),onclick:()=>select(slot),disabled:!!crop},
         el('span',{class:'material-thumb material-'+slot},url?el('img',{src:url,alt:saved[slot]?'':'试玩画面示意'}):slot==='icon'?Array.from(game.title)[0]:studioIcon('camera')),
         el('span',{class:'material-name'},el('b',{},name+' · '+ratio),miniText((bili?'建议 ':'导出 ')+spec[slot].join(' × ')+' px')),
         el('span',{class:'grow'}),miniText(kind===slot&&crop?'裁剪中':saved[slot]?'已保存':'待设置'),el('i')));
     }
-    panel.append(groupTitle('发布素材',miniText('仅本机')),targets);
+    panel.append(groupTitle('发布素材',miniText(dy?'CLI 上传可自动附带':'仅本机')),targets);
     if(crop){
       const edit=crop;
       const canvas=el('canvas',{width:w,height:h});
@@ -119,7 +134,13 @@ function channelMaterials(id,game,screen,refresh){
       draw();
       panel.append(el('label',{class:'slider-row'},'取景',el('input',{type:'range',min:0,max:100,value:edit.offset,'aria-label':'调整取景',oninput:e=>{edit.offset=Number(e.target.value);draw();}})),
         row(button('保存'+title,async()=>{
-          const slot=kind,src=canvas.toDataURL('image/jpeg',.91);
+          const slot=kind;
+          const limit=dy&&slot==='cover'?3900000:1950000;
+          let src=canvas.toDataURL('image/jpeg',.91);
+          for(const q of [.84,.76,.66]){
+            if(src.length<=limit)break;
+            src=canvas.toDataURL('image/jpeg',q);
+          }
           await request({kind:slot,image:src});
           saved[slot]=src;
           if(crop===edit)crop=null;
@@ -132,8 +153,8 @@ function channelMaterials(id,game,screen,refresh){
         row(button('截取画面',()=>snap(slot),{image:'camera'}),button('从本机选图',()=>picker.click(),{image:'folder'})));
     }
     if(saved.cover||saved.icon)panel.append(button('打开素材文件夹',()=>request({reveal:true}),{image:'folder'}));
-    panel.append(miniText('素材只保存在本机，需到平台后台上传。'),
-      row(el('a',{href:spec.url,target:'_blank',rel:'noopener noreferrer'},bili?'Toy 发布平台 ↗':'小红书创作服务平台 ↗'),el('span',{class:'grow'}),trialBtn('让 Cindy 制作素材草稿',()=>askCindy(id,'cover'))));
+    panel.append(miniText(dy?'本机保存后，使用 CLI 上传新作品时会自动通过 --cover 附带；手动上传时也可直接从文件夹选用。':'素材只保存在本机，需到平台后台上传。'),
+      row(el('a',{href:spec.url,target:'_blank',rel:'noopener noreferrer'},bili?'Toy 发布平台 ↗':dy?'抖音小站门户 ↗':'小红书创作服务平台 ↗'),el('span',{class:'grow'}),trialBtn('让 Cindy 制作素材草稿',()=>askCindy(id,'cover'))));
     return [panel];
   }
   let previewLoading=null;
@@ -149,6 +170,7 @@ function channelMaterials(id,game,screen,refresh){
 
 function channelLinks(id){
   const links=id==='bilibili'?[['Toy 发布平台',channelArt[id].url],['开发者 FAQ','https://www.bilibili.com/opus/1241171666570051585'],['SDK 和 CLI','https://www.bilibili.com/toy/publish/sdk']]:
+    id==='douyin'?[['抖音小站门户',channelArt[id].url],['CLI 安装指南','https://creator.douyin.com/doubridge/interact_bridge_cli/install.md'],['使用手册','https://creator.douyin.com/doubridge/portal/guide'],['资格申请问卷','https://wj.toutiao.com/q/v2/7714997696545046591/tq44Q4V1/414b/#/']]:
     [['创作服务平台',channelArt[id].url],['窗口规范','https://miniapp-sandbox.xiaohongshu.com/minitool/guide/docs/platform-api-window-info'],['权限公告','https://miniapp-sandbox.xiaohongshu.com/minitool/guide/docs/notice-permission-check']];
   return el('nav',{class:'channel-links','aria-label':'平台资料'},...links.map(([name,href])=>el('a',{href,target:'_blank',rel:'noopener noreferrer'},name+' ↗')));
 }
@@ -162,6 +184,13 @@ function channelGuide(id){
     ['版本与预览','先生成预览，再在 App 检查旋转和前后台恢复。版本页只把当前包与当前设置的回执用作试玩入口。送审后的实际状态看 [Toy 发布平台](https://www.bilibili.com/toy/publish)。'],
     ['发布与审核','核对访问范围，再上传预览。公开发布会生成关联动态。密码访问可在「版本」导出 Toy ZIP，前往官方后台设置。工作台只保存本机导出记录。'],
     ['官方工具','[Toy 开源工作台与 CLI](https://github.com/bilibili/toy) 提供作品管理、预览、审核和数据工具。']
+  ]:id==='douyin'?[
+    ['Feed 与详情双场景','抖音小站互动内容支持在 Feed 推荐流里直接点玩，再点击进入详情页继续完整局。通过 dy.onLifecycleChange() 响应 scene（feed / detail）和前后台变化，并用 dy.deferFeedReady() 上报首屏就绪。'],
+    ['安全区与右侧避让','调用 dy.watchSafeArea() 避开 Feed 顶部栏、底部文案区与右侧赞藏评转热区；详情页右侧需留出 ≥ 44pt 空白防止触发「左滑进主页」。尺寸为本机估算，提交前请在真机复测。'],
+    ['9∶16 竖屏封面','抖音小站要求 9∶16 竖屏封面（推荐 1080 × 1920，JPG/PNG，≤ 10 MB）。在「小站」页保存封面后，上传新作品时会自动带上封面。'],
+    ['离线包与云存档','最终压缩包须小于 50 MB、解压 ≤ 256 MiB、文件数 ≤ 10,000，素材全部本地离线无外链，避免文本输入框。云存档用 dy.loadArchive() / dy.saveArchive()，单份上限 500 KB，先读档再保存。'],
+    ['上传、真机扫码与一次性投稿','官方工具为 douyin-interact-bridge-cli。上传调试包后，可在「版本」查看云端处理进度并生成二维码，用抖音 App（41.6.0 及以上）扫码真机验收，确认无误后再去投稿。每个作品仅可投稿一次，投稿后不可覆盖更新。'],
+    ['白名单资格与导出兜底','若账号尚未开通使用资格（40380），请先填写 [资格申请问卷](https://wj.toutiao.com/q/v2/7714997696545046591/tq44Q4V1/414b/#/)；未装工具或未开通前，可随时导出压缩包前往 [抖音小站门户](https://creator.douyin.com/doubridge) 手动上传。']
   ]:[
     ['笔记与个人页','封面按 3∶4 裁剪。工作台默认导出 900 × 1200 像素的封面和 500 × 500 像素的图标。图文笔记、个人页与挂载入口均为本地示意。预览时检查主要内容是否清楚，进入后主要操作能否直接触达。[全屏笔记体验]('+docs+'fullscreen-experience)'],
     ['授权与降级','自 2026 年 12 月 22 日起，调用上传时未勾选的权限会被拦截。对照「权限」中的文件与方法，逐项确认实际使用的相机、麦克风、头像昵称等权限。[权限公告]('+docs+'notice-permission-check) 用户拒绝授权时，仍要允许使用不依赖该能力的部分。[平台接口清单]('+docs+'platform-api-list)'],
@@ -174,9 +203,14 @@ function channelGuide(id){
 }
 
 function channelCover(platform,game){
-  const box=el('span',{class:'listing-art '+platform},game.thumb?el('img',{src:game.thumb,alt:game.title}):el('b',{},Array.from(game.title)[0]||'✦'));
+  const box=el('span',{class:'listing-art '+platform},el('b',{},Array.from(game.title)[0]||'✦'));
   let hasSaved=false;
-  if(!game.thumb){
+  if(game.thumb){
+    if(!pictures.has(game.thumb))pictures.set(game.thumb,call('image',{id:game.thumb}).then(r=>r.image));
+    pictures.get(game.thumb).then(src=>{
+      if(!hasSaved&&src&&box.isConnected)box.replaceChildren(el('img',{src,alt:game.title}));
+    },()=>{pictures.delete(game.thumb);});
+  }else{
     $('trial')?.previewPicture?.().then(src=>{
       if(!hasSaved&&src&&box.isConnected)box.replaceChildren(el('img',{src,alt:'试玩画面示意'}));
     }).catch(()=>{});

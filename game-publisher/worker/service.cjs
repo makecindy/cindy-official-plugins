@@ -15,7 +15,7 @@ const { analyseFiles, Versions } = require('./library.cjs');
 const { normalizeStats, sampleStats, normalizeToyStats, sampleToyStats, normalizeQuality } = require('./insight.cjs');
 const { qr } = require('./qr.cjs');
 
-const PLATFORMS = ['bilibili', 'taptap', 'xiaohongshu'].map((id) => require(`../platforms/${id}.cjs`));
+const PLATFORMS = ['bilibili', 'taptap', 'xiaohongshu', 'douyin'].map((id) => require(`../platforms/${id}.cjs`));
 const byId = new Map(PLATFORMS.map((p) => [p.id, p]));
 const STATUS_TTL = 120_000;
 const TICKET_TTL = 150_000;
@@ -243,7 +243,7 @@ class Service {
   saveSettings(session, id, values) {
     const game = this.requireGame(session);
     const platform = this.platform(id);
-    const allowed = new Map([...platform.fields({}, ''), ...(id === 'bilibili' ? [{ key: 'workId', type: 'text', max: 40 }] : [])].map((f) => [f.key, f]));
+    const allowed = new Map([...platform.fields({}, ''), ...(id === 'bilibili' || platform.supportsWorkId ? [{ key: 'workId', type: 'text', max: 40 }] : [])].map((f) => [f.key, f]));
     const patch = {};
     for (const [key, raw] of Object.entries(values || {})) {
       const field = allowed.get(key);
@@ -295,11 +295,11 @@ class Service {
         bytes: platform.packageKind === 'zip' ? fs.statSync(target).size : C.totalBytes(plan.files), files: plan.files.size, createdAt: new Date(this.now()).toISOString(),
       };
       build.hash = this.packageHash(build);
-      const issues = platform.packageChecks?.(build) || [];
+      const issues = platform.packageChecks?.(build, plan.files) || [];
       if (!errorsIn(issues).length && platform.verify) {
         const verified = await platform.verify({ tool: status.tool, pkg: build, cwd: game.dir });
         issues.push(...verified.issues);
-        build.direct = Boolean(verified.direct && status.loggedIn);
+        build.direct = Boolean(verified.direct && status.loggedIn === true && !status.blocked);
         build.verification = verified.verification || 'unconfirmed';
       }
       if (this.packageHash(build) !== build.hash) build.hash = this.packageHash(build);
@@ -347,18 +347,20 @@ class Service {
     if (!build) throw new UserError('游戏或平台设置改过了，请重新打包。', 'STALE');
     if (errorsIn(build.issues || []).length) throw new UserError('这个安装包没有通过检查。', 'HAS_ERRORS');
     if (this.packageHash(build) !== build.hash) throw new UserError('安装包被改动过，请重新打包。', 'TAMPERED');
+    const knownStep = platform.steps({ build: { direct: true } }).find((s) => s.id === stepId);
+    if (!knownStep || knownStep.local) throw new UserError('没有这个步骤。', 'BAD_STEP');
+    const status = await this.status(id, true, game.dir);
+    if (!status.installed) throw new UserError(`还没有安装${platform.toolName}。`, 'NO_TOOL');
+    if (status.blocked) throw new UserError(status.blocked.text, 'BLOCKED');
+    if (status.loggedIn !== true) throw new UserError(status.loggedIn === false ? `还没有登录${platform.name}。` : `查不到${platform.name}的登录状态，请稍后再试。`, 'NO_LOGIN');
     const step = platform.steps({ build }).find((s) => s.id === stepId);
-    if (!step || step.local) throw new UserError('没有这个步骤。', 'BAD_STEP');
+    if (!step || step.local) throw new UserError('当前安装包尚未启用官方直传，请先重新打包并检查。', 'STALE');
     const { config, title, key } = this.settings(game, platform);
     const attempts = this.attempts(game, id);
     if (this.running.has(`${game.key}/${id}`)) throw new UserError('正在上传，请等它结束。', 'BUSY');
     if (attempts.at(-1)?.state === 'unknown') throw new UserError('上一次的结果还不确定，请先去平台后台看看。', 'UNKNOWN_RESULT');
     if (this.doneStep(game, id, stepId, build, key)) throw new UserError('这一版已经发过了，不用重复上传。', 'DUPLICATE');
     if (step.needs && !this.doneStep(game, id, step.needs, build, key)) throw new UserError('请先生成预览并看一遍。', 'NEEDS_PREVIEW');
-    const status = await this.status(id, true, game.dir);
-    if (!status.installed) throw new UserError(`还没有安装${platform.toolName}。`, 'NO_TOOL');
-    if (status.blocked) throw new UserError(status.blocked.text, 'BLOCKED');
-    if (status.loggedIn !== true) throw new UserError(status.loggedIn === false ? `还没有登录${platform.name}。` : `查不到${platform.name}的登录状态，请稍后再试。`, 'NO_LOGIN');
     if(platform.supportsVisibility&&!platform.supportsVisibility(config,status.info))throw new UserError('当前 Toy 工具无法确认所选可见范围，请更新工具或在官方后台操作。','VISIBILITY');
     const account = status.account || '当前登录账号';
     const bound = platform.stateFiles.some((name) => {
@@ -400,7 +402,9 @@ class Service {
       id: attemptId, step: stepId, buildId: build.id, digest: build.contentHash, settings: key, account: ticket.account, state: 'running', startedAt: new Date(this.now()).toISOString(),
     }));
     if (platform.stateFiles.length) for (const name of platform.stateFiles) V.loadState(game, id, build.path, name);
-    const command = step.command({ config, pkg: build, title, info: status.info, cwd: game.dir });
+    const coverCandidate = path.join(this.home, 'materials', game.key, id, 'cover.jpg');
+    const coverPath = fs.existsSync(coverCandidate) ? coverCandidate : null;
+    const command = step.command({ config, pkg: build, title, info: status.info, cwd: game.dir, coverPath });
     const job = this.execute({ game, platform, step, build, attemptId, command, tool: status.tool });
     this.running.set(lock, { step: stepId, label: step.label, since: this.now(), job });
     job.finally(() => this.running.delete(lock));
@@ -428,7 +432,8 @@ class Service {
   }
 
   judge(platform, step, result) {
-    const receipt = result.code === 0 ? step.receipt(result.json) : null;
+    const okCode = step.acceptCodes ? step.acceptCodes.includes(result.code) : result.code === 0;
+    const receipt = okCode ? step.receipt(result.json, result.code) : null;
     if (receipt) return { state: 'done', receipt, message: receipt.summary };
     if (result.spawnError) return { state: 'failed', message: `没能启动${platform.toolName}，没有上传。` };
     const message = T.messageOf(result);
@@ -478,32 +483,40 @@ class Service {
     return { ok: true };
   }
 
-  exportToy(session,gameKey,digest){
-    if(!gameKey||!digest)throw new UserError('请从当前 Toy 版本重新导出。','STALE');
-    const game=this.requireGame(session,gameKey),id='bilibili';
-    const platform=this.platform(id);
-    if(this.running.has(game.key+'/'+id)||this.building.has(game.key+'/'+id))throw new UserError('请等当前操作结束。','BUSY');
-    if(this.attempts(game,id).at(-1)?.state==='unknown')throw new UserError('请先核对上一次上传结果。','UNKNOWN_RESULT');
-    this.forget(game,id);
-    const plan=this.analyse(game,id);
-    this.assertReady(platform,plan);
-    if(plan.packageHash!==digest)throw new UserError('当前内容有变化，请刷新后重新导出。','STALE');
-    const folder=path.join(V.publishDir(game),'exports');
-    fs.mkdirSync(folder,{recursive:true});
-    const token=crypto.randomBytes(8).toString('hex');
-    const target=path.join(folder,'Toy-'+digest.slice(0,10)+'-'+token.slice(0,6)+'.zip');
-    const archive=createZip(plan.files);
-    fs.writeFileSync(target,archive,{flag:'wx'});
-    this.updateRecord(game,id,item=>item.attempts.push({
-      id:token,step:'export',digest,settings:this.settings(game,platform).key,state:'done',
-      startedAt:new Date(this.now()).toISOString(),receipt:{file:target,summary:'已导出本机 ZIP，未上传。请在 Toy 后台选择访问范围。'}
+  exportLocalZip(session, id, gameKey, digest, { requireDigest = false } = {}) {
+    if (requireDigest && (!gameKey || !digest)) throw new UserError('请从当前 Toy 版本重新导出。', 'STALE');
+    const game = this.requireGame(session, gameKey);
+    const platform = this.platform(id);
+    if (this.running.has(game.key + '/' + id) || this.building.has(game.key + '/' + id)) throw new UserError('请等当前操作结束。', 'BUSY');
+    if (this.attempts(game, id).at(-1)?.state === 'unknown') throw new UserError('请先核对上一次上传结果。', 'UNKNOWN_RESULT');
+    this.forget(game, id);
+    const plan = this.analyse(game, id);
+    this.assertReady(platform, plan);
+    if (digest && plan.packageHash !== digest) throw new UserError('当前内容有变化，请刷新后重新导出。', 'STALE');
+    const archive = createZip(plan.files);
+    if (id === 'douyin' && archive.length >= 50_000_000) throw new UserError('压缩包达到或超过抖音小站 50 MB 上限。', 'HAS_ERRORS');
+    const folder = path.join(V.publishDir(game), 'exports');
+    fs.mkdirSync(folder, { recursive: true });
+    const token = crypto.randomBytes(8).toString('hex');
+    const prefix = platform.exportPrefix || 'Toy';
+    const target = path.join(folder, `${prefix}-${plan.packageHash.slice(0, 10)}-${token.slice(0, 6)}.zip`);
+    fs.writeFileSync(target, archive, { flag: 'wx' });
+    const build = this.freshBuild(game, platform, plan);
+    this.updateRecord(game, id, (item) => item.attempts.push({
+      id: token, step: 'export', ...(build ? { buildId: build.id } : {}), digest: plan.packageHash, settings: this.settings(game, platform).key, state: 'done',
+      startedAt: new Date(this.now()).toISOString(), receipt: { file: target, summary: platform.exportSummary || '已导出本机 ZIP，未上传。请在 Toy 后台选择访问范围。' },
     }));
     this.open(target);
-    return {file:target,bytes:archive.length};
+    return { file: target, bytes: archive.length };
+  }
+
+  exportToy(session, gameKey, digest) {
+    return this.exportLocalZip(session, 'bilibili', gameKey, digest, { requireDigest: true });
   }
 
   exportPackage(session, id, gameKey, digest) {
-    if(id==='bilibili')return this.exportToy(session,gameKey,digest);
+    if (id === 'bilibili') return this.exportToy(session, gameKey, digest);
+    if (id === 'douyin') return this.exportLocalZip(session, 'douyin', gameKey, digest);
     const game = this.requireGame(session, gameKey);
     const platform = this.platform(id);
     this.forget(game, id);
@@ -539,6 +552,12 @@ class Service {
         const exported = this.exportToy(session, game.key, plan.packageHash);
         return { ok: true, mode: 'export', platform: id, ...exported, consoleUrl: 'https://www.bilibili.com/toy/publish', message: '已导出 Toy ZIP 到本机。' };
       }
+      if (id === 'douyin') {
+        this.forget(game, id);
+        const plan = this.analyse(game, id);
+        const exported = this.exportLocalZip(session, 'douyin', game.key, plan.packageHash);
+        return { ok: true, mode: 'export', platform: id, ...exported, consoleUrl: platform.consoleUrl, message: '已导出抖音小站合规 ZIP 到本机，可直接前往抖音小站门户手动上传。' };
+      }
       if (id !== 'xiaohongshu') throw new UserError(`${platform.name}不支持导出本地 ZIP。`, 'BAD_STEP');
       this.forget(game, id);
       const plan = this.analyse(game, id);
@@ -552,21 +571,22 @@ class Service {
     this.forget(game, id);
     let plan = this.analyse(game, id);
     let build = this.freshBuild(game, platform, plan);
-    let xhsStatus = id === 'xiaohongshu' ? await this.status(id, true, game.dir) : null;
-    if (!build || errorsIn(build.issues || []).length || this.packageHash(build) !== build.hash || (id === 'xiaohongshu' && !build.direct && xhsStatus?.installed && xhsStatus?.loggedIn)) {
+    let optStatus = platform.toolOptional ? await this.status(id, true, game.dir) : null;
+    if (!build || errorsIn(build.issues || []).length || this.packageHash(build) !== build.hash || (platform.toolOptional && !build.direct && optStatus?.installed && optStatus?.loggedIn === true && !optStatus?.blocked)) {
       const built = await this.build(session, id, game.key);
       if (!built.ok) throw new UserError(`打包检查未通过：${errorsIn(built.issues).map((i) => i.title).join('；')}`, 'HAS_ERRORS');
       plan = this.analyse(game, id);
       build = this.freshBuild(game, platform, plan);
-      if (id === 'xiaohongshu') xhsStatus = this.statuses.get(this.statusKey(id, game.dir))?.value || xhsStatus;
+      if (platform.toolOptional) optStatus = this.statuses.get(this.statusKey(id, game.dir))?.value || optStatus;
     }
     const { key } = this.settings(game, platform);
-    const remoteSteps = platform.steps({ build }).filter((s) => !s.local);
+    const canDirect = !platform.toolOptional || Boolean(build.direct && optStatus?.installed && optStatus?.loggedIn === true && !optStatus?.blocked);
+    const remoteSteps = platform.steps({ build: canDirect ? build : { ...build, direct: false } }).filter((s) => !s.local);
     let stepId = step;
-    if (!stepId) {
+    if (!stepId || (stepId === 'upload' && !remoteSteps.length)) {
       if (id === 'xiaohongshu' && !remoteSteps.length) {
         const exported = this.exportPackage(session, id, game.key);
-        const status = xhsStatus || await this.status(id, true, game.dir);
+        const status = optStatus || await this.status(id, true, game.dir);
         let reason = 'direct-unavailable';
         let message = status.detail || '小红书官方工具当前无法直传，已自动检查并导出合规 ZIP 到本机，请前往创作服务平台导入。';
         if (!status.installed) {
@@ -594,8 +614,37 @@ class Service {
           message,
         };
       }
-      const nextRemote = remoteSteps.find((s) => !this.doneStep(game, id, s.id, build, key));
-      stepId = nextRemote?.id || remoteSteps.at(-1)?.id;
+      if (id === 'douyin' && !remoteSteps.length) {
+        const exported = this.exportLocalZip(session, 'douyin', game.key);
+        const status = optStatus || await this.status(id, true, game.dir);
+        let reason = 'direct-unavailable';
+        let message = status.detail || '抖音小站官方工具当前无法直传，已自动检查并导出合规 ZIP 到本机，请前往抖音小站门户手动上传。';
+        if (!status.installed) {
+          reason = 'no-tool';
+          message = '未检测到抖音小站官方 CLI（douyin-interact-bridge-cli），已自动检查并导出合规 ZIP 到本机。可前往抖音小站门户手动上传，或征得同意后安装官方 CLI 开启直传。';
+        } else if (status.blocked) {
+          reason = 'not-whitelisted';
+          message = status.blocked.text;
+        } else if (status.loggedIn === false) {
+          reason = 'not-logged-in';
+          message = '抖音小站官方 CLI 已安装但尚未登录，已自动导出合规 ZIP 到本机。可运行 douyin-interact-bridge-cli login --json 完成抖音扫码授权后再直传。';
+        }
+        return {
+          ok: true,
+          mode: 'export',
+          platform: id,
+          reason,
+          toolInstalled: Boolean(status.installed),
+          ...(status.blocked ? { applyUrl: platform.applyUrl } : {}),
+          ...exported,
+          consoleUrl: platform.consoleUrl,
+          message,
+        };
+      }
+      if (!stepId) {
+        const nextRemote = remoteSteps.find((s) => !this.doneStep(game, id, s.id, build, key));
+        stepId = nextRemote?.id || remoteSteps.at(-1)?.id;
+      }
     }
     if (!stepId) throw new UserError('当前没有可执行的上传步骤。', 'BAD_STEP');
     const prepared = await this.prepareAction(session, id, stepId, game.key);
@@ -659,6 +708,7 @@ class Service {
 
   check(session, id) {
     const game = this.requireGame(session);
+    this.forget(game, id || 'original');
     if (!id || id === 'original') {
       return { issues: C.commonChecks(this.previewOriginal(game)), bytes: C.totalBytes(this.previewOriginal(game)), files: this.previewOriginal(game).size };
     }
@@ -688,15 +738,19 @@ class Service {
     const build = this.freshBuild(game, platform, plan);
     const attempts = this.attempts(game, platform.id);
     const last = attempts.at(-1);
-    const extra = platform.id === 'bilibili' ? [{ key: 'workId', label: '已有作品编号（更新旧作品时填）', type: 'text', value: config.workId || '', max: 40 }] : [];
+    const extra = platform.id === 'bilibili' || platform.supportsWorkId
+      ? [{ key: 'workId', label: platform.id === 'douyin' ? '已有任务编号（更新未投稿作品时填）' : '已有作品编号（更新旧作品时填）', type: 'text', value: config.workId || '', max: 40 }]
+      : [];
+    const canDirect = !platform.toolOptional || Boolean(build?.direct && status?.installed && status?.loggedIn === true && !status?.blocked);
+    const effectiveBuild = build ? { ...build, direct: canDirect } : null;
     const settled = (step) => Boolean(build && this.doneStep(game, platform.id, step, build, key));
-    const lastStep = platform.steps({ build: build || {} }).filter((s) => s.id !== 'upload').at(-1);
+    const lastStep = platform.steps({ build: effectiveBuild || {} }).filter((s) => s.id !== 'upload').at(-1) || platform.steps({ build: effectiveBuild || {} }).at(-1);
     const adapted = !errorsIn(plan.issues).length && !plan.working && !plan.conflicts.length;
     const stages = [
       { label: '适配', done: adapted },
       { label: '打包', done: Boolean(build && !errorsIn(build.issues || []).length) },
       ...(platform.toolOptional ? [] : [{ label: '登录', done: status?.loggedIn === true && !status.blocked }]),
-      { label: lastStep.id === 'export' ? '导出' : lastStep.id === 'publish' ? '公开' : '送审', done: settled(lastStep.id) },
+      { label: lastStep.stageLabel || (lastStep.id === 'export' ? '导出' : lastStep.id === 'publish' ? '公开' : '送审'), done: settled(lastStep.id) },
     ];
     const playCover=platform.id==='taptap'?this.ownCover(game,plan.files):null;
     const base = {
@@ -704,9 +758,10 @@ class Service {
       metrics:plan.metrics, digest:plan.packageHash, audit:[...(plan.conflicts.length?[C.issue('error','conflict','平台版本存在合并冲突',plan.conflicts.slice(0,6).join('、'))]:[]),...(build?.issues||[]),...plan.issues],
       stages, size: C.totalBytes(plan.files), files: plan.files.size, workId: config.workId || null, needsTool: Boolean(status && !status.installed),
       ...(status?.agentManagement ? { agentManagement: status.agentManagement } : {}),
+      ...(platform.toolOptional && status?.blocked ? { applyLink: { url: status.blocked.url, label: status.blocked.label } } : {}),
       id: platform.id, name: platform.name, account: status?.account || null, fields: [...fields, ...extra], consoleUrl: platform.consoleUrl || null,
       notes: [...plan.notes, ...(plan.merged.length ? [`已自动合并 ${plan.merged.length} 个文件的新改动。`] : [])],
-      build: build ? { verification:build.verification, direct: Boolean(build.direct), bytes: build.bytes, files: build.files, createdAt: build.createdAt } : null,
+      build: effectiveBuild ? { verification: effectiveBuild.verification, direct: Boolean(effectiveBuild.direct), bytes: effectiveBuild.bytes, files: effectiveBuild.files, createdAt: effectiveBuild.createdAt } : null,
       history: attempts.slice(-6).reverse().map((a) => ({
         stepId:a.step, digest:a.digest || null, current:!!build && a.buildId===build.id && a.settings===key,
         step: a.step==='export'?'导出 ZIP':platform.steps({ build: { direct: true } }).find((s) => s.id === a.step)?.label || a.step, state: a.state, at: a.endedAt || a.startedAt, message: a.message || a.receipt?.summary || '', url: a.receipt?.url || null,
@@ -725,16 +780,17 @@ class Service {
     if (errors.length) return result('todo', `有 ${errors.length} 个问题要先解决`, cindy('fix', '让 Cindy 修复'), { issues: plan.issues });
     if (!status) return result('busy', '正在查看登录状态', null, { issues: plan.issues });
     if (needTool) return { ...install(), issues: plan.issues };
-    if (status.blocked) return result('warn', '账号还没开通', { kind: 'link', url: status.blocked.url, label: status.blocked.label }, { detail: status.blocked.text, issues: plan.issues });
+    if (status.blocked && !platform.toolOptional) return result('warn', '账号还没开通', { kind: 'link', url: status.blocked.url, label: status.blocked.label }, { detail: status.blocked.text, issues: plan.issues });
     const loginNeeded = !platform.toolOptional || status.loggedIn;
     if (loginNeeded && status.loggedIn === false) return result('todo', '还没有登录', cindy('login', '让 Cindy 打开登录页'), { detail: '在官方页面里登录，密码不会经过这个插件。', issues: plan.issues });
     if (loginNeeded && !platform.toolOptional && status.loggedIn === null) return result('warn', '查不到登录状态', { kind: 'refresh', label: '再查一次' }, { detail: status.detail, issues: plan.issues });
-    if (!build) return result('ready', this.record(game).platforms[platform.id]?.build ? '有新改动，需要重新打包' : '可以打包了', { kind: 'build', label: '打包并检查' }, { issues: plan.issues, detail: status.detail });
+    const upgradeDirect = Boolean(build && platform.toolOptional && !build.direct && status.installed && status.loggedIn === true && !status.blocked && build.verification !== 'failed');
+    if (!build || upgradeDirect) return result('ready', upgradeDirect ? '官方工具已就绪，可重新打包直传' : this.record(game).platforms[platform.id]?.build ? '有新改动，需要重新打包' : '可以打包了', { kind: 'build', label: '打包并检查' }, { issues: plan.issues, detail: status.blocked?.text || status.detail });
     const all = [...(build.issues || []), ...plan.issues];
     if (errorsIn(build.issues || []).length) return result('todo', '没有通过发布前检查', cindy('fix', '让 Cindy 修复'), { issues: all });
     const failed = last?.state === 'failed' && last.buildId === build.id && !last.resolvedByUser ? last : null;
     if (failed?.fix === 'sync') return result('todo', '平台上有更新的版本', cindy('sync', '让 Cindy 同步合并'), { detail: failed.message, issues: all });
-    const steps = platform.steps({ build });
+    const steps = platform.steps({ build: effectiveBuild });
     let previous = null;
     for (const step of steps) {
       const done = this.doneStep(game, platform.id, step.id, build, key);
@@ -742,8 +798,8 @@ class Service {
       if (step.id === 'upload' && previous?.step.id === 'export') break;
       return result(failed ? 'warn' : 'ready', failed ? '上次没有成功' : previous ? previous.step.done : '安装包已准备好',
         { kind: step.local ? 'export' : 'action', step: step.id, label: step.label },
-        { detail: failed ? failed.message : previous?.done.receipt?.summary || (platform.id === 'xiaohongshu' && !build.direct ? status.detail : undefined), url: previous?.done.receipt?.url, issues: all,
-          alternate: step.local && build.direct ? { kind: 'action', step: 'upload', label: '直接上传' } : null });
+        { detail: failed ? failed.message : previous?.done.receipt?.summary || (platform.toolOptional && !effectiveBuild.direct ? (status.blocked?.text || status.detail) : undefined), url: previous?.done.receipt?.url, issues: all,
+          alternate: step.local && effectiveBuild.direct ? { kind: 'action', step: 'upload', label: '直接上传' } : null });
     }
     const receipt = previous.done.receipt || {};
     if (receipt.pending) return result('busy', '平台正在检查', { kind: 'follow', label: '看看是否已公开' }, { detail: receipt.summary });
@@ -846,12 +902,13 @@ class Service {
   }
 
   materials(session,{gameKey,platform,kind,image,reveal}) {
-    if(!gameKey || !['bilibili','xiaohongshu'].includes(platform))throw new UserError('请选择当前作品和平台。');
+    if(!gameKey || !['bilibili','xiaohongshu','douyin'].includes(platform))throw new UserError('请选择当前作品和平台。');
     const g=this.requireGame(session,gameKey);
     const folder=path.join(this.home,'materials',g.key,platform);
     const file=slot=>path.join(folder,slot+'.jpg');
     if(image!==undefined){
-      if(!['cover','icon'].includes(kind) || typeof image!=='string'||image.length>2000000)throw new UserError('请检查素材类型和大小。');
+      const maxLen=platform==='douyin'&&kind==='cover'?4000000:2000000;
+      if(!['cover','icon'].includes(kind) || typeof image!=='string'||image.length>maxLen)throw new UserError('请检查素材类型和大小。');
       const bytes=Buffer.from(/^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(image)?.[1]||'','base64');
       if(bytes.length<16 || bytes.readUInt16BE(0)!==0xffd8 || bytes.readUInt16BE(bytes.length-2)!==0xffd9 || (platform==='bilibili'&&kind==='icon'&&bytes.length>512*1024))throw new UserError('请检查 JPEG 图片大小和格式。');
       fs.mkdirSync(folder,{recursive:true});
@@ -998,6 +1055,128 @@ class Service {
     }
     if (result.code !== 0 || !Array.isArray(result.json?.items)) return { items: null, playtest, message: T.messageOf(result) };
     return { playtest, items: result.json.items.map((v) => ({ id: String(v.id || '').slice(0, 64), at: v.createdAt || v.at || null, liveAt: v.liveAt || null, live: v.live === true, recommended: v.recommended === true, bytes: Number.isFinite(v.bytes) ? v.bytes : null })) };
+  }
+
+  async douyinCloud(session, { qr: wantQr = false, refresh = false } = {}) {
+    const game = this.requireGame(session);
+    const platform = this.platform('douyin');
+    const status = await this.status('douyin', refresh, game.dir);
+    if (!status.installed) return { state: 'no-tool', consoleUrl: platform.consoleUrl, applyUrl: platform.applyUrl };
+    if (status.blocked) return { state: 'blocked', message: status.blocked.text, consoleUrl: platform.consoleUrl, applyUrl: status.blocked.url || platform.applyUrl };
+    if (status.loggedIn === false) return { state: 'login', message: status.detail || '还没有登录抖音小站工具。', consoleUrl: platform.consoleUrl };
+    if (status.loggedIn !== true) return { state: 'error', message: status.detail || '暂时查不到抖音小站登录状态。', consoleUrl: platform.consoleUrl };
+    const validId = (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v.trim()) ? v.trim() : null);
+    const safeLink = (v) => {
+      if (typeof v !== 'string') return null;
+      try {
+        const u = new URL(v);
+        return u.protocol === 'https:' && !u.username && !u.password ? u.href : null;
+      } catch {
+        return null;
+      }
+    };
+    const config = V.readConfig(game).platforms?.douyin || {};
+    const stateFile = path.join(V.platformDir(game, 'douyin'), 'state', '.douyin-interact-bridge-cli', 'state.json');
+    const savedState = fs.existsSync(stateFile) ? F.readJson(stateFile, {}) : {};
+    const taskId = validId(config.workId) || validId(String(savedState.task_id ?? savedState.taskId ?? ''));
+    const buildPath = this.record(game).platforms?.douyin?.build?.path;
+    const buildDir = buildPath && fs.existsSync(buildPath) && fs.statSync(buildPath).isDirectory() ? buildPath : null;
+    const [listRes, statusRes, qrRes] = await Promise.all([
+      T.run(status.tool, ['list', '--json'], { timeoutMs: 30_000 }),
+      taskId ? T.run(status.tool, ['status', ...(buildDir ? [buildDir] : []), '--task', taskId, '--json'], { timeoutMs: 30_000 }) : Promise.resolve(null),
+      wantQr && taskId ? T.run(status.tool, ['real-device-preview', taskId, '--mode', 'preview', '--json'], { timeoutMs: 45_000 }) : Promise.resolve(null),
+    ]);
+    const expired = [listRes, statusRes, qrRes].some((r) => r && (r.code === 4 || platform.loginPattern.test(T.messageOf(r))));
+    if (expired) {
+      this.statuses.delete(this.statusKey('douyin', game.dir));
+      return { state: 'login', message: '抖音小站登录状态已失效，请重新扫码授权。', consoleUrl: platform.consoleUrl };
+    }
+    const rawTasks = listRes.json?.tasks || listRes.json?.data?.tasks || listRes.json?.items || listRes.json?.data?.items || (Array.isArray(listRes.json?.data) ? listRes.json.data : []);
+    const tasks = [];
+    if (listRes.code === 0 && Array.isArray(rawTasks)) {
+      for (const item of rawTasks.slice(0, 10)) {
+        const id = validId(String(item?.task_id ?? item?.taskId ?? item?.id ?? ''));
+        if (!id) continue;
+        const publishStatus = String(item.publish_status_text || item.publishStatusText || item.publish_status || '').slice(0, 40) || null;
+        const published = item.published === true || /已投稿|已发布/.test(publishStatus || '');
+        tasks.push({
+          id,
+          title: String(item.title || item.name || `任务 ${id}`).slice(0, 40),
+          stage: String(item.stage_text || item.stageText || item.stage || '').slice(0, 40) || null,
+          publishStatus,
+          published,
+          url: safeLink(item.url || item.preview_url || item.publish_url),
+          updatedAt: item.updated_at || item.updatedAt || null,
+          version: item.version != null ? String(item.version).slice(0, 32) : null,
+        });
+      }
+    }
+    let current = null;
+    let statusError = null;
+    if (statusRes) {
+      if (statusRes.code === 0 && statusRes.json && statusRes.json.ok !== false) {
+        const d = statusRes.json.data || statusRes.json;
+        const t = d.task && typeof d.task === 'object' ? d.task : d;
+        const publishStatus = String(t.publish_status_text || d.publish_status_text || t.publishStatusText || d.publishStatusText || '').slice(0, 40) || null;
+        current = {
+          taskId: validId(String(t.task_id ?? d.task_id ?? taskId)) || taskId,
+          url: safeLink(d.url || t.url || d.preview_url || d.publish_url),
+          stage: String(t.stage_text || d.stage_text || t.stageText || '').slice(0, 40) || null,
+          publishStatus,
+          failReason: String(t.fail_reason || d.fail_reason || '').slice(0, 200) || null,
+          published: d.published === true || t.published === true || /已投稿|已发布/.test(publishStatus || ''),
+          version: (t.version ?? d.version) != null ? String(t.version ?? d.version).slice(0, 32) : null,
+          updatedAt: t.updated_at || d.updated_at || null,
+        };
+      } else {
+        statusError = T.messageOf(statusRes) || '暂时读不到这个任务的云端进度。';
+      }
+    }
+    let qrImage = null;
+    let qrCode = null;
+    let qrError = null;
+    if (wantQr && !taskId) {
+      qrError = '请先上传一次调试包，或绑定一个云端任务后再生成真机预览码。';
+    } else if (qrRes) {
+      if (qrRes.code === 0 && qrRes.json && qrRes.json.ok !== false) {
+        const qd = qrRes.json.data || qrRes.json;
+        const qrPath = typeof (qd.qr_path || qd.qrPath) === 'string' ? (qd.qr_path || qd.qrPath) : '';
+        const qrText = [qd.preview_schema, qd.scheme_packed, qd.qr_url, qd.qrcode_url, qd.url].find((v) => typeof v === 'string' && v.trim().length > 0 && v.length <= 2048);
+        try {
+          if (qrPath && fs.existsSync(qrPath) && fs.statSync(qrPath).isFile()) {
+            const buf = fs.readFileSync(qrPath);
+            const mime = buf.length > 0 && buf.length <= 2 * 1024 * 1024 ? imageType(buf) : null;
+            if (!mime) throw new Error('bad-image');
+            qrImage = `data:${mime};base64,${buf.toString('base64')}`;
+          } else if (qrText) {
+            qrCode = qr(qrText);
+          } else {
+            throw new Error('missing');
+          }
+        } catch {
+          if (qrText) {
+            try { qrCode = qr(qrText); } catch { qrError = '预览二维码文件不可读取或格式不支持，请稍后重试。'; }
+          } else {
+            qrError = '预览二维码文件不可读取或格式不支持，请稍后重试。';
+          }
+        }
+      } else {
+        qrError = T.messageOf(qrRes) || '暂时没能生成真机预览码，请确认作品已处理完成。';
+      }
+    }
+    return {
+      state: 'ready',
+      account: status.account || null,
+      taskId,
+      consoleUrl: platform.consoleUrl,
+      current,
+      statusError,
+      tasks,
+      listError: listRes.code === 0 ? null : (T.messageOf(listRes) || null),
+      qrImage,
+      qrCode,
+      qrError,
+    };
   }
 
   qualityDir(key) { return path.join(this.home, 'quality', key); }

@@ -8,11 +8,21 @@ let insightKey = '';
 let checked = null;
 let checking = false;
 let liveVersions = null;
+let douyinCloud = null;
 let shareCode = null;
 let checkRun = 0;
 let pollTimer = 0;
 
 $('tabs').append(...TABS.map(([id, name, image],i) => el('button', { 'data-tab': id, onclick: () => go(id) }, icon(image), name, el('kbd',{},i+1))));
+$('view-nav').append(...TABS.map(([id, name]) => el('button', { 'data-tab': id, onclick: () => go(id) }, name)));
+function syncViewSlider() {
+  const nav = $('view-nav');
+  const slider = $('view-slider');
+  const active = nav?.querySelector('button[aria-current=true]');
+  if (!slider || !active || !active.offsetWidth) return;
+  slider.style.width = active.offsetWidth + 'px';
+  slider.style.transform = `translateX(${active.offsetLeft}px)`;
+}
 document.addEventListener('pointerdown',e=>{
   if(view.gamesOpen&&!e.target.closest('#games,.switcher')){view.gamesOpen=false;renderGames();}
 });
@@ -22,11 +32,17 @@ document.addEventListener('keydown',e=>{
 
 $('drawer-tabs').append(...TABS.slice(1).map(([id,name])=>el('button',{'data-view':id,onclick:()=>go(id)},name)));
 $('back-to-play').onclick = () => go('play');
-$('drawer').oncancel = e => { e.preventDefault(); go('play'); };
-$('drawer').onclick = e => { if (e.target === $('drawer')) go('play'); };
 $('projects').replaceChildren(studioIcon('stack'),el('span',{},'项目'),el('i',{class:'caret'}));
-$('send-now').append(icon('send'));
-$('send-now').onclick = () => attempt(null, () => $('trial').openRelease(trialPrefs.compare || view.variant==='original' ? null : view.variant, false));
+$('send-now').replaceChildren(icon('send'), el('span', {}, '发布到'));
+$('send-now').onclick = () => attempt(null, () => {
+  const target = trialPrefs.compare || view.variant === 'original' ? null
+    : view.tab === 'publish' ? (view.platform || view.variant)
+    : view.tab === 'check' && view.checkVariant !== 'original' ? view.checkVariant
+    : view.variant;
+  const host = $('trial')?.openRelease ? $('trial') : $('overview-release')?.openRelease ? $('overview-release') : null;
+  if (host) return host.openRelease(target, false);
+  go('publish', { platform: target || 'taptap' });
+});
 
 function go(tab, patch = {}) {
   if ($('tabs').matches(':popover-open')) $('tabs').hidePopover();
@@ -43,7 +59,7 @@ function go(tab, patch = {}) {
   if(moved&&view.tab==='check'){checkRun+=1;checking=false;}
   if(moved&&tab==='check'&&checked?.id!==(patch.checkVariant||view.checkVariant))checked=null;
   Object.assign(view, { tab, gamesOpen: false }, patch);
-  if (moved) { if(tab === 'versions') liveVersions = null; checked = tab === 'check' ? checked : null; }
+  if (moved) { if(tab === 'versions') liveVersions = null; if(tab === 'versions' || tab === 'publish') douyinCloud = null; checked = tab === 'check' ? checked : null; }
   render(moved);
   if (moved) $('drawer').scrollTop = 0;
   if (tab === 'publish') load();
@@ -76,6 +92,11 @@ async function load(refresh = false) {
     const switched = next.game?.key !== state?.game?.key;
     if (switched) reset();
     const before = switched ? null : state;
+    if (before) {
+      const prevDy = before.platforms?.find((x) => x.id === 'douyin');
+      const nextDy = next.platforms?.find((x) => x.id === 'douyin');
+      if (prevDy && nextDy && (prevDy.workId !== nextDy.workId || prevDy.history?.length !== nextDy.history?.length || prevDy.account !== nextDy.account)) douyinCloud = null;
+    }
     state = next;
     render(switched);
     if (before) {
@@ -112,6 +133,7 @@ function reset() {
   insightKey = '';
   checked = null;
   liveVersions = null;
+  douyinCloud = null;
   shareCode = null;
 }
 
@@ -122,7 +144,7 @@ function loadInsight(refresh = false) {
   const source = dataSource();
   const key = `${source}/${state.game.key}/${view.days}/${view.demo}`;
   if (!refresh && insightKey === key) return;
-  if(source==='xiaohongshu'){insightKey=key;insight={state:'external'};return;}
+  if(source==='xiaohongshu'||source==='douyin'){insightKey=key;insight={state:'external'};return;}
   insightKey = key;
   insight = { state: 'loading' };
   call('data', { platform: source, days: view.days, demo: view.demo, refresh }, { timeout: 130_000 })
@@ -131,8 +153,7 @@ function loadInsight(refresh = false) {
 }
 
 const darkness = () => {
-  const rgb = getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g)?.map(Number) || [255, 255, 255];
-  document.documentElement.toggleAttribute('data-dark', rgb[0] * 0.3 + rgb[1] * 0.59 + rgb[2] * 0.11 < 128);
+  document.documentElement.removeAttribute('data-dark');
 };
 
 function render(enter = false) {
@@ -153,12 +174,18 @@ function render(enter = false) {
     const on = node.dataset.tab === view.tab;
     node.setAttribute('aria-current', String(on));
   }
+  for (const node of $('view-nav').querySelectorAll('button')) {
+    const on = node.dataset.tab === view.tab;
+    node.setAttribute('aria-current', String(on));
+  }
   renderGames();
   if (view.tab === 'data' || view.tab === 'home') loadInsight();
   const drawer = $('drawer');
   const studio = view.tab === 'play';
+  $('page').hidden = !studio;
+  drawer.hidden = studio;
+  $('maker-tools').hidden = !studio;
   if (studio) {
-    if (drawer.open) drawer.close();
     $('workspace').replaceChildren();
     const [tools,...screens]=playPage();
     drawSections($('maker-tools'),[tools]);
@@ -172,14 +199,19 @@ function render(enter = false) {
       content.dataset.tab = view.tab;
       entering = true;
     }
-    if (!drawer.open) drawer.showModal();
     drawSections(content, PAGES[view.tab]());
-    drawer.dataset.side = view.tab === 'publish' ? (view.platform || 'taptap')
+    const side = view.tab === 'home' ? 'taptap'
+      : view.tab === 'publish' ? (view.platform || 'taptap')
       : view.tab === 'check' ? (view.checkVariant && view.checkVariant !== 'original' ? view.checkVariant : 'taptap')
       : view.tab === 'data' ? dataSource()
       : view.tab === 'versions' ? (view.versionPlatform && view.versionPlatform !== 'original' ? view.versionPlatform : 'taptap')
-      : 'taptap';
+      : (view.variant && view.variant !== 'original' ? view.variant : 'taptap');
+    drawer.dataset.side = side;
+    $('work').dataset.platform = side;
+    syncPlatformPicker?.(side);
+    syncTopPublish(side);
   }
+  requestAnimationFrame(syncViewSlider);
   entering = false;
   $('trial')?.syncRelease?.();
   $('trial')?.syncPanel?.();
@@ -188,6 +220,7 @@ function render(enter = false) {
     autoCover();
   } else cancelCover?.();
   if (view.tab === 'versions' && view.versionPlatform==='taptap' && liveVersions === null) loadLive();
+  if (((view.tab === 'versions' && view.versionPlatform === 'douyin') || (view.tab === 'publish' && view.platform === 'douyin')) && douyinCloud === null) loadDouyinCloud();
 }
 
 function drawSections(page, sections) {
@@ -220,6 +253,117 @@ function loadLive() {
   });
 }
 
+function loadDouyinCloud({ qr = false, notify = false, refresh = false } = {}) {
+  const prev = douyinCloud?.loaded ? douyinCloud : null;
+  const prevQr = qr ? null : prev?.qrImage || null;
+  const ticket = douyinCloud = {
+    ...(prev || {}),
+    loading: true,
+    loadingQr: qr,
+    qrError: qr ? null : prev?.qrError || null,
+  };
+  if (notify) {
+    if (view.tab === 'versions' || view.tab === 'publish') render();
+    $('trial')?.syncPanel?.();
+  }
+  call('douyinCloud', { qr, refresh }, { timeout: 130_000 })
+    .catch((error) => ({ state: 'error', message: error.message }))
+    .then((value) => {
+      if (douyinCloud !== ticket) return;
+      douyinCloud = {
+        ...value,
+        qrImage: value.qrImage || (value.state === 'ready' && value.taskId === prev?.taskId ? prevQr : null),
+        loaded: true,
+        loading: false,
+        loadingQr: false,
+      };
+      if (view.tab === 'versions' || view.tab === 'publish') render();
+      $('trial')?.syncPanel?.();
+    });
+}
+
+function douyinCloudPanel({ compact = false } = {}) {
+  if (!douyinCloud) loadDouyinCloud();
+  const c = douyinCloud || { loading: true };
+  const wrap = (body) => compact
+    ? el('section', { class: 'inspect-group dy-cloud' },
+      el('div', { class: 'trial-row' }, el('h3', {}, '云端进度与真机预览'), el('span', { class: 'grow' }), button(c.loading && !c.loadingQr ? '刷新中…' : '刷新', () => loadDouyinCloud({ notify: true, refresh: true }))),
+      ...body)
+    : el('section', { class: 'dy-cloud' },
+      heading('云端进度与真机预览', button(c.loading && !c.loadingQr ? '刷新中…' : '刷新', () => loadDouyinCloud({ notify: true, refresh: true }))),
+      ...body);
+  if (!c.loaded && c.loading) return wrap([el('p', { class: 'soft' }, '正在读取抖音小站云端状态…')]);
+  if (c.state === 'no-tool') {
+    return wrap([
+      el('p', { class: 'soft' }, '还没有安装抖音小站官方工具。安装并登录后，可以直接在这里查看云端处理进度、最近上传的作品和抖音 App 真机预览码。'),
+      el('div', { class: 'actions' }, button('让 Cindy 安装', () => askCindy('douyin', 'install'), { kind: 'primary' })),
+    ]);
+  }
+  if (c.state === 'blocked') {
+    return wrap([
+      el('p', { class: 'soft' }, c.message || '当前账号尚未开通抖音小站使用资格（40380）。'),
+      el('div', { class: 'actions' },
+        c.applyUrl ? el('a', { class: 'button primary', href: c.applyUrl, target: '_blank', rel: 'noopener noreferrer' }, '申请抖音小站资格 ↗') : '',
+        c.consoleUrl ? el('a', { class: 'button', href: c.consoleUrl, target: '_blank', rel: 'noopener noreferrer' }, '打开抖音小站门户 ↗') : ''),
+    ]);
+  }
+  if (c.state === 'login') {
+    return wrap([
+      el('p', { class: 'soft' }, '登录抖音小站工具后，可以直接查看云端处理进度、生成抖音 App 真机预览码，或绑定已上传的草稿。'),
+      el('div', { class: 'actions' }, button('让 Cindy 打开登录页', () => askCindy('douyin', 'login'), { kind: 'primary' })),
+    ]);
+  }
+  if (c.state !== 'ready') {
+    return wrap([
+      el('p', { class: 'soft' }, c.message || '暂时读不到抖音小站云端状态。'),
+      el('div', { class: 'actions' }, button('重试', () => loadDouyinCloud({ notify: true }))),
+    ]);
+  }
+  const nodes = [];
+  if (c.taskId) {
+    const cur = c.current || {};
+    const meta = [
+      ['任务编号', c.taskId],
+      cur.stage ? ['处理进度', cur.stage] : null,
+      cur.publishStatus ? ['投稿状态', cur.publishStatus] : null,
+      cur.version ? ['当前版本', cur.version] : null,
+    ].filter(Boolean);
+    nodes.push(el('div', { class: 'dy-cloud-card' },
+      el('div', { class: 'dy-cloud-meta' }, ...meta.map(([k, v]) => el('span', {}, `${k}：`, el('b', {}, v)))),
+      cur.failReason ? el('p', { class: 'dy-fail' }, `处理失败原因：${cur.failReason}`) : '',
+      c.statusError ? el('p', { class: 'soft' }, c.statusError) : '',
+      el('div', { class: 'actions' },
+        button(c.loadingQr ? '正在生成预览码…' : c.qrImage ? '重新生成预览码' : '生成抖音 App 真机预览码', () => loadDouyinCloud({ qr: true, notify: true }), { kind: 'primary' }),
+        cur.url ? el('a', { class: 'button', href: cur.url, target: '_blank', rel: 'noopener noreferrer' }, '打开作品页 ↗') : ''),
+      (c.qrImage || c.qrCode) ? el('div', { class: 'dy-qr-box' },
+        c.qrImage ? el('img', { src: c.qrImage, alt: '抖音 App 真机预览二维码' }) : qrCode(c.qrCode),
+        el('small', {}, '请打开抖音 App（41.6.0 及以上，需登录同一抖音账号）扫码体验真机画面与安全区')) : '',
+      c.qrError ? el('p', { class: 'dy-fail' }, c.qrError) : ''));
+  } else {
+    nodes.push(el('p', { class: 'soft' }, '当前游戏还没有关联抖音小站任务。上传一次调试包，或从下方云端作品里绑定一个未投稿草稿，就能查看进度并生成真机预览码。'));
+  }
+  if (c.tasks?.length) {
+    nodes.push(el('small', { class: 'soft' }, `我的云端作品（最近 ${c.tasks.length} 个）`));
+    nodes.push(el('ul', { class: 'dy-task-list' }, ...c.tasks.map((t) => el('li', { class: 'dy-task-item' },
+      el('div', {},
+        el('b', {}, t.title),
+        el('small', {}, [t.id, t.stage, t.publishStatus].filter(Boolean).join(' · '))),
+      el('div', { class: 'dy-task-actions' },
+        t.id === c.taskId ? el('span', { class: 'tag good' }, '当前任务')
+          : !t.published ? button('绑定续传', async () => {
+            await call('settings', { platform: 'douyin', values: { workId: t.id } });
+            await load();
+            douyinCloud = null;
+            loadDouyinCloud({ notify: true });
+            toast(`已绑定抖音任务 ${t.id}`);
+          }) : el('span', { class: 'tag' }, '已投稿'),
+        t.url ? el('a', { href: t.url, target: '_blank', rel: 'noopener noreferrer' }, '查看 ↗') : '')))));
+  } else if (c.listError) {
+    nodes.push(el('p', { class: 'soft' }, c.listError));
+  }
+  return wrap(nodes);
+}
+
 const pick = async () => { if (await call('pick', {}, { timeout: 600_000 })) await load(); };
 const sample = async () => { await call('sample'); await load(); };
 const gameTile = (g) => el('button', { class: 'game-tile', onclick: (e) => attempt(e.currentTarget, async () => { await call('switch', { key: g.key }); await load(); }) },
@@ -229,10 +373,17 @@ function renderEmpty() {
   const mark = JSON.stringify(state.recent);
   if ($('empty').keyMark === mark) return;
   $('empty').keyMark = mark;
-  $('empty').replaceChildren(el('div', { class: 'welcome' }, el('div', {}, el('h1', {}, '一个游戏，三个平台'), el('p', {}, '选一个能在浏览器里打开的游戏文件夹。先试玩和检查，再分别打包、上传，之后回来看玩家数据。'),
+  const platPills = [
+    ['taptap', 'TapTap Play'],
+    ['bilibili', 'B 站 Toy'],
+    ['xiaohongshu', '小红书'],
+    ['douyin', '抖音小站'],
+  ];
+  $('empty').replaceChildren(el('div', { class: 'welcome' }, el('div', {}, el('h1', {}, '一个游戏，四个平台'), el('p', {}, '选一个能在浏览器里打开的游戏文件夹。先试玩和检查，再分别打包、上传，之后回来看玩家数据。'),
+    el('div', { class: 'welcome-platforms' }, ...platPills.map(([id, label]) => el('span', { class: 'welcome-plat', 'data-platform': id }, brandLogo(id, 14), el('span', {}, label)))),
     el('div', { class: 'actions' }, button('选择游戏文件夹', pick, { kind: 'primary', image: 'folder' }), button('先玩示例游戏', sample, { image: 'play' }))),
-  el('div', { class: 'orbit', 'aria-hidden': 'true' }, svg('svg', { viewBox: '0 0 300 240' }, ...[44, 120, 196].map((y) => svg('path', { d: `M70,120C150,120 150,${y} 236,${y}` })), ...[44, 120, 196].map((y, i) => svg('circle', { r: 4, class: 'mote' }, svg('animateMotion', { dur: '2.6s', begin: `${i * 0.5}s`, repeatCount: 'indefinite', path: `M70,120C150,120 150,${y} 236,${y}` })))),
-    el('span', { class: 'orbit-game' }, icon('play')), ...Object.keys(BRANDS).map(glyph))),
+  el('div', { class: 'orbit', 'aria-hidden': 'true' }, svg('svg', { viewBox: '0 0 300 240' }, ...[30, 90, 150, 210].map((y) => svg('path', { d: `M70,120C150,120 150,${y} 236,${y}` })), ...[30, 90, 150, 210].map((y, i) => svg('circle', { r: 3.5, opacity: 0, class: 'mote' }, svg('animateMotion', { dur: '2.6s', begin: `${i * 0.45}s`, repeatCount: 'indefinite', path: `M70,120C150,120 150,${y} 236,${y}` }), svg('animate', { attributeName: 'opacity', values: '0;1;1;0', keyTimes: '0;0.12;0.88;1', dur: '2.6s', begin: `${i * 0.45}s`, repeatCount: 'indefinite' })))),
+    el('span', { class: 'orbit-game' }, icon('play')), ...['taptap', 'bilibili', 'xiaohongshu', 'douyin'].map(glyph))),
   ...(state.recent.length ? [heading('最近的游戏'), el('div', { class: 'tiles' }, ...state.recent.map(gameTile))] : []));
 }
 
@@ -266,19 +417,41 @@ function kpis(d) {
 const timeline = (items, empty) => (items.length ? el('ul', { class: 'timeline' }, ...items.map((a) => el('li', {}, glyph(a.platform), el('div', {}, el('b', {}, `${a.name}，${a.step}`), el('p', {}, a.message)), el('span', { class: `state ${a.state}` }, STEP_STATE[a.state], el('small', {}, ago(a.at))))))
   : el('p', { class: 'soft' }, empty));
 
+function syncTopPublish(id) {
+  const btn = $('send-now');
+  if (!btn || !state?.platforms) return;
+  const p = id && id !== 'original' && id !== 'compare' ? platformOf(id) : null;
+  const label = releaseLabel(p);
+  btn.hidden = false;
+  if (btn.dataset.label !== label) {
+    btn.dataset.label = label;
+    btn.replaceChildren(icon('send'), el('span', {}, label));
+  }
+  btn.title = p ? `${p.name} · ${p.headline}` : '选择要发布的平台';
+}
+
 function projectRoute(p){
   const issues=p.audit||p.issues;
   const blockers=issues.filter(i=>i.level==='error').length;
+  const warnings=issues.filter(i=>i.level!=='error').length;
   const step=blockers?blockers+' 项需修复':
     p.next?.task==='login'?'登录账号':p.next?.task==='install'?'安装工具':
     p.next?.kind==='cindy'?p.next.label:releaseLabel(p);
   const current=p.stages.findIndex(s=>!s.done);
-  return el('button',{class:'project-route',title:p.headline,'data-platform':p.id,'aria-haspopup':'dialog',
-    onclick:()=>attempt(null,()=>$('overview-release').openRelease(p.id,false))},
-    el('span',{class:'route-id','data-token':p.id},platformMark(p.id),el('b',{},p.name)),
-    el('span',{class:'route-progress'},...p.stages.map((s,i)=>el('span',{class:s.done?'complete':i===current?'current':''},
-      s.done?studioIcon('tick'):el('i'),s.label))),
-    el('span',{class:'route-action',title:p.headline},step,studioIcon('arrow')));
+  const badgeTone=blockers?'poor':p.tone==='done'?'done':warnings?'warn':'';
+  const badgeText=blockers?blockers+' 项待修':p.tone==='done'?'已完成':p.headline;
+  const sub=p.account?p.account+(p.build?' · '+sizeText(p.build.bytes):''):p.id==='bilibili'?'Toy 容器 · 4∶3 动态封面':p.id==='xiaohongshu'?'严格离线 CSP · 胶囊与半屏':p.id==='douyin'?'Feed + 详情双场景 · 9∶16 封面':'开放发布沙盒 · 五屏评审';
+  const meta=p.build?sizeText(p.build.bytes)+' · '+ago(p.build.createdAt):p.files?sizeText(p.size)+' · '+p.files+' 个文件':'尚未打包';
+  return el('article',{class:'plat-tile','data-platform':p.id},
+    el('div',{class:'tile-top'},
+      el('div',{class:'tile-brand','data-token':p.id},brandLogo(p.id,24),el('div',{},el('b',{},p.name),el('small',{},sub))),
+      el('span',{class:'tile-badge '+badgeTone,title:p.headline},badgeText)),
+    el('div',{class:'tile-stepper'},...p.stages.map((s,i)=>el('div',{class:'tile-step '+(s.done?'complete':i===current?'current':'')},el('i'),el('span',{},s.label)))),
+    el('div',{class:'tile-foot'},
+      el('small',{},meta),
+      el('div',{class:'tile-actions'},
+        button('试玩主题',async()=>go('play',{variant:p.id})),
+        el('button',{class:'tile-cta','aria-haspopup':'dialog',title:p.headline,onclick:()=>attempt(null,()=>$('overview-release').openRelease(p.id,false))},step))));
 }
 
 function overviewCover(game,size='full'){
@@ -304,9 +477,9 @@ function homePage() {
       attachRelease(host, null, 'original', game.key);
       return host;
     }],
-    ['lanes',state.platforms.map(p=>[p.id,p.stages,p.headline,p.tone,p.next,p.audit]),()=>[
+    ['lanes',state.platforms.map(p=>[p.id,p.stages,p.headline,p.tone,p.next,p.audit,p.account,p.build?.bytes]),()=>[
       heading('发布到',button('作品设置与记录',()=>go('publish'),{kind:'link'})),
-      el('div',{class:'project-routes'},...state.platforms.map(projectRoute))]],
+      el('div',{class:'project-routes matrix-4'},...state.platforms.map(projectRoute))]],
     ['numbers', [insight, dataSource()], () => [heading(`玩家数据，${platformOf(dataSource()).name}`, button('查看全部', async () => go('data'), { kind: 'link' })),
       insight?.state === 'ready' ? [insight.data.demo ? el('p', { class: 'notice' }, '这是示例数据，不是真实玩家。') : '', el('div', { class: 'gauges' }, ...kpis(insight.data))] : insightGate(true)].flat()],
     ['pack', [game.pack, state.activity], () => {
@@ -330,7 +503,7 @@ function checkPage() {
     ['verdict', [view.checkVariant, checked?.at, checking, state.platforms.map((p) => p.issues)], () => [
       segmented([['original', '原版'], ...state.platforms.map((p) => [p.id, p.name, glyph(p.id)])], view.checkVariant, choose, '检查哪个版本'),
       el('section', { class: `verdict ${verdict?.[1] || ''}` }, el('div', {}, el('h1', {}, verdict ? verdict[0] : checking ? '正在四种屏幕上运行…' : '在四种屏幕上跑一遍'),
-        el('p', { class: 'soft' }, checked ? [...checked.notes, platform==='xiaohongshu'?'请在小红书后台核对勾选权限，用同一份 ZIP 在 iOS 和 Android 复测。':platform==='bilibili'?'请在 B 站 App 预览中核对实际安全区和已授权域名。':platform==='taptap'?'仍需核对 TapTap 官方检查结果和真实试玩链接。':'', checked.unsaved ? '检查的是 Cindy 正在修改、还没保存的版本。' : ''].filter(Boolean).join(' ') : '会检查白屏、报错、画面超出、缺少文件、联网、包体大小和平台规则。')),
+        el('p', { class: 'soft' }, checked ? [...checked.notes, platform==='xiaohongshu'?'请在小红书后台核对勾选权限，用同一份 ZIP 在 iOS 和 Android 复测。':platform==='bilibili'?'请在 B 站 App 预览中核对实际安全区和已授权域名。':platform==='douyin'?'请在抖音小站 CLI 模拟器或抖音 App 扫码复测 Feed、详情页安全区与真机音频。':platform==='taptap'?'仍需核对 TapTap 官方检查结果和真实试玩链接。':'', checked.unsaved ? '检查的是 Cindy 正在修改、还没保存的版本。' : ''].filter(Boolean).join(' ') : '会检查白屏、报错、画面超出、缺少文件、联网、包体大小和平台规则。')),
       el('div', { class: 'actions' }, checked?.issues.length ? button('让 Cindy 修复', () => askCindy(platform, 'fix', checked.issues), { kind: 'primary' }) : '', button(checked ? '重新检查' : '开始检查', runCheck, { kind: checked?.issues.length ? '' : 'primary', image: 'check' })))]],
     ['strip', checkRun, () => el('div', { id: 'check-stage', class: 'stage filmstrip' })],
     ...(checked ? [['found', [checked.at, view.level], () => {
@@ -354,7 +527,7 @@ function checkPage() {
       return el('button', { class: 'card', 'aria-pressed': String(p.id === view.checkVariant), onclick: () => { choose(p.id); scrollTo({ top: 0, behavior: calm.matches ? 'auto' : 'smooth' }); } }, el('span', { class: 'card-top' }, glyph(p.id), el('b', {}, p.name)), el('span', { class: `card-state ${bad ? 'poor' : 'good'}` }, bad ? `${bad} 个必须改` : found.length ? `本地 ${found.length} 项提醒` : '静态检查无阻断'), el('small', {}, `${sizeText(p.size)}，${p.files} 个文件`));
     }))]],
     ['deep', [view.checkVariant,quality,largest,pack?.digest,state.platforms[1].needsTool], () => [el('div', { class: 'split' }, view.checkVariant==='taptap'?el('section', {}, heading('TapTap 官方实测'), qualityBlock(quality)):
-      channelArt[view.checkVariant]?el('section',{},heading(view.checkVariant==='bilibili'?'Toy 容器验收':'小工具验收'),el('p',{class:'soft gap'},view.checkVariant==='bilibili'?'分别测试普通、沉浸和视频半屏。沉浸模式默认隐藏评论栏。请在 App 核对顶部工具栏和底部安全区。':'用同一份 ZIP 在创作服务平台和真机验证，检查权限、离线资源与宿主按钮。'),channelLinks(view.checkVariant)):'',
+      channelArt[view.checkVariant]?el('section',{},heading(view.checkVariant==='bilibili'?'Toy 容器验收':view.checkVariant==='douyin'?'抖音小站验收':'小工具验收'),el('p',{class:'soft gap'},view.checkVariant==='bilibili'?'分别测试普通、沉浸和视频半屏。沉浸模式默认隐藏评论栏。请在 App 核对顶部工具栏和底部安全区。':view.checkVariant==='douyin'?'分别验证 Feed 推荐流与详情页双场景，核对顶部/底部/右侧 ≥ 44pt 安全区避让与离线零外链，再扫码真机复测。':'用同一份 ZIP 在创作服务平台和真机验证，检查权限、离线资源与宿主按钮。'),channelLinks(view.checkVariant)):'',
       el('section', {}, heading((pack?.name||'原版')+' · 最大的文件'), bars(largest.map((f) => ({ name: f.file||f.rel, value: f.bytes, text: sizeText(f.bytes), tip: [`占整个包的 ${percent(f.bytes / (pack?.size||state.game.pack.total))}`] }))))),
       view.checkVariant==='taptap' && quality.report?.shots.length ? el('div', { class: 'shots' }, ...quality.report.shots.map((x) => el('figure', {}, shotImage(x), el('figcaption', {}, x.label)))) : '']],
   ];
@@ -365,7 +538,7 @@ function publishPage() {
   view.platform = current.id;
   return [
     ['rail', [state.platforms.map((p) => [p.headline, p.tone]), current.id, state.checking], () => el('div', { class: 'rail', role: 'tablist' }, ...state.platforms.map((p) => el('button', { role: 'tab', 'aria-selected': String(p.id === current.id), onclick: () => { view.platform = p.id; render(); } }, glyph(p.id), el('span', {}, el('b', {}, p.name), el('small', {}, p.headline)), el('i', { class: `lamp ${p.tone}` }))))],
-    ['detail', [current, state.game.thumb], () => platformDetail(current)],
+    ['detail', [current, state.game.thumb, current.id === 'douyin' ? douyinCloud : null], () => platformDetail(current)],
     ['refresh', state.checking, () => button(state.checking ? '正在刷新登录和作品状态' : '刷新登录和作品状态', () => load(true), { kind: 'link', image: 'reload' })],
   ];
 }
@@ -375,8 +548,8 @@ function dataPage() {
   const pickSource = (id) => { view.demo=false; view.source = id; loadInsight(); render(true); };
   const pickDays = (days) => { view.days = days; loadInsight(); render(true); };
   const ready = insight?.state === 'ready';
-  const sources=segmented(['taptap','bilibili','xiaohongshu'].map(id=>[id,platformOf(id).name,glyph(id)]),source,pickSource,'平台');
-  if(source==='xiaohongshu')return [['bar',source,()=>el('div',{class:'toolbar'},sources)],['body',source,()=>insightGate(false)]];
+  const sources=segmented(['taptap','bilibili','xiaohongshu','douyin'].map(id=>[id,platformOf(id).name,glyph(id)]),source,pickSource,'平台');
+  if(source==='xiaohongshu'||source==='douyin')return [['bar',source,()=>el('div',{class:'toolbar'},sources)],['body',source,()=>insightGate(false)]];
   return [
     ['bar', [source, view.days, view.demo, insight?.state], () => el('div', { class: 'toolbar' }, sources, segmented([[1, source === 'bilibili' ? '昨天' : '今天'], [7, '7 天'], [30, '30 天']], view.days, pickDays, '时间'), el('span', { class: 'grow' }),
       el('button', { onclick: () => { view.demo = !view.demo; loadInsight(); render(true); } }, view.demo ? '退出示例' : '看示例数据'),
@@ -398,6 +571,7 @@ function versionsPage() {
         el('p', { class: 'diff' }, v.added ? el('span', { class: 'good' }, `新增 ${v.added}`) : '', v.changed ? el('span', {}, `修改 ${v.changed}`) : '', v.removed ? el('span', { class: 'poor' }, `删除 ${v.removed}`) : '')),
       v.current || !state.canRestore ? '' : button('恢复到这版', async () => { await call('restore', { id: v.id }, { timeout: 150_000 }); toast('已恢复。'); await load(); })))) : el('p', { class: 'soft' }, '还没有保存过版本。')];
     }],
+    ...(view.versionPlatform === 'douyin' ? [['douyin-cloud', douyinCloud, () => [douyinCloudPanel()]]] : []),
     ...(channelArt[view.versionPlatform]?[['platform-history',platformOf(view.versionPlatform).history,()=>{
       const target=platformOf(view.versionPlatform);
       return [heading(target.name+' · 本机发布记录',button('作品设置与记录',()=>go('publish',{platform:target.id}))),
@@ -472,6 +646,7 @@ function platformActions(p, run = async work=>{await work();await load();}, game
     out.push(act('后台有，已成功', () => call('resolve', { platform: id, succeeded: true }), ''), act('后台没有', () => call('resolve', { platform: id, succeeded: false }), ''));
   }
   if (p.alternate) out.push(act(p.alternate.label, upload(p.alternate.step), ''));
+  if (p.applyLink?.url) out.push(el('a', { class: 'button', href: p.applyLink.url, target: '_blank', rel: 'noopener noreferrer' }, p.applyLink.label || '申请资格'));
   if (p.url) out[n?.kind === 'action' ? 'unshift' : 'push'](el('a', { class: 'button', href: p.url }, p.tone === 'done' ? '打开' : '打开预览'));
   return out;
 }
@@ -481,18 +656,19 @@ function platformDetail(p) {
   const field = (f) => {
     const input = f.type === 'select' ? el('select', {}, ...f.options.map((o) => el('option', { value: o.value }, o.label))) : el('input', { type: 'text', maxlength: f.max });
     input.value = f.value;
-    input.addEventListener('change', () => attempt(null, async () => { await call('settings', { platform: p.id, values: { [f.key]: input.value } }); input.blur();  await load(); }));
-    return el('label', {}, f.label, input, f.key === 'workId' ? el('small', {}, '填上以后，发布会更新那个作品，也能在这里看它的数据。') : '');
+    input.addEventListener('change', () => attempt(null, async () => { await call('settings', { platform: p.id, values: { [f.key]: input.value } }); input.blur(); await load(); if (p.id === 'douyin' && f.key === 'workId') { douyinCloud = null; loadDouyinCloud(); } }));
+    return el('label', {}, f.label, input, f.key === 'workId' ? el('small', {}, p.id === 'douyin' ? '填上未投稿任务的编号后，上传会直接更新该草稿；已投稿的作品不能覆盖更新。' : '填上以后，发布会更新那个作品，也能在这里看它的数据。') : '');
   };
-  const hint = p.next?.kind !== 'action' ? '' : p.id === 'taptap' ? 'TapTap Play 没有草稿，发布后所有人都能玩到。' : '';
-  const facts = [['账号', p.account || (p.id === 'xiaohongshu' ? '本机导出无需登录' : '未登录')], ['平台版本', p.files ? sizeText(p.size) : '还没有'], ['安装包', p.build ? `${sizeText(p.build.bytes)}，${ago(p.build.createdAt)}` : '还没打包'], ['作品编号', p.workId || '首次发布后生成']].slice(0, p.id === 'bilibili' ? 4 : 3);
+  const hint = p.next?.kind !== 'action' ? '' : p.id === 'taptap' ? 'TapTap Play 没有草稿，发布后所有人都能玩到。' : p.id === 'douyin' && p.next?.step === 'publish' ? '抖音小站每个作品只能投稿一次，投稿后不能再覆盖更新。' : '';
+  const accountText = p.account || (p.applyLink ? '已登录（未开通资格）' : (p.id === 'xiaohongshu' || p.id === 'douyin') ? (p.needsTool ? '未安装工具（可导出压缩包）' : '未登录（可导出压缩包）') : '未登录');
+  const facts = [['账号', accountText], ['平台版本', p.files ? sizeText(p.size) : '还没有'], ['安装包', p.build ? `${sizeText(p.build.bytes)}，${ago(p.build.createdAt)}` : '还没打包'], [p.id === 'douyin' ? '任务编号' : '作品编号', p.workId || '首次上传后生成']].slice(0, p.id === 'bilibili' || p.id === 'douyin' ? 4 : 3);
   return el('article', { class: 'detail' },
     el('header', {}, channelArt[p.id]?channelCover(p.id,state.game):overviewCover(state.game,'medium'), el('div', {}, el('span', { class: 'detail-name' }, glyph(p.id), p.name), el('h1', {}, p.headline), p.detail ? el('p', { class: 'soft' }, p.detail) : '')),
     lane(p),
     el('div', { class: 'actions' }, ...platformActions(p),
       channelArt[p.id] && !p.issues.some((i) => i.level === 'error') ? button(`让 Cindy 适配${p.name}`, () => askCindy(p.id, 'adapt', p.audit || p.issues)) : '',
       button('试玩这一版', async () => go('play', { variant: p.id }), { image: 'play' }),channelArt[p.id]?button('编辑发布素材',()=>{
-      lastPaneByPlatform.set(p.id,p.id==='bilibili'?'动态':'笔记');
+      lastPaneByPlatform.set(p.id,p.id==='bilibili'?'动态':p.id==='douyin'?'小站':'笔记');
       if(view.variant===p.id&&!trialPrefs.compare)trialPrefs.pane=lastPaneByPlatform.get(p.id);
       trialPrefs.drawer=true;
       go('play',{variant:p.id});
@@ -503,6 +679,7 @@ function platformDetail(p) {
     el('dl', { class: 'facts' }, ...facts.map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, v)))),
     ...p.notes.map((n) => el('p', { class: 'soft' }, n)),
     p.issues.length ? (p.issues.some((i) => i.level === 'error') ? issueList(p.issues) : fold('issues', `${p.issues.length} 个建议`, issueList(p.issues))) : '',
+    p.id === 'douyin' ? douyinCloudPanel() : '',
     p.fields.length ? fold('fields', '作品设置', el('div', { class: 'fields' }, ...p.fields.map(field))) : '',
     p.history.length ? fold('history', '发布记录', timeline(p.history.map((h) => ({ ...h, platform: p.id, name: p.name })), '')) : '');
 }
@@ -511,7 +688,8 @@ function insightGate(compact) {
   const s = insight?.state;
   const source = dataSource();
   const { name } = platformOf(source);
-  if(source==='xiaohongshu')return el('section',{class:'gate'},el('div',{},el('b',{},'小红书小工具'),el('p',{class:'soft'},'当前未接入小红书作品数据。请在创作服务平台查看账号可用的信息。')),el('a',{class:'button',href:channelArt[source].url,target:'_blank',rel:'noopener noreferrer'},'打开创作服务平台 ↗'));
+  if(source==='xiaohongshu')return el('section',{class:'gate'},el('div',{},el('b',{},'小红书小工具暂不提供接口化玩家数据'),el('p',{class:'soft'},'小红书官方工具目前只支持检查、打包与上传，作品访问和互动数据需前往创作服务平台查看。')),el('div',{class:'actions'},el('a',{class:'button primary',href:channelArt[source].url,target:'_blank',rel:'noopener noreferrer'},'打开创作服务平台 ↗'),button('查看发布进度',()=>go('publish',{platform:'xiaohongshu'}))));
+  if(source==='douyin')return el('section',{class:'gate'},el('div',{},el('b',{},'抖音小站暂不提供接口化玩家数据'),el('p',{class:'soft'},'抖音小站官方工具目前不提供播放与留存统计，请前往抖音小站门户查看；但你可以直接在本工作台查看云端处理进度和真机预览码。')),el('div',{class:'actions'},button('查看云端进度与真机码',()=>go('versions',{versionPlatform:'douyin'}),{kind:'primary'}),el('a',{class:'button',href:channelArt[source].url,target:'_blank',rel:'noopener noreferrer'},'打开抖音小站门户 ↗')));
   const show = { loading: ['正在读取数据…', ''], install: [`装好 ${name} 官方工具后就能看数据`, ['让 Cindy 安装', 'install']], login: [`登录 ${name} 后就能看数据`, ['让 Cindy 打开登录页', 'login']], unpublished: [`发布到 ${name} 后，这里会显示玩家数据`, null], error: [insight?.message || '没有取到数据', null] }[s] || ['正在读取数据…', ''];
   return el('section', { class: `gate ${compact ? 'compact' : ''}` }, el('div', {}, el('b', {}, show[0]), compact ? '' : el('p', { class: 'soft' }, source === 'bilibili' ? '包括每天的访问次数、访问人数、次日留存，以及点赞、收藏、评论和分享。' : '包括展示和游玩漏斗、时长、回访、加载速度、真机帧率、来源、语言、报错和玩家评论。')),
     el('div', { class: 'actions' }, show[1] ? button(show[1][0], () => askCindy(source, show[1][1])) : s === 'unpublished' ? button('去发布', async () => go('publish', { platform: source })) : '', compact ? '' : el('button', { onclick: () => { view.demo = true; loadInsight();  render(); } }, '看示例数据')));
@@ -586,6 +764,10 @@ async function autoCover() {
 }
 
 let resizeTimer = 0;
-addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (state?.game) render(); }, 200); });
+addEventListener('resize', () => {
+  syncViewSlider();
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if (state?.game) render(); }, 200);
+});
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 load().then(()=>channel.postMessage({type:'trialReady',session}));

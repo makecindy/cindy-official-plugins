@@ -29,7 +29,7 @@ function capabilities(files){
 }
 
 function measure(files,id,issues){
-  const red=id==='xiaohongshu',toy=id==='bilibili';
+  const red=id==='xiaohongshu',toy=id==='bilibili',dy=id==='douyin';
   const entry=files.get('index.html');
   const initial=new Set(['index.html']);
   if(entry)for(const {url} of htmlRefs(entry.toString('utf8')))initial.add(path.posix.normalize(url.split(/[?#]/)[0]));
@@ -41,9 +41,9 @@ function measure(files,id,issues){
     result.largest.push({file,bytes:data.length});
     if(!/\.(?:html?|css|m?js|json)$/i.test(file))continue;
     if(toy&&/\.html?$/i.test(file)&&file!=='index.html'&&data.length>=12*MB)issues.push(issue('warn','toy-page','页面加载成本较高','建议拆出内嵌资源，缩短页面首次打开时间。',file));
-    if(!toy&&!red)continue;
+    if(!toy&&!red&&!dy)continue;
     const source=data.toString('utf8');
-    if(toy){
+    if(toy||dy){
       for(const match of source.matchAll(/\b(?:https?|wss?):\/\/[^\s"'\\<>?#)]+/gi)){
         try{
           const host=new URL(match[0]).host;
@@ -63,7 +63,7 @@ function measure(files,id,issues){
   }
   result.largest.sort((a,b)=>b.bytes-a.bytes);
   result.largest.length=Math.min(3,result.largest.length);
-  if(toy)result.hosts=[...hosts];
+  if(toy||dy)result.hosts=[...hosts];
   if(red){
     result.hits=capabilities(files);
     if(maxText>2*MB)issues.push(issue('warn','parse-file','单个文本文件超过 2 MiB','建议拆分脚本或数据，降低解析成本。',textFile));

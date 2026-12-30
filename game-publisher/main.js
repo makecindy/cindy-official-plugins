@@ -1,8 +1,8 @@
 'use strict';
 const channel = new BroadcastChannel('game-publisher');
 const seen = new Map();
-const DIRECT = new Set(['xhsCapabilities', 'materials', 'guide', 'state', 'sample', 'check', 'build', 'follow', 'export', 'reveal', 'settings', 'resolve', 'switch', 'thumb', 'data', 'history', 'quality', 'shot', 'image', 'saveVersion', 'stopShare']);
-const LONG = new Set(['build', 'follow', 'prepare', 'run', 'publishSession', 'data', 'history', 'quality']);
+const DIRECT = new Set(['xhsCapabilities', 'materials', 'guide', 'state', 'sample', 'check', 'build', 'follow', 'export', 'reveal', 'settings', 'resolve', 'switch', 'thumb', 'data', 'history', 'douyinCloud', 'quality', 'shot', 'image', 'saveVersion', 'stopShare']);
+const LONG = new Set(['build', 'follow', 'prepare', 'run', 'publishSession', 'data', 'history', 'douyinCloud', 'quality']);
 const EDIT_TOOLS = { start_platform_edit: 'startEdit', save_platform_edit: 'saveEdit' };
 
 const fail = (message, code = 'FAILED') => Object.assign(new Error(message), { code });
@@ -105,36 +105,129 @@ channel.onmessage = async ({ data }) => {
 const cardText=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const activeReleases=new Set();
 const releaseCode=step=>step?.kind==='action'?step.step:step?.kind==='cindy'?step.task:step?.kind;
-function trialCard(callId,note,stopped=false,release='') {
-  const actions = [['original','试玩'],['wall','五屏'],['bilibili','B 站'],['taptap','Play'],['xiaohongshu','小红书'],['stop','停止']];
-  const buttons = stopped ? '' : actions.map(([id,label]) => '<button data-ghost-action="trial:'+id+'" data-ghost-restore-workspace data-ghost-pending-label="打开中" '+(id==='original'?'data-ghost-task-shortcut="gamepad" data-ghost-task-shortcut-title="一游多发"':'')+' style="padding:6px 10px;border-radius:8px;border:0;margin:3px">'+label+'</button>').join('');
-  return cindy.send({type:'card-update',v:2,callId,height:release?236:180,html:'<div style="padding:10px"><h3 style="margin:0">一游多发 · 当前游戏</h3><p style="font-size:12px;margin:6px 0">'+cardText(note)+'</p>'+release+buttons+'</div>'});
+const CARD_THEMES={
+  taptap:{name:'TapTap Play',short:'TapTap',color:'#0f9f94'},
+  bilibili:{name:'B 站',short:'B 站',color:'#fb7299'},
+  xiaohongshu:{name:'小红书',short:'小红书',color:'#ff2442'},
+  douyin:{name:'抖音小站',short:'抖音',color:'#fe2c55'},
+};
+const CARD_CSS='<style>'
+  +'*{box-sizing:border-box}'
+  +'button,a{font:inherit;color:inherit;margin:0;padding:0;border:0;background:var(--bg,transparent);cursor:pointer;text-decoration:none;-webkit-user-select:none;user-select:none;transition:background-color var(--motion-fast,120ms) var(--motion-ease-out,ease-out),border-color var(--motion-fast,120ms) var(--motion-ease-out,ease-out)}'
+  +'button:hover:not(:disabled),a:hover{background:var(--hover,var(--bg,transparent))}'
+  +'button:disabled{cursor:default;opacity:.5}'
+  +'button:focus-visible,a:focus-visible{outline:2px solid var(--focus-ring,#417cdd);outline-offset:2px}'
+  +'</style>';
+const CARD_FONT="font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif";
+const CARD_BTN='display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;max-width:100%;padding:6px 11px;border-radius:8px;font:inherit;font-size:13px;line-height:18px;white-space:nowrap;';
+const CARD_PRI='border:0;--bg:var(--text-primary,#18181b);--hover:color-mix(in srgb,var(--text-primary) 88%,transparent);color:var(--surface,#fff);font-weight:600';
+const CARD_SEC='border:1px solid var(--border-default,rgba(128,128,128,.32));color:inherit;--bg:transparent;--hover:color-mix(in srgb,transparent,currentColor 7%)';
+const STATUS_COLOR={ready:'#0f9f94',good:'#16a34a',warn:'#d97706',poor:'#dc2626',busy:'#2563eb',stopped:'#71717a'};
+
+function cardDot(color){
+  return '<span style="display:inline-block;width:7px;height:7px;border-radius:50%;flex:none;background:'+color+'"></span>';
 }
-async function releaseCard(msg,variant,expectedKey,command='show') {
+
+function cardStatusTag(tone,label,statusCode){
+  const c=STATUS_COLOR[tone]||'#71717a';
+  return '<div style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:'+c+';white-space:nowrap">'
+    +'<span data-ghost-status="'+statusCode+'" style="display:inline-block;width:6px;height:6px;border-radius:50%;background:'+c+'"></span>'
+    +cardText(label)+'</div>';
+}
+
+function cardUnits(text,latin=0.56){
+  return [...String(text||'')].reduce((n,ch)=>n+(ch.charCodeAt(0)>0x2e80?1:latin),0);
+}
+function cardHeight({title='',note='',acts=[],releaseHtml=''}){
+  const textRows=(t,perRow)=>Math.max(1,Math.ceil(cardUnits(t)/perRow));
+  let btnRows=0;
+  for(let i=0,x=0;i<acts.length;i++){
+    const lbl=(/aria-label="([^"]*)"/.exec(acts[i])||[])[1]||'';
+    const hasDot=acts[i].includes('width:7px');
+    const w=cardUnits(lbl,0.52)*13+24+(hasDot?13:0)+(acts[i].includes('data-ghost-link=')?18:0);
+    if(!btnRows||x+6+w>330){btnRows+=1;x=w;}else x+=6+w;
+  }
+  const h=46+(title?Math.max(0,textRows(title,20)-1)*20:0)
+    +(note?4+textRows(note,27)*18:0)
+    +(releaseHtml?118+(releaseHtml.includes('data-ghost-progress')?32:0)+(releaseHtml.includes('data-ghost-callout')?26:0):0)
+    +(btnRows?10+btnRows*32+(btnRows-1)*6:0);
+  return Math.round(h);
+}
+
+function trialCard(callId,note,stopped=false,release='',meta={}){
+  const activeId=meta.platform&&CARD_THEMES[meta.platform]?meta.platform:null;
+  const title=meta.title?String(meta.title).trim().slice(0,48):'一游多发';
+  const statusEl=stopped
+    ?cardStatusTag('stopped','已停止','cancelled')
+    :meta.pill
+      ?cardStatusTag(meta.pill.tone,meta.pill.label,meta.pill.status)
+      :cardStatusTag('ready','本地预览','running');
+  const platOrder=['taptap','bilibili','xiaohongshu','douyin'];
+  const platBtns=platOrder.map(id=>{
+    const t=CARD_THEMES[id];
+    const isSel=activeId===id;
+    const style=CARD_BTN+(isSel
+      ?'border:1px solid '+t.color+';color:inherit;--bg:color-mix(in srgb,'+t.color+' 14%,transparent);--hover:color-mix(in srgb,'+t.color+' 20%,transparent);font-weight:500'
+      :CARD_SEC);
+    return '<button data-ghost-action="trial:'+id+'" data-ghost-restore-workspace data-ghost-pending-label="打开中" aria-label="'+cardText(t.short)+'" style="'+style+'">'+cardDot(t.color)+cardText(t.short)+'</button>';
+  });
+  const acts=stopped?[]:[
+    '<button data-ghost-action="trial:original" data-ghost-primary data-ghost-restore-workspace data-ghost-pending-label="打开中" data-ghost-task-shortcut="gamepad" data-ghost-task-shortcut-title="'+cardText(meta.title||'一游多发')+'" aria-label="试玩" style="'+CARD_BTN+CARD_PRI+'">试玩</button>',
+    ...platBtns,
+    '<button data-ghost-action="trial:wall" data-ghost-restore-workspace data-ghost-pending-label="打开中" aria-label="五屏" style="'+CARD_BTN+CARD_SEC+'">五屏</button>',
+    '<button data-ghost-action="trial:stop" data-ghost-restore-workspace data-ghost-pending-label="停止中" aria-label="停止" style="'+CARD_BTN+CARD_SEC+'">停止</button>',
+  ];
+  const html=CARD_CSS
+    +'<div style="padding:12px 14px;color:var(--text-primary);overflow-wrap:anywhere;'+CARD_FONT+';font-size:13px;line-height:1.45">'
+    +'<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px">'
+    +'<div style="font-size:14px;font-weight:600;min-width:0">'+cardText(title)+'</div>'+statusEl+'</div>'
+    +(note?'<div style="font-size:12px;color:var(--text-secondary);margin-top:2px">'+cardText(note)+'</div>':'')
+    +release
+    +(acts.length?'<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">'+acts.join('')+'</div>':'')
+    +'</div>';
+  const height=cardHeight({title,note,acts,releaseHtml:release});
+  return cindy.send({type:'card-update',v:2,callId,height,html});
+}
+
+async function releaseCard(msg,variant,expectedKey,command='show'){
   const {sessionId:session,callId,mobilePageId}=msg;
   const read=async refresh=>{
     const state=await worker('state',{session,refresh});
     if(!state.game||state.game.key!==expectedKey)throw fail('当前游戏已切换，请重新试玩。');
     return state;
   };
-  const button=(id,code,label)=>'<button data-ghost-action="release:'+expectedKey+':'+id+':'+code+'" '+(!['show','refresh'].includes(code)?'data-ghost-primary ':'')+'data-ghost-restore-workspace data-ghost-pending-label="处理中" style="padding:7px 12px;border:0;border-radius:8px;margin:3px;font-weight:600">'+cardText(label)+'</button>';
+  const button=(id,code,label,primary=!['show','refresh'].includes(code))=>{
+    const isPri=Boolean(primary);
+    const isRefresh=code==='refresh';
+    const refreshIcon=isRefresh?'<span data-ghost-icon="refresh-cw" style="display:inline-flex;width:12px;height:12px">↻</span>':'';
+    return '<button data-ghost-action="release:'+expectedKey+':'+id+':'+code+'" '
+      +(isPri?'data-ghost-primary ':'')
+      +'data-ghost-restore-workspace data-ghost-pending-label="处理中" aria-label="'+cardText(label)+'" style="'+CARD_BTN+(isPri?CARD_PRI:CARD_SEC)+'">'
+      +refreshIcon+cardText(label)+'</button>';
+  };
   let state=await read(command==='refresh');
   if(variant==='original'){
-    const options=state.platforms.map(p=>button(p.id,'show','发布到'+p.name)).join('');
-    return trialCard(callId,'《'+state.game.title+'》试玩结束后，选择发布平台。',false,'<div>'+options+'</div>');
+    const options=state.platforms.map(p=>{
+      const t=CARD_THEMES[p.id]||CARD_THEMES.taptap;
+      return '<button data-ghost-action="release:'+expectedKey+':'+p.id+':show" data-ghost-restore-workspace data-ghost-pending-label="打开中" aria-label="发布到'+cardText(p.name)+'" style="'+CARD_BTN+CARD_SEC+'">'+cardDot(t.color)+'发布到 '+cardText(p.name)+'</button>';
+    }).join('');
+    const relHtml='<div style="margin-top:9px;padding:9px 10px;border-radius:8px;background:rgba(128,128,128,.10);border:1px solid var(--border-default,rgba(128,128,128,.22))">'
+      +'<div style="font-size:12px;color:var(--text-secondary);margin-bottom:7px">选择发布平台</div>'
+      +'<div style="display:flex;gap:6px;flex-wrap:wrap">'+options+'</div></div>';
+    return trialCard(callId,'试玩结束后，选一个平台继续打包或上传。',false,relHtml,{title:state.game.title,platforms:state.platforms});
   }
   let p=state.platforms.find(item=>item.id===variant);
   if(!p)throw fail('没有找到这个平台。');
   const params={session,platform:variant,gameKey:expectedKey};
   let note='';
   if(command!=='show'&&command!=='refresh'){
-    const step=[p.next,p.alternate].find(item=>item && releaseCode(item)===command);
+    const step=[p.next,p.alternate].find(item=>item&&releaseCode(item)===command);
     if(!step)note='发布状态有变化，请查看最新一步。';
-    else {
+    else{
       if(step.kind==='build')await worker('build',params);
       else if(step.kind==='export'){
         await worker('export',params);
-        note='ZIP 已导出到电脑，请在小红书后台导入。';
+        note=variant==='douyin'?'ZIP 已导出到电脑，请前往抖音小站门户手动上传。':'ZIP 已导出到电脑，请在小红书后台导入。';
       }else if(step.kind==='action'){
         await publish({...params,step:step.step},mobilePageId);
         note='已开始处理，稍后点刷新查看结果。';
@@ -148,23 +241,56 @@ async function releaseCard(msg,variant,expectedKey,command='show') {
       p=state.platforms.find(item=>item.id===variant);
     }
   }
+  const t=CARD_THEMES[variant]||CARD_THEMES.taptap;
   const actions=[];
-  if(p.url && /^https:\/\//i.test(p.url))actions.push('<a data-ghost-link="'+cardText(p.url)+'">'+(p.tone==='done'?'打开作品':'打开预览')+'</a>');
-  for(const step of [p.next,p.alternate]){
-    if(!step || !['build','action','follow','cindy','export'].includes(step.kind))continue;
-    const label=step.kind==='build'?'打包发布':step.kind==='export'?'导出 ZIP 到电脑':step.label;
-    actions.push(button(variant,releaseCode(step),label));
+  if(p.url&&/^https:\/\//i.test(p.url)){
+    const lbl=p.tone==='done'?'打开作品':'打开预览';
+    actions.push('<a data-ghost-link="'+cardText(p.url)+'" style="'+CARD_BTN+CARD_SEC+'">'+lbl+'<span data-ghost-icon="external-link" style="display:inline-flex;width:12px;height:12px;color:var(--text-tertiary)">↗</span></a>');
   }
-  actions.push(button(variant,'refresh','刷新'));
-  if(!note && p.next?.kind==='unknown')note='请先在电脑核实上次上传结果。';
-  if(!note && p.next?.kind==='link')note=p.detail;
-  const text='《'+state.game.title.slice(0,30)+'》发布到 '+p.name+' · '+p.headline;
-  return trialCard(callId,text+(note?'。'+note:''),false,'<div>'+actions.join('')+'</div>');
+  if(p.applyLink?.url&&/^https:\/\//i.test(p.applyLink.url)){
+    const lbl=p.applyLink.label||'申请资格';
+    actions.push('<a data-ghost-link="'+cardText(p.applyLink.url)+'" style="'+CARD_BTN+CARD_SEC+'">'+cardText(lbl)+'<span data-ghost-icon="external-link" style="display:inline-flex;width:12px;height:12px;color:var(--text-tertiary)">↗</span></a>');
+  }
+  for(const step of [p.next,p.alternate]){
+    if(!step||!['build','action','follow','cindy','export'].includes(step.kind))continue;
+    const label=step.kind==='build'?'打包发布':step.kind==='export'?'导出 ZIP 到电脑':step.label;
+    actions.push(button(variant,releaseCode(step),label,step===p.next));
+  }
+  actions.push(button(variant,'refresh','刷新',false));
+  if(!note&&p.next?.kind==='unknown')note='请先在电脑核实上次上传结果。';
+  if(!note&&p.next?.kind==='link')note=p.detail;
+  const stages=Array.isArray(p.stages)&&p.stages.length?p.stages:null;
+  const curIdx=stages?stages.findIndex(s=>!s.done):-1;
+  const stepsHtml=stages
+    ?'<div data-ghost-progress="'+stages.map((s,i)=>(s.done?'success':i===curIdx?'running':'queued')).join(',')+'" style="display:grid;grid-template-columns:repeat('+stages.length+',minmax(0,1fr));gap:5px;margin-top:8px">'
+      +stages.map((s,i)=>{
+        const bg=s.done?t.color:i===curIdx?'color-mix(in srgb,'+t.color+' 45%,transparent)':'rgba(128,128,128,.22)';
+        const fg=s.done||i===curIdx?'var(--text-primary);font-weight:500':'var(--text-secondary)';
+        return '<div style="display:flex;flex-direction:column;gap:3px"><span style="height:3px;border-radius:99px;background:'+bg+'"></span><span style="font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:'+fg+'">'+cardText(s.label)+'</span></div>';
+      }).join('')+'</div>'
+    :'';
+  const pillTone=p.tone==='done'?'good':p.tone==='busy'?'busy':p.tone==='warn'?'warn':p.issues?.some(i=>i.level==='error')?'poor':'ready';
+  const pillStatus=p.tone==='done'?'success':p.tone==='busy'?'running':pillTone==='poor'?'failure':'waiting';
+  const relHtml='<div style="margin-top:9px;padding:9px 10px;border-radius:8px;background:rgba(128,128,128,.10);border:1px solid var(--border-default,rgba(128,128,128,.22))">'
+    +'<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">'
+    +'<span style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600">'+cardDot(t.color)+'<span>发布到 '+cardText(p.name)+'</span></span>'
+    +cardStatusTag(pillTone,p.headline||'待处理',pillStatus)+'</div>'
+    +stepsHtml
+    +(note?'<div data-ghost-callout style="margin-top:7px;font-size:12px;color:var(--text-secondary);overflow-wrap:anywhere">'+cardText(note)+'</div>':'')
+    +'<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px">'+actions.join('')+'</div></div>';
+  const sub='《'+state.game.title.slice(0,30)+'》· '+p.name+' · '+p.headline;
+  return trialCard(callId,sub,false,relHtml,{
+    title:state.game.title,
+    platform:variant,
+    platforms:state.platforms,
+    pill:{tone:pillTone,label:p.name+(p.tone==='done'?' · 已完成':''),status:pillStatus},
+  });
 }
+const cardMeta=new Map();
 async function trialAction(msg) {
   const {sessionId:session,actionId,clickId,mobilePageId,callId}=msg;
   const ack=(status,note)=>clickId && cindy.send({type:'card-action-ack',clickId,status,note});
-  const release=/^release:([0-9a-f]{16}):(bilibili|taptap|xiaohongshu):([a-z]+)$/.exec(actionId);
+  const release=/^release:([0-9a-f]{16}):(bilibili|taptap|xiaohongshu|douyin):([a-z]+)$/.exec(actionId);
   if(session && release) {
     if(activeReleases.has(session))return ack('rejected','正在处理，请稍等。');
     activeReleases.add(session);
@@ -177,7 +303,7 @@ async function trialAction(msg) {
     } finally {activeReleases.delete(session);}
     return;
   }
-  if(!session || !/^trial:(original|wall|taptap|bilibili|xiaohongshu|stop)$/.test(actionId)) return;
+  if(!session || !/^trial:(original|wall|taptap|bilibili|xiaohongshu|douyin|stop)$/.test(actionId)) return;
   await ack('accepted');
   const kind=actionId.slice(6), wall=kind==='wall', variant=wall?'original':kind;
   try {
@@ -185,7 +311,8 @@ async function trialAction(msg) {
       await worker('phone',{session,stop:true});
       pendingTrials.delete(session);
       channel.postMessage({type:'stopTrial',session});
-      await trialCard(callId,'已停止此任务的跨设备预览。',true);
+      const prev=cardMeta.get(callId)||{};
+      await trialCard(callId,'已停止此任务的跨设备预览，可随时重新打开试玩。',true,'',prev);
     } else if (mobilePageId) {
       const {url,gameKey}=await worker('phone',{session,variant,wall});
       const opened=await cindy.preview({url,mobilePageId});
@@ -195,6 +322,12 @@ async function trialAction(msg) {
       const opened=await cindy.taskView({sessionId:session});
       if(!opened?.ok) throw fail('暂时无法打开工作台。');
       requestTrial(session,variant,wall);
+      const prev=cardMeta.get(callId)||{};
+      const nextMeta={...prev,platform:CARD_THEMES[variant]?variant:prev.platform};
+      cardMeta.set(callId,nextMeta);
+      const theme=CARD_THEMES[variant];
+      const msgNote=wall?'已在右侧工作台打开五屏对比视图。':theme?'已在右侧工作台切换到 '+theme.short+' 主题试玩 · 手机预览链接 30 分钟有效。':'已在右侧工作台打开游戏试玩 · 手机预览链接 30 分钟有效。';
+      await trialCard(callId,msgNote,false,'',nextMeta);
     }
     await ack('done');
   } catch(error) { await ack('rejected',String(error.message).slice(0,180)); }
@@ -207,13 +340,15 @@ async function tool(msg) {
   const session = context.session_id;
   const {preview,sample}=msg.args;
   if(msg.tool==='open_workbench'){
-    if(preview!==undefined && !['original','taptap','bilibili','xiaohongshu'].includes(preview))throw fail('请选择有效的试玩平台。');
+    if(preview!==undefined && !['original','taptap','bilibili','xiaohongshu','douyin'].includes(preview))throw fail('请选择有效的试玩平台。');
     if((sample!==undefined && typeof sample!=='boolean') || (sample && dir))throw fail('示例游戏和自选文件夹只能选一个。');
   }
+  let snapshot = null;
   const current = async () => {
     if(msg.tool==='open_workbench' && sample)return worker('sample',{session},msg.callId);
     if (dir) return worker('bind', { session, dir }, msg.callId);
     const state = await worker('state', { session }, msg.callId);
+    snapshot = state;
     if (state.game) return state.game;
     if (msg.tool === 'open_workbench') return null;
     return worker('bind', { session, dir: context.workdir }, msg.callId);
@@ -224,7 +359,13 @@ async function tool(msg) {
     if (!opened?.ok) throw fail(opened?.message || '没能打开工作台。', opened?.errorCode);
     if(preview && game)requestTrial(session,preview,false);
     else channel.postMessage({ type: 'changed', session });
-    await trialCard(msg.callId,'点下方平台试玩，返回卡片即可继续发布。手机预览链接 30 分钟有效。');
+    const meta={title:game?.title||'',platform:game&&CARD_THEMES[preview]?preview:null,platforms:snapshot?.platforms||null};
+    cardMeta.set(msg.callId,meta);
+    if(cardMeta.size>40)cardMeta.delete(cardMeta.keys().next().value);
+    const note=game
+      ?'四端本地预览 · 改代码自动刷新 · 手机预览链接 30 分钟有效'
+      :'右侧工作台已打开，先选择游戏文件夹或点击内置示例即可体验四平台试玩与发布';
+    await trialCard(msg.callId,note,false,'',meta);
     return { opened: true, previewRequested:game&&preview||null, game: game && { title: game.title, dir: game.dir } };
   }
   if (msg.tool === 'check_game') return { game: { title: game.title, dir: game.dir }, ...(await worker('check', { session, platform }, msg.callId)) };

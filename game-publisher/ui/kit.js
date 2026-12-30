@@ -32,8 +32,45 @@ const ICONS = {
   reload: 'M16 10a6 6 0 1 1-1.8-4.3M16 3v3.2h-3.2', folder: 'M3 5h5l1.5 2H17v9H3z', chat: 'M3.5 4h13v9.5H9L5.5 17v-3.5h-2z', heart: 'M10 16.5S3.5 12.6 3.5 8A3.4 3.4 0 0 1 10 6.6 3.4 3.4 0 0 1 16.5 8c0 4.6-6.5 8.5-6.5 8.5z',
 };
 const icon = (name) => svg('svg', { viewBox: '0 0 20 20', class: 'icon', 'aria-hidden': 'true' }, svg('path', { d: ICONS[name] }));
-const BRANDS = { bilibili: ['B', '#e8608a'], taptap: ['T', '#0c9f90'], xiaohongshu: ['红', '#e0394a'] };
-const glyph = (id) => el('span', { class: 'glyph', style: `background:${BRANDS[id][1]}`, 'aria-hidden': 'true' }, BRANDS[id][0]);
+const BRANDS = { bilibili: ['B', '#fb7299'], taptap: ['T', '#0f9f94'], xiaohongshu: ['红', '#ff2442'], douyin: ['抖', '#fe2c55'] };
+function brandLogo(id, size = 18) {
+  const s = String(size);
+  if (id === 'taptap') {
+    return svg('svg', { width: s, height: s, viewBox: '0 0 24 24', fill: 'none', class: 'brand-svg', 'aria-hidden': 'true' },
+      svg('rect', { x: '2', y: '2', width: '20', height: '20', rx: '6', fill: '#0f9f94' }),
+      svg('path', { d: 'M9.8 8v8l6.4-4-6.4-4z', fill: '#fff' }));
+  }
+  if (id === 'bilibili') {
+    return svg('svg', { width: s, height: s, viewBox: '0 0 24 24', fill: 'none', class: 'brand-svg', 'aria-hidden': 'true' },
+      svg('path', { d: 'M7.5 4.2 10 6.8m6.5-2.6L14 6.8', stroke: '#fb7299', 'stroke-width': '1.85', 'stroke-linecap': 'round' }),
+      svg('rect', { x: '3', y: '6.8', width: '18', height: '12.6', rx: '3.4', stroke: '#fb7299', 'stroke-width': '1.85', fill: 'rgba(251,114,153,.09)' }),
+      svg('path', { d: 'M8.5 11.8v2.2M15.5 11.8v2.2', stroke: '#fb7299', 'stroke-width': '2', 'stroke-linecap': 'round' }));
+  }
+  if (id === 'xiaohongshu') {
+    return svg('svg', { width: s, height: s, viewBox: '0 0 24 24', fill: 'none', class: 'brand-svg', 'aria-hidden': 'true' },
+      svg('rect', { x: '2', y: '2', width: '20', height: '20', rx: '6', fill: '#ff2442' }),
+      svg('path', { d: 'M7 8.5h10M7 12h7.5M7 15.5h10', stroke: '#fff', 'stroke-width': '1.85', 'stroke-linecap': 'round' }));
+  }
+  if (id === 'douyin') {
+    return svg('svg', { width: s, height: s, viewBox: '0 0 24 24', fill: 'none', class: 'brand-svg douyin-logo', 'aria-hidden': 'true' },
+      svg('path', { d: 'M14.2 4.5v9.8a3.2 3.2 0 1 1-2.5-3.1', stroke: '#25f4ee', 'stroke-width': '2.1', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', transform: 'translate(-1,-0.6)' }),
+      svg('path', { d: 'M14.2 4.5c.8 2 2.4 3.2 4.3 3.4', stroke: '#25f4ee', 'stroke-width': '2.1', 'stroke-linecap': 'round', transform: 'translate(-1,-0.6)' }),
+      svg('path', { d: 'M14.2 4.5v9.8a3.2 3.2 0 1 1-2.5-3.1', stroke: '#fe2c55', 'stroke-width': '2.1', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', transform: 'translate(1,0.6)' }),
+      svg('path', { d: 'M14.2 4.5c.8 2 2.4 3.2 4.3 3.4', stroke: '#fe2c55', 'stroke-width': '2.1', 'stroke-linecap': 'round', transform: 'translate(1,0.6)' }),
+      svg('path', { d: 'M14.2 4.5v9.8a3.2 3.2 0 1 1-2.5-3.1M14.2 4.5c.8 2 2.4 3.2 4.3 3.4', stroke: 'var(--dy-ink,#161823)', 'stroke-width': '2.1', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+  }
+  if (id === 'compare') {
+    return svg('svg', { width: s, height: s, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.7', class: 'brand-svg', 'aria-hidden': 'true' },
+      svg('rect', { x: '3.5', y: '3.5', width: '7', height: '7', rx: '1.6' }),
+      svg('rect', { x: '13.5', y: '3.5', width: '7', height: '7', rx: '1.6' }),
+      svg('rect', { x: '3.5', y: '13.5', width: '7', height: '7', rx: '1.6' }),
+      svg('rect', { x: '13.5', y: '13.5', width: '7', height: '7', rx: '1.6' }));
+  }
+  return svg('svg', { width: s, height: s, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.7', 'stroke-linecap': 'round', class: 'brand-svg', 'aria-hidden': 'true' },
+    svg('rect', { x: '3', y: '4', width: '18', height: '12', rx: '2' }),
+    svg('path', { d: 'M12 16v4M8 20h8' }));
+}
+const glyph = (id) => el('span', { class: 'glyph brand-glyph', 'data-brand': id, 'aria-hidden': 'true' }, brandLogo(id, 18));
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 let entering = false;
 function num(value, format) {
@@ -96,8 +133,8 @@ function hueOf(src) {
 async function tint(id) {
   const src = id && await pictures.get(id)?.catch(() => null);
   const hue = src ? await hueOf(src) : null;
-  const safe = hue === null ? 262 : hue > 55 && hue < 125 ? 48 : hue;
-  document.documentElement.style.setProperty('--hue', safe);
+  const safe = hue === null ? 174 : hue > 55 && hue < 125 ? 174 : hue;
+  document.documentElement.style.setProperty('--cover-hue', safe);
 }
 
 const pictures = new Map();

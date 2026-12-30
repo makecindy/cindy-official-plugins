@@ -146,7 +146,7 @@ async function inspect(variant, root) {
     const report = await promise;
     waiting.delete(frameId);
     const issues = runtimeIssues(report, device, host, variant.host === 'taptap');
-    if(report?.view&&['bilibili','xiaohongshu'].includes(variant.id)){
+    if(report?.view&&['bilibili','xiaohongshu','douyin'].includes(variant.id)){
       const regions=trialViewport.overlaps(variant.id,host.geo,report.view.controls);
       if(regions.length)issues.push({level:'warn',device:device.name,title:'可点击控件可能被遮挡',detail:regions.join('、')+'与页面控件重叠，请用 App 实测。'});
       if(!host.geo)issues.push({level:'warn',device:device.name,title:'未收到平台窗口数据',detail:'本次无法判断安全区遮挡。'});
