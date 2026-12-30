@@ -779,7 +779,12 @@ function localFixture(t, script) {
       PATH: fixturePath(home),
       ...extra,
     });
-    t.after(() => relay.kill());
+    t.after(() => {
+      try { relay.kill(); } catch { /* already exited */ }
+      relay.stdin.destroy();
+      relay.stdout.destroy();
+      relay.stderr.destroy();
+    });
     relay.stderr.resume();
     const closed = new Promise((resolve) => relay.once('close', resolve));
     return { relay, closed };
@@ -819,7 +824,13 @@ test('parallel local launches start empty and preserve session project paths', {
   assert.notEqual(...dirs);
 });
 
-test('slow pipe stops each batch at false and preserves mixed lines through exit', { timeout: 15000 }, async (t) => {
+// Windows stdio pipes write synchronously, so relay stdout never reports
+// backpressure there; these tests exercise the POSIX async-pipe path.
+const backpressureSkip = process.platform === 'win32'
+  ? 'Windows stdout pipes are synchronous and do not expose backpressure'
+  : false;
+
+test('slow pipe stops each batch at false and preserves mixed lines through exit', { timeout: 15000, skip: backpressureSkip }, async (t) => {
   function line(i) {
     const text = i + '-' + 'x'.repeat(2048);
     return i % 2 ? text : JSON.stringify({ jsonrpc: '2.0', id: i, result: text });
@@ -865,7 +876,7 @@ test('slow pipe stops each batch at false and preserves mixed lines through exit
   assert.equal(lines[4096], '{"final":true}');
 });
 
-test('slow pipe delivers cancellation before the queued agent output finishes', { timeout: 15000 }, async (t) => {
+test('slow pipe delivers cancellation before the queued agent output finishes', { timeout: 15000, skip: backpressureSkip }, async (t) => {
   const { home, start } = localFixture(t, `
     const fs = require('node:fs');
     const path = require('node:path');
@@ -986,13 +997,9 @@ for (const action of ['EOF', ...(process.platform === 'win32' ? [] : ['SIGTERM']
   });
 }
 
-test('child exit while blocked waits for the last response and drain', { timeout: 10000 }, async (t) => {
+test('child exit while blocked waits for the last response and drain', { timeout: 10000, skip: backpressureSkip }, async (t) => {
   const { start } = localFixture(t, `
-    // Wait for the first write to land before queueing the final line so a
-    // Windows pipe write is not left pending behind the blocked relay.
-    process.stdout.write('x'.repeat(1024 * 1024) + '\\n', () => {
-      process.stdout.write('{"id":42,"result":"last"}\\n');
-    });
+    process.stdout.write('x'.repeat(1024 * 1024) + '\\n{"id":42,"result":"last"}\\n');
   `);
   const { relay, closed } = start();
   let diagnostics = '';
