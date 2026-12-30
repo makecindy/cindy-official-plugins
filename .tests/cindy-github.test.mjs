@@ -564,7 +564,7 @@ test('runtime, catalog and settings tables have identical keys and placeholders 
 
 test('every message key referenced by code or settings.html exists in the tables', () => {
   const runtime = createRuntime().context.MESSAGES;
-  const mainKeys = [...githubSource.matchAll(/\bt\('(\w+)'/g)].map((m) => m[1]);
+  const mainKeys = [...githubSource.matchAll(/\b(?:t\(|tForLocale\([^,\n]+,\s*)'(\w+)'/g)].map((m) => m[1]);
   assert.ok(mainKeys.length >= 30);
   for (const key of mainKeys) assert.ok(Object.hasOwn(runtime.en, key), `main.js ${key}`);
   const usedMain = new Set([...mainKeys, 'required']);
@@ -15878,8 +15878,10 @@ test('same-session published PR follow-up carries publishFixAuth in prompt and p
     for (const legacyPrompt of legacyPrompts) {
       assert.equal(rt.context.isCardFollowPrompt(legacyPrompt, card, dir), true);
     }
-    assert.equal(rt.context.extractCardIdFromFollowPrompt(legacyPrompts[0]), card.id);
-    assert.equal(rt.context.extractCardIdFromFollowPrompt(legacyPrompts[2]), card.id);
+    for (const prompt of legacyPrompts.filter((value) => value.includes(card.id))) {
+      assert.equal(rt.context.extractCardIdFromFollowPrompt(prompt), card.id);
+      assert.equal(rt.context.isCardFollowPrompt(prompt, { ...card, id: 'other-card' }, dir), false);
+    }
   }
 });
 
