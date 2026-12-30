@@ -9,6 +9,9 @@
 /* global cindy, console */
 
 const MANAGED_MEDIA_URL_RE = /^cindy-media:\/\/blobs\/([0-9a-f]{64})(\.[a-z0-9]{1,10})$/;
+const LEGACY_IMAGE_URL_RE = /^xdt-image:\/\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/([A-Za-z0-9][A-Za-z0-9._-]{0,127}\.[A-Za-z0-9]{1,10})$/;
+const UNCONFIGURED_MODEL_MESSAGE =
+  'Art 当前没有配置模型，请先告知用户并询问这次使用哪个模型，等待用户回答后再继续，不要自行选择。';
 const MEDIA_REQUIREMENTS = {
   'image.generate': { type: 'image', input: ['text'], output: 'image', label: '出图' },
   'image.edit': { type: 'image', input: ['text', 'image'], output: 'image', label: '改图' },
@@ -141,14 +144,69 @@ function resolveConfiguredModel(models, defaultModelId, defaultProviderId, confi
   }) || models[0] || null;
 }
 
+function preferPersonalProviders(models) {
+  const personal = [];
+  const cindyModels = [];
+  for (let index = 0; index < models.length; index += 1) {
+    const candidate = models[index];
+    if (!candidate || typeof candidate.id !== 'string' || !candidate.id.trim()) continue;
+    if (candidate.providerId === 'xd') cindyModels.push(candidate);
+    else personal.push(candidate);
+  }
+  return personal.concat(cindyModels);
+}
+
+function formatModelChoice(model) {
+  const choice = { modelId: model.id };
+  if (typeof model.name === 'string' && model.name.trim()) choice.name = model.name.trim();
+  if (typeof model.providerId === 'string' && model.providerId.trim()) {
+    choice.providerId = model.providerId.trim();
+  }
+  if (typeof model.providerName === 'string' && model.providerName.trim()) {
+    choice.providerName = model.providerName.trim();
+  }
+  return choice;
+}
+
+function distinctModelIds(models) {
+  const ids = [];
+  for (let index = 0; index < models.length; index += 1) {
+    const id = models[index] && models[index].id;
+    if (typeof id === 'string' && id && ids.indexOf(id) === -1) ids.push(id);
+  }
+  return ids;
+}
+
+async function listAvailableModels(invocationCapability) {
+  const requirement = MEDIA_REQUIREMENTS[invocationCapability];
+  try {
+    const catalog = await readMediaCatalog(requirement.type);
+    const compatible = preferPersonalProviders(catalog.models).filter(function (candidate) {
+      return supportsCapability(candidate, invocationCapability);
+    });
+    return {
+      availableModels: compatible.map(formatModelChoice),
+      catalogUnavailable: false,
+    };
+  } catch (_error) {
+    return { availableModels: [], catalogUnavailable: true };
+  }
+}
+
 async function readArtModel(invocationCapability, preferences) {
   const requirement = MEDIA_REQUIREMENTS[invocationCapability];
   const override = readModelOverride(preferences, invocationCapability);
   if (!override) {
-    throw new Error('Art 当前没有配置模型，请先告知用户并询问这次使用哪个模型，等待用户回答后再继续，不要自行选择。');
+    const listed = await listAvailableModels(invocationCapability);
+    return {
+      kind: 'needs_model_selection',
+      availableModels: listed.availableModels,
+      catalogUnavailable: listed.catalogUnavailable,
+    };
   }
   if (override && override.providerId) {
     return {
+      kind: 'selected',
       modelId: override.modelId.trim(),
       providerId: override.providerId.trim(),
     };
@@ -170,7 +228,7 @@ async function readArtModel(invocationCapability, preferences) {
       '当前没有可用的' + (requirement.type === 'image' ? '图片' : '视频') + '模型',
     );
   }
-  return { modelId: model.id, providerId: model.providerId };
+  return { kind: 'selected', modelId: model.id, providerId: model.providerId };
 }
 
 function supportsCapability(model, capability) {
@@ -191,6 +249,29 @@ function supportsCapability(model, capability) {
   );
 }
 
+function resolveMatchedExplicitModel(matches, invocationCapability, requested, requireSingleId) {
+  const requirement = MEDIA_REQUIREMENTS[invocationCapability];
+  const compatible = matches.filter(function (candidate) {
+    return supportsCapability(candidate, invocationCapability);
+  });
+  if (compatible.length === 0) {
+    throw new Error('模型「' + requested + '」未声明支持' + requirement.label + '所需的输入输出模态');
+  }
+  if (requireSingleId) {
+    const ids = distinctModelIds(compatible);
+    if (ids.length > 1) {
+      throw new Error(
+        '模型「' + requested + '」匹配到多个候选模型，请使用精确模型 ID：' + ids.slice(0, 10).join('、'),
+      );
+    }
+  }
+  return {
+    kind: 'selected',
+    modelId: compatible[0].id,
+    providerId: compatible[0].providerId,
+  };
+}
+
 async function selectedModel(args, invocationCapability) {
   const requirement = MEDIA_REQUIREMENTS[invocationCapability];
   if (!requirement) throw new Error('Art 不认识媒体能力：' + invocationCapability);
@@ -200,16 +281,69 @@ async function selectedModel(args, invocationCapability) {
     return readArtModel(invocationCapability, await readPreferences());
   }
 
-  const models = (await readMediaCatalog(requirement.type)).models;
+  const ordered = preferPersonalProviders((await readMediaCatalog(requirement.type)).models);
   const modelId = explicitModelId;
-  const model = models.find(function (candidate) {
-    return candidate && candidate.id === modelId;
+  const lower = modelId.toLowerCase();
+
+  const exactMatches = ordered.filter(function (candidate) {
+    return candidate.id === modelId;
   });
-  if (!model) throw new Error('模型「' + modelId + '」当前不可用');
-  if (!supportsCapability(model, invocationCapability)) {
-    throw new Error('模型「' + modelId + '」未声明支持' + requirement.label + '所需的输入输出模态');
+  if (exactMatches.length > 0) {
+    return resolveMatchedExplicitModel(exactMatches, invocationCapability, modelId, false);
   }
-  return { modelId: modelId, providerId: model.providerId };
+
+  const lowerIdMatches = ordered.filter(function (candidate) {
+    return candidate.id.toLowerCase() === lower;
+  });
+  if (lowerIdMatches.length > 0) {
+    return resolveMatchedExplicitModel(lowerIdMatches, invocationCapability, modelId, true);
+  }
+
+  const providerPrefixedMatches = ordered.filter(function (candidate) {
+    return (
+      typeof candidate.providerId === 'string' &&
+      candidate.providerId &&
+      (candidate.providerId + '/' + candidate.id).toLowerCase() === lower
+    );
+  });
+  if (providerPrefixedMatches.length > 0) {
+    return resolveMatchedExplicitModel(providerPrefixedMatches, invocationCapability, modelId, true);
+  }
+
+  const nameMatches = ordered.filter(function (candidate) {
+    return typeof candidate.name === 'string' && candidate.name.trim().toLowerCase() === lower;
+  });
+  if (nameMatches.length > 0) {
+    return resolveMatchedExplicitModel(nameMatches, invocationCapability, modelId, true);
+  }
+
+  if (lower.indexOf('/') === -1) {
+    const suffix = '/' + lower;
+    const suffixMatches = ordered.filter(function (candidate) {
+      return candidate.id.toLowerCase().endsWith(suffix);
+    });
+    if (suffixMatches.length > 0) {
+      return resolveMatchedExplicitModel(suffixMatches, invocationCapability, modelId, true);
+    }
+  }
+
+  const availableIds = distinctModelIds(
+    ordered.filter(function (candidate) {
+      return supportsCapability(candidate, invocationCapability);
+    }),
+  );
+  if (availableIds.length > 0) {
+    throw new Error(
+      '模型「' + modelId + '」当前不可用。当前可用于' + requirement.label + '的模型：' + availableIds.slice(0, 10).join('、'),
+    );
+  }
+  throw new Error('模型「' + modelId + '」当前不可用');
+}
+
+function isManagedMediaUrl(value) {
+  if (typeof value !== 'string') return false;
+  if (MANAGED_MEDIA_URL_RE.test(value)) return true;
+  return LEGACY_IMAGE_URL_RE.test(value) && value.indexOf('..') === -1;
 }
 
 function sourceMedia(args, maxItems) {
@@ -221,10 +355,11 @@ function sourceMedia(args, maxItems) {
   }
   const normalized = [];
   for (let index = 0; index < urls.length; index += 1) {
-    if (typeof urls[index] !== 'string' || !MANAGED_MEDIA_URL_RE.test(urls[index])) {
+    const raw = typeof urls[index] === 'string' ? urls[index].trim() : urls[index];
+    if (!isManagedMediaUrl(raw)) {
       throw new Error('源图地址不合法:' + String(urls[index]));
     }
-    normalized.push(urls[index]);
+    normalized.push(raw);
   }
   return {
     managedMediaUrls: normalized,
@@ -255,6 +390,21 @@ async function returnArtRequest(msg, capability, options) {
   } catch (error) {
     return failCall(msg.callId, String((error && error.message) || error));
   }
+  if (selected.kind === 'needs_model_selection') {
+    await finishCall(msg.callId, {
+      status: 'needs_model_selection',
+      capability: capability,
+      action: 'ask_user_to_select_model',
+      message: UNCONFIGURED_MODEL_MESSAGE,
+      note:
+        selected.availableModels.length > 0
+          ? '本次未返回创作参数（无 request），请勿直接调用 Cindy Core media。请基于 availableModels 列出可用模型让用户选择，待用户回复后再以对应的 model 参数重新调用本工具（同一模型跨渠道时可传 providerId/modelId）；用户也可以在 Art 插件设置页保存默认模型。'
+          : '本次未返回创作参数（无 request），请勿直接调用 Cindy Core media。请告知用户 Art 当前没有配置模型，并引导用户在 Cindy 模型设置或 Art 插件设置页配置可用模型后重试。',
+      availableModels: selected.availableModels,
+      ...(selected.catalogUnavailable ? { catalogUnavailable: true } : {}),
+    });
+    return;
+  }
   const aspectRatio = optionalString(args, 'aspectRatio');
   const qualityIntent = optionalString(args, 'tier');
   const request = {
@@ -267,11 +417,13 @@ async function returnArtRequest(msg, capability, options) {
   if (qualityIntent) request.qualityIntent = qualityIntent;
   if (capability === 'image.generate' || capability === 'image.edit') {
     for (const key of ['aspectRatio', 'size', 'resolution', 'quality']) {
-      if (args[key] !== undefined && (typeof args[key] !== 'string' || !args[key].trim())) {
-        return failCall(msg.callId, key + ' 必须是非空字符串');
+      if (args[key] !== undefined && args[key] !== null) {
+        if (typeof args[key] !== 'string') {
+          return failCall(msg.callId, key + ' 必须是非空字符串');
+        }
+        const value = args[key].trim();
+        if (value) request[key === 'aspectRatio' ? 'aspectRatioIntent' : key] = value;
       }
-      const value = optionalString(args, key);
-      if (value) request[key === 'aspectRatio' ? 'aspectRatioIntent' : key] = value;
     }
   }
   if (references) request.referenceMedia = references;

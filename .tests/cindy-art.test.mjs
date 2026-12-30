@@ -785,16 +785,22 @@ test('Art settings provider selection disambiguates duplicate model ids', async 
   assert.equal(result.result.request.providerId, 'openai');
 });
 
-test('without a saved model Art asks the user which model to use', async () => {
+test('without a saved model Art returns structured model-selection guidance instead of failing', async () => {
   const catalogs = mediaCatalogsForPreferences({ 'image.generate': 'catalog-default' });
   const harness = createHarness({}, catalogs);
 
   const result = await harness.call('gen_image', { prompt: 'a cat' });
 
-  assert.equal(result.ok, false);
-  assert.match(result.message, /没有配置模型.*询问.*哪个模型.*等待用户回答/);
-  assert.equal(result.result, undefined);
-  assert.deepEqual(harness.fetches, ['/kv']);
+  assert.equal(result.ok, true);
+  assert.equal(result.result.status, 'needs_model_selection');
+  assert.equal(result.result.capability, 'image.generate');
+  assert.equal(result.result.action, 'ask_user_to_select_model');
+  assert.match(result.result.message, /没有配置模型.*询问.*哪个模型.*等待用户回答/);
+  assert.equal(result.result.request, undefined);
+  assert.deepEqual(structuredClone(result.result.availableModels), [
+    { modelId: 'catalog-default', name: 'catalog-default', providerId: 'xd' },
+  ]);
+  assert.deepEqual(harness.fetches, ['/kv', '/media-models?type=image']);
 });
 
 test('a saved model tuple is not replaced when absent from the public catalog', async () => {
@@ -860,27 +866,49 @@ test('configuration read failures stop the call rather than silently selecting a
   }
 });
 
-test('unconfigured tools ask the user instead of choosing a catalog model', async () => {
+test('unconfigured tools return capability-filtered availableModels with personal providers first', async () => {
   const catalogs = {
     image: [
-      { id: 'image-shared', providerId: 'other-provider', modalities: { input: ['text'], output: ['image'] } },
-      { id: 'image-shared', providerId: 'xd', modalities: { input: ['text'], output: ['image'] } },
-      { id: 'image-edit', providerId: 'edit-provider', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'image-shared', name: 'Shared Cindy', providerId: 'xd', modalities: { input: ['text'], output: ['image'] } },
+      { id: 'image-shared', name: 'Shared Personal', providerId: 'other-provider', modalities: { input: ['text'], output: ['image'] } },
+      { id: 'image-edit', name: 'Image Edit', providerId: 'edit-provider', modalities: { input: ['text', 'image'], output: ['image'] } },
     ],
     video: [
-      { id: 'video-default', providerId: 'xd', modalities: { input: ['text'], output: ['video'] } },
-      { id: 'video-edit', providerId: 'video-provider', modalities: { input: ['text', 'image'], output: ['video'] } },
+      { id: 'video-default', name: 'Video Cindy', providerId: 'xd', modalities: { input: ['text'], output: ['video'] } },
+      { id: 'video-edit', name: 'Video Edit', providerId: 'video-provider', modalities: { input: ['text', 'image'], output: ['video'] } },
     ],
   };
   const harness = createHarness({}, catalogs, null, {
     defaults: { image: { modelId: 'image-shared', providerId: 'xd' } },
   });
+  const expectedModels = {
+    gen_image: ['image-shared:other-provider', 'image-edit:edit-provider', 'image-shared:xd'],
+    edit_image: ['image-edit:edit-provider'],
+    gen_video: ['video-edit:video-provider', 'video-default:xd'],
+    edit_video: ['video-edit:video-provider'],
+  };
   for (const tool of ['gen_image', 'edit_image', 'gen_video', 'edit_video']) {
     const result = await harness.call(tool, { prompt: 'check compatible default', images: [`cindy-media://blobs/${'a'.repeat(64)}.png`] });
-    assert.equal(result.ok, false, tool);
-    assert.match(result.message, /没有配置模型.*询问.*哪个模型/);
-    assert.equal(result.result, undefined);
+    assert.equal(result.ok, true, tool);
+    assert.equal(result.result.status, 'needs_model_selection', tool);
+    assert.match(result.result.message, /没有配置模型.*询问.*哪个模型/);
+    assert.equal(result.result.request, undefined, tool);
+    assert.deepEqual(
+      structuredClone(result.result.availableModels).map((entry) => `${entry.modelId}:${entry.providerId}`),
+      expectedModels[tool],
+      tool,
+    );
   }
+});
+
+test('unconfigured tools still return structured guidance when media catalog is unavailable', async () => {
+  const harness = createHarness({}, { image: [], video: [] }, 'http-503');
+  const result = await harness.call('gen_image', { prompt: 'a cat' });
+  assert.equal(result.ok, true);
+  assert.equal(result.result.status, 'needs_model_selection');
+  assert.equal(result.result.request, undefined);
+  assert.deepEqual(structuredClone(result.result.availableModels), []);
+  assert.equal(result.result.catalogUnavailable, true);
 });
 
 test('legacy model-only selections do not silently switch to an unrelated default', async () => {
@@ -954,13 +982,18 @@ test('Art logs media catalog HTTP failures and returns one user-facing state', a
 });
 
 for (const tool of ['gen_image', 'edit_image']) {
-  test(tool + ' rejects malformed explicit aspect ratios but preserves omission and trimmed values', async () => {
+  test(tool + ' ignores empty or null optional aspect ratios while rejecting non-string values', async () => {
     const harness = createHarness(
       { imageModelId: 'image-model', imageModelProviderId: 'xd' },
       imageCatalogForTests(),
     );
     const args = { prompt: 'wallpaper', images: ['cindy-media://blobs/' + 'a'.repeat(64) + '.png'] };
-    for (const aspectRatio of ['', '   ', '\t\n', null, 169, {}, []]) {
+    for (const aspectRatio of ['', '   ', '\t\n', null]) {
+      const result = await harness.call(tool, { ...args, aspectRatio });
+      assert.equal(result.ok, true);
+      assert.equal(result.result.request.aspectRatioIntent, undefined);
+    }
+    for (const aspectRatio of [169, {}, [], true]) {
       const result = await harness.call(tool, { ...args, aspectRatio });
       assert.equal(result.ok, false);
       assert.equal(result.message, 'aspectRatio 必须是非空字符串');
@@ -1006,9 +1039,93 @@ test('omitted native parameters remain unspecified; malformed explicit values fa
     { imageModelId: 'image-model', imageModelProviderId: 'xd' },
     imageCatalogForTests(),
   );
-  const result = await harness.call('gen_image', { prompt: 'cat' });
+  const result = await harness.call('gen_image', { prompt: 'cat', size: '', resolution: null, quality: '   ' });
+  assert.equal(result.ok, true);
   for (const key of ['size', 'resolution', 'quality', 'aspectRatioIntent']) {
     assert.equal(result.result.request[key], undefined);
   }
   assert.equal((await harness.call('gen_image', { prompt: 'cat', size: 2048 })).ok, false);
+});
+
+test('explicit model matching supports case-insensitive id, provider/id, unique name and short id suffix', async () => {
+  const catalogs = {
+    image: [
+      { id: 'openai/gpt-image-2', name: 'GPT Image 2', providerId: 'xd', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'openai/gpt-image-2', name: 'GPT Image 2', providerId: 'openai', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'google/nano-banana-pro', name: 'Nano Banana Pro', providerId: 'xd', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'vendor-a/shared-tail', name: 'Ambiguous Name', providerId: 'a', modalities: { input: ['text'], output: ['image'] } },
+      { id: 'vendor-b/shared-tail', name: 'Ambiguous Name', providerId: 'b', modalities: { input: ['text'], output: ['image'] } },
+    ],
+    video: [],
+  };
+  const harness = createHarness({}, catalogs);
+
+  const exactPrefersPersonal = await harness.call('gen_image', { prompt: 'cat', model: 'openai/gpt-image-2' });
+  assert.equal(exactPrefersPersonal.ok, true);
+  assert.equal(exactPrefersPersonal.result.request.modelId, 'openai/gpt-image-2');
+  assert.equal(exactPrefersPersonal.result.request.providerId, 'openai');
+
+  const byCase = await harness.call('gen_image', { prompt: 'cat', model: 'GOOGLE/NANO-BANANA-PRO' });
+  assert.equal(byCase.ok, true);
+  assert.equal(byCase.result.request.modelId, 'google/nano-banana-pro');
+  assert.equal(byCase.result.request.providerId, 'xd');
+
+  const byProviderPrefix = await harness.call('gen_image', { prompt: 'cat', model: 'xd/openai/gpt-image-2' });
+  assert.equal(byProviderPrefix.ok, true);
+  assert.equal(byProviderPrefix.result.request.modelId, 'openai/gpt-image-2');
+  assert.equal(byProviderPrefix.result.request.providerId, 'xd');
+
+  const byName = await harness.call('gen_image', { prompt: 'cat', model: 'nano banana pro' });
+  assert.equal(byName.ok, true);
+  assert.equal(byName.result.request.modelId, 'google/nano-banana-pro');
+
+  const byShortId = await harness.call('gen_image', { prompt: 'cat', model: 'gpt-image-2' });
+  assert.equal(byShortId.ok, true);
+  assert.equal(byShortId.result.request.modelId, 'openai/gpt-image-2');
+  assert.equal(byShortId.result.request.providerId, 'openai');
+
+  const ambiguousName = await harness.call('gen_image', { prompt: 'cat', model: 'Ambiguous Name' });
+  assert.equal(ambiguousName.ok, false);
+  assert.match(ambiguousName.message, /匹配到多个候选模型.*vendor-a\/shared-tail.*vendor-b\/shared-tail/);
+
+  const ambiguousSuffix = await harness.call('gen_image', { prompt: 'cat', model: 'shared-tail' });
+  assert.equal(ambiguousSuffix.ok, false);
+  assert.match(ambiguousSuffix.message, /匹配到多个候选模型.*vendor-a\/shared-tail.*vendor-b\/shared-tail/);
+
+  const missing = await harness.call('gen_image', { prompt: 'cat', model: 'does-not-exist' });
+  assert.equal(missing.ok, false);
+  assert.match(missing.message, /当前不可用.*当前可用于出图的模型.*openai\/gpt-image-2/);
+});
+
+test('edit tools accept legacy xdt-image:// URLs and reject traversal or non-managed URLs', async () => {
+  const harness = createHarness(
+    { imageModelId: 'image-model', imageModelProviderId: 'xd' },
+    imageCatalogForTests(),
+  );
+  const valid = await harness.call('edit_image', {
+    prompt: 'restyle',
+    images: [' xdt-image://session-123/photo_1.png ', 'xdt-image://feishu-media-images/abc.webp'],
+  });
+  assert.equal(valid.ok, true);
+  assert.deepEqual(structuredClone(valid.result.request.referenceMedia.managedMediaUrls), [
+    'xdt-image://session-123/photo_1.png',
+    'xdt-image://feishu-media-images/abc.webp',
+  ]);
+
+  for (const invalidUrl of [
+    'xdt-image://session..1/photo.png',
+    'xdt-image://session-1/a..b.png',
+    'xdt-image://session-1/sub/photo.png',
+    'xdt-image://session-1/photo.png?x=1',
+    'xdt-video://session-1/clip.mp4',
+    'https://example.com/a.png',
+    '/tmp/local.png',
+  ]) {
+    const rejected = await harness.call('edit_image', {
+      prompt: 'restyle',
+      images: [invalidUrl],
+    });
+    assert.equal(rejected.ok, false, invalidUrl);
+    assert.match(rejected.message, /源图地址不合法/);
+  }
 });
