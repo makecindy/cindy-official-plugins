@@ -1739,6 +1739,106 @@ test('同一任务里每款游戏只在第一次自动打开右侧栏，明确�
   assert.deepEqual(upgraded.opened, [open('single')]);
 });
 
+test('在另一台电脑上打开 Studio 时，页面和安全策略都改用那台电脑的地址，伪造的地址不认', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-remote-studio-'));
+  fs.writeFileSync(path.join(tmp, 'game.json'), '{"title":"Remote game"}');
+  fs.writeFileSync(path.join(tmp, 'index.html'), '<title>Remote game</title>');
+  const worker = startWorker(tmp);
+  try {
+    const preview = await worker.request('preview/start', { workdir: tmp });
+    const studio = new URL(preview.studioUrl).origin;
+    const [feed, content] = preview.studioOrigins;
+    assert.deepEqual([feed, new URL(preview.mobilePreviewUrl).origin], [studio.replace('localhost', '127.0.0.1'), feed]);
+    const remote = { [studio]: 'http://cindy-0000000000000001.localhost:50001', [feed]: 'http://cindy-0000000000000002.localhost:50002', [content]: 'http://cindy-0000000000000003.localhost:50003' };
+    const load = async (url, linked) => {
+      const response = await fetch(url, { headers: linked ? { 'X-Cindy-Linked-Origins': typeof linked === 'string' ? linked : JSON.stringify(linked) } : {} });
+      return { status: response.status, csp: response.headers.get('content-security-policy') || '', body: await response.text() };
+    };
+    const pages = linked => Promise.all([
+      load(preview.studioUrl, linked),
+      load(`${feed}/_studio/feed?game=${preview.gameKey}`, linked),
+      load(`${content}/${preview.gameKey}/dev/index.html`, linked),
+    ]);
+    const check = ([page, app, game], at) => {
+      assert.ok([page, app, game].every(r => r.status === 200));
+      assert.ok(page.body.includes(`const FEED_ORIGIN = "${at[feed]}"`) && page.body.includes(`const MOCK_ORIGIN = "${at[content]}"`));
+      assert.ok(app.body.includes(`${at[content]}/${preview.gameKey}/dev/index.html`));
+      assert.match(game.csp, new RegExp(`frame-ancestors ${at[studio]} ${at[feed]}(;|$)`));
+      assert.ok(game.csp.includes(`${at[content]}/${preview.gameKey}/dev/`));
+    };
+    const local = Object.fromEntries(Object.keys(remote).map(origin => [origin, origin]));
+    const opened = await pages(remote);
+    check(opened, remote);
+    for (const { body, csp } of opened) for (const origin of Object.keys(remote)) assert.equal((body + csp).includes(origin), false, origin);
+    check(await pages(), local);
+    for (const forged of [
+      { ...remote, [content]: 'https://attacker.example' },
+      { ...remote, [feed]: 'http://cindy-0000000000000002.localhost:50002/ https://attacker.example' },
+      { [studio]: remote[studio] },
+      'not json', 'null',
+    ]) check(await pages(forged), local);
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('每个打开 Studio 的按钮在远程电脑上打开的页面和本地一样，手机和旧版 Cindy 保持原来的方式', async () => {
+  const origins = ['http://127.0.0.1:8792', 'http://127.0.0.1:8793'];
+  const states = {
+    preview: { kind: 'preview', workdir: '/w', sessionId: 'task', data: { gameDir: '/w/game', title: 'Game', view: 'single', preset: 'iphone', runtimeMode: 'sandbox' } },
+    cover: { kind: 'cover', workdir: '/w', sessionId: 'task', data: { gameDir: '/w/game', title: 'Game', studioUrl: 'http://localhost:8792/_studio/', draft: { id: 'd1' } } },
+    publish: { kind: 'publish-cover', workdir: '/w', sessionId: 'task', args: {}, data: { gameDir: '/w/game', version: 'v1', current: 'cover.webp' } },
+  };
+  // 新版电脑、手机、旧版 Cindy 对同一个请求的答复
+  const devices = {
+    local: request => request.computer || request.mobilePageId ? { ok: false } : { ok: true },
+    computer: request => request.computer ? { ok: true, openedOn: 'computer' } : { ok: true },
+    phone: request => request.url ? { ok: true } : { ok: false, errorCode: 'HOST_NOT_READY' },
+    older: request => request.url ? { ok: true } : { ok: false, errorCode: 'INVALID_REQUEST' },
+  };
+  const click = async (kind, actionId, device) => {
+    const requests = [], cards = [], saved = {};
+    let dispatch;
+    const cindy = {
+      request: async () => ({ ok: true, context: { uiLocale: 'zh-CN' } }),
+      preview: async request => { requests.push(JSON.parse(JSON.stringify(request))); return devices[device](request); },
+      send: async msg => { if (msg.type === 'card-update') cards.push(msg.html); return { ok: true }; },
+      onHostMessage: fn => { dispatch = fn; },
+      node: { request: async ({ method, params }) => {
+        if (method === 'card/get') return { ok: true, result: { state: structuredClone(states[kind]) } };
+        if (method === 'card/save') saved.state = JSON.parse(JSON.stringify(params.state));
+        const at = (view, mode = 'sandbox') => `http://localhost:8792/_studio/?view=${view}&mode=${mode}`;
+        return { ok: true, result: method !== 'preview/start' ? {} : {
+          ok: true, gameDir: '/w/game', title: 'Game', view: params.view || 'single', preset: 'iphone', runtimeMode: params.runtimeMode || 'sandbox',
+          studioUrl: at(params.view || 'single'), wallUrl: at('wall'), mockSdkUrl: at('single', 'mock-sdk'), studioOrigins: origins,
+          mobilePreviewUrl: 'http://127.0.0.1:8792/_m/index.html', remoteWallUrl: 'http://127.0.0.1:8792/_mv/wall.html',
+        } };
+      } },
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy, URL });
+    await dispatch({ type: 'event', name: 'card-action', callId: 'card', sessionId: 'task', actionId, ...(device === 'local' ? {} : { mobilePageId: 'page' }) });
+    assert.equal(requests.length, 1, `${actionId} ${device}`);
+    return { request: requests[0], card: cards.at(-1), saved: saved.state };
+  };
+  const phonePage = { open_phone: '/_m/index.html', open_single: '/_m/index.html', open_wall: '/_mv/wall.html' };
+  for (const [kind, actionId] of [
+    ['preview', 'open_phone'], ['preview', 'open_single'], ['preview', 'open_wall'], ['preview', 'open_mocksdk'], ['cover', 'open_look'], ['publish', 'cover_preview'],
+  ]) {
+    const local = await click(kind, actionId, 'local');
+    assert.deepEqual(local.request.linkedOrigins, origins);
+    const computer = await click(kind, actionId, 'computer');
+    assert.deepEqual(computer.request.computer, local.request, actionId);
+    assert.equal(computer.card, local.card, actionId);
+    assert.deepEqual(computer.saved, local.saved, actionId);
+    for (const device of ['phone', 'older']) {
+      const { request, card } = await click(kind, actionId, device);
+      assert.equal(request.url && new URL(request.url).pathname, phonePage[actionId]);
+      assert.match(card, phonePage[actionId] ? /已在你点按钮的设备上打开/ : /电脑/);
+    }
+  }
+});
+
 test('旧预览卡从绑定的游戏恢复评审墙，并在点击设备打开', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-old-preview-card-'));
   const gameDir = path.join(tmp, 'game');

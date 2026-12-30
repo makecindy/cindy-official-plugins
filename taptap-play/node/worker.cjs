@@ -574,6 +574,15 @@ async function listenPair(shellSrv, contentSrv, startPort = 8792) {
   throw new Error('无可用本地端口启动预览服');
 }
 
+// 在另一台电脑上打开时，Cindy 给每个本机地址换一个那台电脑能访问的地址，并在请求头里告诉我们。页面里的链接和安全策略都要用换过的地址。
+const REMOTE_ORIGIN_RE = /^http:\/\/cindy-[0-9a-f]{16}\.localhost:\d{1,5}$/;
+function pageOrigins(req, own) {
+  let linked;
+  try { linked = JSON.parse(req.headers['x-cindy-linked-origins']); } catch { return own; }
+  const seen = Object.entries(own).map(([name, origin]) => [name, linked?.[origin]]);
+  return seen.every(([, origin]) => typeof origin === 'string' && REMOTE_ORIGIN_RE.test(origin)) ? Object.fromEntries(seen) : own;
+}
+
 async function ensureStudioServer(gameDir) {
   const key = fs.realpathSync(gameDir);
   if (studios.has(key)) {
@@ -663,6 +672,12 @@ async function startStudioServer(key) {
     };
   };
 
+  const originsFor = req => pageOrigins(req, {
+    studio: `http://localhost:${shellPort}`,
+    feed: `http://127.0.0.1:${shellPort}`,
+    content: `http://127.0.0.1:${contentPort}`,
+  });
+
   const readGameMeta = () => {
     const cfg = readJsonSafe(path.join(key, 'game.json')) || {};
     return {
@@ -678,7 +693,8 @@ async function startStudioServer(key) {
   };
 
   // 预览界面是真实的 App（app-shell.cjs）。连不上且没存过时才用 mock-sdk.cjs 的简化外壳。
-  async function serveFeed(req, res, url, runtimeMode, entryUrl) {
+  async function serveFeed(req, res, url, runtimeMode, entryPath) {
+    const { studio: studioOrigin, content: contentOrigin } = originsFor(req);
     const q = url.searchParams;
     const meta = readGameMeta();
     const firstParty = runtimeMode === 'mock-sdk';
@@ -691,20 +707,19 @@ async function startStudioServer(key) {
     if (feed) {
       const device = Object.hasOwn(policy.STUDIO_DEVICES, q.get('device')) ? policy.STUDIO_DEVICES[q.get('device')] : {};
       const coverPath = previewCoverPath(meta.raw);
-      const contentOrigin = `http://127.0.0.1:${contentPort}`;
       const config = {
-        entry: new URL(entryUrl + (device.touch === false ? '' : '?_touch=1'), contentOrigin).href,
+        entry: new URL(entryPath + (device.touch === false ? '' : '?_touch=1'), contentOrigin).href,
         meta: { ...meta.raw, ...localizedMeta(key, lang), title: localizedMeta(key, lang).title || meta.title },
         lang, labels: {}, ...(coverPath ? { cover: contentOrigin + sandboxPath + coverPath.split('/').map(encodeURIComponent).join('/') } : {}),
         workbench: { id: `studio-${gameKey}`, viewport, device, lang, guides, rail, sameOrigin: firstParty, saveMaxBytes: firstParty ? 1024 * 1024 : policy.SAVE_MAX_BYTES },
       };
       const extra = firstParty ? renderFirstPartySdk({ game: meta, lang, initialAchievements }) : local;
-      res.writeHead(200, appFeedHeaders({ contentOrigin, studioOrigin: `http://localhost:${shellPort}` }));
+      res.writeHead(200, appFeedHeaders({ contentOrigin, studioOrigin }));
       res.end(req.method === 'HEAD' ? undefined : renderAppFeed(feed, config, extra));
       return;
     }
     const html = renderFeedHostHtml({
-      game: meta, saveKey: gameKey, entryUrl, runtimeMode, viewportId: viewport, lang,
+      game: meta, saveKey: gameKey, entryUrl: contentOrigin + entryPath, runtimeMode, viewportId: viewport, lang,
       showSafe: guides, showRail: rail, keepRail: !!meta.raw.keepRail, initialAchievements,
     });
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -732,7 +747,7 @@ async function startStudioServer(key) {
         res.writeHead(302, { Location: `http://127.0.0.1:${shellPort}/_studio/feed${url.search}` }).end();
         return;
       }
-      await serveFeed(req, res, url, 'sandbox', `http://127.0.0.1:${contentPort}${sandboxPath}index.html`);
+      await serveFeed(req, res, url, 'sandbox', sandboxPath + 'index.html');
       return;
     }
 
@@ -809,12 +824,13 @@ async function startStudioServer(key) {
         return;
       }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': "frame-ancestors 'none'" });
+      const origins = originsFor(req);
       res.end(renderStudioWorkbenchHtml({
         ui: url.searchParams.get('ui'),
         gameKey,
         studioToken,
-        feedOrigin: `http://127.0.0.1:${shellPort}`,
-        mockOrigin: `http://127.0.0.1:${contentPort}`,
+        feedOrigin: origins.feed,
+        mockOrigin: origins.content,
       }));
       return;
     }
@@ -948,8 +964,9 @@ async function startStudioServer(key) {
       res.writeHead(403).end('Forbidden');
       return;
     }
-    const prefix = `http://${contentHost}${sandboxPath}`;
-    const parents = [`http://localhost:${shellPort}`, `http://127.0.0.1:${shellPort}`];
+    const origins = originsFor(req);
+    const prefix = origins.content + sandboxPath;
+    const parents = [origins.studio, origins.feed];
     const sec = sandboxSecurityHeaders(prefix, parents);
 
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -1151,6 +1168,8 @@ async function handlePreviewStart(params) {
     preset,
     runtimeMode,
     studioUrl,
+    // Studio 页面里还会用到的本机地址，在另一台电脑上打开时要一起接通
+    studioOrigins: [`http://127.0.0.1:${srv.shellPort}`, srv.contentOrigin],
     wallUrl: `${srv.shellOrigin}/_studio/?game=${gk}&view=wall&mode=${encodeURIComponent(runtimeMode)}`,
     mockSdkUrl: `${srv.shellOrigin}/_studio/?game=${gk}&view=${encodeURIComponent(view)}&preset=${encodeURIComponent(preset)}&mode=mock-sdk`,
     // 宿主在电脑上取文件，用 127.0.0.1（localhost 可能先解析到 ::1，而服务只监听 IPv4）
