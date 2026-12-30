@@ -421,7 +421,7 @@ test('kiro-acp.js reports startup diagnostics on stderr and keeps stdout clean w
   await new Promise((resolve) => relay.once('close', resolve));
 
   assert.equal(stdout, '', 'stdout must stay reserved for ACP JSON-RPC');
-  assert.match(stderr, /starting .*kiro-cli acp/);
+  assert.match(stderr, /starting .*kiro-cli(?:\.cmd)? acp/);
   assert.match(stderr, /kiro-cli started \(pid \d+\)/);
   assert.match(stderr, /has not sent any ACP output/);
   if (process.platform !== 'win32') assert.match(stderr, /received SIGTERM/);
@@ -847,7 +847,7 @@ test('slow pipe stops each batch at false and preserves mixed lines through exit
         JSON.stringify({ peak, pauses, violations, limit: out.writableHighWaterMark })));
     }
   `);
-  const { relay, closed } = start({ NODE_OPTIONS: `--require "${probe}"` });
+  const { relay, closed } = start({ NODE_OPTIONS: `--require "${probe.split(path.sep).join('/')}"` });
   const chunks = [];
   for await (const chunk of relay.stdout) {
     chunks.push(chunk);
@@ -904,7 +904,7 @@ test('slow pipe delivers cancellation before the queued agent output finishes', 
       process.on('exit', () => fs.writeFileSync(${JSON.stringify(statsFile)}, JSON.stringify({ observed, violations })));
     }
   `);
-  const { relay, closed } = start({ NODE_OPTIONS: `--require "${probe}"` });
+  const { relay, closed } = start({ NODE_OPTIONS: `--require "${probe.split(path.sep).join('/')}"` });
   const deadline = Date.now() + 5000;
   // Leave the real stdout pipe unread until a write reports backpressure.
   while (!fs.existsSync(blocked) && Date.now() < deadline) {
@@ -988,7 +988,11 @@ for (const action of ['EOF', ...(process.platform === 'win32' ? [] : ['SIGTERM']
 
 test('child exit while blocked waits for the last response and drain', { timeout: 10000 }, async (t) => {
   const { start } = localFixture(t, `
-    process.stdout.write('x'.repeat(1024 * 1024) + '\\n{"id":42,"result":"last"}\\n');
+    // Wait for the first write to land before queueing the final line so a
+    // Windows pipe write is not left pending behind the blocked relay.
+    process.stdout.write('x'.repeat(1024 * 1024) + '\\n', () => {
+      process.stdout.write('{"id":42,"result":"last"}\\n');
+    });
   `);
   const { relay, closed } = start();
   let diagnostics = '';

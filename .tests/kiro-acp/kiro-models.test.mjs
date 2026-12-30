@@ -11,9 +11,18 @@ const kiroModels = require('../../kiro-acp/kiro-models.js');
 
 function makeMockAcpBinary(t, jsSource) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-models-test-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const children = new Set();
+  t.after(async () => {
+    await Promise.all(Array.from(children, (child) => (
+      child.exitCode !== null || child.signalCode !== null
+        ? Promise.resolve()
+        : new Promise((resolve) => child.once('close', resolve))
+    )));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   const kiroPath = writeMockKiro(dir, jsSource);
-  return { dir, kiroPath };
+  const onSpawn = (child) => { children.add(child); };
+  return { dir, kiroPath, onSpawn };
 }
 
 test('parses V3 configOptions (grouped models, efforts, and modes)', () => {
@@ -104,7 +113,7 @@ test('parses V2 legacy session/new models and modes fallback', () => {
 });
 
 test('listModels probes mock V3 ACP server including per-model effort switching', async (t) => {
-  const { kiroPath, dir } = makeMockAcpBinary(t, `
+  const { kiroPath, dir, onSpawn } = makeMockAcpBinary(t, `
     const readline = require('node:readline');
     const rl = readline.createInterface({ input: process.stdin });
     const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
@@ -139,7 +148,7 @@ test('listModels probes mock V3 ACP server including per-model effort switching'
     });
   `);
 
-  const result = await kiroModels.listModels({}, { kiroPath, cwd: dir, probeTimeoutMs: 10_000 });
+  const result = await kiroModels.listModels({}, { kiroPath, cwd: dir, probeTimeoutMs: 10_000, onSpawn });
   assert.equal(result.supported, true);
   assert.equal(result.sessionId, 's1');
   assert.deepEqual(result.modes, ['default', 'plan']);
@@ -151,7 +160,7 @@ test('listModels probes mock V3 ACP server including per-model effort switching'
 });
 
 test('listModels returns not-signed-in on ACP -32000 Authentication required error', async (t) => {
-  const { kiroPath, dir } = makeMockAcpBinary(t, `
+  const { kiroPath, dir, onSpawn } = makeMockAcpBinary(t, `
     const readline = require('node:readline');
     const rl = readline.createInterface({ input: process.stdin });
     const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
@@ -165,12 +174,12 @@ test('listModels returns not-signed-in on ACP -32000 Authentication required err
     });
   `);
 
-  const result = await kiroModels.listModels({}, { kiroPath, cwd: dir, probeTimeoutMs: 10_000 });
+  const result = await kiroModels.listModels({}, { kiroPath, cwd: dir, probeTimeoutMs: 10_000, onSpawn });
   assert.deepEqual(result, { supported: false, reason: 'not-signed-in' });
 });
 
 test('listModels captures async config_option_update with _meta.kiro efforts, omits plan-only modes, and deletes temp session', async (t) => {
-  const { kiroPath, dir } = makeMockAcpBinary(t, `
+  const { kiroPath, dir, onSpawn } = makeMockAcpBinary(t, `
     const readline = require('node:readline');
     const rl = readline.createInterface({ input: process.stdin });
     const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
@@ -225,7 +234,7 @@ test('listModels captures async config_option_update with _meta.kiro efforts, om
     });
   `);
 
-  const result = await kiroModels.listModels({}, { kiroPath, cwd: dir, probeTimeoutMs: 10_000, modelUpdateWaitMs: 3_000 });
+  const result = await kiroModels.listModels({}, { kiroPath, cwd: dir, probeTimeoutMs: 10_000, modelUpdateWaitMs: 3_000, onSpawn });
   assert.equal(result.supported, true);
   assert.equal(result.sessionId, undefined, 'deleted probe session should not be persisted');
   assert.equal(result.modes, undefined, 'plan-only mode list should be omitted');
@@ -236,7 +245,7 @@ test('listModels captures async config_option_update with _meta.kiro efforts, om
 });
 
 test('listModels combines a real-shaped CLI catalog with ACP models with and without descriptions', async t => {
-  const { kiroPath, dir } = makeMockAcpBinary(t, `
+  const { kiroPath, dir, onSpawn } = makeMockAcpBinary(t, `
     if (process.argv.includes('--list-models')) {
       console.log(JSON.stringify({ models: [
         { model_id: 'auto', model_name: 'Auto', context_window_tokens: 1000000 },
@@ -254,7 +263,7 @@ test('listModels combines a real-shaped CLI catalog with ACP models with and wit
     }
   `);
   const result = await kiroModels.listModels({}, {
-    kiroPath, cwd: dir, env: testEnv(homeEnv(dir)), probeTimeoutMs: 5000,
+    kiroPath, cwd: dir, env: testEnv(homeEnv(dir)), probeTimeoutMs: 5000, onSpawn,
   });
   assert.deepEqual(result.models.map(m => [m.id, m.description]), [
     ['auto', '1M ctx'], ['claude-test', '0.5x credits · Balanced'],
@@ -262,14 +271,14 @@ test('listModels combines a real-shaped CLI catalog with ACP models with and wit
 });
 
 test('#746 a structured throttle on session/new does not sign the model probe out', async (t) => {
-  const { kiroPath } = makeMockAcpBinary(t, [
+  const { kiroPath, onSpawn } = makeMockAcpBinary(t, [
     "require('node:readline').createInterface({ input: process.stdin }).on('line', line => {",
     '  const { id, method } = JSON.parse(line);',
     "  const error = { code: -32000, message: 'Internal error', data: { reason: 'USER_REQUEST_RATE_EXCEEDED' } };",
     "  console.log(JSON.stringify(method === 'initialize' ? { id, result: {} } : { id, error }));",
     '});',
   ].join('\n'));
-  await assert.rejects(kiroModels.listModels({}, { kiroPath, skipCliCatalog: true }), { code: -32000 });
+  await assert.rejects(kiroModels.listModels({}, { kiroPath, skipCliCatalog: true, onSpawn }), { code: -32000 });
 });
 
 test('verifyExistingSession waits for ACP exit before removing its private cwd', async (t) => {
@@ -350,7 +359,7 @@ test('verifyExistingSession preserves ACP verification results if temporary clea
 });
 
 test('listModels auto-answers v3 _kiro/terminal/shell_type during probing', async (t) => {
-  const { kiroPath, dir } = makeMockAcpBinary(t, `
+  const { kiroPath, dir, onSpawn } = makeMockAcpBinary(t, `
     const readline = require('node:readline');
     const rl = readline.createInterface({ input: process.stdin });
     const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
@@ -379,7 +388,7 @@ test('listModels auto-answers v3 _kiro/terminal/shell_type during probing', asyn
     });
   `);
 
-  const result = await kiroModels.listModels({}, { kiroPath, cwd: dir, probeTimeoutMs: 10_000 });
+  const result = await kiroModels.listModels({}, { kiroPath, cwd: dir, probeTimeoutMs: 10_000, onSpawn });
   assert.equal(result.supported, true);
   assert.equal(result.models.length, 1);
   assert.match(result.models[0].description, /^shell=(zsh|bash|fish|sh|powershell)$/);
