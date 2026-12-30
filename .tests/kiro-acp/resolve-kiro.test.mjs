@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
+import { fixturePath, homeEnv, writeMockKiro } from './platform-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const resolveKiro = require('../../kiro-acp/resolve-kiro.js');
@@ -15,9 +16,8 @@ function makeMockKiro(t, scriptBody) {
   const home = path.join(dir, 'home');
   fs.mkdirSync(binDir, { recursive: true });
   fs.mkdirSync(home, { recursive: true });
-  const kiroPath = path.join(binDir, 'kiro-cli');
-  fs.writeFileSync(kiroPath, `#!/bin/sh\n${scriptBody}\n`, { mode: 0o755 });
-  return { dir, binDir, home, kiroPath, env: { HOME: home, PATH: `${binDir}:/usr/bin:/bin` } };
+  const kiroPath = writeMockKiro(binDir, scriptBody);
+  return { dir, binDir, home, kiroPath, env: { ...homeEnv(home), PATH: fixturePath(binDir) } };
 }
 
 test('clearUsageCache removes cached usage and retry state files', (t) => {
@@ -100,7 +100,9 @@ test('parseWhoamiOutput distinguishes signed-in, signed-out, and unknown', () =>
 test('detectKiro reports not-signed-in when CLI works but whoami says Not logged in', async (t) => {
   const { env, kiroPath } = makeMockKiro(
     t,
-    'if [ "$1" = "--version" ]; then echo "kiro-cli 3.8.2"; exit 0; fi\nif [ "$1" = "whoami" ]; then echo "Not logged in"; exit 1; fi\nexit 0',
+    `const cmd = process.argv[2];
+    if (cmd === '--version') console.log('kiro-cli 3.8.2');
+    else if (cmd === 'whoami') { console.log('Not logged in'); process.exitCode = 1; }`,
   );
   const res = await resolveKiro.detectKiro({ env: { ...env, KIRO_API_KEY: 'ignored-test-value' }, locale: 'zh-CN' });
   assert.equal(res.available, false);
@@ -115,7 +117,9 @@ test('detectKiro reports not-signed-in when CLI works but whoami says Not logged
 test('detectKiro reports available when whoami succeeds', async (t) => {
   const { env, kiroPath } = makeMockKiro(
     t,
-    'if [ "$1" = "--version" ]; then echo "kiro-cli 3.8.2"; exit 0; fi\nif [ "$1" = "whoami" ]; then echo \'{"username":"dawei"}\'; exit 0; fi\nexit 0',
+    `const cmd = process.argv[2];
+    if (cmd === '--version') console.log('kiro-cli 3.8.2');
+    else if (cmd === 'whoami') console.log('{"username":"dawei"}');`,
   );
   const res = await resolveKiro.detectKiro({ env, locale: 'en' });
   assert.equal(res.available, true);
@@ -128,13 +132,14 @@ test('detectKiro reports available when whoami succeeds', async (t) => {
 test('chooseKiro validates, saves, uses custom path, and clearChosenKiro resets it', async (t) => {
   const { env, kiroPath, dir } = makeMockKiro(
     t,
-    'if [ "$1" = "--version" ]; then echo "kiro-cli 3.8.2"; exit 0; fi\nif [ "$1" = "whoami" ]; then echo \'{"email":"user@example.test"}\'; exit 0; fi\nexit 0',
+    `const cmd = process.argv[2];
+    if (cmd === '--version') console.log('kiro-cli 3.8.2');
+    else if (cmd === 'whoami') console.log('{"email":"user@example.test"}');`,
   );
 
   assert.equal((await resolveKiro.chooseKiro('relative/kiro-cli', { env })).error, 'invalid-path');
 
-  const wrongName = path.join(dir, 'other-tool');
-  fs.writeFileSync(wrongName, '#!/bin/sh\necho 1.0.0\n', { mode: 0o755 });
+  const wrongName = writeMockKiro(dir, `console.log('kiro-cli 1.0.0');`, { name: 'other-tool' });
   assert.equal((await resolveKiro.chooseKiro(wrongName, { env })).error, 'not-kiro');
 
   assert.equal((await resolveKiro.chooseKiro(path.join(dir, 'missing', 'kiro-cli'), { env })).error, 'not-found');
@@ -229,7 +234,7 @@ test('Windows falls back to the profile only when LOCALAPPDATA is missing', () =
 test('engine mode defaults to auto, persists valid modes, and falls back safely on invalid files', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-engine-mode-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const options = { env: { HOME: dir } };
+  const options = { env: homeEnv(dir) };
 
   assert.equal(resolveKiro.readEngineMode(options), 'auto');
   assert.deepEqual(resolveKiro.writeEngineMode('v2', options), { ok: true, mode: 'v2' });
@@ -249,11 +254,16 @@ test('engine mode defaults to auto, persists valid modes, and falls back safely 
 });
 
 test('detect shares only equivalent pending probes and localizes each response', async t => {
-  const { env, home } = makeMockKiro(t, [
-    'echo "$1" >> "$HOME/log"',
-    'sleep 0.05',
-    'if [ "$1" = "--version" ]; then echo "kiro-cli 1.2.3"; else echo "Not logged in"; exit 1; fi',
-  ].join('\n'));
+  const { env, home } = makeMockKiro(t, `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const cmd = process.argv[2] || '';
+    fs.appendFileSync(path.join(process.env.HOME || process.env.USERPROFILE, 'log'), cmd + '\\n');
+    setTimeout(() => {
+      if (cmd === '--version') console.log('kiro-cli 1.2.3');
+      else { console.error('Not logged in'); process.exitCode = 1; }
+    }, 50);
+  `);
   const detect = opts => resolveKiro.detectKiro({ env, ...opts });
   const log = () => fs.readFileSync(path.join(home, 'log'), 'utf8').trim().split('\n');
   const [en, zh] = await Promise.all([detect({ locale: 'en' }), detect({ locale: 'zh-CN' })]);
@@ -275,7 +285,7 @@ test('extra scan expires, respects environment and rechecks executability', t =>
   const { env, home, kiroPath } = makeMockKiro(t, 'exit 0');
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
-  const extra = path.join(home, '.kiro', 'bin', 'kiro-cli');
+  const extra = path.join(home, '.kiro', 'bin', path.basename(kiroPath));
   const find = () => resolveKiro.findKiroCandidates({ env });
   assert.equal(find()[0], kiroPath);
   fs.mkdirSync(path.dirname(extra), { recursive: true });
@@ -284,19 +294,32 @@ test('extra scan expires, respects environment and rechecks executability', t =>
   assert.ok(!find().includes(extra));
   now++;
   assert.ok(find().includes(extra));
-  fs.chmodSync(extra, 0o644);
-  assert.ok(!find().includes(extra));
-  fs.chmodSync(extra, 0o755);
-  env.PATH = '/usr/bin:/bin';
+  if (process.platform === 'win32') {
+    fs.renameSync(extra, extra + '.disabled');
+    assert.ok(!find().includes(extra));
+    fs.renameSync(extra + '.disabled', extra);
+  } else {
+    fs.chmodSync(extra, 0o644);
+    assert.ok(!find().includes(extra));
+    fs.chmodSync(extra, 0o755);
+  }
+  env.PATH = process.platform === 'win32'
+    ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32')
+    : '/usr/bin:/bin';
   assert.equal(resolveKiro.resolveKiroLaunchChoice({ env }).path, extra);
   fs.unlinkSync(extra);
   assert.notEqual(resolveKiro.resolveKiroLaunchChoice({ env }).path, extra);
 });
 
 test('replacement binaries must pass version validation before whoami', async t => {
-  const { env, kiroPath, home } = makeMockKiro(t, 'echo "kiro-cli 1.2.3"');
+  const { env, kiroPath, home } = makeMockKiro(t, `console.log('kiro-cli 1.2.3');`);
   await resolveKiro.detectKiro({ env });
-  fs.writeFileSync(kiroPath, '#!/bin/sh\necho "$1" >> "$HOME/log"\necho invalid\n');
+  writeMockKiro(path.dirname(kiroPath), `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    fs.appendFileSync(path.join(process.env.HOME || process.env.USERPROFILE, 'log'), (process.argv[2] || '') + '\\n');
+    console.log('invalid');
+  `);
   await resolveKiro.detectKiro({ env });
   assert.equal(fs.readFileSync(path.join(home, 'log'), 'utf8'), '--version\n');
 });

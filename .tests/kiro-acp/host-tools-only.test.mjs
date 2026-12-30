@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
+import { fixturePath, homeEnv, linkDirectorySync, linkFileSync, testEnv, writeMockKiroWrapper } from './platform-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const bridge = require('../../kiro-acp/bridge.js');
@@ -632,14 +633,11 @@ test('kiro-acp.js host-tools-only launch binds storageDirectory, isolates tempor
   const storageDir = path.join(dir, 'host-storage');
   const reportPath = path.join(dir, 'mock-report.jsonl');
   for (const d of [binDir, home, dataDir]) fs.mkdirSync(d, { recursive: true });
-  const symlinkFixture = process.platform !== 'win32';
   const outsideAgentPath = path.join(dir, 'outside-agent.json');
-  if (symlinkFixture) {
-    fs.writeFileSync(outsideAgentPath, '{"outside":true}\n');
-    const seededAgentsDir = path.join(storageDir, 'workspace', '.kiro', 'agents');
-    fs.mkdirSync(seededAgentsDir, { recursive: true });
-    fs.symlinkSync(outsideAgentPath, path.join(seededAgentsDir, 'cindy-remote.json'));
-  }
+  fs.writeFileSync(outsideAgentPath, '{"outside":true}\n');
+  const seededAgentsDir = path.join(storageDir, 'workspace', '.kiro', 'agents');
+  fs.mkdirSync(seededAgentsDir, { recursive: true });
+  linkFileSync(outsideAgentPath, path.join(seededAgentsDir, 'cindy-remote.json'));
 
   const mockScript = path.join(dir, 'mock-kiro.cjs');
   fs.writeFileSync(mockScript, `
@@ -735,18 +733,16 @@ test('kiro-acp.js host-tools-only launch binds storageDirectory, isolates tempor
     });
     rl.on('close', () => process.exit(0));
   `);
-  const kiroBin = path.join(binDir, 'kiro-cli');
-  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}" "$@"\n`, { mode: 0o755 });
+  writeMockKiroWrapper(binDir, mockScript);
 
   const relay = spawn(process.execPath, [entryPath, '--cindy-remote-workspace', '--cindy-host-tools-only'], {
-    env: {
-      ...process.env,
-      HOME: home,
+    env: testEnv({
+      ...homeEnv(home),
       KIRO_DATA_DIR: dataDir,
       KIRO_API_KEY: 'host-key',
-      PATH: `${binDir}:/usr/bin:/bin`,
+      PATH: fixturePath(binDir),
       MOCK_REPORT: reportPath,
-    },
+    }),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stderr = '';
@@ -818,10 +814,8 @@ test('kiro-acp.js host-tools-only launch binds storageDirectory, isolates tempor
   const storedAgent = path.join(storageDir, 'workspace', '.kiro', 'agents', 'cindy-remote.json');
   assert.equal(fs.existsSync(storedAgent), true);
   assert.equal(JSON.parse(fs.readFileSync(storedAgent, 'utf8')).includeMcpJson, false);
-  if (symlinkFixture) {
-    assert.equal(fs.readFileSync(outsideAgentPath, 'utf8'), '{"outside":true}\n');
-    assert.equal(fs.lstatSync(storedAgent).isSymbolicLink(), false);
-  }
+  assert.equal(fs.readFileSync(outsideAgentPath, 'utf8'), '{"outside":true}\n');
+  assert.equal(fs.lstatSync(storedAgent).isSymbolicLink(), false);
   assert.equal(fs.existsSync(path.dirname(newReport.kiroHome)), false, 'ephemeral sandbox must be cleaned up while storageDirectory is preserved');
 });
 
@@ -868,23 +862,20 @@ test('kiro-acp.js host-tools-only allows fresh-process load/resume only for cont
   seed('bucket10', 'sess_duplicate');
   seed('bucket11', 'sess_no_index', { indexLines: null });
 
-  const symlinkFixture = process.platform !== 'win32';
-  if (symlinkFixture) {
-    const outsideSession = path.join(outsideDir, 'linked-session');
-    fs.mkdirSync(outsideSession, { recursive: true });
-    fs.writeFileSync(path.join(outsideSession, 'session.json'), JSON.stringify({ id: 'sess_symlink_dir' }) + '\n');
-    seed('bucket07', 'sess_symlink_dir', { indexLines: null });
-    fs.rmSync(path.join(storageDir, 'sessions', 'bucket07', 'sess_symlink_dir'), { recursive: true, force: true });
-    fs.symlinkSync(outsideSession, path.join(storageDir, 'sessions', 'bucket07', 'sess_symlink_dir'), 'dir');
-    fs.writeFileSync(
-      path.join(storageDir, 'session-index', 'bucket07.jsonl'),
-      JSON.stringify({ op: 'add', sessionPath: 'bucket07/sess_symlink_dir', at: 1 }) + '\n',
-    );
-    seed('bucket08', 'sess_symlink_index', { indexLines: null });
-    const outsideIndex = path.join(outsideDir, 'bucket08.jsonl');
-    fs.writeFileSync(outsideIndex, JSON.stringify({ op: 'add', sessionPath: 'bucket08/sess_symlink_index', at: 1 }) + '\n');
-    fs.symlinkSync(outsideIndex, path.join(storageDir, 'session-index', 'bucket08.jsonl'), 'file');
-  }
+  const outsideSession = path.join(outsideDir, 'linked-session');
+  fs.mkdirSync(outsideSession, { recursive: true });
+  fs.writeFileSync(path.join(outsideSession, 'session.json'), JSON.stringify({ id: 'sess_symlink_dir' }) + '\n');
+  seed('bucket07', 'sess_symlink_dir', { indexLines: null });
+  fs.rmSync(path.join(storageDir, 'sessions', 'bucket07', 'sess_symlink_dir'), { recursive: true, force: true });
+  linkDirectorySync(outsideSession, path.join(storageDir, 'sessions', 'bucket07', 'sess_symlink_dir'));
+  fs.writeFileSync(
+    path.join(storageDir, 'session-index', 'bucket07.jsonl'),
+    JSON.stringify({ op: 'add', sessionPath: 'bucket07/sess_symlink_dir', at: 1 }) + '\n',
+  );
+  seed('bucket08', 'sess_symlink_index', { indexLines: null });
+  const outsideIndex = path.join(outsideDir, 'bucket08.jsonl');
+  fs.writeFileSync(outsideIndex, JSON.stringify({ op: 'add', sessionPath: 'bucket08/sess_symlink_index', at: 1 }) + '\n');
+  linkFileSync(outsideIndex, path.join(storageDir, 'session-index', 'bucket08.jsonl'));
 
   const mockScript = path.join(dir, 'mock-kiro.cjs');
   fs.writeFileSync(mockScript, `
@@ -936,11 +927,10 @@ test('kiro-acp.js host-tools-only allows fresh-process load/resume only for cont
     });
     rl.on('close', () => process.exit(0));
   `);
-  const kiroBin = path.join(binDir, 'kiro-cli');
-  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}" "$@"\n`, { mode: 0o755 });
+  writeMockKiroWrapper(binDir, mockScript);
 
   const relay = spawn(process.execPath, [entryPath, '--cindy-remote-workspace', '--cindy-host-tools-only'], {
-    env: { ...process.env, HOME: home, PATH: `${binDir}:/usr/bin:/bin`, MOCK_REPORT: reportPath },
+    env: testEnv({ ...homeEnv(home), PATH: fixturePath(binDir), MOCK_REPORT: reportPath }),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stderr = '';
@@ -982,11 +972,9 @@ test('kiro-acp.js host-tools-only allows fresh-process load/resume only for cont
     const res = await ask(nextId++, 'session/load', sessionId);
     assert.equal(res.error.code, -32602, `${sessionId} must be rejected as not contained`);
   }
-  if (symlinkFixture) {
-    for (const sessionId of ['sess_symlink_dir', 'sess_symlink_index']) {
-      const res = await ask(nextId++, 'session/resume', sessionId);
-      assert.equal(res.error.code, -32602, `${sessionId} must be rejected as a symlink escape`);
-    }
+  for (const sessionId of ['sess_symlink_dir', 'sess_symlink_index']) {
+    const res = await ask(nextId++, 'session/resume', sessionId);
+    assert.equal(res.error.code, -32602, `${sessionId} must be rejected as a symlink or junction escape`);
   }
   const mismatch = await ask(nextId++, 'session/load', 'sess_mismatch_response');
   assert.equal(mismatch.error.code, -32603);
@@ -1035,9 +1023,9 @@ test('kiro-acp.js host-tools-only launch refuses invalid storageDirectory withou
     });
     rl.on('close', () => process.exit(0));
   `);
-  fs.writeFileSync(path.join(binDir, 'kiro-cli'), `#!/bin/sh\nexec "${process.execPath}" "${mockScript}" "$@"\n`, { mode: 0o755 });
+  writeMockKiroWrapper(binDir, mockScript);
   const relay = spawn(process.execPath, [entryPath, '--cindy-remote-workspace', '--cindy-host-tools-only'], {
-    env: { ...process.env, HOME: home, PATH: `${binDir}:/usr/bin:/bin` },
+    env: testEnv({ ...homeEnv(home), PATH: fixturePath(binDir) }),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const client = startLineClient(relay);
@@ -1060,7 +1048,7 @@ test('kiro-acp.js host-tools-only launch refuses invalid storageDirectory withou
   const outside = path.join(dir, 'outside');
   fs.mkdirSync(storageBad, { recursive: true });
   fs.mkdirSync(outside, { recursive: true });
-  fs.symlinkSync(outside, path.join(storageBad, 'sessions'), process.platform === 'win32' ? 'junction' : 'dir');
+  linkDirectorySync(outside, path.join(storageBad, 'sessions'));
   relay.stdin.write(JSON.stringify({
     jsonrpc: '2.0',
     id: 3,

@@ -4,13 +4,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fixturePath, homeEnv, testEnv, writeMockKiro } from './platform-fixture.mjs';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 const workerPath = path.join(root, 'kiro-acp', 'worker.js');
 
 function startWorker(t, env) {
   const child = spawn(process.execPath, [workerPath], {
-    env: { ...process.env, ...env },
+    env: testEnv(env),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let buf = '';
@@ -67,7 +68,7 @@ function mockCli() {
   const path = require('node:path');
   const args = process.argv.slice(2);
   const cmd = args[0];
-  const home = process.env.HOME || '';
+  const home = process.env.HOME || process.env.USERPROFILE || '';
   const label = path.basename(home);
   if (process.env.CALL_LOG) {
     fs.appendFileSync(process.env.CALL_LOG, JSON.stringify({ label, args }) + '\n');
@@ -141,12 +142,7 @@ function makeFixture(t, env = {}) {
   const mockDir = path.join(rootDir, 'mock');
   const log = path.join(rootDir, 'calls.log');
   for (const dir of [bin, home, mockDir]) fs.mkdirSync(dir, { recursive: true });
-  const binPath = path.join(bin, 'kiro-cli');
-  fs.writeFileSync(
-    binPath,
-    '#!' + process.execPath + '\n(' + mockCli.toString() + ')();\n',
-    { mode: 0o755 },
-  );
+  const binPath = writeMockKiro(bin, '(' + mockCli.toString() + ')();');
   t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
   const control = (name, value) => {
     const file = path.join(mockDir, name);
@@ -165,8 +161,8 @@ function makeFixture(t, env = {}) {
   const cacheFile = path.join(cacheRoot, 'usage-cache.json');
   const retryFile = path.join(cacheRoot, 'usage-retry.json');
   const launch = (extraEnv = {}) => startWorker(t, {
-    HOME: home,
-    PATH: bin + ':/usr/bin:/bin',
+    ...homeEnv(home),
+    PATH: fixturePath(bin),
     MOCK_DIR: mockDir,
     CALL_LOG: log,
     ...env,
@@ -210,7 +206,7 @@ function previewNotifications(worker) {
   return worker.notifications.filter((message) => message.method === 'cindy/harness-usage-preview');
 }
 
-async function waitFor(predicate, timeoutMs = 2000) {
+async function waitFor(predicate, timeoutMs = 5000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (predicate()) return;
@@ -356,9 +352,11 @@ test('stale fallback is rejected beyond the 24h maximum stale window', async (t)
 test('usage probe timeout records backoff and returns stale data when available', async (t) => {
   const fixture = makeFixture(t);
   fixture.control('used', '100');
-  const worker = fixture.launch({ KIRO_ACP_USAGE_PROBE_TIMEOUT_MS: '150' });
-  const seed = await worker.call(1, 'usageDetail', {});
+  const seedWorker = fixture.launch();
+  const seed = await seedWorker.call(1, 'usageDetail', {});
   assert.equal(seed.result.ok, true);
+  await seedWorker.close();
+  const worker = fixture.launch({ KIRO_ACP_USAGE_PROBE_TIMEOUT_MS: '150' });
 
   fixture.control('mode', 'hang');
   const timedOut = await worker.call(2, 'usageDetail', { force: true });
@@ -677,7 +675,7 @@ test('usage preview coalesces with an existing read and emits one preview per re
   assert.equal((await worker.call(1, 'usageDetail', {})).result.ok, true);
   const oldAt = ageUsageCache(fixture, 2 * 60 * 60 * 1000);
   fixture.control('mode', 'slow');
-  fixture.control('delay', '250');
+  fixture.control('delay', '1200');
   fixture.control('used', '400');
   const callsBefore = fixture.chatCalls().length;
 
@@ -696,8 +694,10 @@ test('usage preview coalesces with an existing read and emits one preview per re
 test('usage preview timeout returns -32001, respects timeout backoff, and retryTimedOutUsage bypasses it', async (t) => {
   const fixture = makeFixture(t);
   fixture.control('used', '100');
+  const seedWorker = fixture.launch();
+  assert.equal((await seedWorker.call(1, 'usageDetail', {})).result.ok, true);
+  await seedWorker.close();
   const worker = fixture.launch({ KIRO_ACP_USAGE_PROBE_TIMEOUT_MS: '150' });
-  assert.equal((await worker.call(1, 'usageDetail', {})).result.ok, true);
   const oldAt = ageUsageCache(fixture, 2 * 60 * 60 * 1000);
   fixture.control('mode', 'hang');
 
