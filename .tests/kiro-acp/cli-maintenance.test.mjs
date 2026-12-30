@@ -7,6 +7,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { createRequire } from 'node:module';
+import { fixturePath, homeEnv, testEnv, writeMockKiro } from './platform-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, '..', '..');
@@ -34,7 +35,7 @@ function makeFakeChild() {
 
 function startWorker(env) {
   const child = spawn(process.execPath, [workerPath], {
-    env: { ...process.env, ...env },
+    env: testEnv(env),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let buf = '';
@@ -363,42 +364,42 @@ test('worker cliMaintenance checks, updates, redacts logs, and handles cancel', 
   const slowMarker = path.join(dir, 'slow-update');
   fs.writeFileSync(versionFile, '3.10.0');
 
-  const kiroBin = path.join(binDir, 'kiro-cli');
-  const script = `#!/bin/sh
-if [ "$1" = "--version" ]; then
-  echo "kiro-cli $(cat "${versionFile}")"
-  exit 0
-fi
-if [ "$1" = "update" ] && [ "$2" = "--check" ]; then
-  v=$(cat "${versionFile}")
-  if [ "$v" = "3.10.0" ]; then
-    echo "Checking for updates..."
-    echo "Update available: 3.10.0 → 3.11.0"
-  else
-    echo "Already on the latest version ($v)"
-  fi
-  exit 0
-fi
-if [ "$1" = "update" ]; then
-  if [ -f "${slowMarker}" ]; then
-    echo "Slow update starting"
-    sleep 30
-    exit 0
-  fi
-  echo "Downloading from https://user:secretpass@example.test/pkg"
-  echo "Authorization: Bearer supersecret123456"
-  echo "token=abc123"
-  printf '\\033[32mUpdated\\033[0m\\n'
-  echo "3.11.0" > "${versionFile}"
-  exit 0
-fi
-exit 0
-`;
-  fs.writeFileSync(kiroBin, script, { mode: 0o755 });
+  const kiroBin = writeMockKiro(binDir, `
+    const fs = require('node:fs');
+    const versionFile = ${JSON.stringify(versionFile)};
+    const slowMarker = ${JSON.stringify(slowMarker)};
+    const args = process.argv.slice(2);
+    if (args[0] === '--version') {
+      console.log('kiro-cli ' + fs.readFileSync(versionFile, 'utf8').trim());
+      return;
+    }
+    if (args[0] === 'update' && args[1] === '--check') {
+      const current = fs.readFileSync(versionFile, 'utf8').trim();
+      if (current === '3.10.0') {
+        console.log('Checking for updates...');
+        console.log('Update available: 3.10.0 → 3.11.0');
+      } else {
+        console.log('Already on the latest version (' + current + ')');
+      }
+      return;
+    }
+    if (args[0] === 'update') {
+      if (fs.existsSync(slowMarker)) {
+        console.log('Slow update starting');
+        setInterval(() => {}, 1000);
+        return;
+      }
+      console.log('Downloading from https://user:secretpass@example.test/pkg');
+      console.log('Authorization: Bearer supersecret123456');
+      console.log('token=abc123');
+      process.stdout.write('\\u001b[32mUpdated\\u001b[0m\\n');
+      fs.writeFileSync(versionFile, '3.11.0');
+    }
+  `);
 
   const worker = startWorker({
-    HOME: home,
-    PATH: `${binDir}:/usr/bin:/bin`,
+    ...homeEnv(home),
+    PATH: fixturePath(binDir),
   });
   t.after(() => {
     try { worker.child.kill('SIGKILL'); } catch { /* already exited */ }
@@ -487,36 +488,31 @@ test('worker refuses to verify an update against a different resolved installati
   fs.mkdirSync(binB, { recursive: true });
   fs.mkdirSync(home, { recursive: true });
   const updatedMarker = path.join(dir, 'updated');
-  const kiA = path.join(binA, 'kiro-cli');
-  fs.writeFileSync(kiA, `#!/bin/sh
-if [ "$1" = "--version" ]; then
-  if [ -f "${updatedMarker}" ]; then
-    exit 1
-  fi
-  echo "kiro-cli 1.0.0"
-  exit 0
-fi
-if [ "$1" = "update" ] && [ "$2" = "--check" ]; then
-  echo "Update available: 1.0.0 → 1.0.1"
-  exit 0
-fi
-if [ "$1" = "update" ]; then
-  echo "Updated installation A"
-  touch "${updatedMarker}"
-  exit 0
-fi
-exit 0
-`, { mode: 0o755 });
-  fs.writeFileSync(path.join(binB, 'kiro-cli'), `#!/bin/sh
-if [ "$1" = "--version" ]; then
-  echo "kiro-cli 9.9.9"
-fi
-exit 0
-`, { mode: 0o755 });
+  const kiA = writeMockKiro(binA, `
+    const fs = require('node:fs');
+    const args = process.argv.slice(2);
+    if (args[0] === '--version') {
+      if (fs.existsSync(${JSON.stringify(updatedMarker)})) process.exit(1);
+      console.log('kiro-cli 1.0.0');
+      return;
+    }
+    if (args[0] === 'update' && args[1] === '--check') {
+      console.log('Update available: 1.0.0 → 1.0.1');
+      return;
+    }
+    if (args[0] === 'update') {
+      console.log('Updated installation A');
+      fs.writeFileSync(${JSON.stringify(updatedMarker)}, '1');
+    }
+  `);
+  writeMockKiro(binB, `
+    const args = process.argv.slice(2);
+    if (args[0] === '--version') console.log('kiro-cli 9.9.9');
+  `);
 
   const worker = startWorker({
-    HOME: home,
-    PATH: `${binA}:${binB}:/usr/bin:/bin`,
+    ...homeEnv(home),
+    PATH: fixturePath(binA, binB),
   });
   t.after(() => {
     try { worker.child.kill('SIGKILL'); } catch { /* already exited */ }

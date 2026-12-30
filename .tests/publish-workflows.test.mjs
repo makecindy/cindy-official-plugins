@@ -1531,3 +1531,73 @@ test('sync-eval-bank.mjs updates default bank, preview fixture across upgrades, 
   );
 });
 
+
+test('kiro-acp cross-platform matrix runs only for kiro changes and stays read-only', (t) => {
+  const step = prWorkflow.match(/      - name: Detect kiro-acp cross-platform changes\n([\s\S]*?)(?=\n      - name:)/)?.[1];
+  assert.ok(step, 'workflow must contain the kiro-acp cross-platform detector');
+  assert.match(prWorkflow, /    outputs:\n      kiro: \$\{\{ steps\.kiro\.outputs\.changed \}\}/);
+  const source = step.split('        run: |\n')[1];
+  assert.ok(source, 'kiro detector must contain an executable shell script');
+  const script = source.split('\n').map((line) => line.replace(/^          /, '')).join('\n');
+
+  const job = prWorkflow.split('\n  kiro-cross-platform:\n')[1];
+  assert.ok(job, 'workflow must define the kiro-cross-platform job');
+  assert.match(job, /needs: changed-plugins/);
+  assert.match(job, /if: needs\.changed-plugins\.outputs\.kiro == 'true'/);
+  assert.match(job, /runs-on: \$\{\{ matrix\.os \}\}/);
+  assert.match(job, /timeout-minutes: 20/);
+  assert.match(job, /os:\n          - macos-latest\n          - windows-latest/);
+  assert.match(job, /permissions:\n      contents: read/);
+  assert.match(job, /actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1/);
+  assert.match(job, /persist-credentials: false/);
+  assert.doesNotMatch(job, /secrets\.|id-token: write|pull_request_target/);
+  assert.match(job, /node --test \.tests\/kiro-acp\.test\.mjs/);
+
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'cindy-kiro-ci-detector-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: fixture, encoding: 'utf8' }).trim();
+  const write = (file, content = 'changed\n') => {
+    const target = path.join(fixture, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  };
+  const commit = () => {
+    git('add', '-A');
+    git('-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture');
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.test');
+  write('kiro-acp/worker.js', '// base\n');
+  write('.tests/kiro-acp.test.mjs', '// base\n');
+  write('.tests/kiro-acp/worker.test.mjs', '// base\n');
+  write('other-plugin/main.js', '// base\n');
+  commit();
+
+  let caseNumber = 0;
+  const runDetect = (change) => {
+    git('checkout', '-qb', `case-${++caseNumber}`);
+    change();
+    const head = commit();
+    git('checkout', '-q', 'main');
+    git('-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', 'merge', '--no-ff', '-qm', `merge ${caseNumber}`, `case-${caseNumber}`);
+    const run = mkdtempSync(path.join(os.tmpdir(), 'cindy-kiro-ci-output-'));
+    t.after(() => rmSync(run, { recursive: true, force: true }));
+    const output = path.join(run, 'output');
+    const scriptPath = path.join(run, 'detect.sh');
+    writeFileSync(scriptPath, script);
+    execFileSync('bash', [scriptPath], {
+      cwd: fixture,
+      encoding: 'utf8',
+      env: { ...process.env, HEAD_SHA: head, GITHUB_OUTPUT: output },
+    });
+    return readFileSync(output, 'utf8').trim();
+  };
+
+  assert.equal(runDetect(() => write('kiro-acp/worker.js', '// kiro\n')), 'changed=true');
+  assert.equal(runDetect(() => write('.tests/kiro-acp/platform-fixture.mjs', '// fixture\n')), 'changed=true');
+  assert.equal(runDetect(() => write('.tests/kiro-acp.test.mjs', '// tests\n')), 'changed=true');
+  assert.equal(runDetect(() => write('other-plugin/main.js', '// unrelated\n')), 'changed=false');
+  assert.equal(runDetect(() => write('README.md', 'docs only\n')), 'changed=false');
+});

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
+import { homeEnv, testEnv, writeMockKiro } from './platform-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const kiroModels = require('../../kiro-acp/kiro-models.js');
@@ -11,10 +12,7 @@ const kiroModels = require('../../kiro-acp/kiro-models.js');
 function makeMockAcpBinary(t, jsSource) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-models-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const scriptPath = path.join(dir, 'mock-acp.cjs');
-  fs.writeFileSync(scriptPath, jsSource, 'utf8');
-  const kiroPath = path.join(dir, 'kiro-cli');
-  fs.writeFileSync(kiroPath, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, { mode: 0o755 });
+  const kiroPath = writeMockKiro(dir, jsSource);
   return { dir, kiroPath };
 }
 
@@ -256,7 +254,7 @@ test('listModels combines a real-shaped CLI catalog with ACP models with and wit
     }
   `);
   const result = await kiroModels.listModels({}, {
-    kiroPath, cwd: dir, env: { ...process.env, HOME: dir }, probeTimeoutMs: 5000,
+    kiroPath, cwd: dir, env: testEnv(homeEnv(dir)), probeTimeoutMs: 5000,
   });
   assert.deepEqual(result.models.map(m => [m.id, m.description]), [
     ['auto', '1M ctx'], ['claude-test', '0.5x credits · Balanced'],
@@ -318,7 +316,8 @@ test('verifyExistingSession kills a stuck ACP child after the shutdown grace per
   `);
   let child;
   assert.equal(await kiroModels.verifyExistingSession(kiroPath, { onSpawn: value => { child = value; } }), true);
-  assert.equal(child.signalCode, 'SIGKILL');
+  if (process.platform === 'win32') assert.ok(child.exitCode !== null || child.signalCode !== null);
+  else assert.equal(child.signalCode, 'SIGKILL');
 });
 
 test('verifyExistingSession preserves ACP verification results if temporary cleanup fails', async (t) => {

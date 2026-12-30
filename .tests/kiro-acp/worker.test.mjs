@@ -5,12 +5,13 @@ import vm from 'node:vm';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fixturePath, homeEnv, kiroCommandPath, linkDirectorySync, testEnv, writeMockKiro } from './platform-fixture.mjs';
 
 const workerPath = path.resolve(import.meta.dirname, '..', '..', 'kiro-acp', 'worker.js');
 
 function startWorker(env, timeoutMs = 10_000) {
   const child = spawn(process.execPath, [workerPath], {
-    env: { ...process.env, ...env },
+    env: testEnv(env),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let buf = '';
@@ -68,26 +69,27 @@ test('worker.js handles detect, setKiroPath, clearKiroPath, and unknown methods 
   fs.mkdirSync(binDir, { recursive: true });
   fs.mkdirSync(home, { recursive: true });
 
-  const kiroBin = path.join(binDir, 'kiro-cli');
-  fs.writeFileSync(
-    kiroBin,
-    [
-      '#!/bin/sh',
-      'if [ "$1" = "--version" ]; then echo "kiro-cli 3.8.2"; exit 0; fi',
-      'if [ "$1" = "whoami" ]; then echo \'{"email":"dev@example.test"}\'; exit 0; fi',
-      'if [ "$1" = "chat" ]; then',
-      '  printf "Estimated Usage | resets on 2027-01-01 | KIRO PRO\\nCredits (100 of 1000 covered in plan), 10.0%%\\n"',
-      '  exit 0',
-      'fi',
-      'exit 0',
-      '',
-    ].join('\n'),
-    { mode: 0o755 },
-  );
+  const kiroBin = writeMockKiro(binDir, `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const cmd = process.argv.slice(2)[0] || '';
+    if (cmd === '--version') {
+      console.log('kiro-cli 3.8.2');
+      return;
+    }
+    if (cmd === 'whoami') {
+      console.log(JSON.stringify({ email: 'dev@example.test' }));
+      return;
+    }
+    if (cmd === 'chat') {
+      console.log('Estimated Usage | resets on 2027-01-01 | KIRO PRO');
+      console.log('Credits (100 of 1000 covered in plan), 10.0%');
+    }
+  `);
 
   const worker = startWorker({
-    HOME: home,
-    PATH: `${binDir}:/usr/bin:/bin`,
+    ...homeEnv(home),
+    PATH: fixturePath(binDir),
     HTTPS_PROXY: 'http://user:secret@proxy.example:8443/path?token=abc',
   });
   t.after(() => worker.close());
@@ -167,25 +169,29 @@ test('worker.js isolates usage cache across accounts and reports signed-out stat
   fs.writeFileSync(whoamiFile, '{"email":"acctA@example.test"}');
   fs.writeFileSync(usageFile, 'Estimated Usage | resets on 2027-01-01 | KIRO PRO\nCredits (100 of 1000 covered in plan), 10.0%\n');
 
-  const kiroBin = path.join(binDir, 'kiro-cli');
-  fs.writeFileSync(
-    kiroBin,
-    [
-      '#!/bin/sh',
-      'if [ "$1" = "--version" ]; then echo "kiro-cli 3.8.2"; exit 0; fi',
-      'if [ "$1" = "whoami" ]; then',
-      '  val=$(cat "' + whoamiFile + '")',
-      '  if [ "$val" = "SIGNED_OUT" ]; then echo "Not logged in" >&2; exit 1; fi',
-      '  echo "$val"; exit 0',
-      'fi',
-      'if [ "$1" = "chat" ]; then cat "' + usageFile + '"; exit 0; fi',
-      'exit 0',
-      '',
-    ].join('\n'),
-    { mode: 0o755 },
-  );
+  const kiroBin = writeMockKiro(binDir, `
+    const fs = require('node:fs');
+    const cmd = process.argv.slice(2)[0] || '';
+    if (cmd === '--version') {
+      console.log('kiro-cli 3.8.2');
+      return;
+    }
+    if (cmd === 'whoami') {
+      const value = fs.readFileSync(${JSON.stringify(whoamiFile)}, 'utf8').trim();
+      if (value === 'SIGNED_OUT') {
+        console.error('Not logged in');
+        process.exitCode = 1;
+        return;
+      }
+      console.log(value);
+      return;
+    }
+    if (cmd === 'chat') {
+      process.stdout.write(fs.readFileSync(${JSON.stringify(usageFile)}, 'utf8'));
+    }
+  `);
 
-  const worker = startWorker({ HOME: home, PATH: `${binDir}:/usr/bin:/bin` });
+  const worker = startWorker({ ...homeEnv(home), PATH: fixturePath(binDir) });
   t.after(() => worker.close());
 
   const first = await worker.call(1, 'usageDetail', {});
@@ -232,27 +238,41 @@ test('worker discards a delayed quota result after switching accounts', async (t
   fs.mkdirSync(bin);
   fs.mkdirSync(home);
   fs.writeFileSync(path.join(dir, 'account'), 'A');
-  fs.writeFileSync(path.join(bin, 'kiro-cli'), [
-    '#!/bin/sh',
-    'if [ "$1" = "--version" ]; then echo "kiro-cli 3.8.2"; exit 0; fi',
-    'account=$(cat "$MOCK_DIR/account")',
-    'if [ "$1" = "whoami" ]; then',
-    '  if [ "$account" = "OUT" ]; then echo "Not logged in"; exit 1; fi',
-    '  printf \'{"email":"%s@example.test"}\\n\' "$account"; exit 0',
-    'fi',
-    'if [ "$1" = "chat" ]; then',
-    '  if [ "$account" = "A" ]; then',
-    '    touch "$MOCK_DIR/started-A"',
-    '    while [ ! -f "$MOCK_DIR/release-A" ]; do sleep 0.02; done',
-    '    printf "Estimated Usage | resets on 2027-01-01 | KIRO PRO\\nCredits (100 of 1000 covered in plan), 10.0%%\\n"',
-    '  else',
-    '    printf "Estimated Usage | resets on 2027-02-01 | KIRO FREE\\nCredits (10 of 100 covered in plan), 10.0%%\\n"',
-    '  fi',
-    '  exit 0',
-    'fi',
-    '',
-  ].join('\n'), { mode: 0o755 });
-  const worker = startWorker({ HOME: home, PATH: `${bin}:/usr/bin:/bin`, MOCK_DIR: dir });
+  writeMockKiro(bin, `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const mockDir = process.env.MOCK_DIR;
+    const account = fs.readFileSync(path.join(mockDir, 'account'), 'utf8').trim();
+    const cmd = process.argv.slice(2)[0] || '';
+    if (cmd === '--version') {
+      console.log('kiro-cli 3.8.2');
+      return;
+    }
+    if (cmd === 'whoami') {
+      if (account === 'OUT') {
+        console.error('Not logged in');
+        process.exitCode = 1;
+        return;
+      }
+      console.log(JSON.stringify({ email: account + '@example.test' }));
+      return;
+    }
+    if (cmd === 'chat') {
+      if (account === 'A') {
+        fs.writeFileSync(path.join(mockDir, 'started-A'), '1');
+        const timer = setInterval(() => {
+          if (!fs.existsSync(path.join(mockDir, 'release-A'))) return;
+          clearInterval(timer);
+          console.log('Estimated Usage | resets on 2027-01-01 | KIRO PRO');
+          console.log('Credits (100 of 1000 covered in plan), 10.0%');
+        }, 10);
+        return;
+      }
+      console.log('Estimated Usage | resets on 2027-02-01 | KIRO FREE');
+      console.log('Credits (10 of 100 covered in plan), 10.0%');
+    }
+  `);
+  const worker = startWorker({ ...homeEnv(home), PATH: fixturePath(bin), MOCK_DIR: dir });
   t.after(async () => {
     await worker.close();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -311,19 +331,27 @@ test('worker never reuses quota for an unidentified login or a failed usage comm
   fs.mkdirSync(home);
   fs.writeFileSync(path.join(dir, 'used'), '10');
   fs.writeFileSync(path.join(dir, 'whoami'), '{"provider":"BuilderId"}');
-  fs.writeFileSync(path.join(bin, 'kiro-cli'), [
-    '#!/bin/sh',
-    'if [ "$1" = "--version" ]; then echo "kiro-cli 3.8.2"; exit 0; fi',
-    'if [ "$1" = "whoami" ]; then cat "$MOCK_DIR/whoami"; exit 0; fi',
-    'if [ "$1" = "chat" ]; then',
-    '  used=$(cat "$MOCK_DIR/used")',
-    '  printf "Estimated Usage | resets on 2027-01-01 | KIRO FREE\\nCredits (%s of 100 covered in plan), %s.0%%\\n" "$used" "$used"',
-    '  if [ -f "$MOCK_DIR/fail" ]; then exit 1; fi',
-    '  exit 0',
-    'fi',
-    '',
-  ].join('\n'), { mode: 0o755 });
-  const worker = startWorker({ HOME: home, PATH: `${bin}:/usr/bin:/bin`, MOCK_DIR: dir });
+  writeMockKiro(bin, `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const mockDir = process.env.MOCK_DIR;
+    const cmd = process.argv.slice(2)[0] || '';
+    if (cmd === '--version') {
+      console.log('kiro-cli 3.8.2');
+      return;
+    }
+    if (cmd === 'whoami') {
+      process.stdout.write(fs.readFileSync(path.join(mockDir, 'whoami'), 'utf8'));
+      return;
+    }
+    if (cmd === 'chat') {
+      const used = Number(fs.readFileSync(path.join(mockDir, 'used'), 'utf8').trim());
+      console.log('Estimated Usage | resets on 2027-01-01 | KIRO FREE');
+      console.log('Credits (' + used + ' of 100 covered in plan), ' + used + '.0%');
+      if (fs.existsSync(path.join(mockDir, 'fail'))) process.exitCode = 1;
+    }
+  `);
+  const worker = startWorker({ ...homeEnv(home), PATH: fixturePath(bin), MOCK_DIR: dir });
   t.after(async () => {
     await worker.close();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -369,9 +397,9 @@ function catalogFixture(t) {
     fs.mkdirSync(dir(label));
     put(label, 'identity', label);
   }
-  fs.writeFileSync(dir('kiro-cli'), `#!${process.execPath}
+  const kiroBin = writeMockKiro(root, `
     const fs = require('node:fs');
-    const home = process.env.HOME;
+    const home = process.env.HOME || process.env.USERPROFILE;
     const read = key => fs.existsSync(home+'/'+key) && fs.readFileSync(home+'/'+key, 'utf8');
     const label = read('identity');
     const cmd = process.argv[2];
@@ -406,8 +434,8 @@ function catalogFixture(t) {
         send({jsonrpc:'2.0',id,result});
       });
     }
-  `, {mode:0o755});
-  const worker = startWorker({HOME:dir('D'),PATH:root+':/usr/bin:/bin'}, 16000);
+  `);
+  const worker = startWorker({ ...homeEnv(dir('D')), PATH: fixturePath(root) }, 16000);
   let id = 0;
   const call = async (method, params) => (await worker.call(++id,method,params)).result;
   const list = (label, params) => call('listModels',{accountDir:label && dir(label),...params});
@@ -418,7 +446,7 @@ function catalogFixture(t) {
     await worker.close();
     fs.rmSync(root,{recursive:true,force:true});
   });
-  return {dir,file,put,call,list,status,count};
+  return {dir,file,put,call,list,status,count,kiroBin};
 }
 
 test('catalog isolation shares only equivalent probes', async t => {
@@ -492,7 +520,7 @@ test('catalog rejects unbound, invalid, redirected and replaced stores without f
   await status('empty');
   assert.equal((await list('empty')).reason,'account-unverified');
   await status('A');
-  fs.symlinkSync(dir('B'),file('A','cindy-kiro'),'dir');
+  linkDirectorySync(dir('B'), file('A','cindy-kiro'));
   assert.equal((await list('A')).reason,'invalid-account-dir');
   await status('B');
   fs.renameSync(dir('B'),dir('previous'));
@@ -511,7 +539,7 @@ test('catalog rejects unbound, invalid, redirected and replaced stores without f
 
 for (const gate of ['whoami-2','chat','acp','whoami-3']) {
   test('catalog rejects stale '+gate+' after an observed round trip', async t => {
-    const {list,status,put,file,call,dir} = catalogFixture(t);
+    const {list,status,put,file,call,dir,kiroBin} = catalogFixture(t);
     await status('A');
     put('A','hold',gate);
     const old = list('A');
@@ -519,8 +547,8 @@ for (const gate of ['whoami-2','chat','acp','whoami-3']) {
     if (gate==='chat') {
       const other = dir('other');
       fs.mkdirSync(other);
-      const binary = path.join(other,'kiro-cli');
-      fs.copyFileSync(dir('kiro-cli'),binary);
+      const binary = kiroCommandPath(other);
+      fs.copyFileSync(kiroBin, binary);
       assert.equal((await call('setKiroPath',{path:binary})).ok,true);
       assert.equal((await call('clearKiroPath',{})).ok,true);
       await status('A');
@@ -606,7 +634,7 @@ test('late session results cannot replace newer verified efforts for a returned 
 test('an account observation through a parent alias retires the old binding', async t => {
   const {list,status,dir,call} = catalogFixture(t);
   await status('A');
-  fs.symlinkSync(path.dirname(dir('A')),dir('alias'),'dir');
+  linkDirectorySync(path.dirname(dir('A')), dir('alias'));
   const accountDir = path.join(dir('alias'),'A');
   assert.equal((await list('A',{accountDir})).reason,'account-unverified');
   await call('accountStatus',{accountDir});
@@ -616,22 +644,30 @@ test('an account observation through a parent alias retires the old binding', as
 
 test('worker discards delayed detect results after account and path switches', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-detect-'));
-  const bin = path.join(dir, 'kiro-cli');
-  const other = path.join(dir, 'other', 'kiro-cli');
-  fs.mkdirSync(path.dirname(other));
-  fs.writeFileSync(bin, [
-    '#!/bin/sh',
-    'if [ "$1" = "--version" ]; then echo 1.2.3; exit 0; fi',
-    'account=$(cat "$HOME/account")',
-    'echo "$account" >> "$HOME/calls"',
-    'if [ "$account" != B ]; then',
-    '  touch "$HOME/start-$account"',
-    '  while [ ! -f "$HOME/end-$account" ]; do sleep 0.02; done',
-    'fi',
-    'echo "$account@example.test"',
-  ].join('\n'), { mode: 0o755 });
-  fs.writeFileSync(other, '#!/bin/sh\necho 2.3.4\n', { mode: 0o755 });
-  const worker = startWorker({ HOME: dir, PATH: dir + ':/usr/bin:/bin' });
+  const bin = writeMockKiro(dir, `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const home = process.env.HOME || process.env.USERPROFILE;
+    const cmd = process.argv[2] || '';
+    if (cmd === '--version') {
+      console.log('kiro-cli 1.2.3');
+      return;
+    }
+    const account = fs.readFileSync(path.join(home, 'account'), 'utf8').trim();
+    fs.appendFileSync(path.join(home, 'calls'), account + '\\n');
+    if (account !== 'B') {
+      fs.writeFileSync(path.join(home, 'start-' + account), '1');
+      const timer = setInterval(() => {
+        if (!fs.existsSync(path.join(home, 'end-' + account))) return;
+        clearInterval(timer);
+        console.log(account + '@example.test');
+      }, 10);
+      return;
+    }
+    console.log(account + '@example.test');
+  `);
+  const other = writeMockKiro(path.join(dir, 'other'), `console.log('kiro-cli 2.3.4');`);
+  const worker = startWorker({ ...homeEnv(dir), PATH: fixturePath(dir) });
   const write = (name, value = '') => fs.writeFileSync(path.join(dir, name), value);
   t.after(async () => {
     write('end-A');

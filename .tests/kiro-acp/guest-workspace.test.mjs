@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
+import { fixturePath, homeEnv, testEnv, writeMockKiro } from './platform-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const {
@@ -21,7 +22,7 @@ const entryPath = path.resolve(import.meta.dirname, '..', '..', 'kiro-acp', 'kir
 
 function spawnGuestEntry(args, env) {
   return spawn(process.execPath, [entryPath, ...args], {
-    env: { ...process.env, ...env },
+    env: testEnv(env),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 }
@@ -173,14 +174,11 @@ test('kiro-acp.js refuses --cindy-guest-workspace without starting kiro-cli or f
   const acctDir = path.join(dir, 'account');
   for (const d of [binDir, home, acctDir]) fs.mkdirSync(d, { recursive: true });
   const marker = path.join(dir, 'spawned');
-  fs.writeFileSync(path.join(binDir, 'kiro-cli'), `#!/bin/sh\ntouch "${marker}"\nexit 0\n`, { mode: 0o755 });
+  writeMockKiro(binDir, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, '1');`);
   const env = {
-    HOME: home,
-    USERPROFILE: home,
-    XDG_DATA_HOME: path.join(home, 'xdg-data'),
-    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+    ...homeEnv(home),
     KIRO_API_KEY: 'host-key',
-    PATH: `${binDir}:/usr/bin:/bin`,
+    PATH: fixturePath(binDir),
   };
 
   for (const args of [
