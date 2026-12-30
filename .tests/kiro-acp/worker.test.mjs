@@ -524,6 +524,23 @@ test('a failing isolated account does not discard the healthy default catalog', 
   assert.equal((await status('A')).state, 'signed-in');
 });
 
+test('default probe failure returns a retryable failure instead of unbound partial success', async t => {
+  const {call,list,status,put} = catalogFixture(t);
+  const detected = await call('detect', {});
+  assert.ok(detected.modelOwner && detected.modelEpoch);
+  assert.equal((await status('A')).state, 'signed-in');
+  put('D','fail','1');
+  const failed = await list();
+  assert.equal(failed.supported, false);
+  assert.equal(failed.reason, 'probe-failed');
+  put('D','fail','');
+  const recovered = await list();
+  assert.equal(recovered.supported, true);
+  assert.ok(recovered.modelOwner && recovered.modelEpoch);
+  assert.deepEqual(recovered.models.map(m=>m.id),['same','D','A']);
+  assert.equal(recovered.defaultSignedOut, undefined);
+});
+
 test('global model listing bounds concurrent isolated probes', async t => {
   const {call,file,put,status} = catalogFixture(t);
   await Promise.all(['A','B','C'].map(status));

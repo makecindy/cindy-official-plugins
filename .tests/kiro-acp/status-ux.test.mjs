@@ -1007,3 +1007,43 @@ test('main.js refreshes pooled models when detection observes default sign-out',
   assert.deepEqual(published.models.map((m) => m.id), ['A']);
   assert.equal(putBodies(driver, '/kv').at(-1).poolModels, true);
 });
+
+test('main.js retains models and retries when a global model response fails', async () => {
+  const timers = [];
+  let result = {
+    ok: true,
+    result: {
+      supported: true,
+      modelOwner: 'owner',
+      modelEpoch: 'epoch',
+      models: [{ id: 'D', name: 'D' }],
+    },
+  };
+  const driver = await loadMain({
+    timer(fn, ms) {
+      if (ms === 4000) return timers.push(fn);
+      return setTimeout(fn, ms);
+    },
+    detect: AVAILABLE,
+    listModels: () => Promise.resolve(result),
+  });
+  await waitUntil(() => driver.snapshots().at(-1)?.modelsState === 'ready'
+    && driver.snapshots().at(-1)?.modelsCount === 1);
+  result = { ok: true, result: { supported: false, reason: 'probe-failed' } };
+  await driver.detectRequest('req-probe-failed', true);
+  await waitUntil(() => driver.snapshots().at(-1)?.modelsState === 'failed');
+  assert.equal(driver.snapshots().at(-1).modelsCount, 1);
+  assert.equal(timers.length, 1);
+  result = {
+    ok: true,
+    result: {
+      supported: true,
+      modelOwner: 'owner',
+      modelEpoch: 'epoch',
+      models: [{ id: 'D', name: 'D' }, { id: 'A', name: 'A' }],
+    },
+  };
+  timers[0]();
+  await waitUntil(() => driver.snapshots().at(-1)?.modelsState === 'ready'
+    && driver.snapshots().at(-1)?.modelsCount === 2);
+});

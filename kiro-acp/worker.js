@@ -959,6 +959,9 @@ async function listModelsGlobal(params = {}) {
       }
     }
 
+    // A partial catalog without the default binding or an explicit sign-out cannot
+    // pass main.js's account check; keep the retryable failure in that case.
+    if (!defaultResult && !defaultSignedOut && failedListing) return failedListing;
     if (entries.length === 1 && entries[0].key === 'default') {
       return { supported: true, ...entries[0].catalog };
     }
