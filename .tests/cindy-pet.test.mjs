@@ -284,6 +284,15 @@ function createPetViewHarness({
       hasAttribute(k) {
         return attrs.has(k);
       },
+      matches(selectors) {
+        return selectors.split(',').some((selector) => {
+          const match = selector.trim().match(/^\[data-([\w-]+)(?:=([\w-]+))?\]$/);
+          assert.ok(match, `Unsupported pet selector: ${selector}`);
+          const [, key, expected] = match;
+          const value = el.dataset[key] ?? attrs.get(`data-${key}`);
+          return expected === undefined ? value !== undefined : value === expected;
+        });
+      },
       toggleAttribute(k, force) {
         const next = force === undefined ? !attrs.has(k) : Boolean(force);
         if (next) attrs.set(k, '');
@@ -967,6 +976,11 @@ test('pet.html never drops focus changes overlapping an in-flight snapshot and k
   win2.flushRafs();
   await win2.flushMicrotasks();
   assert.equal(win2.isEffectivelyShown(), true);
+  await viewA.advanceTimers(2_500);
+  assert.equal(viewA.isEffectivelyShown(), false);
+  await win2.advanceTimers(7_000);
+  assert.equal(win2.isEffectivelyShown(), true);
+  assert.equal(viewA.isEffectivelyShown(), false);
 });
 
 test('pet.html degrades gracefully when talking to a legacy backend without lease metadata', async () => {
