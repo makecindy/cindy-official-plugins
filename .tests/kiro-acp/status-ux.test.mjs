@@ -940,3 +940,70 @@ test('main.js restores pooled models from KV while default is signed out', async
   assert.equal(snapshot.modelsCount, 2);
   assert.equal(snapshot.modelsState, 'ready');
 });
+
+test('main.js re-detects and rebinds epoch after account-ready before refreshing models', async () => {
+  let current = { ...AVAILABLE, modelEpoch: 'epoch-1' };
+  const listRequests = [];
+  const driver = await loadMain({
+    detect: () => current,
+    listModels: (request) => {
+      listRequests.push(request);
+      if (request.params && request.params.modelEpoch && request.params.modelEpoch !== current.modelEpoch) {
+        return Promise.resolve({ ok: true, result: { supported: false, reason: 'account-changed' } });
+      }
+      return Promise.resolve({
+        ok: true,
+        result: {
+          supported: true,
+          modelOwner: 'owner',
+          modelEpoch: current.modelEpoch,
+          models: [{ id: 'kimi-k3', name: 'kimi-k3' }],
+        },
+      });
+    },
+  });
+  await waitUntil(() => driver.snapshots().at(-1)?.modelsState === 'ready');
+  const before = listRequests.length;
+  current = { ...AVAILABLE, modelEpoch: 'epoch-2' };
+  driver.hostMessage({ type: 'event', name: 'node-notification', method: 'account-ready', params: {} });
+  await waitUntil(() => listRequests.length > before
+    && listRequests.at(-1).params?.modelEpoch === 'epoch-2'
+    && driver.snapshots().at(-1)?.modelsState === 'ready');
+  assert.equal(driver.snapshots().at(-1).modelsCount, 1);
+});
+
+test('main.js refreshes pooled models when detection observes default sign-out', async () => {
+  let detection = AVAILABLE;
+  let result = {
+    supported: true,
+    modelOwner: 'owner',
+    modelEpoch: 'epoch',
+    models: [{ id: 'D', name: 'D' }],
+  };
+  const listRequests = [];
+  const driver = await loadMain({
+    detect: () => detection,
+    listModels: (request) => {
+      listRequests.push(request);
+      return Promise.resolve({ ok: true, result });
+    },
+  });
+  await waitUntil(() => driver.snapshots().at(-1)?.modelsState === 'ready'
+    && driver.snapshots().at(-1)?.modelsCount === 1);
+  assert.equal(listRequests.length, 1);
+  detection = SIGNED_OUT;
+  result = {
+    supported: true,
+    defaultSignedOut: true,
+    models: [{ id: 'A', name: 'A' }],
+    modes: ['default', 'plan'],
+    defaultMode: 'default',
+  };
+  await driver.detectRequest('req-signout', false);
+  await waitUntil(() => listRequests.length === 2
+    && driver.publishes.at(-1).harnesses[0].models?.[0]?.id === 'A');
+  const published = driver.publishes.at(-1).harnesses[0];
+  assert.equal(published.available, true);
+  assert.deepEqual(published.models.map((m) => m.id), ['A']);
+  assert.equal(putBodies(driver, '/kv').at(-1).poolModels, true);
+});

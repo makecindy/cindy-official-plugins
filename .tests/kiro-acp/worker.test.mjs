@@ -514,6 +514,16 @@ test('global models include verified isolated accounts while default is signed o
   assert.deepEqual(await list(), { supported: false, reason: 'not-signed-in' });
 });
 
+test('a failing isolated account does not discard the healthy default catalog', async t => {
+  const {list,status,put} = catalogFixture(t);
+  assert.equal((await status('A')).state, 'signed-in');
+  put('A','fail','1');
+  const result = await list();
+  assert.equal(result.supported, true);
+  assert.deepEqual(result.models.map(m=>m.id),['same','D']);
+  assert.equal((await status('A')).state, 'signed-in');
+});
+
 test('global model listing bounds concurrent isolated probes', async t => {
   const {call,file,put,status} = catalogFixture(t);
   await Promise.all(['A','B','C'].map(status));

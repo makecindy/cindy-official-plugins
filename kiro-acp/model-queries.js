@@ -64,7 +64,7 @@ function createModelQueries(onSpawn, fingerprintFromAuth) {
           if (other !== key && candidate.dir === dir) scopes.delete(other);
         }
       }
-      scope = { key, dir, cli, epoch: randomUUID(), pending: new Map(), sessions: new Map(), catalog: null, catalogAt: 0 };
+      scope = { key, dir, cli, epoch: randomUUID(), pending: new Map(), sessions: new Map(), catalog: null, catalogAt: 0, catalogOrder: 0 };
       scopes.set(key, scope);
     }
     return scope;
@@ -179,13 +179,16 @@ function createModelQueries(onSpawn, fingerprintFromAuth) {
       if (!result.supported) return result;
       if (!result.models.length) return failure('empty-catalog');
       if (!catalogOnly) {
-        scope.catalog = {
-          models: result.models,
-          ...(Array.isArray(result.modes) && result.modes.length ? { modes: result.modes } : {}),
-          ...(typeof result.defaultMode === 'string' ? { defaultMode: result.defaultMode } : {}),
-          ...(typeof result.sessionId === 'string' && result.sessionId ? { sessionId: result.sessionId } : {}),
-        };
-        scope.catalogAt = Date.now();
+        if (order >= (scope.catalogOrder || 0)) {
+          scope.catalog = {
+            models: result.models,
+            ...(Array.isArray(result.modes) && result.modes.length ? { modes: result.modes } : {}),
+            ...(typeof result.defaultMode === 'string' ? { defaultMode: result.defaultMode } : {}),
+            ...(typeof result.sessionId === 'string' && result.sessionId ? { sessionId: result.sessionId } : {}),
+          };
+          scope.catalogAt = Date.now();
+          scope.catalogOrder = order;
+        }
         for (const alias of new Set([requested, result.sessionId])) {
           // A late response may still serve its caller, never overwrite a newer alias.
           if (alias === undefined || scope.sessions.get(alias)?.order > order) continue;

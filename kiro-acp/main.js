@@ -620,6 +620,7 @@
         var previousPath = lastResult && lastResult.path;
         var previous = lastResult;
         lastResult = sanitizeResult(response.result);
+        var defaultSignedOut = Boolean(previous && previous.available === true && lastResult.available !== true);
         engineMode = lastResult.engineMode;
         if (usageScopeChanged(previous, lastResult)) forgetUsage();
         bindModels(response.result);
@@ -640,7 +641,7 @@
         return publish(lastResult).then(function (published) {
           if (generation !== modelsGeneration) return snapshot();
           lastPublish = published;
-          if (!skipModels && engineUsable(lastResult) && (lastResult.available || forceModels)) {
+          if (!skipModels && engineUsable(lastResult) && (lastResult.available || forceModels || defaultSignedOut)) {
             refreshModels(forceModels);
           }
           return snapshot();
@@ -974,7 +975,7 @@
     if (message && message.type === 'event' && message.name === 'node-notification'
       && (message.method === 'account-ready' || message.method === 'model-sources-changed')) {
       stateLoaded.then(function () {
-        if (!lastResult || !lastResult.available) return detect({ skipModels: true });
+        return detectFresh({ skipModels: true });
       }).then(function () {
         return scheduleModelRefresh('incremental');
       });

@@ -853,6 +853,7 @@ async function listModelsGlobal(params = {}) {
   const revision = modelSourceRevision;
   const incremental = params.incremental === true;
   const now = Date.now();
+  const deadlineAt = performance.now() + MODEL_CATALOG_REFRESH_DEADLINE_MS;
   let deadlineTimer;
   const deadline = new Promise((resolve) => {
     deadlineTimer = setTimeout(() => resolve(previousGlobalCatalog()), MODEL_CATALOG_REFRESH_DEADLINE_MS);
@@ -874,7 +875,7 @@ async function listModelsGlobal(params = {}) {
       if (typeof params.sessionId === 'string' && params.sessionId) defaultParams.sessionId = params.sessionId;
       if (params.modelEpoch) defaultParams.modelEpoch = params.modelEpoch;
       const probed = await catalogs.query(defaultParams, {
-        deadlineMs: 68_000,
+        deadlineMs: Math.max(1, deadlineAt - performance.now()),
         ...(incremental ? { reuseFreshMs: MODEL_CATALOG_CACHE_TTL_MS } : {}),
       });
       if (revision !== modelSourceRevision) return { supported: false, reason: 'account-changed' };
@@ -912,6 +913,9 @@ async function listModelsGlobal(params = {}) {
     const dirs = [...signedInAccountDirs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     const isolated = await runBoundedModelLists(dirs, MAX_CONCURRENT_MODEL_LISTS, async (dir) => {
       const previous = catalogs.catalogOf(dir);
+      if (performance.now() >= deadlineAt) {
+        return { dir, skipped: true, previous };
+      }
       if (activeLogin && activeLogin.key === dir) {
         return previous ? { dir, catalog: previous, cached: true } : { dir, skipped: true, previous };
       }
@@ -919,7 +923,7 @@ async function listModelsGlobal(params = {}) {
         return { dir, removed: true, previous };
       }
       const probed = await catalogs.query({ accountDir: dir }, {
-        deadlineMs: 68_000,
+        deadlineMs: Math.max(1, deadlineAt - performance.now()),
         ...(incremental ? { reuseFreshMs: MODEL_CATALOG_CACHE_TTL_MS } : {}),
       });
       return { dir, probed, previous };
@@ -955,7 +959,6 @@ async function listModelsGlobal(params = {}) {
       }
     }
 
-    if (failedListing) return failedListing;
     if (entries.length === 1 && entries[0].key === 'default') {
       return { supported: true, ...entries[0].catalog };
     }
@@ -974,6 +977,7 @@ async function listModelsGlobal(params = {}) {
           : {}),
       };
     }
+    if (failedListing) return failedListing;
     if (defaultSignedOut) return { supported: false, reason: 'not-signed-in' };
     return { supported: false, reason: 'probe-failed' };
   })();
