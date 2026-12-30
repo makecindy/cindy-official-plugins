@@ -46,6 +46,7 @@ function compose(game, id, source = readTree(game.root)) {
   const files = new Map(source);
   const { root, manifest } = readChanges(game, id);
   const conflicts = [];
+  const conflictDetails = [];
   const merged = [];
   for (const [rel, info] of Object.entries(manifest.files)) {
     const changed = fs.readFileSync(inside(path.join(root, 'files'), rel));
@@ -64,34 +65,62 @@ function compose(game, id, source = readTree(game.root)) {
       }
     }
     conflicts.push(rel);
+    conflictDetails.push({
+      path: rel,
+      kind: 'modify-modify',
+      workCopy: 'source',
+      platformCopy: `.conflicts/platform/${rel}`,
+    });
   }
   for (const [rel, base] of Object.entries(manifest.deleted)) {
     const current = source.get(rel);
     if (!current) continue;
-    if (sha(current) === base) files.delete(rel);
-    else conflicts.push(rel);
+    files.delete(rel);
+    if (sha(current) !== base) {
+      conflicts.push(rel);
+      conflictDetails.push({
+        path: rel,
+        kind: 'delete-modify',
+        workCopy: 'deleted',
+        sourceCopy: `.conflicts/source/${rel}`,
+      });
+    }
   }
-  return { files, conflicts, merged, source };
+  return { files, conflicts, conflictDetails, merged, source };
 }
 
 function startWork(game, id, stateFiles = []) {
   const work = workDir(game, id);
   const baseDir = path.join(platformDir(game, id), 'work-base');
   if (fs.existsSync(work)) {
-    return { dir: work, resumed: true, conflicts: readJson(path.join(work, '.conflicts.json'), []) };
+    const conflicts = readJson(path.join(work, '.conflicts.json'), []);
+    const conflictDetails = readJson(path.join(work, '.conflicts', 'summary.json'), []);
+    return { dir: work, resumed: true, conflicts, ...(conflictDetails.length ? { conflictDetails } : {}) };
   }
   const result = compose(game, id);
   writeTree(baseDir, result.source);
   writeTree(work, result.files);
   const { root, manifest } = readChanges(game, id);
-  for (const rel of result.conflicts) {
-    if (!manifest.files[rel]) continue;
-    const side = path.join(work, '.conflicts');
-    writeTree(path.join(side, 'platform'), new Map([[rel, fs.readFileSync(inside(path.join(root, 'files'), rel))]]));
+  const side = path.join(work, '.conflicts');
+  for (const detail of result.conflictDetails) {
+    if (detail.kind === 'modify-modify' && manifest.files[detail.path]) {
+      writeTree(path.join(side, 'platform'), new Map([[detail.path, fs.readFileSync(inside(path.join(root, 'files'), detail.path))]]));
+    } else if (detail.kind === 'delete-modify' && result.source.has(detail.path)) {
+      writeTree(path.join(side, 'source'), new Map([[detail.path, result.source.get(detail.path)]]));
+    }
   }
-  if (result.conflicts.length) writeJson(path.join(work, '.conflicts.json'), result.conflicts);
+  if (result.conflicts.length) {
+    writeJson(path.join(work, '.conflicts.json'), result.conflicts);
+    writeJson(path.join(side, 'summary.json'), result.conflictDetails);
+  }
   for (const name of stateFiles) loadState(game, id, work, name);
-  return { dir: work, resumed: false, conflicts: result.conflicts, merged: result.merged };
+  return {
+    dir: work,
+    resumed: false,
+    conflicts: result.conflicts,
+    ...(result.conflictDetails.length ? { conflictDetails: result.conflictDetails } : {}),
+    merged: result.merged,
+  };
 }
 
 function saveWork(game, id, stateFiles = []) {
@@ -133,15 +162,43 @@ function saveState(game, id, from, name) {
   const source = path.join(from, name);
   if (!fs.existsSync(source)) return;
   const target = path.join(platformDir(game, id), 'state', name);
+  const bytes = fs.readFileSync(source);
+  if (fs.existsSync(target)) {
+    try {
+      if (fs.readFileSync(target).equals(bytes)) return;
+    } catch {}
+  }
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.copyFileSync(source, target);
+  fs.writeFileSync(target, bytes);
+}
+
+function isValidStateFile(file, name) {
+  if (!/\.json$/i.test(name)) return true;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length);
+  } catch {
+    return false;
+  }
+}
+
+function stateFileSource(game, id, name) {
+  const saved = path.join(platformDir(game, id), 'state', name);
+  const original = path.join(game.root, name);
+  const hasSaved = fs.existsSync(saved);
+  const hasOriginal = fs.existsSync(original);
+  if (hasSaved && hasOriginal) {
+    try {
+      if (fs.statSync(original).mtimeMs > fs.statSync(saved).mtimeMs && isValidStateFile(original, name)) return original;
+    } catch {}
+    return saved;
+  }
+  return hasSaved ? saved : hasOriginal ? original : null;
 }
 
 function loadState(game, id, to, name) {
-  const saved = path.join(platformDir(game, id), 'state', name);
-  const original = path.join(game.root, name);
-  const source = fs.existsSync(saved) ? saved : original;
-  if (!fs.existsSync(source)) return false;
+  const source = stateFileSource(game, id, name);
+  if (!source) return false;
   const target = path.join(to, name);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.copyFileSync(source, target);
@@ -156,5 +213,5 @@ const variantSignature = (game, id) => [
 
 module.exports = {
   publishDir, platformDir, workDir, readConfig, updateConfig, compose, hasChanges,
-  startWork, saveWork, saveState, loadState, variantSignature,
+  startWork, saveWork, saveState, stateFileSource, loadState, variantSignature,
 };

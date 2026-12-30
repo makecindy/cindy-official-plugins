@@ -9,6 +9,7 @@ const IGNORED = /(^|\/)[^/]*\.md$|^LICENSE(\.txt)?$/i;
 const width = (text) => [...String(text)].reduce((sum, ch) => sum + (/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]|\p{Extended_Pictographic}/u.test(ch) ? 3 : 1), 0);
 
 const ERRORS = {
+  public_required: '本次发布缺少公开确认参数，没有上传。请更新游戏发行台后重试。',
   terms_required: '还没有接受 TapTap Play 创作者条款。请在“我的社区游戏”里亲自阅读并接受，再回来发布。',
   terms_outdated: '创作者条款有更新。请在“我的社区游戏”里亲自阅读并接受，再回来发布。',
   terms_changed: '创作者条款有更新。请在“我的社区游戏”里亲自阅读并接受，再回来发布。',
@@ -19,6 +20,11 @@ const ERRORS = {
   open_disabled: 'TapTap Play 目前关闭了发布，请稍后再试。这次没有改动任何内容。',
   publish_cooldown: '连续几次没通过检查，平台要求过一会儿再发。',
 };
+
+const RELEASE_MODES = [
+  { value: 'community', label: '仅公开发布到社区' },
+  { value: 'review', label: '公开并提交推荐评审' },
+];
 
 function gameJson(files) {
   try {
@@ -113,7 +119,9 @@ module.exports = {
     };
   },
 
-  fields: () => [],
+  fields: (config) => [
+    { key: 'submitReview', label: '发布后操作', type: 'select', value: config.submitReview || 'community', options: RELEASE_MODES },
+  ],
 
   checks(files) {
     const kept = ownIgnored(files);
@@ -146,17 +154,48 @@ module.exports = {
     id: 'publish',
     label: '公开发布',
     done: '已公开发布',
-    confirm: ({ account, title, bound }) => ({
-      body: `用账号“${account}”把《${title}》${bound ? '的新版本发布到原作品' : '作为新作品发布'}到 TapTap Play。没有草稿：通过基础检查后会立即公开，所有人都能玩到。`,
-      confirmText: '公开发布',
-      danger: true,
+    confirm: ({ account, title, bound, config }) => {
+      const review = config?.submitReview === 'review';
+      return {
+        body: `用账号“${account}”把《${title}》${bound ? '的新版本发布到原作品' : '作为新作品发布'}到 TapTap Play${review ? '，并在基础检查通过后自动提交推荐评审' : ''}。没有草稿：通过基础检查后会立即公开，所有人都能玩到。`,
+        confirmText: review ? '公开并送审' : '公开发布',
+        danger: true,
+      };
+    },
+    command: ({ pkg, config }) => ({
+      args: [
+        'publish',
+        pkg.path,
+        '--public',
+        ...(config?.submitReview === 'review' ? ['--submit-review'] : []),
+        '--json',
+        '--wait',
+        '90',
+      ],
+      timeoutMs: 720_000,
     }),
-    command: ({ pkg }) => ({ args: ['publish', pkg.path, '--json', '--wait', '90'], timeoutMs: 720_000 }),
     receipt(json) {
       if (!json || json.ok === false || !json.snapshot) return null;
       const community = json.game?.community;
       const snapshot = typeof json.snapshot === 'string' ? json.snapshot : json.snapshot.id || json.snapshot.snapshot;
-      if (community?.url && community.snapshot === snapshot) return { url: community.url, summary: '大家已经可以玩到这一版。' };
+      const app = json.application || json.game?.application || null;
+      const liveUrl = json.liveLink?.url || (json.game?.url && json.game.url !== community?.url ? json.game.url : null);
+      if (community?.url && community.snapshot === snapshot) {
+        const queued = app && ['queued', 'pending', 'reviewing'].includes(app.status);
+        const pos = Number.isFinite(app?.position) ? `（排第 ${app.position} 位）` : '';
+        const summary = json.applied
+          ? `社区版已公开，并已提交推荐评审${pos}。`
+          : queued
+            ? `社区版已公开，推荐评审排队中${pos}。`
+            : '大家已经可以玩到这一版。';
+        return {
+          url: community.url,
+          ...(liveUrl ? { liveUrl } : {}),
+          ...(app ? { application: { status: app.status, ...(Number.isFinite(app.position) ? { position: app.position } : {}), ...(app.kind ? { kind: app.kind } : {}) } } : {}),
+          ...(json.applied ? { submittedForReview: true } : {}),
+          summary,
+        };
+      }
       return { pending: true, summary: '已上传，TapTap 还在做基础检查。通过后才会公开，不需要重新上传。' };
     },
     explain: (json) => ERRORS[json?.error],

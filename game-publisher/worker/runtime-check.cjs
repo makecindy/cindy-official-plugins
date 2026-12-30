@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 
@@ -36,27 +37,99 @@ function loadViewport() {
   return viewportHelper;
 }
 
-function resolvePlaywright(home, override) {
+function pushUnique(list, seen, candidate) {
+  if (!candidate || typeof candidate !== 'string') return;
+  const normalized = path.resolve(candidate);
+  if (seen.has(normalized)) return;
+  seen.add(normalized);
+  list.push(normalized);
+}
+
+function playwrightCandidates(home, override, gameDir) {
+  const list = [];
+  const seen = new Set();
+  const addPkg = (dir) => {
+    if (!dir) return;
+    pushUnique(list, seen, path.join(dir, 'playwright-core'));
+    pushUnique(list, seen, path.join(dir, 'playwright'));
+  };
+  if (typeof override === 'string') pushUnique(list, seen, override);
+  pushUnique(list, seen, process.env.GAME_PUBLISHER_PLAYWRIGHT);
+  pushUnique(list, seen, process.env.XD_QUALITY_PLAYWRIGHT);
+  if (home) addPkg(path.join(home, 'tools', 'node_modules'));
+  const pluginRoot = path.resolve(__dirname, '..');
+  pushUnique(list, seen, path.join(__dirname, 'play', 'vendor', 'playwright-core'));
+  pushUnique(list, seen, path.join(pluginRoot, 'vendor', 'playwright-core'));
+  pushUnique(list, seen, path.resolve(pluginRoot, '..', 'taptap-play', 'vendor', 'playwright-core'));
+  pushUnique(list, seen, path.resolve(pluginRoot, '..', '..', '_root', 'taptap-play', 'vendor', 'playwright-core'));
+  pushUnique(list, seen, path.resolve(pluginRoot, '..', '..', 'local', 'taptap-play', 'vendor', 'playwright-core'));
+  if (gameDir) {
+    let cur = path.resolve(gameDir);
+    for (let depth = 0; depth < 5; depth += 1) {
+      addPkg(path.join(cur, 'node_modules'));
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+  if (process.env.NODE_PATH) {
+    for (const entry of process.env.NODE_PATH.split(path.delimiter)) addPkg(entry);
+  }
+  if (process.platform === 'darwin') {
+    addPkg('/opt/homebrew/lib/node_modules');
+    addPkg('/usr/local/lib/node_modules');
+  } else if (process.platform === 'win32') {
+    if (process.env.APPDATA) addPkg(path.join(process.env.APPDATA, 'npm', 'node_modules'));
+  } else {
+    addPkg('/usr/local/lib/node_modules');
+    addPkg('/usr/lib/node_modules');
+  }
+  return list;
+}
+
+function isLoadableModulePath(target) {
+  try {
+    const stat = fs.statSync(target);
+    if (stat.isFile()) return true;
+    if (stat.isDirectory()) return fs.existsSync(path.join(target, 'index.js')) || fs.existsSync(path.join(target, 'package.json'));
+  } catch {}
+  return false;
+}
+
+function resolvePlaywrightPath(home, override, gameDir) {
   if (override === false) return null;
-  const candidates = [
-    typeof override === 'string' && override,
-    process.env.GAME_PUBLISHER_PLAYWRIGHT,
-    home && path.join(home, 'tools', 'node_modules', 'playwright-core'),
-    path.join(__dirname, 'play', 'vendor', 'playwright-core'),
-  ].filter(Boolean);
-  for (const target of candidates) {
+  for (const target of playwrightCandidates(home, override, gameDir)) {
+    if (isLoadableModulePath(target)) return target;
+  }
+  for (const pkg of ['playwright-core', 'playwright']) {
     try {
-      if (fs.existsSync(target)) return require(target);
+      return require.resolve(pkg);
     } catch {}
   }
-  try {
-    return require('playwright-core');
-  } catch {
-    return null;
+  return null;
+}
+
+function resolvePlaywright(home, override, gameDir) {
+  if (override === false) return null;
+  for (const target of playwrightCandidates(home, override, gameDir)) {
+    if (!isLoadableModulePath(target)) continue;
+    try {
+      const mod = require(target);
+      if (mod?.chromium) return mod;
+    } catch {}
   }
+  for (const pkg of ['playwright-core', 'playwright']) {
+    try {
+      const mod = require(pkg);
+      if (mod?.chromium) return mod;
+    } catch {}
+  }
+  return null;
 }
 
 function resolveBrowserExecutable(chromium) {
+  const envBrowser = process.env.XD_QUALITY_BROWSER || process.env.CHROME;
+  if (envBrowser && fs.existsSync(envBrowser)) return envBrowser;
   try {
     const bundled = chromium.executablePath();
     if (bundled && fs.existsSync(bundled)) return bundled;
@@ -66,13 +139,17 @@ function resolveBrowserExecutable(chromium) {
       '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
       '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+      path.join(os.homedir(), 'Applications', 'Google Chrome.app', 'Contents', 'MacOS', 'Google Chrome'),
     ]
     : process.platform === 'win32'
       ? [
         path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
         path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        path.join(process.env.ProgramW6432 || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
         path.join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
         path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
       ]
       : [
         '/usr/bin/google-chrome',
@@ -108,7 +185,7 @@ function buildUrls(preview, gameKey, platform, dev, layout) {
   return { previewUrl, checkUrl };
 }
 
-async function runRuntimeCheck({ preview, gameKey, platform, layout, device = 'phone', home, playwrightOverride, timeoutMs = 15_000 }) {
+async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, device = 'phone', home, playwrightOverride, timeoutMs = 15_000 }) {
   const dev = DEVICES[device] || DEVICES.phone;
   const resolvedLayout = resolveLayout(platform, layout) || DEFAULT_LAYOUT[platform] || 'none';
   const { previewUrl, checkUrl } = buildUrls(preview, gameKey, platform, dev, resolvedLayout);
@@ -118,7 +195,7 @@ async function runRuntimeCheck({ preview, gameKey, platform, layout, device = 'p
     device: { id: dev.id, name: dev.name, width: dev.width, height: dev.height },
     previewUrl,
   };
-  const pw = resolvePlaywright(home, playwrightOverride);
+  const pw = resolvePlaywright(home, playwrightOverride, gameDir);
   if (!pw?.chromium) {
     return {
       ...baseInfo,
@@ -268,4 +345,7 @@ async function runRuntimeCheck({ preview, gameKey, platform, layout, device = 'p
   }
 }
 
-module.exports = { DEVICES, DEFAULT_LAYOUT, ALLOWED_LAYOUTS, resolveLayout, runRuntimeCheck };
+module.exports = {
+  DEVICES, DEFAULT_LAYOUT, ALLOWED_LAYOUTS, resolveLayout,
+  resolvePlaywrightPath, resolvePlaywright, runRuntimeCheck,
+};

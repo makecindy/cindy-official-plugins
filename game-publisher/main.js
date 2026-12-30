@@ -566,8 +566,11 @@ async function tool(msg) {
   }
   if (msg.tool === 'publish_game') {
     if (context.workdir_is_read_only) throw fail('当前任务是只读的，不能上传或发布。');
-    const { step, title, visibility, workId } = msg.args || {};
-    const result = await worker('publishSession', { session, platform, step, title, visibility, workId }, msg.callId);
+    const { step, title, visibility, workId, submitForReview } = msg.args || {};
+    const result = await worker('publishSession', {
+      session, platform, step, title, visibility, workId,
+      ...(typeof submitForReview === 'boolean' ? { submitForReview } : {}),
+    }, msg.callId);
     channel.postMessage({ type: 'changed', session });
     return { game: { title: game.title, dir: game.dir }, ...result };
   }

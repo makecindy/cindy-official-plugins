@@ -10,7 +10,7 @@ const diagnostics = require('./diagnostics.cjs');
 const T = require('./tools.cjs');
 const { createZip } = require('./zip.cjs');
 const { Preview } = require('./preview.cjs');
-const { runRuntimeCheck, DEVICES, resolveLayout } = require('./runtime-check.cjs');
+const { runRuntimeCheck, DEVICES, resolveLayout, resolvePlaywrightPath } = require('./runtime-check.cjs');
 const { cindyPrompt } = require('./prompts.cjs');
 const { analyseFiles, Versions } = require('./library.cjs');
 const { normalizeStats, sampleStats, normalizeToyStats, sampleToyStats, normalizeQuality } = require('./insight.cjs');
@@ -251,7 +251,7 @@ class Service {
     const title = this.title(game);
     const fields = platform.fields(config, title);
     const shown = config.title || title;
-    const key = F.sha(JSON.stringify([shown, config.visibility || '', config.workId || '']));
+    const key = F.sha(JSON.stringify([shown, config.visibility || '', config.workId || '', config.submitReview || '']));
     return { config, title: shown, fields, key };
   }
 
@@ -318,8 +318,11 @@ class Service {
       if (!errorsIn(issues).length && platform.verify) {
         const verified = await platform.verify({ tool: status.tool, pkg: build, cwd: game.dir });
         issues.push(...verified.issues);
-        build.direct = Boolean(verified.direct && status.loggedIn === true && !status.blocked);
+        const verifiedDirect = platform.toolOptional ? Boolean(verified.direct) : verified.direct !== false;
+        build.direct = Boolean(verifiedDirect && errorsIn(issues).length === 0 && status.installed && status.loggedIn === true && !status.blocked);
         build.verification = verified.verification || 'unconfirmed';
+      } else if (!errorsIn(issues).length && !platform.toolOptional) {
+        build.direct = Boolean(status.installed && status.loggedIn === true && !status.blocked);
       }
       if (this.packageHash(build) !== build.hash) build.hash = this.packageHash(build);
       build.issues = issues;
@@ -569,13 +572,14 @@ class Service {
     return { file: target, bytes: build.bytes };
   }
 
-  async publishSession(session, { platform: id, step, title, visibility, workId, exportOnly } = {}) {
+  async publishSession(session, { platform: id, step, title, visibility, workId, submitForReview, exportOnly } = {}) {
     const game = this.requireGame(session);
     const platform = this.platform(id);
     const patch = {};
     if (typeof title === 'string' && title.trim()) patch.title = title;
     if (typeof visibility === 'string' && visibility.trim()) patch.visibility = visibility;
     if (typeof workId === 'string' && workId.trim()) patch.workId = workId;
+    if (id === 'taptap' && typeof submitForReview === 'boolean') patch.submitReview = submitForReview ? 'review' : 'community';
     if (Object.keys(patch).length) this.saveSettings(session, id, patch);
     if (exportOnly || step === 'export') {
       if (id === 'bilibili') {
@@ -705,6 +709,9 @@ class Service {
       step: stepId,
       state: outcome.state,
       url: outcome.receipt?.url || currentView.url || null,
+      ...(outcome.receipt?.liveUrl ? { liveUrl: outcome.receipt.liveUrl } : {}),
+      ...(outcome.receipt?.application ? { application: outcome.receipt.application } : {}),
+      ...(outcome.receipt?.submittedForReview ? { submittedForReview: true } : {}),
       workId: outcome.receipt?.workId || currentView.workId || null,
       ...(outcome.receipt?.fileId ? { fileId: outcome.receipt.fileId } : {}),
       pending: Boolean(outcome.receipt?.pending),
@@ -773,7 +780,9 @@ class Service {
     const extra = platform.id === 'bilibili' || platform.supportsWorkId
       ? [{ key: 'workId', label: platform.id === 'douyin' ? '已有任务编号（更新未投稿作品时填）' : '已有作品编号（更新旧作品时填）', type: 'text', value: config.workId || '', max: 40 }]
       : [];
-    const canDirect = !platform.toolOptional || Boolean(build?.direct && status?.installed && status?.loggedIn === true && !status?.blocked);
+    const canDirect = platform.toolOptional
+      ? Boolean(build?.direct && status?.installed && status?.loggedIn === true && !status?.blocked)
+      : Boolean(build && errorsIn(build.issues || []).length === 0 && status?.installed && status?.loggedIn === true && !status?.blocked);
     const effectiveBuild = build ? { ...build, direct: canDirect } : null;
     const settled = (step) => Boolean(build && this.doneStep(game, platform.id, step, build, key));
     const lastStep = platform.steps({ build: effectiveBuild || {} }).filter((s) => s.id !== 'upload').at(-1) || platform.steps({ build: effectiveBuild || {} }).at(-1);
@@ -1045,6 +1054,7 @@ class Service {
     return runRuntimeCheck({
       preview: this.preview,
       gameKey: game.key,
+      gameDir: game.dir,
       platform: target,
       layout: resolvedLayout,
       device,
@@ -1132,7 +1142,7 @@ class Service {
 
   workState(game) {
     const name = '.taptap-play.json';
-    const file = [path.join(V.platformDir(game, 'taptap'), 'state', name), path.join(game.root, name)].find((f) => fs.existsSync(f));
+    const file = V.stateFileSource(game, 'taptap', name);
     const value = file ? F.readJson(file, {}) : {};
     const url = typeof value.url === 'string' && /^https:\/\//.test(value.url) ? value.url : null;
     return typeof value.game === 'string' ? { id: value.game, dir: path.dirname(file), url, base: typeof value.base === 'string' ? value.base : null } : null;
@@ -1349,8 +1359,7 @@ class Service {
     const target = path.join(home, 'game');
     F.removeOwned(target, home);
     F.writeTree(target, plan.files);
-    const helper = path.join(this.home, 'tools', 'node_modules', 'playwright-core');
-    const playwright = fs.existsSync(helper) ? helper : path.join(__dirname,'play','vendor','playwright-core');
+    const playwright = resolvePlaywrightPath(this.home, this.playwrightOverride, game.dir) || path.join(__dirname, 'play', 'vendor', 'playwright-core');
     const job = { running: true, since: this.now() };
     this.quality.set(game.key, job);
     job.promise = T.run(status.tool, ['quality', target, '--out', path.join(home, 'report'), '--json', ...(quick?['--quick']:[])], { timeoutMs: 900_000, playwright }).then((result) => {

@@ -40,8 +40,25 @@ if (name === 'toy') {
   else if (args[0] === 'check') out({ ok: !mode.block, issues: mode.block ? [{ level: 'block', message: '封面有文字' }] : [] }, mode.block ? 1 : 0);
   else if (args[0] === 'publish') {
     effect('publish', () => {
-      fs.writeFileSync(path.join(args[1], '.taptap-play.json'), JSON.stringify({ game: 'g1', base: 's1' }));
-      out({ ok: true, snapshot: 's1', game: { community: mode.pending ? {} : { url: 'https://example.test/g1', snapshot: 's1' } } });
+      if (!has('--public')) {
+        return out({ ok: false, error: 'public_required', message: 'Nothing uploaded. Use --public only when the author explicitly requests public release.' }, 1);
+      }
+      const snapshot = mode.snapshot || 's1';
+      fs.writeFileSync(path.join(args[1], '.taptap-play.json'), JSON.stringify({ game: 'g1', base: snapshot }));
+      const submitReview = has('--submit-review');
+      out({
+        ok: true,
+        snapshot,
+        ...(submitReview ? {
+          applied: true,
+          application: { status: 'queued', position: 12, kind: 'update' },
+          liveLink: { url: 'https://example.test/g/g1', snapshot: 's0' },
+        } : {}),
+        game: {
+          url: 'https://example.test/g/g1',
+          community: mode.pending ? {} : { url: 'https://example.test/g1', snapshot },
+        },
+      });
     });
   } else if (args[0] === 'stats') {
     if (mode.statsFail) err('metrics temporarily unavailable');

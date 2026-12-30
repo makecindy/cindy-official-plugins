@@ -22,13 +22,13 @@ description: 当用户说要把网页游戏上架、发布、迁移或适配到 
 当用户在对话里说「我想把这个游戏上架到 B 站 / 小红书 / TapTap Play / 抖音小站」「帮我适配并上传」等需求时，**直接在当前对话里闭环完成，不必把用户赶去工作台**：
 
 1. **绑定并检查现状**：若会话尚未绑定游戏目录，先调用 `get_publish_status({ dir })`（需要预览时也可调 `open_workbench({ dir, preview: platform })`）；再调用 `check_game({ platform })` 读出所有阻断项（`error`）和适配提醒（`warn`）。
-2. **开启平台隔离目录并适配**：调用 `start_platform_edit({ platform })`，拿到独立可编辑目录 `dir`、当前 `issues` 和平台要点 `guide`。仅在 `dir` 里完成最小化适配修改（有 `.conflicts.json` 时结合 `.conflicts/platform/` 合并）。
+2. **开启平台隔离目录并适配**：调用 `start_platform_edit({ platform })`，拿到独立可编辑目录 `dir`、当前 `issues` 和平台要点 `guide`。仅在 `dir` 里完成最小化适配修改（有 `.conflicts.json` 时，按 `conflictDetails` / `.conflicts/summary.json` 合并：内容冲突在 `.conflicts/platform/` 保留原平台版，删除冲突仍保持删除并把更新后的原版文件放在 `.conflicts/source/` 供按需参考）。
 3. **静态检查、运行时实测并保存平台版本**：调用 `check_game({ platform })` 确认所有 `error` 已清零且关键适配提醒已处理，再调用 `save_platform_edit({ platform })`。接着优先调用 `verify_runtime({ platform })` 直接借用发行台内置的平台 CSP、安全区和 SDK 模拟（`window.toy` / `window.xhs.miniTool` / `window.dy`）做无头实测（验证无白屏、无报错、无 404/CSP 拦截、无安全区控件遮挡），需要深度交互验收时也可直接访问它返回的 `previewUrl`，**不必自己重复手写各平台的 mock SDK 测试页**。如需绑定 9:16 抖音封面、4:3 B 站封面、小红书封面/图标或 TapTap Play 600×800 WebP 封面，直接调用 `set_platform_material({ platform, kind, path })` 绑定进发行台（抖音上传时会自动附带 `--cover`）。
 4. **打包预检**：调用 `build_platform_package({ platform })` 完成打包与官方预检（不会上传），核对返回的 `bytes`、`verification`（`passed` / `unconfirmed`）与 `issues`（含 `official-skipped` 提示）。若缺少官方工具或未登录，按下方对应平台指引引导安装/登录。
 5. **直接在对话里完成上传 / 导出 / 提审**：
    - 用户明确要上传、生成预览、提交审核或发布时，直接调用 `publish_game({ platform, step, title, visibility, workId })`（Cindy 会在当前对话弹出原生逐次确认，用户点同意即可直接执行，并返回预览链接、作品编号和结果）：
      - **B 站**：先 `publish_game({ platform: "bilibili", step: "preview" })` 生成预览链接给用户看，用户确认后再 `publish_game({ platform: "bilibili", step: "submit" })` 提交审核。
-     - **TapTap Play**：先提醒用户 Play 没有草稿、发布即公开，再调用 `publish_game({ platform: "taptap", step: "publish" })`。
+     - **TapTap Play**：先提醒用户 Play 没有草稿、发布即公开，再调用 `publish_game({ platform: "taptap", step: "publish" })`；若用户明确要求同时提交推荐评审，传入 `submitForReview: true`（对应 `--submit-review`）。
      - **小红书**：调用 `publish_game({ platform: "xiaohongshu" })`。
        - 若本机已安装 `redminitool`、当前游戏目录已开启 Agent 托管且已登录，工具会直接通过 CLI 上传并返回 `fileId`；
        - 若返回 `reason: "agent-management-off"`，说明 `redminitool` 已安装但当前项目默认关闭了 Agent 托管（按官方规则不得私自开启）。先向用户说明：是否同意为当前项目开启托管（`redminitool agent-management on --project <dir>`）？用户同意后开启，若未登录再执行 `redminitool login --json`（保持进程运行，把 stderr 的 `AUTH_PROMPT:` 二维码/授权码/链接展示给用户完成一次扫码，凭据会持久化在本机无需每次重登），然后重新调用 `publish_game({ platform: "xiaohongshu" })` 即可直传；若用户不想开启托管，则把已导出的本机 ZIP 路径和创作服务平台链接交给用户自行导入，**严禁控制用户鼠标或浏览器 UI 代为导包**。

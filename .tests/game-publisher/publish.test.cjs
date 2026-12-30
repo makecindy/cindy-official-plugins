@@ -2023,3 +2023,146 @@ test('移动端结构化卡片语义、外链声明、切平台往返保留发�
   const latest=sent.find(m=>m.type==='card-update'&&m.callId==='wb-2');
   assert.ok(latest&&latest.html.includes('data-ghost-task-shortcut="gamepad"'));
 });
+
+test('TapTap 发布强制携带 --public，支持 submitForReview 与 public_required 错误翻译',async()=>{
+  makePlay();
+  const buildRes=await service.build(S,'taptap');
+  assert.equal(buildRes.ok,true);
+  assert.equal(buildRes.direct,true);
+  const first=await service.publishSession(S,{platform:'taptap',step:'publish'});
+  assert.equal(first.ok,true);
+  const pubCall1=calls().filter(c=>c.name==='taptap-play'&&c.args[0]==='publish').at(-1);
+  assert.ok(pubCall1.args.includes('--public'));
+  assert.ok(!pubCall1.args.includes('--submit-review'));
+
+  const reviewRes=await service.publishSession(S,{platform:'taptap',step:'publish',submitForReview:true});
+  assert.equal(reviewRes.ok,true);
+  assert.equal(reviewRes.submittedForReview,true);
+  assert.equal(reviewRes.liveUrl,'https://example.test/g/g1');
+  assert.equal(reviewRes.application?.status,'queued');
+  assert.equal(reviewRes.application?.position,12);
+  assert.match(reviewRes.summary,/推荐评审.*12/);
+  const pubCall2=calls().filter(c=>c.name==='taptap-play'&&c.args[0]==='publish').at(-1);
+  assert.ok(pubCall2.args.includes('--public'));
+  assert.ok(pubCall2.args.includes('--submit-review'));
+
+  put('extra-review.js','let r = 1;');
+  setMode({'taptap-play':{publish:{ok:false,error:'public_required',message:'Nothing uploaded. Use --public'}}});
+  const failRes=await service.publishSession(S,{platform:'taptap',step:'publish',submitForReview:false});
+  assert.equal(failRes.ok,false);
+  assert.match(failRes.message,/缺少公开确认参数/);
+});
+
+test('TapTap 状态文件优先采用较新的根目录 .taptap-play.json，且无变更时不误刷新副本时间戳',async()=>{
+  makePlay();
+  const stateFile=path.join(dir,'.publish','platforms','taptap','state','.taptap-play.json');
+  const rootFile=path.join(dir,'.taptap-play.json');
+  fs.mkdirSync(path.dirname(stateFile),{recursive:true});
+  fs.writeFileSync(stateFile,JSON.stringify({game:'block-drift',url:'https://play.taptap.com/g/mp2u39-block-drift',base:'old-snap'}));
+  fs.writeFileSync(rootFile,JSON.stringify({game:'block-drift',url:'https://play.taptap.com/g/mp2u39-block-drift',base:'new-snap'}));
+  const past=new Date(Date.now()-60_000);
+  const now=new Date();
+  fs.utimesSync(stateFile,past,past);
+  fs.utimesSync(rootFile,now,now);
+
+  const game=service.current(S);
+  assert.equal(service.workState(game)?.base,'new-snap');
+  const built=await service.build(S,'taptap');
+  assert.equal(built.ok,true);
+  const buildDirPath=service.record(game).platforms.taptap.build.path;
+  assert.equal(JSON.parse(fs.readFileSync(path.join(buildDirPath,'.taptap-play.json'),'utf8')).base,'new-snap');
+
+  const beforeMtime=fs.statSync(stateFile).mtimeMs;
+  const copyDir=fs.mkdtempSync(path.join(os.tmpdir(),'gp-state-noop-'));
+  try{
+    fs.copyFileSync(stateFile,path.join(copyDir,'.taptap-play.json'));
+    const V=require('../../game-publisher/worker/variants.cjs');
+    V.saveState(game,'taptap',copyDir,'.taptap-play.json');
+    assert.equal(fs.statSync(stateFile).mtimeMs,beforeMtime);
+  }finally{
+    fs.rmSync(copyDir,{recursive:true,force:true});
+  }
+});
+
+test('build_platform_package 与 get_publish_status 的 direct 标记在各登录状态下保持一致',async()=>{
+  makePlay();
+  const tapLogged=await service.build(S,'taptap');
+  const biliLogged=await service.build(S,'bilibili');
+  assert.equal(tapLogged.direct,true);
+  assert.equal(biliLogged.direct,true);
+  const s1=await service.state(S);
+  assert.equal(s1.platforms.find(p=>p.id==='taptap').build.direct,true);
+  assert.equal(s1.platforms.find(p=>p.id==='bilibili').build.direct,true);
+
+  setMode({toy:{anonymous:true},'taptap-play':{anonymous:true}});
+  const tapAnon=await service.build(S,'taptap');
+  const biliAnon=await service.build(S,'bilibili');
+  assert.equal(tapAnon.direct,false);
+  assert.equal(biliAnon.direct,false);
+  const s2=await service.state(S);
+  assert.equal(s2.platforms.find(p=>p.id==='taptap').build.direct,false);
+  assert.equal(s2.platforms.find(p=>p.id==='bilibili').build.direct,false);
+});
+
+test('verify_runtime 扩展探测游戏祖先 node_modules 与环境变量中的 Playwright',async()=>{
+  const {resolvePlaywrightPath}=require('../../game-publisher/worker/runtime-check.cjs');
+  const sandbox=fs.mkdtempSync(path.join(os.tmpdir(),'gp-pw-find-'));
+  try{
+    const nestedGame=path.join(sandbox,'workspace','my-game');
+    const pwDir=path.join(sandbox,'node_modules','playwright-core');
+    fs.mkdirSync(nestedGame,{recursive:true});
+    fs.mkdirSync(pwDir,{recursive:true});
+    fs.writeFileSync(path.join(pwDir,'index.js'),'module.exports = { chromium: {} };\n');
+    assert.equal(resolvePlaywrightPath(path.join(sandbox,'empty-home'),undefined,nestedGame),pwDir);
+    assert.equal(resolvePlaywrightPath(path.join(sandbox,'empty-home'),false,nestedGame),null);
+
+    const prevEnv=process.env.XD_QUALITY_PLAYWRIGHT;
+    const envPw=path.join(sandbox,'custom-pw');
+    fs.mkdirSync(envPw,{recursive:true});
+    fs.writeFileSync(path.join(envPw,'package.json'),'{"name":"playwright-core"}\n');
+    process.env.XD_QUALITY_PLAYWRIGHT=envPw;
+    try{
+      assert.equal(resolvePlaywrightPath(path.join(sandbox,'empty-home'),undefined,nestedGame),envPw);
+    }finally{
+      if(prevEnv===undefined) delete process.env.XD_QUALITY_PLAYWRIGHT;
+      else process.env.XD_QUALITY_PLAYWRIGHT=prevEnv;
+    }
+  }finally{
+    fs.rmSync(sandbox,{recursive:true,force:true});
+  }
+});
+
+test('平台删掉的 TapTap 专属文件在原版更新后不再复活进 work/，改放 .conflicts/source/ 并标注 delete-modify',async()=>{
+  makePlay();
+  const {dir:work}=service.startEdit(S,'douyin');
+  fs.rmSync(path.join(work,'cover.webp'));
+  fs.rmSync(path.join(work,'game.json'));
+  fs.writeFileSync(path.join(work,'index.html'),'<!doctype html><html><head><title>抖音版</title></head><body><canvas id="c"></canvas><script src="./game.js"></script></body></html>');
+  fs.writeFileSync(path.join(work,'game.js'),'window.dy?.watchSafeArea?.(()=>{});window.dy?.deferFeedReady?.()();');
+  service.saveEdit(S,'douyin');
+
+  put('cover.webp',Buffer.alloc(1200,7));
+  put('game.json',JSON.stringify({title:'新版大爷',desc:'一个用来测试的新版游戏',hint:'点击屏幕',category:'casual',tags:['休闲'],howto:['点一下','再点一下'],inputs:['tap'],platforms:['mobile'],poster:'#112233',mark:'★',cover:'cover.webp',devModel:'不公开'}));
+  put('index.html',HTML.replace('<h1>hi</h1>','<h1>new</h1>'));
+
+  await assert.rejects(service.build(S,'douyin'),code('CONFLICT'));
+  const edit=service.startEdit(S,'douyin');
+  assert.ok(edit.conflicts.includes('cover.webp'));
+  assert.ok(edit.conflicts.includes('game.json'));
+  assert.ok(edit.conflicts.includes('index.html'));
+  assert.equal(fs.existsSync(path.join(work,'cover.webp')),false);
+  assert.equal(fs.existsSync(path.join(work,'game.json')),false);
+  assert.equal(fs.existsSync(path.join(work,'.conflicts','source','cover.webp')),true);
+  assert.equal(fs.existsSync(path.join(work,'.conflicts','source','game.json')),true);
+  assert.equal(fs.existsSync(path.join(work,'.conflicts','platform','index.html')),true);
+  assert.ok(!edit.issues.some(i=>i.id==='dy-webp'));
+  assert.equal(edit.conflictDetails.find(d=>d.path==='cover.webp')?.kind,'delete-modify');
+  assert.equal(edit.conflictDetails.find(d=>d.path==='index.html')?.kind,'modify-modify');
+
+  fs.copyFileSync(path.join(work,'.conflicts','platform','index.html'),path.join(work,'index.html'));
+  const saved=service.saveEdit(S,'douyin');
+  assert.ok(saved.deleted.includes('cover.webp'));
+  assert.ok(saved.deleted.includes('game.json'));
+  const built=await service.build(S,'douyin');
+  assert.equal(built.ok,true);
+});

@@ -332,6 +332,10 @@
             "type": "string",
             "description": "可选，B 站更新已有作品或抖音小站更新未投稿任务时填入编号"
           },
+          "submitForReview": {
+            "type": "boolean",
+            "description": "可选，仅 TapTap Play 生效：为 true 时公开发布并在基础检查通过后自动提交推荐评审（--submit-review）"
+          },
           "dir": {
             "type": "string",
             "description": "网页游戏文件夹的绝对路径，可省略"
