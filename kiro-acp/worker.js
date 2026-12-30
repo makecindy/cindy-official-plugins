@@ -7,6 +7,9 @@
  *   detect({ locale? })      -> { available, installed, path?, version?, source, auth?, engineMode, reason?, message?, messages?, detail? }
  *   listModels({ sessionId?, accountDir?, catalogOnly? }) -> { supported: true, models, modes?, defaultMode?, sessionId? } | { supported: false, reason }
  *   usage(params, request)   -> { updatedAt, windows } | null
+ *     When the request carries `cindy.usagePreview === true` with a non-null id,
+ *     a non-force probe may emit `cindy/harness-usage-preview` with the same-account
+ *     cached snapshot before the result; preview timeouts return -32001.
  *   usageDetail(params)      -> { ok, cached?, usage, detail, error?, message?, stale? }
  *     Probe failures reuse the same-account snapshot up to 24h old and persist a
  *     bounded backoff in the account cache directory; explicit force bypasses it.
@@ -104,7 +107,14 @@ let activeLogin = null;
 function usageStateFor(key) {
   let state = usageStates.get(key);
   if (!state) {
-    state = { inflightUsage: null, usageScope: null, usageGeneration: 0, probeGeneration: 0, statusProbes: new Map() };
+    state = {
+      inflightUsage: null,
+      usageScope: null,
+      usageGeneration: 0,
+      probeGeneration: 0,
+      statusProbes: new Map(),
+      lastFailureTimedOut: false,
+    };
     usageStates.set(key, state);
   }
   return state;
@@ -368,6 +378,7 @@ function observeUsageScope(key, kiroPath, auth) {
     state.usageGeneration += 1;
     state.probeGeneration += 1;
     state.inflightUsage = null;
+    state.lastFailureTimedOut = false;
   }
   return { fingerprint, scope, generation: state.usageGeneration };
 }
@@ -376,12 +387,21 @@ function usageUnavailable(error) {
   return { ok: false, error, usage: null, detail: null };
 }
 
+function usageTimeoutError() {
+  const err = new Error('Timed out while reading Kiro credit usage.');
+  err.code = -32001;
+  err.data = { reason: 'usage-timeout' };
+  return err;
+}
+
 function cacheMatches(cache, kiroPath, fingerprint) {
   return Boolean(cache && fingerprint && cache.accountFingerprint === fingerprint
     && cache.kiroPath === kiroPath);
 }
 
-async function fetchUsageInternal({ force = false, accountDir } = {}) {
+async function fetchUsageInternal({ force = false, accountDir, preview = false, requestId = null } = {}) {
+  const previewRequested = preview === true && requestId !== undefined && requestId !== null;
+  const previewActive = previewRequested && !force;
   const target = targetAccountOf({ accountDir });
   if (!target) {
     return usageUnavailable('invalid-account-dir');
@@ -420,6 +440,7 @@ async function fetchUsageInternal({ force = false, accountDir } = {}) {
   if (!force) {
     const backoff = activeUsageBackoff(cacheOpts, current.fingerprint, choice.path, nowMs);
     if (backoff) {
+      if (previewRequested && state.lastFailureTimedOut) throw usageTimeoutError();
       const stale = staleUsageFromCache(cached, sameAccount, nowMs);
       if (stale) {
         return {
@@ -446,10 +467,31 @@ async function fetchUsageInternal({ force = false, accountDir } = {}) {
     }
   }
 
+  const previewEligible = Boolean(
+    previewActive
+    && sameAccount
+    && cached
+    && cached.usage
+    && cacheAgeMs !== null
+    && cacheAgeMs < USAGE_STALE_MAX_AGE_MS,
+  );
+  const canEmitPreview = () => Boolean(
+    previewEligible
+    && state.usageGeneration === current.generation
+    && resolveKiroLaunchChoice().path === choice.path,
+  );
+
   // Unidentified logins can read live usage, but cannot safely share a cached
   // result or another request. A provider name is not a stable account key.
   if (current.fingerprint && state.inflightUsage && state.inflightUsage.generation === current.generation) {
+    if (canEmitPreview()) {
+      notify('cindy/harness-usage-preview', { requestId, usage: cached.usage });
+    }
     return state.inflightUsage.promise;
+  }
+
+  if (canEmitPreview()) {
+    notify('cindy/harness-usage-preview', { requestId, usage: cached.usage });
   }
 
   const promise = (async () => {
@@ -474,6 +516,7 @@ async function fetchUsageInternal({ force = false, accountDir } = {}) {
           return usageUnavailable('account-changed');
         }
       }
+      state.lastFailureTimedOut = true;
       const failedAt = Date.now();
       if (current.fingerprint) recordUsageBackoff(cacheOpts, current.fingerprint, choice.path, failedAt);
       const stale = staleUsageFromCache(cached, sameAccount, failedAt);
@@ -487,10 +530,7 @@ async function fetchUsageInternal({ force = false, accountDir } = {}) {
           stale: true,
         };
       }
-      const err = new Error('Timed out while reading Kiro credit usage.');
-      err.code = -32001;
-      err.data = { reason: 'usage-timeout' };
-      throw err;
+      throw usageTimeoutError();
     }
 
     if (state.usageGeneration !== current.generation || resolveKiroLaunchChoice().path !== choice.path) {
@@ -510,6 +550,7 @@ async function fetchUsageInternal({ force = false, accountDir } = {}) {
     // exit is eligible to replace the last verified result.
     const parsed = res.ok ? parseUsageOutput(res.stdout, Date.now()) : null;
     if (!parsed) {
+      state.lastFailureTimedOut = false;
       const failedAt = Date.now();
       if (current.fingerprint) recordUsageBackoff(cacheOpts, current.fingerprint, choice.path, failedAt);
       const stale = staleUsageFromCache(cached, sameAccount, failedAt);
@@ -536,6 +577,7 @@ async function fetchUsageInternal({ force = false, accountDir } = {}) {
       }, cacheOpts);
       clearUsageBackoffFor(cacheOpts, current.fingerprint, choice.path);
     }
+    state.lastFailureTimedOut = false;
     return { ok: true, cached: false, usage: parsed.usage, detail: parsed.detail };
   })().finally(() => {
     if (state.inflightUsage && state.inflightUsage.promise === promise) state.inflightUsage = null;
@@ -704,7 +746,22 @@ const handlers = {
       (request && request.cindy && request.cindy.retryTimedOutUsage)
       || (params && params.force),
     );
-    const result = await fetchUsageInternal({ force, accountDir: params && params.accountDir });
+    const preview = Boolean(
+      request
+      && request.cindy
+      && request.cindy.usagePreview === true
+      && request.id !== undefined
+      && request.id !== null,
+    );
+    const result = await fetchUsageInternal({
+      force,
+      accountDir: params && params.accountDir,
+      preview,
+      requestId: request ? request.id : null,
+    });
+    if (preview && result && result.error === 'usage-timeout') {
+      throw usageTimeoutError();
+    }
     return result && result.usage ? result.usage : null;
   },
   async usageDetail(params) {

@@ -11,7 +11,8 @@
 // 跟进记录放在 ~/.config/xd-games/taptap-play-follow/：
 // - <gameId>.json       插件写：目录、标题、绑定的任务和自动化、设置
 // - <gameId>.gate.json  前置检查写：最近一次看到的状态、叫醒记录
-// 两边各写各的文件，不会互相覆盖。
+// - <gameId>.poster.json 作品卡上的海报：卡片所说那一版的封面
+// 各写各的文件，不会互相覆盖。
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -73,6 +74,8 @@ function createStore(dir = defaultFollowDir()) {
     },
     putGate: (id, obj) => write(file(id, 'gate'), obj),
     clearGate(id) { try { fs.unlinkSync(file(id, 'gate')); } catch {} },
+    poster: id => read(file(id, 'poster')),
+    putPoster: (id, obj) => write(file(id, 'poster'), obj),
     list() {
       let names = [];
       try { names = fs.readdirSync(dir); } catch {}

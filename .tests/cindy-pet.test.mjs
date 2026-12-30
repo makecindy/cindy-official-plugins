@@ -129,8 +129,8 @@ function createPetViewHarness({
   const scriptMatch = petHtmlSource.match(/<script[^>]*>([\s\S]*?)<\/script>/);
   assert.ok(scriptMatch, 'pet.html must contain an inline module script');
   const scriptBody = scriptMatch[1].replace(
-    /import\{App as To\}from"@modelcontextprotocol\/ext-apps";/,
-    'const To = globalThis.__MockApp;',
+    /import\{App as ([A-Za-z0-9_$]+)\}from"@modelcontextprotocol\/ext-apps";/,
+    'const $1 = globalThis.__MockApp;',
   );
 
   let now = 1_000;

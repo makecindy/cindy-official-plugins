@@ -20,6 +20,7 @@ if (process.argv[2] === '__taptap_cli' || process.argv[2] === '__taptap_quality'
   // 打包时按 binary-dependencies.json 从 npm 收进插件根目录的 vendor/
   const pw = require('node:path').join(__dirname, '..', 'vendor', 'playwright-core');
   if (!process.env.XD_QUALITY_PLAYWRIGHT && require('node:fs').existsSync(pw)) process.env.XD_QUALITY_PLAYWRIGHT = pw;
+  if (process.argv[4] === 'quality') require('./quality-browser.cjs').applyWindowsBrowserEnv(process.env);
   process.argv = [process.argv[0], cliBin, ...process.argv.slice(4)];
   const ready = pooled ? require('./quality-browser.cjs').connectClient(process.stdin) : Promise.resolve();
   ready.then(() => import(require('node:url').pathToFileURL(cliBin).href)).catch(err => {
@@ -286,7 +287,7 @@ function diag(line) {
 }
 
 // 起一个 CLI 子进程：在 Cindy 里走宿主代启（spawnEntry），普通 Node（测试、命令行）直接 spawn
-const { QualityBrowsers, browserPath } = require('./quality-browser.cjs');
+const { QualityBrowsers, applyWindowsBrowserEnv, browserPath } = require('./quality-browser.cjs');
 const qualityBrowsers = new QualityBrowsers({ log: diag });
 
 async function spawnCliProcess(cliArgs, dir, timeoutMs, onProgress, creatorApproval) {
@@ -313,6 +314,7 @@ async function runChild(cliArgs, dir, timeoutMs, lease, onProgress, creatorAppro
   } else {
     const env = { ...process.env };
     if (!env.XD_QUALITY_PLAYWRIGHT && fs.existsSync(VENDOR_PLAYWRIGHT)) env.XD_QUALITY_PLAYWRIGHT = VENDOR_PLAYWRIGHT;
+    if (cliArgs[0] === 'quality') applyWindowsBrowserEnv(env);
     const argv = lease || creatorApproval !== undefined ? [__filename, ...entry] : [CLI_BIN, ...cliArgs];
     child = spawn(process.execPath, argv, { cwd: dir, env, stdio: [lease ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
   }
@@ -572,6 +574,15 @@ async function listenPair(shellSrv, contentSrv, startPort = 8792) {
   throw new Error('无可用本地端口启动预览服');
 }
 
+// 在另一台电脑上打开时，Cindy 给每个本机地址换一个那台电脑能访问的地址，并在请求头里告诉我们。页面里的链接和安全策略都要用换过的地址。
+const REMOTE_ORIGIN_RE = /^http:\/\/cindy-[0-9a-f]{16}\.localhost:\d{1,5}$/;
+function pageOrigins(req, own) {
+  let linked;
+  try { linked = JSON.parse(req.headers['x-cindy-linked-origins']); } catch { return own; }
+  const seen = Object.entries(own).map(([name, origin]) => [name, linked?.[origin]]);
+  return seen.every(([, origin]) => typeof origin === 'string' && REMOTE_ORIGIN_RE.test(origin)) ? Object.fromEntries(seen) : own;
+}
+
 async function ensureStudioServer(gameDir) {
   const key = fs.realpathSync(gameDir);
   if (studios.has(key)) {
@@ -661,6 +672,12 @@ async function startStudioServer(key) {
     };
   };
 
+  const originsFor = req => pageOrigins(req, {
+    studio: `http://localhost:${shellPort}`,
+    feed: `http://127.0.0.1:${shellPort}`,
+    content: `http://127.0.0.1:${contentPort}`,
+  });
+
   const readGameMeta = () => {
     const cfg = readJsonSafe(path.join(key, 'game.json')) || {};
     return {
@@ -676,7 +693,8 @@ async function startStudioServer(key) {
   };
 
   // 预览界面是真实的 App（app-shell.cjs）。连不上且没存过时才用 mock-sdk.cjs 的简化外壳。
-  async function serveFeed(req, res, url, runtimeMode, entryUrl) {
+  async function serveFeed(req, res, url, runtimeMode, entryPath) {
+    const { studio: studioOrigin, content: contentOrigin } = originsFor(req);
     const q = url.searchParams;
     const meta = readGameMeta();
     const firstParty = runtimeMode === 'mock-sdk';
@@ -689,20 +707,19 @@ async function startStudioServer(key) {
     if (feed) {
       const device = Object.hasOwn(policy.STUDIO_DEVICES, q.get('device')) ? policy.STUDIO_DEVICES[q.get('device')] : {};
       const coverPath = previewCoverPath(meta.raw);
-      const contentOrigin = `http://127.0.0.1:${contentPort}`;
       const config = {
-        entry: new URL(entryUrl + (device.touch === false ? '' : '?_touch=1'), contentOrigin).href,
+        entry: new URL(entryPath + (device.touch === false ? '' : '?_touch=1'), contentOrigin).href,
         meta: { ...meta.raw, ...localizedMeta(key, lang), title: localizedMeta(key, lang).title || meta.title },
         lang, labels: {}, ...(coverPath ? { cover: contentOrigin + sandboxPath + coverPath.split('/').map(encodeURIComponent).join('/') } : {}),
         workbench: { id: `studio-${gameKey}`, viewport, device, lang, guides, rail, sameOrigin: firstParty, saveMaxBytes: firstParty ? 1024 * 1024 : policy.SAVE_MAX_BYTES },
       };
       const extra = firstParty ? renderFirstPartySdk({ game: meta, lang, initialAchievements }) : local;
-      res.writeHead(200, appFeedHeaders({ contentOrigin, studioOrigin: `http://localhost:${shellPort}` }));
+      res.writeHead(200, appFeedHeaders({ contentOrigin, studioOrigin }));
       res.end(req.method === 'HEAD' ? undefined : renderAppFeed(feed, config, extra));
       return;
     }
     const html = renderFeedHostHtml({
-      game: meta, saveKey: gameKey, entryUrl, runtimeMode, viewportId: viewport, lang,
+      game: meta, saveKey: gameKey, entryUrl: contentOrigin + entryPath, runtimeMode, viewportId: viewport, lang,
       showSafe: guides, showRail: rail, keepRail: !!meta.raw.keepRail, initialAchievements,
     });
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -730,7 +747,7 @@ async function startStudioServer(key) {
         res.writeHead(302, { Location: `http://127.0.0.1:${shellPort}/_studio/feed${url.search}` }).end();
         return;
       }
-      await serveFeed(req, res, url, 'sandbox', `http://127.0.0.1:${contentPort}${sandboxPath}index.html`);
+      await serveFeed(req, res, url, 'sandbox', sandboxPath + 'index.html');
       return;
     }
 
@@ -807,12 +824,13 @@ async function startStudioServer(key) {
         return;
       }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': "frame-ancestors 'none'" });
+      const origins = originsFor(req);
       res.end(renderStudioWorkbenchHtml({
         ui: url.searchParams.get('ui'),
         gameKey,
         studioToken,
-        feedOrigin: `http://127.0.0.1:${shellPort}`,
-        mockOrigin: `http://127.0.0.1:${contentPort}`,
+        feedOrigin: origins.feed,
+        mockOrigin: origins.content,
       }));
       return;
     }
@@ -946,8 +964,9 @@ async function startStudioServer(key) {
       res.writeHead(403).end('Forbidden');
       return;
     }
-    const prefix = `http://${contentHost}${sandboxPath}`;
-    const parents = [`http://localhost:${shellPort}`, `http://127.0.0.1:${shellPort}`];
+    const origins = originsFor(req);
+    const prefix = origins.content + sandboxPath;
+    const parents = [origins.studio, origins.feed];
     const sec = sandboxSecurityHeaders(prefix, parents);
 
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -1149,6 +1168,8 @@ async function handlePreviewStart(params) {
     preset,
     runtimeMode,
     studioUrl,
+    // Studio 页面里还会用到的本机地址，在另一台电脑上打开时要一起接通
+    studioOrigins: [`http://127.0.0.1:${srv.shellPort}`, srv.contentOrigin],
     wallUrl: `${srv.shellOrigin}/_studio/?game=${gk}&view=wall&mode=${encodeURIComponent(runtimeMode)}`,
     mockSdkUrl: `${srv.shellOrigin}/_studio/?game=${gk}&view=${encodeURIComponent(view)}&preset=${encodeURIComponent(preset)}&mode=mock-sdk`,
     // 宿主在电脑上取文件，用 127.0.0.1（localhost 可能先解析到 ::1，而服务只监听 IPv4）
@@ -1291,6 +1312,9 @@ async function handleCheck(params) {
   return { ...res, gameDir, ...(devPlayHint ? { devPlayHint } : {}) };
 }
 
+// 和 ghost.json 里 game_stats.platform 的取值一致。
+const STATS_SCOPES = ['all', 'client', 'app', 'ios', 'android', 'macos', 'web', 'web-mobile', 'web-desktop', 'mobile', 'desktop'];
+
 // 作者自己作品的最新评论和游玩数据（taptap-play stats）。只读：不改文件，也不向平台写入。
 async function handleStats(params) {
   const args = ['stats'];
@@ -1308,7 +1332,7 @@ async function handleStats(params) {
     args.push('--days', String(Number(params.days)));
   }
   if (params.platform != null) {
-    if (!['mobile', 'desktop'].includes(params.platform)) throw new Error('platform 只能是 mobile 或 desktop');
+    if (!STATS_SCOPES.includes(params.platform)) throw new Error('platform 只能是 ' + STATS_SCOPES.join('、'));
     args.push('--platform', params.platform);
   }
   if (params.limit != null) args.push('--limit', posIntArg(params.limit, 'limit'));
@@ -1320,6 +1344,9 @@ async function handleStats(params) {
   }
   if (res.error === 'work_lookup_unavailable' && res.dashboardUrl) {
     return { ...res, message: '当前服务尚不支持按作品查找，请打开作者看板：' + res.dashboardUrl };
+  }
+  if (res.error === 'bad_platform') {
+    return { ...res, message: '平台服务还不支持单看这个端。可以改用 mobile 或 desktop，或去掉 platform 看全部。' };
   }
   if (res.error === 'token_op_forbidden' || res.error === 'unknown_op') {
     return { ...res, message: '平台还没开放作者数据接口，过一阵再试。' };
@@ -1356,12 +1383,27 @@ const FOLLOW_DIR = process.env.TAPTAP_PLAY_FOLLOW_DIR
 const followStore = follow.createStore(FOLLOW_DIR);
 const followStarts = new Map();
 
-// 自动化的前置检查命令：随包的 play-gate.cjs，用户 PATH 上的 node 来跑。路径用双引号包起来；带引号、$ 等的路径不接
+// 调度器的 PATH 不一定有 node。Electron 的 execPath 是桌面程序，改用随 remote-daemon 打包的独立 Node。
+function followNodeCommand() {
+  let bin = process.execPath;
+  if (process.versions.electron) {
+    if (!process.resourcesPath) return 'node';
+    bin = path.join(process.resourcesPath, 'remote-daemon', 'release', 'native', process.platform === 'win32' ? 'node.exe' : 'node');
+  }
+  // 没有随包运行时或路径无法安全放进双引号时，沿用原来的 PATH 查找。
+  if (!path.isAbsolute(bin) || /["$`%\r\n]/.test(bin)) return 'node';
+  try {
+    if (!fs.statSync(bin).isFile()) return 'node';
+    fs.accessSync(bin, fs.constants.X_OK);
+  } catch { return 'node'; }
+  return `"${bin}"`;
+}
+
 function followHookCommand(gameId) {
   if (!follow.isWorkId(gameId)) throw new Error(`不是游戏 ID：${gameId}`);
   const gate = path.join(__dirname, 'play-gate.cjs');
   if (/["$`%\r\n]/.test(gate)) throw new Error(`插件安装目录里有不能放进命令的字符：${gate}`);
-  return `node "${gate}" ${gameId}`;
+  return `${followNodeCommand()} "${gate}" ${gameId}`;
 }
 
 // 前置检查写了新状态（<gameId>.gate.json）：告诉 main.js。fs.watch 不可用时每分钟看一眼文件修改时间（只读本机文件，不联网）
@@ -1393,6 +1435,114 @@ function watchFollows() {
 
 function followOf(gameId) {
   return { follow: followStore.get(gameId), gate: followStore.gate(gameId) };
+}
+
+function readPosterFile(file, maxBytes = Infinity) {
+  if (!file || file.bytes > maxBytes || fs.realpathSync(file.abs) !== file.abs) return null;
+  const bytes = fs.readFileSync(file.abs);
+  return bytes.length === file.bytes && crypto.createHash('sha256').update(bytes).digest('hex') === file.sha256 ? bytes : null;
+}
+
+const isPosterVersion = (gameId, snapshot) => follow.isWorkId(gameId) && typeof snapshot === 'string' && /^[a-f0-9]{20}$/.test(snapshot);
+const posterLook = cfg => ({
+  color: typeof cfg.poster === 'string' && /^#[0-9a-f]{6}$/i.test(cfg.poster) ? cfg.poster : null,
+  mark: typeof cfg.mark === 'string' && cfg.mark.trim() && Array.from(cfg.mark).length <= 4 ? cfg.mark : null,
+});
+
+// 只保存与卡片快照一致的封面。旧作品首次刷新也要核对；目录里的草稿可能已经比线上版本更新。
+async function localPoster(gameId, gameDir, snapshot) {
+  if (!isPosterVersion(gameId, snapshot)) return null;
+  const saved = followStore.poster(gameId);
+  if (saved?.verified === true && saved.snapshot === snapshot) return saved;
+  try {
+    if (typeof gameDir !== 'string') return null;
+    const root = fs.realpathSync(gameDir);
+    const { collectFiles, readProject, DEFAULT_IGNORE } = await loadPlayHost();
+    const project = readProject(root);
+    if (project?.game !== gameId) return null;
+    const { files } = collectFiles(root, { ignore: project.ignore || DEFAULT_IGNORE });
+    // 与 CLI 的 openSnapshotId 一致，collectFiles 已按路径排序。
+    const manifest = files.map(f => [f.path, f.sha256]);
+    const localSnapshot = crypto.createHash('sha256').update(JSON.stringify(manifest)).digest('hex').slice(0, 20);
+    if (localSnapshot !== snapshot) return null;
+    const config = readPosterFile(files.find(f => f.path === 'game.json'));
+    if (!config) return null;
+    const cfg = JSON.parse(config.toString('utf8'));
+    const file = files.find(f => f.path === cfg.cover);
+    let bytes = null;
+    if (file && file.bytes <= cover.COVER_MAX) {
+      const look = cover.storeLook(root);
+      if (look.coverPath !== cfg.cover || !look.cover?.type) return null;
+      bytes = readPosterFile(file, cover.COVER_MAX);
+      if (!bytes) return null;
+    }
+    return followStore.putPoster(gameId, {
+      verified: true, snapshot, ...posterLook(cfg),
+      key: bytes ? file.sha256 : null, data: bytes ? bytes.toString('base64') : null,
+    });
+  } catch { return null; }
+}
+
+// 本地已经改过、换了电脑或工作区被收起时，读线上那一版。播放服务按「作品/快照/文件」公开给出，同一地址的内容不会变，也不用登录。
+// 卡片要等海报才画：整次读取限时，没取全就过几分钟再试，断网时不会每次刷新都等
+const CONTENT_URL = process.env.TAPTAP_PLAY_CONTENT_URL || 'https://games.tap.dev/';
+const POSTER_FETCH_MS = 4000;
+const POSTER_RETRY_MS = 5 * 60 * 1000;
+const POSTER_PATH_RE = /^(?:[a-z0-9_][a-z0-9._-]*\/)*[a-z0-9_][a-z0-9._-]*\.(?:webp|png|jpe?g)$/i;
+const onlinePosters = new Map(); // gameId/快照 → { at, result }，只留正在读和没取全的
+
+async function fetchPosterFile(url, type, maxBytes, signal) {
+  const res = await fetch(url, { redirect: 'error', signal });
+  if (!res.ok || !type.test(res.headers.get('content-type') || '') || Number(res.headers.get('content-length')) > maxBytes) {
+    await res.body?.cancel();
+    return null;
+  }
+  if (!res.body) return null;
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of res.body) {
+    length += chunk.byteLength;
+    // 提前退出会取消响应流，其余内容不用再读。
+    if (length > maxBytes) return null;
+    chunks.push(chunk);
+  }
+  return length ? Buffer.concat(chunks, length) : null;
+}
+async function fetchPoster(gameId, snapshot) {
+  const signal = AbortSignal.timeout(POSTER_FETCH_MS);
+  const base = new URL(`${gameId}/${snapshot}/`, CONTENT_URL);
+  const config = await fetchPosterFile(new URL('game.json', base), /^application\/json\b/, 256 * 1024, signal);
+  if (!config) return null;
+  const cfg = JSON.parse(config.toString('utf8'));
+  const look = posterLook(cfg);
+  let bytes = null;
+  if (typeof cfg.cover === 'string' && POSTER_PATH_RE.test(cfg.cover)) {
+    bytes = await fetchPosterFile(new URL(cfg.cover, base), /^image\/(?:webp|png|jpeg)\b/, cover.COVER_MAX, signal).catch(() => null);
+    // 封面没取到：先用这一版的底色和表情，不存盘，下次再取
+    if (!bytes) return { snapshot, ...look, key: null, data: null };
+  }
+  return followStore.putPoster(gameId, {
+    verified: true, snapshot, ...look,
+    key: bytes ? crypto.createHash('sha256').update(bytes).digest('hex') : null, data: bytes ? bytes.toString('base64') : null,
+  });
+}
+function onlinePoster(gameId, snapshot) {
+  if (!isPosterVersion(gameId, snapshot)) return null;
+  const id = `${gameId}/${snapshot}`;
+  const last = onlinePosters.get(id);
+  if (last && Date.now() - last.at < POSTER_RETRY_MS) return last.result;
+  const result = fetchPoster(gameId, snapshot).catch(() => null).then(poster => {
+    if (poster?.verified) onlinePosters.delete(id);
+    return poster;
+  });
+  onlinePosters.set(id, { at: Date.now(), result });
+  return result;
+}
+async function handlePoster({ gameId, gameDir, snapshot, have }) {
+  const saved = await localPoster(gameId, gameDir, snapshot) || await onlinePoster(gameId, snapshot);
+  if (!saved) return { ok: true, poster: null };
+  const { verified, data, ...poster } = saved;
+  return { ok: true, poster: { ...poster, ...(data && poster.key !== have ? { data } : {}) } };
 }
 
 function followMeta(gameDir) {
@@ -1657,6 +1807,7 @@ async function handlePublish(params) {
     res.qrAuthPngBase64 = makeQrBase64(res.verifyUrl);
   }
   const uploaded = res.snapshot?.id || res.snapshot;
+  if (uploaded && res.ok === true) await localPoster(res.game?.id, key, uploaded);
   if (uploaded && res.game?.community?.snapshot === uploaded) {
     res.execution = 'executed';
     try {
@@ -2066,6 +2217,7 @@ rl.on('line', async line => {
     } else if (req.method === 'game/check') result = await handleCheck(p);
     else if (req.method === 'game/stats') result = await handleStats(p);
     else if (req.method === 'game/cover') result = await handleCover(p);
+    else if (req.method === 'game/poster') result = await handlePoster(p);
     else if (req.method === 'upload/chunk') result = handleUploadChunk(p);
     else if (req.method === 'game/verify') result = await handleVerify(p);
     else if (req.method === 'game/publish') result = await handlePublish(p);

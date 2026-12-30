@@ -858,16 +858,21 @@ describe('per-account serialization (#564) and usage preflight/concurrency/backo
     t.after(() => workerTo.close());
     const timedOutReply = await workerTo.call('usage', { harnessId: 'agy', accountDir: acctTimeout }, { usagePreview: true });
     assert.deepEqual(timedOutReply.error?.data, { reason: 'usage-timeout' });
+    assert.equal(fs.existsSync(preflightGate + '.entered'), true);
     assert.equal(fs.existsSync(fxTimeout.printUsageLog), false, 'timed-out preflight must not launch --print /usage');
     const savedRetry = JSON.parse(fs.readFileSync(path.join(acctTimeout, 'cindy-usage-retry.json'), 'utf8'));
     assert.equal(savedRetry.timedOut, true);
     // Normal poll during timeout cooldown still returns usage-timeout without spawning.
+    const launchesAtTimeout = fs.readFileSync(fxTimeout.eventLog, 'utf8');
     const cooldownReply = await workerTo.call('usage', { harnessId: 'agy', accountDir: acctTimeout }, { usagePreview: true });
     assert.deepEqual(cooldownReply.error?.data, { reason: 'usage-timeout' });
+    assert.equal(fs.readFileSync(fxTimeout.eventLog, 'utf8'), launchesAtTimeout);
     // Explicit retryTimedOutUsage: true bypasses timeout cooldown once unblocked.
     fs.rmSync(preflightGate);
     const retried = await workerTo.call('usage', { harnessId: 'agy', accountDir: acctTimeout }, { usagePreview: true, retryTimedOutUsage: true });
+    assert.equal(retried.error, undefined);
     assert.equal(retried.result.windows[0].remainingPercent, 66);
+    assert.equal(fs.existsSync(path.join(acctTimeout, 'cindy-usage-retry.json')), false);
 
     // 3. accountLogin preempts a hanging login --status preflight cleanly with zero overlap and no cooldown.
     const fxAbort = makeFixture(t);

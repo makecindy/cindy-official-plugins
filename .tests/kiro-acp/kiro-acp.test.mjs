@@ -857,6 +857,83 @@ test('slow pipe stops each batch at false and preserves mixed lines through exit
   assert.equal(lines[4096], '{"final":true}');
 });
 
+test('slow pipe delivers cancellation before the queued agent output finishes', { timeout: 15000 }, async (t) => {
+  const { home, start } = localFixture(t, `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    let sent = false;
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      if (JSON.parse(line).method === 'session/cancel') {
+        fs.writeFileSync(path.join(process.env.HOME, 'cancelled'), String(sent));
+      }
+    });
+    process.stdout.write(('x'.repeat(2048) + '\\n').repeat(4096), () => { sent = true; });
+  `);
+  const blocked = path.join(home, 'blocked');
+  const cancelled = path.join(home, 'cancelled');
+  const waiting = path.join(home, 'client-waiting');
+  const statsFile = path.join(home, 'stats');
+  const probe = path.join(home, 'probe.cjs');
+  fs.writeFileSync(probe, `
+    if (process.argv[1].endsWith('kiro-acp.js')) {
+      const fs = require('node:fs');
+      const out = process.stdout;
+      const write = out.write;
+      let observed = 0, violations = 0, waitingAtDrain = false;
+      process.stdin.on('readable', () => {
+        if (process.stdin.readableLength > 0) fs.writeFileSync(${JSON.stringify(waiting)}, '');
+      });
+      out.prependListener('drain', () => {
+        waitingAtDrain = process.stdin.readableLength > 0;
+        if (waitingAtDrain) observed++;
+      });
+      out.write = function (...args) {
+        if (waitingAtDrain && process.stdin.readableLength > 0) violations++;
+        const ok = write.apply(this, args);
+        if (!ok) fs.writeFileSync(${JSON.stringify(blocked)}, '');
+        return ok;
+      };
+      process.on('exit', () => fs.writeFileSync(${JSON.stringify(statsFile)}, JSON.stringify({ observed, violations })));
+    }
+  `);
+  const { relay, closed } = start({ NODE_OPTIONS: `--require "${probe}"` });
+  const deadline = Date.now() + 5000;
+  // Leave the real stdout pipe unread until a write reports backpressure.
+  while (!fs.existsSync(blocked) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.ok(fs.existsSync(blocked), 'relay did not encounter backpressure');
+  relay.stdin.write(JSON.stringify({
+    jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: 's' },
+  }) + '\n');
+  // Wait for the cancellation to be readable while stdout is still blocked.
+  while (!fs.existsSync(waiting) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.ok(fs.existsSync(waiting), 'cancellation did not reach the blocked relay');
+  let bytes = 0;
+  let delivered = false;
+  for await (const chunk of relay.stdout) {
+    bytes += chunk.length;
+    if (!delivered && fs.existsSync(cancelled)) {
+      assert.equal(fs.readFileSync(cancelled, 'utf8'), 'false',
+        'cancellation reached Kiro only after its output was sent');
+      delivered = true;
+      relay.stdin.end();
+    }
+    assert.ok(delivered || bytes < 4096 * 2049,
+      'cancellation was starved until all output drained');
+    await new Promise(resolve => setTimeout(resolve, 4));
+  }
+  assert.equal(await closed, 0);
+  assert.ok(delivered);
+  assert.equal(bytes, 4096 * 2049);
+  const stats = JSON.parse(fs.readFileSync(statsFile));
+  t.diagnostic(JSON.stringify(stats));
+  assert.ok(stats.observed > 0, 'test did not observe a drain with a waiting cancellation');
+  assert.equal(stats.violations, 0, 'resumed agent output before reading waiting cancellation');
+});
+
 test('local launch falls back only when the temporary directory is unavailable', async (t) => {
   const { home, start } = localFixture(t, 'console.log(process.cwd());');
   const { relay, closed } = start({ TMPDIR: path.join(home, 'missing') });
