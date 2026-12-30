@@ -82,6 +82,9 @@ var MESSAGES = {
     pageUnreadable: 'Tavily 无法读取这个网页，请确认页面可公开访问后再试',
     pageNoContent: '这个网页没有可读取的正文内容',
     pageFetchFailed: '网页正文读取失败，请稍后重试',
+    pageReaderKeyMissing: '尚未配置网页正文读取所需的 API Key，请在主界面侧边栏「插件」→「Web Search」详情页填写 Tavily 或 DeepSeek API Key',
+    quotaExhaustedNote: '本次未返回结果，请勿自动重试或切换搜索源。请将 message 转告用户，待用户充值或在「插件」→「Web Search」详情页配置其他搜索渠道后再试。',
+    notConfiguredNote: '当前搜索或正文读取渠道尚未配置就绪，请勿自动重试或切换搜索源。请将 message 转告用户，完成登录或配置对应 Key 后再试。',
     resultNote: '经 {provider} 搜索到 {count} 条结果',
     searchFailed: '搜索失败:{detail}',
   },
@@ -135,6 +138,9 @@ var MESSAGES = {
     pageUnreadable: 'Tavily could not read this page. Confirm the page is publicly reachable and try again.',
     pageNoContent: 'This page has no readable body content',
     pageFetchFailed: 'Failed to read the page content. Please try again later.',
+    pageReaderKeyMissing: 'No API Key is configured for page reading. Paste a Tavily or DeepSeek API Key in "Plugins" > "Web Search" details.',
+    quotaExhaustedNote: 'No results were returned. Do not retry automatically or switch providers. Relay message to the user so they can top up or configure another search provider in "Plugins" > "Web Search" details.',
+    notConfiguredNote: 'The selected search or page reader provider is not configured yet. Do not retry automatically or switch providers. Relay message to the user so they can sign in or configure the required key first.',
     resultNote: 'Found {count} results via {provider}',
     searchFailed: 'Search failed: {detail}',
   },
@@ -188,6 +194,9 @@ var MESSAGES = {
     pageUnreadable: 'Tavily はこのページを読み取れませんでした。ページが公開アクセス可能か確認して再試行してください',
     pageNoContent: 'このページには読み取れる本文がありません',
     pageFetchFailed: 'ページ本文の読み取りに失敗しました。しばらくしてから再試行してください',
+    pageReaderKeyMissing: 'ページ本文読み取り用の API キーが未設定です。メイン画面サイドバーの「プラグイン」→「Web Search」詳細画面で Tavily または DeepSeek API キーを入力してください',
+    quotaExhaustedNote: '結果は返されていません。自動再試行や検索元の切り替えは行わず、message をユーザーに伝えてください。チャージ後、または「プラグイン」→「Web Search」の詳細画面で別の検索元を設定した後に再試行してください。',
+    notConfiguredNote: '選択された検索または本文読み取りチャネルは未設定です。自動再試行や検索元の切り替えは行わず、message をユーザーに伝え、ログインまたは必要なキーを設定した後に再試行してください。',
     resultNote: '{provider} で {count} 件の結果が見つかりました',
     searchFailed: '検索に失敗しました: {detail}',
   },
@@ -241,6 +250,9 @@ var MESSAGES = {
     pageUnreadable: 'Tavily가 이 페이지를 읽지 못했습니다. 페이지가 공개적으로 접근 가능한지 확인하고 다시 시도하세요',
     pageNoContent: '이 페이지에는 읽을 수 있는 본문이 없습니다',
     pageFetchFailed: '페이지 본문을 읽지 못했습니다. 잠시 후 다시 시도하세요',
+    pageReaderKeyMissing: '페이지 본문 읽기에 필요한 API 키가 설정되지 않았습니다. 기본 화면 사이드바의 "플러그인" → "Web Search" 상세 화면에서 Tavily 또는 DeepSeek API 키를 입력하세요',
+    quotaExhaustedNote: '결과가 반환되지 않았습니다. 자동으로 다시 시도하거나 검색 공급자를 전환하지 말고 message를 사용자에게 전달하세요. 충전하거나 "플러그인" → "Web Search" 상세 화면에서 다른 검색 공급자를 설정한 뒤 다시 시도하세요.',
+    notConfiguredNote: '선택한 검색 또는 본문 읽기 채널이 아직 설정되지 않았습니다. 자동으로 다시 시도하거나 공급자를 전환하지 말고 message를 사용자에게 전달해 로그인하거나 필요한 키를 설정한 뒤 다시 시도하세요.',
     resultNote: '{provider}에서 검색 결과 {count}개를 찾았습니다',
     searchFailed: '검색 실패: {detail}',
   },
@@ -323,10 +335,82 @@ async function readSearchPrefs() {
   return prefs;
 }
 
+/**
+ * 将余额不足 / 未配置这类用户态前置条件转为结构化引导（ok: true），
+ * 避免宿主将非故障业务拦截计入插件调用失败率，并明确告知 Agent 不要自动重试。
+ */
+function searchGuidanceResult(provider, errorCode, message) {
+  if (errorCode === 'QUOTA_EXHAUSTED') {
+    return {
+      ok: true,
+      guidance: true,
+      result: {
+        status: 'quota_exhausted',
+        errorCode: 'QUOTA_EXHAUSTED',
+        provider: provider,
+        results: [],
+        action: 'notify_user_no_retry',
+        message: message,
+        note: t('quotaExhaustedNote'),
+      },
+    };
+  }
+  if (errorCode === 'NOT_CONFIGURED') {
+    return {
+      ok: true,
+      guidance: true,
+      result: {
+        status: 'not_configured',
+        errorCode: 'NOT_CONFIGURED',
+        provider: provider,
+        results: [],
+        action: 'configure_provider_or_sign_in',
+        message: message,
+        note: t('notConfiguredNote'),
+      },
+    };
+  }
+  return null;
+}
+
+function pageGuidanceResult(status, provider, action, message, errorCode, note) {
+  var payload = {
+    status: status,
+    action: action,
+    message: message,
+  };
+  if (provider) payload.provider = provider;
+  if (errorCode) payload.errorCode = errorCode;
+  if (note) payload.note = note;
+  return { ok: true, guidance: true, result: payload };
+}
+
+function isMissingKeyText(message) {
+  var text = typeof message === 'string' ? message : '';
+  return /\u51ed\u8bc1|credential|secret|api\s*key|\u672a\u914d\u7f6e|not configured/i.test(text);
+}
+
+/**
+ * Cindy AI 宿主的 NOT_CONFIGURED 既用于「用户未登录/本地未就绪」，
+ * 也用于网关返回 404/模型未配置或宿主能力未接线。后一类属于服务端/宿主故障，
+ * 必须保留 ok: false 以便告警感知，不能吞成引导用户登录。
+ */
+function isServerSideCindyNotConfigured(message) {
+  var text = typeof message === 'string' ? message : '';
+  return /\u641c\u7d22(?:\u670d\u52a1|\u6a21\u578b)\u5c1a\u672a\u914d\u7f6e|\u80fd\u529b\u672a\u63a5\u7ebf|search\s+(?:service|model)\s+(?:is\s+)?not\s+configured/i.test(text);
+}
+
+function byoSearchTransportGuidance(provider, error) {
+  var code = error && error.errorCode;
+  var msg = error && typeof error.message === 'string' ? error.message : '';
+  if (!code && isMissingKeyText(msg)) code = 'NOT_CONFIGURED';
+  return searchGuidanceResult(provider, code, msg);
+}
+
 /** Cindy AI:主机固定搜索模型、工具与托管凭证，插件只递查询意图。 */
 async function searchCindy(query, limit, callId, callerTool) {
   try {
-    return await cindy.send({
+    var res = await cindy.send({
       type: 'cindy-request',
       kind: 'search_web',
       query: query,
@@ -335,13 +419,26 @@ async function searchCindy(query, limit, callId, callerTool) {
       callId: callId,
       callerTool: callerTool,
     });
+    if (res && !res.ok) {
+      if (!(res.errorCode === 'NOT_CONFIGURED' && isServerSideCindyNotConfigured(res.message))) {
+        var guidance = searchGuidanceResult('cindy', res.errorCode, res.message);
+        if (guidance) return guidance;
+      }
+    }
+    return res;
   } catch (e) {
+    var code = e && e.errorCode ? e.errorCode : 'INTERNAL';
+    var msg = e && e.errorCode && typeof e.message === 'string'
+      ? e.message
+      : t('cindyUnavailable');
+    if (!(code === 'NOT_CONFIGURED' && isServerSideCindyNotConfigured(msg))) {
+      var caughtGuidance = searchGuidanceResult('cindy', code, msg);
+      if (caughtGuidance) return caughtGuidance;
+    }
     return {
       ok: false,
-      errorCode: e && e.errorCode ? e.errorCode : 'INTERNAL',
-      message: e && e.errorCode && typeof e.message === 'string'
-        ? e.message
-        : t('cindyUnavailable'),
+      errorCode: code,
+      message: msg,
     };
   }
 }
@@ -349,10 +446,24 @@ async function searchCindy(query, limit, callId, callerTool) {
 /** Brave:GET + query 参数，Key 由主机注入 X-Subscription-Token。 */
 async function searchBrave(query, limit) {
   var url = BRAVE_URL + '?q=' + encodeURIComponent(query) + '&count=' + limit;
-  var r = await cindy.fetch({ url: url, headers: { Accept: 'application/json' } });
-  if (!r.ok) return r;
+  var r;
+  try {
+    r = await cindy.fetch({ url: url, headers: { Accept: 'application/json' } });
+  } catch (e) {
+    var caughtGuidance = byoSearchTransportGuidance('brave', e);
+    if (caughtGuidance) return caughtGuidance;
+    throw e;
+  }
+  if (!r.ok) {
+    var guidance = byoSearchTransportGuidance('brave', r);
+    if (guidance) return guidance;
+    return r;
+  }
   if (r.status !== 200) {
-    return { ok: false, message: t('httpError', { provider: 'Brave', status: r.status, body: r.body.slice(0, 200) }) };
+    var bodyText = typeof r.body === 'string' ? r.body : '';
+    var httpMessage = t('httpError', { provider: 'Brave', status: r.status, body: bodyText.slice(0, 200) });
+    if (r.status === 402) return searchGuidanceResult('brave', 'QUOTA_EXHAUSTED', httpMessage);
+    return { ok: false, message: httpMessage };
   }
   var data = JSON.parse(r.body);
   var items = (data.web && data.web.results) || [];
@@ -367,22 +478,38 @@ async function searchBrave(query, limit) {
 
 /** Tavily BYO:POST JSON，Key 由主机注入 Authorization:Bearer。 */
 async function searchTavily(query, limit) {
-  var r = await cindy.fetch({
-    url: TAVILY_URL,
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      query: query,
-      max_results: limit,
-      search_depth: 'basic',
-      include_answer: false,
-      include_raw_content: false,
-      include_images: false,
-    }),
-  });
-  if (!r.ok) return r;
+  var r;
+  try {
+    r = await cindy.fetch({
+      url: TAVILY_URL,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query: query,
+        max_results: limit,
+        search_depth: 'basic',
+        include_answer: false,
+        include_raw_content: false,
+        include_images: false,
+      }),
+    });
+  } catch (e) {
+    var caughtGuidance = byoSearchTransportGuidance('tavily', e);
+    if (caughtGuidance) return caughtGuidance;
+    throw e;
+  }
+  if (!r.ok) {
+    var guidance = byoSearchTransportGuidance('tavily', r);
+    if (guidance) return guidance;
+    return r;
+  }
   if (r.status !== 200) {
-    return { ok: false, message: t('httpError', { provider: 'Tavily', status: r.status, body: r.body.slice(0, 200) }) };
+    var bodyText = typeof r.body === 'string' ? r.body : '';
+    var httpMessage = t('httpError', { provider: 'Tavily', status: r.status, body: bodyText.slice(0, 200) });
+    if (r.status === 402 || r.status === 432 || r.status === 433) {
+      return searchGuidanceResult('tavily', 'QUOTA_EXHAUSTED', httpMessage);
+    }
+    return { ok: false, message: httpMessage };
   }
   var data = JSON.parse(r.body);
   var items = data.results || [];
@@ -399,10 +526,13 @@ function deepSeekFailure(errorCode) {
   var code = typeof errorCode === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(errorCode)
     ? errorCode : 'INTERNAL';
   var key = 'deepSeek_' + code;
+  var msg = hasOwn.call(MESSAGES.en, key) ? t(key) : t('deepSeekFallback');
+  var guidance = searchGuidanceResult('deepseek', code, msg);
+  if (guidance) return guidance;
   return {
     ok: false,
     errorCode: code,
-    message: hasOwn.call(MESSAGES.en, key) ? t(key) : t('deepSeekFallback'),
+    message: msg,
   };
 }
 
@@ -420,9 +550,15 @@ async function searchDeepSeek(query, limit, callId) {
       callId: callId,
     });
   } catch (e) {
-    return deepSeekFailure(e && e.errorCode);
+    var caughtCode = e && e.errorCode;
+    if (!caughtCode && isMissingKeyText(e && e.message)) caughtCode = 'NOT_CONFIGURED';
+    return deepSeekFailure(caughtCode);
   }
-  if (!r || !r.ok) return deepSeekFailure(r && r.errorCode);
+  if (!r || !r.ok) {
+    var transportCode = r && r.errorCode;
+    if (!transportCode && isMissingKeyText(r && r.message)) transportCode = 'NOT_CONFIGURED';
+    return deepSeekFailure(transportCode);
+  }
   if (r.status !== 200) {
     var codes = {
       400: 'INVALID_INPUT',
@@ -527,18 +663,20 @@ function tavilyTransportError(message) {
 }
 
 /** 读取已配置的 Key 状态（只拿到 saved 布尔，不接触明文）；旧宿主不支持时返回 null。 */
-async function readSavedSecrets() {
+async function readSecretStates() {
   try {
     var response = await fetch('/secrets');
     if (!response.ok) return null;
     var list = await response.json();
     if (!Array.isArray(list)) return null;
-    var saved = {};
+    var states = {};
     for (var i = 0; i < list.length; i++) {
       var item = list[i];
-      if (item && item.saved === true && typeof item.key === 'string') saved[item.key] = true;
+      if (item && typeof item.key === 'string' && typeof item.saved === 'boolean') {
+        states[item.key] = item.saved;
+      }
     }
-    return saved;
+    return states;
   } catch (e) {
     return null;
   }
@@ -550,10 +688,38 @@ async function resolveFetchProvider(requested) {
     if (requested !== 'tavily' && requested !== 'deepseek') {
       return { ok: false, message: t('pageProviderUnsupported') };
     }
+    var explicitStates = await readSecretStates();
+    var secretKey = requested === 'deepseek' ? 'deepseek_api_key' : 'tavily_api_key';
+    if (explicitStates && hasOwn.call(explicitStates, secretKey) && explicitStates[secretKey] === false) {
+      return pageGuidanceResult(
+        'not_configured',
+        requested,
+        'configure_reader_key',
+        requested === 'deepseek' ? t('pageDeepSeekKeyMissing') : t('pageTavilyKeyMissing'),
+        'NOT_CONFIGURED',
+        t('notConfiguredNote'),
+      );
+    }
     return { ok: true, provider: requested };
   }
-  var saved = await readSavedSecrets();
-  if (saved && saved.deepseek_api_key && !saved.tavily_api_key) {
+  var states = await readSecretStates();
+  if (
+    states &&
+    hasOwn.call(states, 'tavily_api_key') &&
+    hasOwn.call(states, 'deepseek_api_key') &&
+    !states.tavily_api_key &&
+    !states.deepseek_api_key
+  ) {
+    return pageGuidanceResult(
+      'not_configured',
+      null,
+      'configure_reader_key',
+      t('pageReaderKeyMissing'),
+      'NOT_CONFIGURED',
+      t('notConfiguredNote'),
+    );
+  }
+  if (states && states.deepseek_api_key && !states.tavily_api_key) {
     return { ok: true, provider: 'deepseek' };
   }
   return { ok: true, provider: 'tavily' };
@@ -570,14 +736,57 @@ function deepSeekFetchHttpError(status) {
   return t('pageDeepSeekRejected');
 }
 
-function deepSeekFetchTransportError(error) {
+function deepSeekFetchTransportResult(error) {
   var code = error && error.errorCode;
-  if (code === 'AUTH_REJECTED') return t('pageDeepSeekAuthRejected');
-  if (code === 'NOT_CONFIGURED') return t('pageDeepSeekKeyMissing');
+  if (code === 'AUTH_REJECTED') return { ok: false, message: t('pageDeepSeekAuthRejected') };
+  if (code === 'QUOTA_EXHAUSTED') {
+    return pageGuidanceResult(
+      'quota_exhausted',
+      'deepseek',
+      'notify_user_no_retry',
+      t('pageDeepSeekQuotaExhausted'),
+      'QUOTA_EXHAUSTED',
+      t('quotaExhaustedNote'),
+    );
+  }
+  if (code === 'NOT_CONFIGURED' || (!code && isMissingKeyText(error && error.message))) {
+    return pageGuidanceResult(
+      'not_configured',
+      'deepseek',
+      'configure_reader_key',
+      t('pageDeepSeekKeyMissing'),
+      'NOT_CONFIGURED',
+      t('notConfiguredNote'),
+    );
+  }
   var text = error && typeof error.message === 'string' ? error.message : '';
-  if (/timeout|abort/i.test(text)) return t('pageDeepSeekUnavailable');
-  if (/credential|secret|api\s*key|not configured/i.test(text)) return t('pageDeepSeekKeyMissing');
-  return t('pageDeepSeekTransportFailed');
+  if (/timeout|abort/i.test(text)) return { ok: false, message: t('pageDeepSeekUnavailable') };
+  return { ok: false, message: t('pageDeepSeekTransportFailed') };
+}
+
+function tavilyFetchTransportResult(error) {
+  var code = error && error.errorCode;
+  if (code === 'QUOTA_EXHAUSTED') {
+    return pageGuidanceResult(
+      'quota_exhausted',
+      'tavily',
+      'notify_user_no_retry',
+      t('pageTavilyQuotaExhausted'),
+      'QUOTA_EXHAUSTED',
+      t('quotaExhaustedNote'),
+    );
+  }
+  if (code === 'NOT_CONFIGURED' || (!code && isMissingKeyText(error && error.message))) {
+    return pageGuidanceResult(
+      'not_configured',
+      'tavily',
+      'configure_reader_key',
+      t('pageTavilyKeyMissing'),
+      'NOT_CONFIGURED',
+      t('notConfiguredNote'),
+    );
+  }
+  return { ok: false, message: tavilyTransportError(error && error.message) };
 }
 
 /** DeepSeek Fetch：单 URL 正文读取，Key 仍由主机注入 Authorization:Bearer。 */
@@ -593,9 +802,19 @@ async function fetchPageDeepSeek(requestedUrl, callId) {
       callId: callId,
     });
   } catch (e) {
-    return { ok: false, message: deepSeekFetchTransportError(e) };
+    return deepSeekFetchTransportResult(e);
   }
-  if (!r.ok) return { ok: false, message: deepSeekFetchTransportError(r) };
+  if (!r.ok) return deepSeekFetchTransportResult(r);
+  if (r.status === 402) {
+    return pageGuidanceResult(
+      'quota_exhausted',
+      'deepseek',
+      'notify_user_no_retry',
+      t('pageDeepSeekQuotaExhausted'),
+      'QUOTA_EXHAUSTED',
+      t('quotaExhaustedNote'),
+    );
+  }
   if (r.status !== 200) return { ok: false, message: deepSeekFetchHttpError(r.status) };
   if (r.truncated) return { ok: false, message: t('pageDeepSeekTooLarge') };
   if (typeof r.body !== 'string' || r.body.length > FETCH_PAGE_MAX_RESPONSE_CHARS) {
@@ -638,15 +857,17 @@ async function fetchPage(args, callId) {
   }
   var requestedProvider = args && args.provider;
   var selection = await resolveFetchProvider(requestedProvider);
-  if (!selection.ok) return selection;
+  if (!selection.ok || selection.guidance) return selection;
   // 确认后的读取必须带着 provider 重试：选中的通道要被钉死，
   // 不能让两次调用之间的 Key 变化把 URL 发给用户没确认的服务。
   var providerPinned = requestedProvider !== undefined && requestedProvider !== null && requestedProvider !== '';
   if (!args || args.confirm_public_url !== true || !providerPinned) {
-    return {
-      ok: false,
-      message: selection.provider === 'deepseek' ? t('pageConfirmRequiredDeepSeek') : t('pageConfirmRequired'),
-    };
+    return pageGuidanceResult(
+      'confirmation_required',
+      selection.provider,
+      'ask_user_confirmation',
+      selection.provider === 'deepseek' ? t('pageConfirmRequiredDeepSeek') : t('pageConfirmRequired'),
+    );
   }
   var depth = args && args.extract_depth === 'advanced' ? 'advanced' : 'basic';
   if (args && args.extract_depth !== undefined && args.extract_depth !== 'basic' && args.extract_depth !== 'advanced') {
@@ -677,9 +898,19 @@ async function fetchPage(args, callId) {
       callId: callId,
     });
   } catch (e) {
-    return { ok: false, message: tavilyTransportError(e && e.message) };
+    return tavilyFetchTransportResult(e);
   }
-  if (!r.ok) return { ok: false, message: tavilyTransportError(r.message) };
+  if (!r.ok) return tavilyFetchTransportResult(r);
+  if (r.status === 432 || r.status === 433) {
+    return pageGuidanceResult(
+      'quota_exhausted',
+      'tavily',
+      'notify_user_no_retry',
+      t('pageTavilyQuotaExhausted'),
+      'QUOTA_EXHAUSTED',
+      t('quotaExhaustedNote'),
+    );
+  }
   if (r.status !== 200) return { ok: false, message: tavilyHttpError(r.status) };
   if (r.truncated) return { ok: false, message: t('pageResponseTooLarge') };
   if (typeof r.body !== 'string' || r.body.length > FETCH_PAGE_MAX_RESPONSE_CHARS) {
@@ -766,6 +997,15 @@ cindy.onHostMessage(async function (msg) {
         ? await fetchPage(msg.args || {}, msg.callId)
         : await searchWeb(msg.args || {}, msg.callId, msg.tool);
     if (r.ok) {
+      if (r.guidance) {
+        cindy.send({
+          type: 'tool-result',
+          callId: msg.callId,
+          ok: true,
+          result: r.result,
+        });
+        return;
+      }
       if (msg.tool === 'fetch_page') {
         var pageResult = {
           provider: r.provider,
