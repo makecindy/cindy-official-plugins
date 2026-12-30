@@ -635,7 +635,7 @@ test('usage preview is skipped for fresh cache, force, missing feedback/id, expi
   assert.equal(noFeedback.result.windows[0].remainingPercent, 50);
   assert.equal(previewNotifications(worker).length, 0);
 
-  // Without a request id there is no preview; await the probe via the call log.
+  // Without a request id there is no preview; wait for its persisted result.
   ageUsageCache(fixture, 2 * 60 * 60 * 1000);
   fixture.control('used', '600');
   const callsBefore = fixture.chatCalls().length;
@@ -646,7 +646,13 @@ test('usage preview is skipped for fresh cache, force, missing feedback/id, expi
     cindy: { usagePreview: true },
   });
   await waitFor(() => fixture.chatCalls().length > callsBefore);
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  await waitFor(() => {
+    try {
+      return readJson(fixture.cacheFile).usage.windows[0].remainingPercent === 40;
+    } catch {
+      return false;
+    }
+  });
   assert.equal(previewNotifications(worker).length, 0);
 
   // A snapshot older than the 24h stale window is not previewed.
