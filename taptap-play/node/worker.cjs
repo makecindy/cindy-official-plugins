@@ -1383,12 +1383,27 @@ const FOLLOW_DIR = process.env.TAPTAP_PLAY_FOLLOW_DIR
 const followStore = follow.createStore(FOLLOW_DIR);
 const followStarts = new Map();
 
-// 自动化的前置检查命令：随包的 play-gate.cjs，用户 PATH 上的 node 来跑。路径用双引号包起来；带引号、$ 等的路径不接
+// 调度器的 PATH 不一定有 node。Electron 的 execPath 是桌面程序，改用随 remote-daemon 打包的独立 Node。
+function followNodeCommand() {
+  let bin = process.execPath;
+  if (process.versions.electron) {
+    if (!process.resourcesPath) return 'node';
+    bin = path.join(process.resourcesPath, 'remote-daemon', 'release', 'native', process.platform === 'win32' ? 'node.exe' : 'node');
+  }
+  // 没有随包运行时或路径无法安全放进双引号时，沿用原来的 PATH 查找。
+  if (!path.isAbsolute(bin) || /["$`%\r\n]/.test(bin)) return 'node';
+  try {
+    if (!fs.statSync(bin).isFile()) return 'node';
+    fs.accessSync(bin, fs.constants.X_OK);
+  } catch { return 'node'; }
+  return `"${bin}"`;
+}
+
 function followHookCommand(gameId) {
   if (!follow.isWorkId(gameId)) throw new Error(`不是游戏 ID：${gameId}`);
   const gate = path.join(__dirname, 'play-gate.cjs');
   if (/["$`%\r\n]/.test(gate)) throw new Error(`插件安装目录里有不能放进命令的字符：${gate}`);
-  return `node "${gate}" ${gameId}`;
+  return `${followNodeCommand()} "${gate}" ${gameId}`;
 }
 
 // 前置检查写了新状态（<gameId>.gate.json）：告诉 main.js。fs.watch 不可用时每分钟看一眼文件修改时间（只读本机文件，不联网）

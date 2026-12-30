@@ -527,6 +527,30 @@ test('前置检查脚本作为命令运行：exit code 和输出符合 Cindy 自
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
+test('跟进命令：Electron 优先用随包 Node，不能把桌面程序当作 Node', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp runtime '));
+  const resources = path.join(tmp, 'Cindy Resources');
+  const bin = path.join(resources, 'remote-daemon', 'release', 'native', process.platform === 'win32' ? 'node.exe' : 'node');
+  const preload = path.join(tmp, 'electron.cjs');
+  fs.writeFileSync(preload, `
+    process.versions.electron = '42.0.0';
+    process.resourcesPath = ${JSON.stringify(resources)};
+    process.execPath = ${JSON.stringify(path.join(tmp, 'Cindy'))};
+  `);
+  const worker = startWorker(tmp, path.join(tmp, 'stub.mjs'), { NODE_OPTIONS: `--require="${preload}"` });
+  const hook = async () => (await worker.request('follow/hook', { gameId: GID })).command;
+  try {
+    const args = `"${path.join(PLUGIN, 'node', 'play-gate.cjs')}" ${GID}`;
+    assert.equal(await hook(), `node ${args}`, '没有内置 Node 时保留 PATH 查找');
+    fs.mkdirSync(path.dirname(bin), { recursive: true });
+    fs.writeFileSync(bin, '', { mode: 0o755 });
+    assert.equal(await hook(), `"${bin}" ${args}`);
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('worker：跟进记录、自动化前置检查命令、立刻看一眼，前置检查写了新状态就告诉 main.js', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-follow-'));
   const game = path.join(tmp, 'demo');
@@ -545,13 +569,16 @@ test('worker：跟进记录、自动化前置检查命令、立刻看一眼，�
     const put = await worker.request('follow/put', { gameId: GID, patch: { gameDir: fs.realpathSync(game), title: '跟进测试', state: 'active' } });
     assert.equal(put.follow.state, 'active');
     const { command } = await worker.request('follow/hook', { gameId: GID });
-    assert.match(command, /^node ".+play-gate\.cjs" u-abcdefghjk$/);
+    assert.equal(command, `"${process.execPath}" "${path.join(PLUGIN, 'node', 'play-gate.cjs')}" ${GID}`);
     const checked = await worker.request('follow/check', { gameId: GID, ack: true });
     assert.equal(checked.gate.obs.phase, 'live');
     // 自动化真的会这样跑这条命令：用同一个跟进目录和桩 CLI
-    let code = 0;
-    try { execFileSync('/bin/sh', ['-c', command], { env: { ...process.env, TAPTAP_PLAY_FOLLOW_DIR: path.join(tmp, 'follow'), TAPTAP_PLAY_CLI_BIN: stub }, stdio: 'ignore' }); } catch (e) { code = e.status; }
-    assert.equal(code, 2, 'AI 刚在 follow_status 里看过已上线，自动化这一轮不再叫醒');
+    const run = spawnSync(command, {
+      shell: true, encoding: 'utf8',
+      env: { ...process.env, PATH: tmp, TAPTAP_PLAY_FOLLOW_DIR: path.join(tmp, 'follow'), TAPTAP_PLAY_CLI_BIN: stub },
+    });
+    assert.equal(run.status, 2, run.stderr);
+    assert.match(run.stdout, /^CINDY_PRECHECK_OK$/m);
     F.createStore(path.join(tmp, 'follow')).putGate(GID, { checkedAt: new Date().toISOString(), obs: { phase: 'approved', final: true } });
     const approved = () => worker.messages.find(m => m.method === 'follow/update' && m.params.gate?.obs?.phase === 'approved');
     for (let i = 0; i < 50 && !approved(); i++) await new Promise(r => setTimeout(r, 100));
@@ -2676,7 +2703,7 @@ test('发布后检查还在进行：建一条绑定本任务的跟进自动化�
     assert.equal(input.device, 'local');
     assert.equal(input.targetSessionId, 'sess');
     assert.equal(input.recurring, true);
-    assert.match(input.preRunHook.command, /^node ".+play-gate\.cjs" u-abcdefghjk$/);
+    assert.equal(input.preRunHook.command, `"${process.execPath}" "${path.join(PLUGIN, 'node', 'play-gate.cjs')}" ${GID}`);
     assert.match(input.name, /弹射球星/);
     assert.match(input.prompt, /follow_status/);
     assert.ok(input.prompt.includes(h.gameDir));
