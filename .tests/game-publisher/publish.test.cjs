@@ -1648,12 +1648,13 @@ test('会话卡片默认单行三键、按需展开双列平台面板、保留�
   const lastCard=()=>sent.filter(e=>e.type==='card-update').at(-1);
   const click=actionId=>trialAction({callId:'card-1',sessionId:S,clickId:'c-'+sent.length,actionId});
 
-  // 1. 默认打开工作台：单行三键（试玩 / 切换平台 (4) / 五屏）+ 右上角停止，不含平铺四平台按钮
+  // 1. 默认打开工作台：单行三键（试玩 / 切换平台 / 五屏）+ 右上角停止，不含平铺四平台按钮
   await tool({tool:'open_workbench',callId:'card-1',args:{session_context:{session_id:S,workdir_is_local:true}}});
   const initial=lastCard().html;
   assert.ok(initial.includes('data-ghost-action="trial:open"'));
   assert.ok(initial.includes('data-ghost-action="trial:platforms"'));
-  assert.ok(initial.includes('切换平台 (4)'));
+  assert.ok(initial.includes('切换平台'));
+  assert.ok(!initial.includes('切换平台 (4)'));
   assert.ok(initial.includes('data-ghost-action="trial:wall"'));
   assert.ok(initial.includes('data-ghost-action="trial:stop"'));
   assert.ok(!initial.includes('data-ghost-action="trial:douyin"'));
@@ -1911,4 +1912,75 @@ test('setPlatformMaterial 支持 JPG/PNG/WebP 校验、宽高解析、旧格式�
   assert.equal(tapRes.height,800);
   assert.equal(fs.existsSync(path.join(dir,'cover.webp')),false);
   assert.equal(service.setPlatformMaterial(S,{platform:'taptap'}).cover.saved,true);
+});
+
+test('移动端结构化卡片语义、外链声明、切平台往返保留发布面板，以及手机端预览注入平台 SDK、封面与五屏降级页',async()=>{
+  // 1. ghost.json 显式声明 card.externalLinks=true，确保手机端外链按钮不被裁剪
+  const manifest=JSON.parse(fs.readFileSync(path.join(__dirname,'../../game-publisher/ghost.json'),'utf8'));
+  assert.equal(manifest.card?.externalLinks,true);
+
+  // 2. 移动端卡片结构化属性与状态恢复（展开再收起平台抽屉后必须完整恢复 release 面板）
+  const p={
+    id:'douyin',name:'抖音小站',tone:'ready',headline:'可以导出了',
+    detail:'ZIP 3.2 MB · 支持 Feed/详情',
+    applyLink:{url:'https://developer.open-douyin.com/',label:'抖音门户'},
+    stages:[{label:'适配',done:true},{label:'打包',done:true},{label:'导出',done:false}],
+    next:{kind:'export',step:'export',label:'导出 ZIP'},
+    issues:[],
+  };
+  const h=cardHarness(p);
+  await h.click('trial:douyin');
+  const dyRel=h.lastCard();
+  const dyBody=dyRel.replace(/<style>[\s\S]*?<\/style>/g,'');
+  assert.ok(dyBody.includes('data-ghost-status="success"'));
+  assert.ok(dyBody.includes('data-ghost-progress="success,success,running"'));
+  assert.ok(dyBody.includes('data-ghost-callout'));
+  assert.ok(dyBody.includes('data-ghost-link="https://developer.open-douyin.com/"'));
+  assert.ok(!dyBody.includes('data-ghost-disclosure'));
+  assert.equal((dyBody.match(/data-ghost-primary/g)||[]).length,1);
+  assert.ok(!dyBody.includes('▾')&&!dyBody.includes('▴'));
+  await h.click('trial:platforms');
+  const opened=h.lastCard();
+  assert.ok(opened.includes('data-ghost-row'));
+  assert.ok(opened.includes('data-ghost-disclosure="open"'));
+  await h.click('trial:platforms');
+  const restored=h.lastCard();
+  assert.ok(restored.includes('data-ghost-progress="success,success,running"'));
+  assert.ok(restored.includes(h.release('export')));
+
+  // 3. 手机预览链接：带平台标题与非 webp 封面，原版保持原文，平台版自动注入 __gp_mobile_sdk.js 与 B 站防覆盖
+  put('index.html','<!doctype html><html><head><meta charset="utf-8"><script src="//s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js"></script><script src="./toy-sdk.js"></script></head><body>ok</body></html>');
+  put('toy-sdk.js','window.toy={clobbered:true};');
+  put('openplay.json',JSON.stringify({orientation:'portrait',customDetailEntryButton:true}));
+  put('cover.png',Buffer.alloc(1024,1));
+  const game=service.current(S);
+  const gameTitle=service.title(game);
+  await service.preview.start();
+
+  const origUrl=service.preview.mobileLink(S,{key:game.key,title:gameTitle},'original',false);
+  assert.equal(new URL(origUrl).searchParams.get('cindyPoster'),'cover.png');
+  assert.equal(new URL(origUrl).searchParams.get('cindyTitle'),gameTitle);
+  const origHtml=await (await fetch(origUrl)).text();
+  assert.ok(!origHtml.includes('__gp_mobile_sdk.js'));
+
+  const dyUrl=service.preview.mobileLink(S,{key:game.key,title:gameTitle},'douyin',false);
+  assert.match(new URL(dyUrl).searchParams.get('cindyTitle')||'',/抖音小站/);
+  const dyHtml=await (await fetch(dyUrl)).text();
+  assert.ok(dyHtml.includes('<script src="./__gp_mobile_sdk.js"></script>'));
+  const dySdk=await (await fetch(new URL('__gp_mobile_sdk.js',dyUrl))).text();
+  assert.ok(dySdk.includes('platform=douyin')&&dySdk.includes('customBtn=1')&&dySdk.includes('__gp_mobile_host'));
+
+  const biliUrl=service.preview.mobileLink(S,{key:game.key,title:gameTitle},'bilibili',false);
+  const biliHtml=await (await fetch(biliUrl)).text();
+  assert.ok(biliHtml.includes('./__gp_mobile_sdk.js'));
+  assert.doesNotMatch(biliHtml,/toy-sdk\.js/);
+  const biliStub=await (await fetch(new URL('toy-sdk.js',biliUrl))).text();
+  assert.doesNotMatch(biliStub,/clobbered/);
+
+  const wallUrl=service.preview.mobileLink(S,{key:game.key,title:gameTitle},'douyin',true);
+  assert.match(new URL(wallUrl).searchParams.get('cindyTitle')||'',/多屏/);
+  const wallHtml=await (await fetch(wallUrl)).text();
+  assert.match(wallHtml,/ResizeObserver/);
+  assert.match(wallHtml,/no-frames/);
+  assert.match(wallHtml,/进入全屏真机试玩/);
 });

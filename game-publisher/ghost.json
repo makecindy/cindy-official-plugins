@@ -361,7 +361,9 @@
       "localhost"
     ]
   },
-  "card": {},
+  "card": {
+    "externalLinks": true
+  },
   "confirm": true,
   "pick": true,
   "sessionContext": true,

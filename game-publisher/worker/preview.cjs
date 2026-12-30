@@ -6,6 +6,15 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const { feed, policy: playPolicy } = require('./feed.cjs');
+const {
+  MOBILE_SDK_FILE,
+  hasMobileSdk,
+  pickPoster,
+  mobileTitle,
+  injectMobileHtml,
+  buildMobileSdk,
+  mobileWall,
+} = require('./mobile-preview.cjs');
 const TYPES = {
   html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8',
   css: 'text/css; charset=utf-8', json: 'application/json; charset=utf-8', txt: 'text/plain; charset=utf-8', svg: 'image/svg+xml',
@@ -28,7 +37,9 @@ class Preview {
     this.cache = new Map();
     this.mobile = new Map();
     this.probe = fs.readFileSync(path.join(__dirname, 'probe.js'), 'utf8');
-    this.platforms = '(() => {\n' + fs.readFileSync(path.join(__dirname,'../ui/viewport.js'),'utf8') + '\n' + fs.readFileSync(path.join(__dirname,'platforms.js'),'utf8') + '\n})();';
+    this.viewportSrc = fs.readFileSync(path.join(__dirname, '../ui/viewport.js'), 'utf8');
+    this.platformsSrc = fs.readFileSync(path.join(__dirname, 'platforms.js'), 'utf8');
+    this.platforms = '(() => {\n' + this.viewportSrc + '\n' + this.platformsSrc + '\n})();';
     this.server = null;
   }
 
@@ -62,23 +73,64 @@ class Preview {
     const files = this.files(game.key, variant);
     const token = crypto.randomBytes(18).toString('hex');
     const links = this.mobile.get(session) || [];
-    this.mobile.set(session, [...links.slice(-3), { token, key:game.key, variant, until:Date.now()+1800000 }]);
+    this.mobile.set(session, [...links.slice(-3), { token, key: game.key, title: game.title, variant, until: Date.now() + 1800000 }]);
     const entry = wall ? 'compare.html' : 'index.html';
-    const url = new URL(this.origin+'/'+token+'/'+entry);
-    url.searchParams.set('cindyView','immersive');
-    url.searchParams.set('cindyTitle',game.title.slice(0,80));
-    url.searchParams.set('cindyBytes',String([...files.values()].reduce((n,b)=>n+b.length,0)));
-    if (files.has('cover.webp')) url.searchParams.set('cindyPoster','cover.webp');
+    const url = new URL(this.origin + '/' + token + '/' + entry);
+    url.searchParams.set('cindyView', 'immersive');
+    url.searchParams.set('cindyTitle', mobileTitle(game.title, variant, wall));
+    const sdkExtra = hasMobileSdk(variant) ? this.platforms.length + 5200 : 0;
+    url.searchParams.set('cindyBytes', String([...files.values()].reduce((n, b) => n + b.length, 0) + sdkExtra));
+    const poster = pickPoster(files);
+    if (poster) url.searchParams.set('cindyPoster', poster);
     return url.href;
   }
 
-  serveMobile(req,res,parts,item) {
-    const rel = decodeURIComponent(parts.slice(1).join('/'));
-    const files = this.files(item.key,item.variant);
-    const data = rel === 'compare.html' ? Buffer.from(mobileWall()) : files.get(rel);
-    if (!data) return res.writeHead(404).end();
-    this.send(req,res,{ 'cache-control':'no-store','referrer-policy':'no-referrer','x-content-type-options':'nosniff' },
-      TYPES[path.extname(rel).slice(1).toLowerCase()] || 'application/octet-stream',data);
+  mobileSdkBundle(files, gameKey, variant) {
+    let customBtn = false;
+    if (variant === 'douyin' && files?.has('openplay.json')) {
+      try {
+        customBtn = JSON.parse(files.get('openplay.json').toString('utf8'))?.customDetailEntryButton === true;
+      } catch {}
+    }
+    return buildMobileSdk({
+      viewportSource: this.viewportSrc,
+      platformsSource: this.platformsSrc,
+      variant,
+      gameKey,
+      customBtn,
+    });
+  }
+
+  serveMobileAsset(req, res, files, rel, gameKey, variant, headers, title) {
+    if (rel === 'compare.html') {
+      this.send(req, res, headers, TYPES.html, mobileWall({ title, variant }));
+      return;
+    }
+    if (rel === MOBILE_SDK_FILE && hasMobileSdk(variant)) {
+      this.send(req, res, headers, TYPES.js, this.mobileSdkBundle(files, gameKey, variant));
+      return;
+    }
+    if (variant === 'bilibili' && /(?:^|\/)toy-sdk\.js$/i.test(rel)) {
+      this.send(req, res, headers, TYPES.js, '/* Bilibili Toy SDK mocked by game-publisher mobile preview */\n');
+      return;
+    }
+    const data = files.get(rel);
+    if (!data) { res.writeHead(404).end(); return; }
+    const type = TYPES[path.extname(rel).slice(1).toLowerCase()] || 'application/octet-stream';
+    const body = type === TYPES.html && hasMobileSdk(variant)
+      ? injectMobileHtml(data.toString('utf8'), variant, rel)
+      : data;
+    this.send(req, res, headers, type, body);
+  }
+
+  serveMobile(req, res, parts, item) {
+    const rel = decodeURIComponent(parts.slice(1).join('/')) || 'index.html';
+    const files = this.files(item.key, item.variant);
+    this.serveMobileAsset(
+      req, res, files, rel, item.key, item.variant,
+      { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' },
+      item.title,
+    );
   }
 
   async share(gameKey, variant, lifetime) {
@@ -91,9 +143,11 @@ class Preview {
         const parts = new URL(req.url, 'http://local').pathname.split('/').slice(1);
         if (parts[0] !== secret || !['GET', 'HEAD'].includes(req.method)) { res.writeHead(404).end(); return; }
         const rel = decodeURIComponent(parts.slice(1).join('/')) || 'index.html';
-        const data = this.files(gameKey, variant).get(rel);
-        if (!data) { res.writeHead(404).end(); return; }
-        this.send(req, res, { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }, TYPES[path.extname(rel).slice(1).toLowerCase()] || 'application/octet-stream', data);
+        this.serveMobileAsset(
+          req, res, this.files(gameKey, variant), rel, gameKey, variant,
+          { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
+          '游戏发行台',
+        );
       } catch {
         if (!res.headersSent) res.writeHead(500);
         res.end();
@@ -267,18 +321,4 @@ class Preview {
   }
 }
 
-function mobileWall() {
-  return '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>五屏同步预览 · 游戏发行台</title><style>'
-    + ':root{color-scheme:light;--bg:#f7f7f8;--card:#ffffff;--text:#18181b;--mute:#71717a;--edge:rgba(0,0,0,.08);--accent:#0f9f94;--dot:rgba(0,0,0,.065)}'
-    + '*{box-sizing:border-box}body{margin:0;background:var(--bg);background-image:radial-gradient(var(--dot) 1px,transparent 1px);background-size:18px 18px;color:var(--text);font:13px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif}'
-    + 'header{position:sticky;top:0;z-index:4;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;background:var(--card);border-bottom:1px solid var(--edge)}'
-    + 'header strong{font-size:13.5px;font-weight:650}header a{display:inline-flex;align-items:center;padding:5px 12px;border-radius:999px;background:var(--accent);color:#fff;font-size:12px;font-weight:600;text-decoration:none}'
-    + 'main{display:grid;gap:10px;padding:12px;grid-template-columns:repeat(6,1fr)}'
-    + 'section{grid-column:span 2;min-width:0;background:var(--card);border:1px solid var(--edge);border-radius:12px;padding:8px;box-shadow:0 2px 8px rgba(0,0,0,.04)}'
-    + 'section:nth-child(n+4){grid-column:span 3}section b{display:block;font-size:11px;font-weight:600;color:var(--mute);margin-bottom:6px;text-align:center;font-variant-numeric:tabular-nums}'
-    + 'section div{height:38vh;position:relative;overflow:hidden;border-radius:8px;background:var(--bg)}'
-    + 'iframe{position:absolute;top:50%;left:50%;border:none;border-radius:16px;box-shadow:0 0 0 1px var(--edge),0 8px 20px rgba(0,0,0,.12)}'
-    + '</style><header><strong>游戏发行台 · 五屏同步预览</strong><a href="./index.html">单屏试玩</a></header><main></main>'
-    + '<script>for(const [name,w,h] of [["小屏手机",320,568],["主流手机",390,844],["大屏手机",430,932],["折叠屏",626,890],["横屏",890,626]]){const s=document.createElement("section"),b=document.createElement("b"),v=document.createElement("div"),f=document.createElement("iframe");b.textContent=name+" · "+w+"×"+h;f.width=w;f.height=h;f.src="./index.html";v.append(f);s.append(b,v);document.querySelector("main").append(s);new ResizeObserver(()=>f.style.transform="translate(-50%,-50%) scale("+Math.min((v.clientWidth-8)/w,(v.clientHeight-8)/h)+")").observe(v)}</script>';
-}
 module.exports = { Preview };
