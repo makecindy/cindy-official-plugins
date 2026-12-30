@@ -113,8 +113,18 @@
               "get",
               "update",
               "land",
-              "morning"
+              "morning",
+              "release"
             ]
+          },
+          "clientId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._:-]+$"
+          },
+          "focused": {
+            "type": "boolean"
           },
           "ratio": {
             "type": "number",
