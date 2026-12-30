@@ -378,8 +378,28 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
   return trialCard(callId,sub,false,relHtml,meta);
 }
 const cardMeta=new Map();
+const sessionCards=new Map();
+async function supersedePrevCard(session,callId,persistedPrev){
+  if(!session||!callId)return;
+  const stale=new Set();
+  if(typeof persistedPrev==='string'&&persistedPrev&&persistedPrev!==callId)stale.add(persistedPrev);
+  const memPrev=sessionCards.get(session);
+  if(memPrev&&memPrev!==callId)stale.add(memPrev);
+  sessionCards.set(session,callId);
+  if(sessionCards.size>100)sessionCards.delete(sessionCards.keys().next().value);
+  for(const prevCallId of stale){
+    cardMeta.delete(prevCallId);
+    try{
+      await cindy.send({
+        type:'card-update',v:2,callId:prevCallId,sourceCallId:callId,supersededBy:callId,state:'done',height:44,
+        html:'<div style="padding:10px 14px;font-size:12px;color:var(--text-secondary);'+CARD_FONT+'">最新状态在下方</div>',
+      });
+    }catch{}
+  }
+}
 async function trialAction(msg) {
   const {sessionId:session,actionId,clickId,mobilePageId,callId}=msg;
+  if(session&&callId&&!sessionCards.has(session))sessionCards.set(session,callId);
   const ack=(status,note)=>clickId && cindy.send({type:'card-action-ack',clickId,status,note});
   const release=/^release:([0-9a-f]{16}):(bilibili|taptap|xiaohongshu|douyin):([a-z]+)$/.exec(actionId);
   if(session && release) {
@@ -464,11 +484,22 @@ async function tool(msg) {
     if((sample!==undefined && typeof sample!=='boolean') || (sample && dir))throw fail('示例游戏和自选文件夹只能选一个。');
   }
   let snapshot = null;
+  let prevCardId = null;
+  const cardParam = msg.tool === 'open_workbench' ? { cardId: msg.callId } : {};
   const current = async () => {
-    if(msg.tool==='open_workbench' && sample)return worker('sample',{session},msg.callId);
-    if (dir) return worker('bind', { session, dir }, msg.callId);
-    const state = await worker('state', { session }, msg.callId);
+    if(msg.tool==='open_workbench' && sample){
+      const res=await worker('sample',{session,...cardParam},msg.callId);
+      prevCardId=res?.prevCardId||null;
+      return res;
+    }
+    if (dir) {
+      const res=await worker('bind', { session, dir, ...cardParam }, msg.callId);
+      prevCardId=res?.prevCardId||null;
+      return res;
+    }
+    const state = await worker('state', { session, ...cardParam }, msg.callId);
     snapshot = state;
+    prevCardId = state?.prevCardId || null;
     if (state.game) return state.game;
     if (msg.tool === 'open_workbench') return null;
     return worker('bind', { session, dir: context.workdir }, msg.callId);
@@ -487,6 +518,7 @@ async function tool(msg) {
         :'点「试玩」直接体验，点「切换平台」可切四端并发布';
     const meta={title:game?.title||'',hasGame:Boolean(game),platform:activePlatform,wall:false,platformsOpen:false,releaseHtml:'',platforms:snapshot?.platforms||null,note};
     setCardMeta(msg.callId,meta);
+    await supersedePrevCard(session,msg.callId,prevCardId);
     await trialCard(msg.callId,note,false,'',meta);
     return { opened: true, previewRequested:game&&preview||null, game: game && { title: game.title, dir: game.dir } };
   }

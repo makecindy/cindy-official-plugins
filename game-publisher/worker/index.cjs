@@ -4,9 +4,19 @@ const { Service } = require('./service.cjs');
 
 const service = new Service();
 const methods = {
-  state: (p) => service.state(p.session, { refresh: Boolean(p.refresh) }),
-  bind: (p) => { const g = service.bind(p.session, p.dir); return { dir: g.dir, title: service.title(g) }; },
-  sample: (p) => { const g = service.useSample(p.session); return { dir: g.dir, title: service.title(g) }; },
+  state: (p) => {
+    const res = service.state(p.session, { refresh: Boolean(p.refresh) });
+    if (p.cardId) res.prevCardId = service.trackSessionCard(p.session, p.cardId).prev;
+    return res;
+  },
+  bind: (p) => {
+    const g = service.bind(p.session, p.dir);
+    return { dir: g.dir, title: service.title(g), ...(p.cardId ? { prevCardId: service.trackSessionCard(p.session, p.cardId).prev } : {}) };
+  },
+  sample: (p) => {
+    const g = service.useSample(p.session);
+    return { dir: g.dir, title: service.title(g), ...(p.cardId ? { prevCardId: service.trackSessionCard(p.session, p.cardId).prev } : {}) };
+  },
   check: (p) => service.check(p.session, p.platform),
   build: (p) => service.build(p.session, p.platform, p.gameKey),
   prepare: (p) => service.prepareAction(p.session, p.platform, p.step, p.gameKey),

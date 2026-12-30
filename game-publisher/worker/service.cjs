@@ -69,6 +69,19 @@ class Service {
 
   sessionsFile() { return path.join(this.home, 'sessions.json'); }
 
+  cardsFile() { return path.join(this.home, 'cards.json'); }
+
+  trackSessionCard(session, callId) {
+    if (typeof session !== 'string' || !session || typeof callId !== 'string' || !callId) return { prev: null };
+    const cards = F.readJson(this.cardsFile(), {});
+    const prev = typeof cards[session] === 'string' && cards[session] !== callId ? cards[session] : null;
+    delete cards[session];
+    cards[session] = callId;
+    const entries = Object.entries(cards).slice(-200);
+    F.writeJson(this.cardsFile(), Object.fromEntries(entries));
+    return { prev };
+  }
+
   openGame(dir) {
     if (typeof dir !== 'string' || !path.isAbsolute(dir)) throw new UserError('请选择游戏文件夹。', 'NO_GAME');
     if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new UserError('找不到这个文件夹，它可能被移动或删除了。', 'NO_GAME');

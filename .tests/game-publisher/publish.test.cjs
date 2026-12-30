@@ -1983,4 +1983,43 @@ test('移动端结构化卡片语义、外链声明、切平台往返保留发�
   assert.match(wallHtml,/ResizeObserver/);
   assert.match(wallHtml,/no-frames/);
   assert.match(wallHtml,/进入全屏真机试玩/);
+
+  // 4. 同一会话再次打开工作台时自动取代旧卡片并移除旧任务快捷入口，且跨重启仍生效
+  const r1=service.trackSessionCard(S,'call-old');
+  assert.equal(r1.prev,null);
+  const serviceReloaded=new Service({open:()=>{}});
+  try{
+    const r2=serviceReloaded.trackSessionCard(S,'call-new');
+    assert.equal(r2.prev,'call-old');
+  }finally{
+    serviceReloaded.close();
+  }
+  const sent=[];
+  const cardState={game:{key:game.key,title:gameTitle,dir},platforms:[]};
+  const persistedCards=new Map();
+  const cindyStub={
+    onHostMessage(){},
+    send:m=>sent.push(m),
+    taskView:async()=>({ok:true}),
+    node:{request:async({method,params})=>{
+      if(method==='state'){
+        const prev=params.cardId?(persistedCards.get(params.session)||null):null;
+        if(params.cardId)persistedCards.set(params.session,params.cardId);
+        return {ok:true,result:{ok:true,value:{...cardState,prevCardId:prev&&prev!==params.cardId?prev:null}}};
+      }
+      return {ok:true,result:{ok:true,value:{}}};
+    }},
+  };
+  const {tool}=require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8')+'\n;({tool})',{
+    cindy:cindyStub,crypto:require('node:crypto'),BroadcastChannel:class{postMessage(){}},setTimeout(){},
+  });
+  await tool({tool:'open_workbench',callId:'wb-1',args:{session_context:{session_id:S,workdir_is_local:true}}});
+  await tool({tool:'open_workbench',callId:'wb-2',args:{session_context:{session_id:S,workdir_is_local:true}}});
+  const superseded=sent.find(m=>m.type==='card-update'&&m.callId==='wb-1'&&m.supersededBy==='wb-2');
+  assert.ok(superseded,'旧卡片必须被新卡片 supersede');
+  assert.equal(superseded.sourceCallId,'wb-2');
+  assert.equal(superseded.state,'done');
+  assert.ok(!superseded.html.includes('data-ghost-task-shortcut'));
+  const latest=sent.find(m=>m.type==='card-update'&&m.callId==='wb-2');
+  assert.ok(latest&&latest.html.includes('data-ghost-task-shortcut="gamepad"'));
 });
