@@ -1,13 +1,13 @@
 {
-  "name": "Game Publisher",
+  "name": "Game Publishing Studio",
   "description": "チャットやワークベンチから Web ゲームの試遊・各プラットフォーム向け最適化・パッケージ作成・アップロード（Bilibili Toy / TapTap Play / Xiaohongshu / Douyin Xiaozhan）とデータ確認を行います。",
   "whenToUse": "Web ミニゲームの試遊、チェック、Bilibili・TapTap Play・Xiaohongshu・Douyin Xiaozhan への最適化・パッケージ化・エクスポート・アップロード・審査提出・公開、公開状態の確認、または Bilibili と TapTap Play のプレイヤーデータやコメントを確認したいときに使用します。",
   "taskView": {
-    "title": "Game Publisher"
+    "title": "Game Publishing Studio"
   },
   "tools": {
     "open_workbench": {
-      "description": "右サイドバーに Game Publisher ワークベンチを開きます。dir でゲームフォルダを指定、sample で内蔵サンプルに切替、preview で指定プラットフォームの試遊へ直行できます。"
+      "description": "右サイドバーに Game Publishing Studio ワークベンチを開きます。dir でゲームフォルダを指定、sample で内蔵サンプルに切替、preview で指定プラットフォームの試遊へ直行できます。"
     },
     "get_publish_status": {
       "description": "Bilibili・TapTap Play・Xiaohongshu・Douyin Xiaozhan における準備状況と公開状態を読み取り専用で確認します。"

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
   "id": "game-publisher",
-  "name": "一游多发",
+  "name": "游戏发行台",
   "version": "0.16.0",
   "author": "xuzini-xzn",
   "minCindyVersion": "0.1.212",
@@ -19,11 +19,11 @@
     "ko": "locales/ko.json"
   },
   "entry": "main.js",
-  "command": "一游多发",
+  "command": "publish",
   "tools": [
     {
       "name": "open_workbench",
-      "description": "在当前任务右侧打开一游多发工作台。用户想试玩、检查或发布网页游戏时先调用。传 dir 可选定游戏文件夹，sample 可切换到本地示例，preview 可直达试玩。使用本机 Node 预览，Play 会从 play.taptap.com 获取并在用户目录缓存官方预览界面，不上传游戏。",
+      "description": "在当前任务右侧打开游戏发行台工作台。用户想试玩、检查或发布网页游戏时先调用。传 dir 可选定游戏文件夹，sample 可切换到本地示例，preview 可直达试玩。使用本机 Node 预览，Play 会从 play.taptap.com 获取并在用户目录缓存官方预览界面，不上传游戏。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -256,7 +256,7 @@
     }
   ],
   "taskView": {
-    "title": "一游多发",
+    "title": "游戏发行台",
     "html": "ui/task.html"
   },
   "node": {

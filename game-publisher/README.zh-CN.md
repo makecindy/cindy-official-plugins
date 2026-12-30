@@ -1,4 +1,4 @@
-# 一游多发（Game Publisher）
+# 游戏发行台（Game Publishing Studio）
 
 在 Cindy 的对话或右侧工作台中，直接完成 HTML5 网页小游戏的试玩、多平台自动适配、打包预检与上传发布，支持 **B 站 Toy**、**TapTap Play**、**小红书小工具** 和 **抖音小站**，同时保持原始游戏文件不被覆盖。
 

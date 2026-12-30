@@ -57,7 +57,7 @@ async function ask({ session, platform, task, issues }, reqId) {
 }
 
 async function handle(method, params, reqId) {
-  if (!params?.session) throw fail('请从任务右侧打开“一游多发”。');
+  if (!params?.session) throw fail('请从任务右侧打开“游戏发行台”。');
   if (method === 'pick') return pick(params);
   if (method === 'publish') return publish(params);
   if (method === 'restore') return restore(params);
@@ -156,7 +156,7 @@ function cardHeight({title='',note='',acts=[],releaseHtml=''}){
 
 function trialCard(callId,note,stopped=false,release='',meta={}){
   const activeId=meta.platform&&CARD_THEMES[meta.platform]?meta.platform:null;
-  const title=meta.title?String(meta.title).trim().slice(0,48):'一游多发';
+  const title=meta.title?String(meta.title).trim().slice(0,48):'游戏发行台';
   const statusEl=stopped
     ?cardStatusTag('stopped','已停止','cancelled')
     :meta.pill
@@ -172,7 +172,7 @@ function trialCard(callId,note,stopped=false,release='',meta={}){
     return '<button data-ghost-action="trial:'+id+'" data-ghost-restore-workspace data-ghost-pending-label="打开中" aria-label="'+cardText(t.short)+'" style="'+style+'">'+cardDot(t.color)+cardText(t.short)+'</button>';
   });
   const acts=stopped?[]:[
-    '<button data-ghost-action="trial:original" data-ghost-primary data-ghost-restore-workspace data-ghost-pending-label="打开中" data-ghost-task-shortcut="gamepad" data-ghost-task-shortcut-title="'+cardText(meta.title||'一游多发')+'" aria-label="试玩" style="'+CARD_BTN+CARD_PRI+'">试玩</button>',
+    '<button data-ghost-action="trial:original" data-ghost-primary data-ghost-restore-workspace data-ghost-pending-label="打开中" data-ghost-task-shortcut="gamepad" data-ghost-task-shortcut-title="'+cardText(meta.title||'游戏发行台')+'" aria-label="试玩" style="'+CARD_BTN+CARD_PRI+'">试玩</button>',
     ...platBtns,
     '<button data-ghost-action="trial:wall" data-ghost-restore-workspace data-ghost-pending-label="打开中" aria-label="五屏" style="'+CARD_BTN+CARD_SEC+'">五屏</button>',
     '<button data-ghost-action="trial:stop" data-ghost-restore-workspace data-ghost-pending-label="停止中" aria-label="停止" style="'+CARD_BTN+CARD_SEC+'">停止</button>',

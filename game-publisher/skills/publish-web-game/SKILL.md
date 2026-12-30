@@ -3,7 +3,7 @@ name: publish-web-game
 description: 当用户说要把网页游戏上架、发布、迁移或适配到 B 站、TapTap Play、小红书或抖音小站，或要修复平台发布问题、合并改动、安装登录官方工具时使用。
 ---
 
-# 一游多发：平台自动适配与发布协助
+# 游戏发行台：平台自动适配与发布协助
 
 配合插件 `game-publisher` 的工具使用。工具用 `ghost_call({ghost_id:"game-publisher", tool:"…", args:{…}})` 调用，平台编号是 `bilibili`、`taptap`、`xiaohongshu`、`douyin`。
 

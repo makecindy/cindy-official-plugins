@@ -1,4 +1,4 @@
-# Game Publisher (一游多发)
+# Game Publishing Studio (游戏发行台)
 
 Playtest, adapt, package, and publish HTML5 web games to **Bilibili Toy**, **TapTap Play**, **Xiaohongshu MiniTool**, and **Douyin Xiaozhan** directly inside Cindy—either from chat or from the side workbench—without mutating your original game files.
 

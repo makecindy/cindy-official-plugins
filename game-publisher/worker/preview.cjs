@@ -258,7 +258,7 @@ class Preview {
 }
 
 function mobileWall() {
-  return '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>五屏同步预览 · 一游多发</title><style>'
+  return '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>五屏同步预览 · 游戏发行台</title><style>'
     + ':root{color-scheme:light;--bg:#f7f7f8;--card:#ffffff;--text:#18181b;--mute:#71717a;--edge:rgba(0,0,0,.08);--accent:#0f9f94;--dot:rgba(0,0,0,.065)}'
     + '*{box-sizing:border-box}body{margin:0;background:var(--bg);background-image:radial-gradient(var(--dot) 1px,transparent 1px);background-size:18px 18px;color:var(--text);font:13px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif}'
     + 'header{position:sticky;top:0;z-index:4;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;background:var(--card);border-bottom:1px solid var(--edge)}'
@@ -268,7 +268,7 @@ function mobileWall() {
     + 'section:nth-child(n+4){grid-column:span 3}section b{display:block;font-size:11px;font-weight:600;color:var(--mute);margin-bottom:6px;text-align:center;font-variant-numeric:tabular-nums}'
     + 'section div{height:38vh;position:relative;overflow:hidden;border-radius:8px;background:var(--bg)}'
     + 'iframe{position:absolute;top:50%;left:50%;border:none;border-radius:16px;box-shadow:0 0 0 1px var(--edge),0 8px 20px rgba(0,0,0,.12)}'
-    + '</style><header><strong>一游多发 · 五屏同步预览</strong><a href="./index.html">单屏试玩</a></header><main></main>'
+    + '</style><header><strong>游戏发行台 · 五屏同步预览</strong><a href="./index.html">单屏试玩</a></header><main></main>'
     + '<script>for(const [name,w,h] of [["小屏手机",320,568],["主流手机",390,844],["大屏手机",430,932],["折叠屏",626,890],["横屏",890,626]]){const s=document.createElement("section"),b=document.createElement("b"),v=document.createElement("div"),f=document.createElement("iframe");b.textContent=name+" · "+w+"×"+h;f.width=w;f.height=h;f.src="./index.html";v.append(f);s.append(b,v);document.querySelector("main").append(s);new ResizeObserver(()=>f.style.transform="translate(-50%,-50%) scale("+Math.min((v.clientWidth-8)/w,(v.clientHeight-8)/h)+")").observe(v)}</script>';
 }
 module.exports = { Preview };

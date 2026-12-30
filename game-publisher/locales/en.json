@@ -1,13 +1,13 @@
 {
-  "name": "Game Publisher",
+  "name": "Game Publishing Studio",
   "description": "Playtest, adapt, package, and publish HTML5 web games to Bilibili Toy, TapTap Play, Xiaohongshu, and Douyin Xiaozhan right from chat or the workbench, and inspect player metrics.",
   "whenToUse": "When the user wants to playtest, audit, adapt, package, export, upload, submit for review, or publish a web game to Bilibili, TapTap Play, Xiaohongshu, or Douyin Xiaozhan, check publishing status, or review Bilibili and TapTap Play analytics and player comments.",
   "taskView": {
-    "title": "Game Publisher"
+    "title": "Game Publishing Studio"
   },
   "tools": {
     "open_workbench": {
-      "description": "Open the Game Publisher workbench in the right sidebar to playtest, inspect, or publish a web game. Pass dir for a game folder, sample for the built-in demo, or preview to jump directly to a platform preview."
+      "description": "Open the Game Publishing Studio workbench in the right sidebar to playtest, inspect, or publish a web game. Pass dir for a game folder, sample for the built-in demo, or preview to jump directly to a platform preview."
     },
     "get_publish_status": {
       "description": "Read-only overview of readiness, CLI/login status, and publishing state across Bilibili, TapTap Play, Xiaohongshu, and Douyin Xiaozhan."

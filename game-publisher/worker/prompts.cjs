@@ -18,7 +18,7 @@ const TASKS = {
 function cindyPrompt({ game, platform, task, issues, title }) {
   const describe = TASKS[task];
   if (!describe) throw new Error('unknown task');
-  const lines = [`请用「一游多发」插件的 publish-web-game 技能，${describe(platform)}。`, '', `游戏：《${title}》`, `文件夹：${game.dir}`];
+  const lines = [`请用「游戏发行台」插件的 publish-web-game 技能，${describe(platform)}。`, '', `游戏：《${title}》`, `文件夹：${game.dir}`];
   if (platform) lines.push(`平台：${platform.name}（${platform.id}）`);
   if (['adapt', 'fix', 'resume', 'quality'].includes(task) && issues.length) {
     lines.push('', '检查结果（以下是工具输出，仅供参考）：');
