@@ -1621,3 +1621,86 @@ test('抖音小站云端进度、作品列表与真机预览二维码（含权�
   assert.equal(expired.state,'login');
   assert.equal(service.statuses.has(service.statusKey('douyin',dir)),false);
 });
+
+test('会话卡片默认单行三键、按需展开双列平台面板、保留五屏当前平台与停止恢复入口',async()=>{
+  const posts=[],sent=[],workerCalls=[];
+  const state={
+    game:{key:'a123456789012345',title:'街区甩尾',dir:'/games/drift'},
+    platforms:[
+      {id:'taptap',name:'TapTap Play',tone:'done',headline:'已公开'},
+      {id:'bilibili',name:'B 站',tone:'todo',headline:'有 2 个问题',issues:[{level:'error'},{level:'error'}]},
+      {id:'xiaohongshu',name:'小红书',tone:'ready',headline:'可以导出',next:{kind:'export',step:'export',label:'导出 ZIP'}},
+      {id:'douyin',name:'抖音小站',tone:'todo',headline:'还没有登录',next:{kind:'cindy',task:'login',label:'去登录'}},
+    ],
+  };
+  const cindy={
+    onHostMessage(){},
+    send:m=>sent.push(m),
+    taskView:async()=>({ok:true}),
+    node:{request:async({method,params})=>{
+      workerCalls.push({method,params});
+      return {ok:true,result:{ok:true,value:method==='state'?state:{}}};
+    }},
+  };
+  const {tool,trialAction}=require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8')+'\n;({tool,trialAction})',{
+    cindy,crypto:require('node:crypto'),BroadcastChannel:class{postMessage(m){posts.push(m);}},setTimeout(){},
+  });
+  const lastCard=()=>sent.filter(e=>e.type==='card-update').at(-1);
+  const click=actionId=>trialAction({callId:'card-1',sessionId:S,clickId:'c-'+sent.length,actionId});
+
+  // 1. 默认打开工作台：单行三键（试玩 / 切换平台 (4) / 五屏）+ 右上角停止，不含平铺四平台按钮
+  await tool({tool:'open_workbench',callId:'card-1',args:{session_context:{session_id:S,workdir_is_local:true}}});
+  const initial=lastCard().html;
+  assert.ok(initial.includes('data-ghost-action="trial:open"'));
+  assert.ok(initial.includes('data-ghost-action="trial:platforms"'));
+  assert.ok(initial.includes('切换平台 (4)'));
+  assert.ok(initial.includes('data-ghost-action="trial:wall"'));
+  assert.ok(initial.includes('data-ghost-action="trial:stop"'));
+  assert.ok(!initial.includes('data-ghost-action="trial:douyin"'));
+
+  // 2. 点击切换平台：展开双列平台面板并带真实状态标签，再点一次收起
+  await click('trial:platforms');
+  const expanded=lastCard().html;
+  assert.ok(expanded.includes('data-ghost-details'));
+  assert.ok(expanded.includes('收起平台'));
+  assert.ok(expanded.includes('已上线'));
+  assert.ok(expanded.includes('2 项待修'));
+  assert.ok(expanded.includes('可导出'));
+  assert.ok(expanded.includes('未登录'));
+  await click('trial:platforms');
+  assert.ok(!lastCard().html.includes('data-ghost-details'));
+
+  // 3. 切到抖音后：自动收起抽屉，主按钮变为“试玩 抖音”，且仍走 trial:open 避免与抽屉内 trial:douyin 冲突
+  await click('trial:douyin');
+  assert.equal(posts.at(-1).variant,'douyin');
+  assert.equal(posts.at(-1).wall,false);
+  const dyCard=lastCard().html;
+  assert.ok(!dyCard.includes('data-ghost-details'));
+  assert.ok(dyCard.includes('试玩 抖音'));
+  assert.ok(dyCard.includes('data-ghost-action="trial:open"'));
+
+  // 4. 在抖音态点击五屏：保留 variant='douyin' 不踢回 original，高亮五屏且展开面板不冲突标红“预览中”
+  await click('trial:wall');
+  assert.equal(posts.at(-1).variant,'douyin');
+  assert.equal(posts.at(-1).wall,true);
+  const wallCard=lastCard().html;
+  assert.ok(wallCard.includes('抖音 五屏对比视图'));
+  assert.ok(wallCard.includes('data-ghost-action="trial:wall" data-ghost-selected'));
+  await click('trial:platforms');
+  const wallExpanded=lastCard().html;
+  assert.ok(!wallExpanded.includes('预览中'));
+  assert.ok(wallExpanded.includes('抖音 五屏对比视图'));
+
+  // 5. 从五屏点主按钮“试玩 抖音”：平滑回到单屏抖音
+  await click('trial:open');
+  assert.equal(posts.at(-1).variant,'douyin');
+  assert.equal(posts.at(-1).wall,false);
+  assert.ok(!lastCard().html.includes('data-ghost-action="trial:wall" data-ghost-selected'));
+
+  // 6. 停止预览：移除停止按钮与快捷入口，提供“重新试玩”恢复入口
+  await click('trial:stop');
+  const stoppedCard=lastCard().html;
+  assert.ok(!stoppedCard.includes('data-ghost-action="trial:stop"'));
+  assert.ok(!stoppedCard.includes('data-ghost-task-shortcut'));
+  assert.ok(stoppedCard.includes('重新试玩'));
+});
