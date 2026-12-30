@@ -30,7 +30,7 @@
   var CHANNEL_NAME = 'kiro-acp';
   var HARNESS_ID = 'kiro';
   var DETECT_TIMEOUT_MS = 30000;
-  var MODELS_TIMEOUT_MS = 70000;
+  var MODELS_TIMEOUT_MS = 90000;
   var USAGE_DETAIL_TIMEOUT_MS = 55000;
   var DIAGNOSTICS_TIMEOUT_MS = 20000;
   var ENGINE_MODE_TIMEOUT_MS = 10000;
@@ -113,6 +113,8 @@
   var modelSessionId = null;
   var modelsListedAt = 0;
   var modelsInflight = null;
+  var pendingModelRefreshMode = null;
+  var poolModels = false;
   var modelsGeneration = 0;
   // 'idle'   - nothing read yet for the current engine,
   // 'probing' - a model probe is running (Cindy's picker may show only Default),
@@ -237,16 +239,31 @@
     .catch(function () { /* start without cached list */ });
 
   function bindModels(raw) {
+    var saved = savedCatalog;
+    savedCatalog = null;
+    if (!lastResult.available && lastResult.installed) {
+      modelOwner = null;
+      modelEpoch = null;
+      if (saved && saved.poolModels === true && Array.isArray(saved.models)) {
+        models = sanitizeModels(saved.models);
+        modes = sanitizeModes(saved.modes);
+        defaultMode = modes.indexOf(saved.defaultMode) !== -1 ? saved.defaultMode : null;
+        modelsListedAt = typeof saved.modelsListedAt === 'number' ? saved.modelsListedAt : 0;
+        poolModels = true;
+        return;
+      }
+      if (!poolModels) forgetModels();
+      return;
+    }
     var auth = lastResult.auth;
     var owner = lastResult.available && auth && auth.state === 'signed-in' && auth.identity && raw.modelOwner || null;
     var epoch = owner && raw.modelEpoch || null;
     if (modelOwner !== owner || modelEpoch !== epoch || !epoch) {
-      if (modelEpoch || !epoch || (savedCatalog && savedCatalog.modelOwner !== owner)) forgetModels();
+      if (modelEpoch || !epoch || (saved && saved.modelOwner !== owner)) forgetModels();
       modelOwner = owner;
       modelEpoch = epoch;
     }
-    var saved = savedCatalog;
-    savedCatalog = null;
+    poolModels = false;
     if (!epoch || !saved || saved.modelOwner !== owner) return;
     models = sanitizeModels(saved.models);
     modes = sanitizeModes(saved.modes);
@@ -271,6 +288,7 @@
       models: models || [],
       modes: modes || [],
       modelsListedAt: modelsListedAt,
+      poolModels: poolModels,
     };
     if (defaultMode) state.defaultMode = defaultMode;
     return put('/kv', state).catch(function () { /* best effort */ });
@@ -279,6 +297,8 @@
   function forgetModels() {
     modelOwner = null;
     modelEpoch = null;
+    poolModels = false;
+    pendingModelRefreshMode = null;
     modelsGeneration += 1;
     models = null;
     modes = null;
@@ -329,8 +349,8 @@
         }),
       };
     }
-    if (result.available === true && models && models.length) entry.models = models;
-    if (result.available === true && modes && modes.length) {
+    if (engineAvailable && models && models.length) entry.models = models;
+    if (engineAvailable && modes && modes.length) {
       entry.modes = modes;
       if (defaultMode) entry.defaultMode = defaultMode;
     }
@@ -387,6 +407,11 @@
     return result;
   }
 
+  function engineUsable(result) {
+    return Boolean(result && (result.available === true
+      || (result.installed === true && result.reason === 'not-signed-in')));
+  }
+
   function snapshot() {
     return {
       ok: lastError === null && lastResult !== null,
@@ -409,10 +434,21 @@
     modelsRetried = true;
     var generation = modelsGeneration;
     setTimeout(function () {
-      if (generation === modelsGeneration && modelsState === 'failed' && lastResult && lastResult.available) {
+      if (generation === modelsGeneration && modelsState === 'failed' && engineUsable(lastResult)) {
         refreshModels(true);
       }
     }, MODELS_RETRY_MS);
+  }
+
+  function scheduleModelRefresh(mode) {
+    var nextMode = mode === 'force' ? 'force' : 'incremental';
+    if (!lastResult || !engineUsable(lastResult) || modelsInflight) {
+      if (nextMode === 'force' || pendingModelRefreshMode !== 'force') {
+        pendingModelRefreshMode = nextMode;
+      }
+      return modelsInflight || Promise.resolve();
+    }
+    return refreshModels(nextMode);
   }
 
   function setModelsState(next, error) {
@@ -425,10 +461,13 @@
     if (channel) channel.postMessage({ type: 'snapshot-updated', snapshot: snapshot() });
   }
 
-  function refreshModels(force) {
-    if (!lastResult || !lastResult.available || !modelEpoch) return Promise.resolve();
+  function refreshModels(mode) {
+    var force = mode === true || mode === 'force';
+    var incremental = mode === 'incremental';
+    if (!lastResult || !engineUsable(lastResult)) return Promise.resolve();
+    if (lastResult.available === true && !modelEpoch) return Promise.resolve();
     if (modelsInflight) return modelsInflight;
-    if (!force && models && models.length > 0 && Date.now() - modelsListedAt < MODELS_MIN_INTERVAL_MS) {
+    if (!force && !incremental && models && models.length > 0 && Date.now() - modelsListedAt < MODELS_MIN_INTERVAL_MS) {
       if (modelsState !== 'ready') setModelsState('ready');
       return Promise.resolve();
     }
@@ -437,9 +476,13 @@
     modelsInflight = Promise.resolve()
       .then(function () {
         if (generation !== modelsGeneration) return;
+        var params = {};
+        if (modelSessionId) params.sessionId = modelSessionId;
+        if (modelEpoch) params.modelEpoch = modelEpoch;
+        if (incremental) params.incremental = true;
         return cindy.node.request({
           method: 'listModels',
-          params: { sessionId: modelSessionId || undefined, modelEpoch: modelEpoch },
+          params: params,
           timeoutMs: MODELS_TIMEOUT_MS,
         });
       })
@@ -472,29 +515,50 @@
           }
           return;
         }
-        if ((res.supported && (res.modelOwner !== modelOwner || res.modelEpoch !== modelEpoch)) ||
+        var defaultSignedOut = res.defaultSignedOut === true && res.supported === true;
+        if (defaultSignedOut && (!Array.isArray(res.models) || !res.models.length)) {
+          setModelsState('failed', 'empty-catalog');
+          scheduleModelsRetry();
+          return;
+        }
+        if (defaultSignedOut) {
+          modelOwner = null;
+          modelEpoch = null;
+          poolModels = true;
+          forgetUsage();
+          if (lastResult && lastResult.installed) {
+            lastResult = Object.assign({}, lastResult, {
+              available: false,
+              reason: 'not-signed-in',
+              auth: { state: 'signed-out' },
+              message: SIGN_IN_MESSAGES[locale] || SIGN_IN_MESSAGES.en,
+              messages: SIGN_IN_MESSAGES,
+            });
+          }
+        } else if ((res.supported && (res.modelOwner !== modelOwner || res.modelEpoch !== modelEpoch)) ||
             ['account-changed', 'auth-unverified', 'account-unverified', 'not-installed'].indexOf(res.reason) !== -1) {
           forgetModels();
           setModelsState('failed', res.reason || 'account-changed');
           return publish(lastResult);
-        }
-        if (res.supported !== true) {
+        } else if (res.supported !== true) {
           setModelsState('failed', shortString(res.reason, 60) || 'unsupported');
           scheduleModelsRetry();
           return;
+        } else {
+          poolModels = false;
         }
         models = sanitizeModels(res.models);
         modes = sanitizeModes(res.modes);
         defaultMode = modes.indexOf(res.defaultMode) !== -1 ? res.defaultMode : null;
         modelSessionId = null;
-        if (typeof res.sessionId === 'string' && res.sessionId) {
+        if (!defaultSignedOut && typeof res.sessionId === 'string' && res.sessionId) {
           modelSessionId = res.sessionId.slice(0, 128);
         }
         modelsListedAt = Date.now();
         modelsRetried = false;
         setModelsState('ready');
         saveState();
-        if (lastResult && lastResult.available) {
+        if (lastResult && engineUsable(lastResult)) {
           return publish(lastResult).then(function (published) {
             if (generation !== modelsGeneration) return;
             lastPublish = published;
@@ -509,6 +573,11 @@
       })
       .then(function () {
         if (generation === modelsGeneration) modelsInflight = null;
+        if (generation === modelsGeneration && pendingModelRefreshMode && engineUsable(lastResult)) {
+          var followUp = pendingModelRefreshMode;
+          pendingModelRefreshMode = null;
+          return refreshModels(followUp);
+        }
       });
     return modelsInflight;
   }
@@ -528,6 +597,7 @@
 
   function detect(options) {
     var forceModels = Boolean(options && options.refreshModels);
+    var skipModels = Boolean(options && options.skipModels);
     if (inflight) return inflight;
     var requestedPath = pathGeneration;
     inflight = stateLoaded
@@ -559,7 +629,8 @@
         }
         modelsRetried = false;
         if (!lastResult.available) {
-          modelsState = lastResult.reason === 'not-signed-in' ? 'not-signed-in' : 'idle';
+          modelsState = poolModels && models && models.length ? 'ready'
+            : (lastResult.reason === 'not-signed-in' ? 'not-signed-in' : 'idle');
           modelsError = null;
         } else if (!modelEpoch) {
           modelsState = 'failed';
@@ -569,7 +640,7 @@
         return publish(lastResult).then(function (published) {
           if (generation !== modelsGeneration) return snapshot();
           lastPublish = published;
-          if (lastResult.available) {
+          if (!skipModels && engineUsable(lastResult) && (lastResult.available || forceModels)) {
             refreshModels(forceModels);
           }
           return snapshot();
@@ -900,6 +971,15 @@
   }
 
   cindy.onHostMessage(function (message) {
+    if (message && message.type === 'event' && message.name === 'node-notification'
+      && (message.method === 'account-ready' || message.method === 'model-sources-changed')) {
+      stateLoaded.then(function () {
+        if (!lastResult || !lastResult.available) return detect({ skipModels: true });
+      }).then(function () {
+        return scheduleModelRefresh('incremental');
+      });
+      return;
+    }
     if (message && message.type === 'event' && message.name === 'node-notification'
       && message.method === 'cli-progress' && message.params && Array.isArray(message.params.events)) {
       var logs = Array.isArray(lastCliState.logs) ? lastCliState.logs.slice() : [];

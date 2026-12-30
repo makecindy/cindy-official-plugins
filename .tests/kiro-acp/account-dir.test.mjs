@@ -377,11 +377,13 @@ test('worker accountLogin emits periodic progress and stops the timer after exit
 
   const ok = await worker.call(1, 'accountLogin', { harnessId: 'kiro', methodId: 'kiro-cli', accountDir: acctOk });
   assert.deepEqual(ok.result, { ok: true });
-  const okProgress = worker.notifications.length;
-  assert.ok(okProgress >= 2, 'login should emit periodic progress while waiting');
-  for (const note of worker.notifications) {
+  const progressNotes = () => worker.notifications.filter((note) => note.method === 'progress');
+  assert.ok(progressNotes().length >= 2, 'login should emit periodic progress while waiting');
+  for (const note of progressNotes()) {
     assert.deepEqual(note, { jsonrpc: '2.0', method: 'progress', params: { stage: 'waiting-for-browser' } });
   }
+  assert.deepEqual(worker.notifications.at(-1), { jsonrpc: '2.0', method: 'account-ready', params: {} });
+  const okProgress = worker.notifications.length;
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(worker.notifications.length, okProgress, 'progress timer stops after login exits');
 

@@ -64,7 +64,7 @@ function createModelQueries(onSpawn, fingerprintFromAuth) {
           if (other !== key && candidate.dir === dir) scopes.delete(other);
         }
       }
-      scope = { key, dir, cli, epoch: randomUUID(), pending: new Map(), sessions: new Map() };
+      scope = { key, dir, cli, epoch: randomUUID(), pending: new Map(), sessions: new Map(), catalog: null, catalogAt: 0 };
       scopes.set(key, scope);
     }
     return scope;
@@ -120,8 +120,17 @@ function createModelQueries(onSpawn, fingerprintFromAuth) {
     return observed === scope ? null : changed();
   }
 
-  async function query(params = {}) {
-    const deadline = performance.now() + 68000;
+  function catalogOf(key) {
+    const scope = scopes.get(key);
+    if (!scope || !scope.catalog || scope.login || !valid(scope)) return null;
+    return { supported: true, ...scope.catalog, catalogAt: scope.catalogAt };
+  }
+
+  async function query(params = {}, queryOptions = {}) {
+    const deadlineMs = typeof queryOptions?.deadlineMs === 'number' && Number.isFinite(queryOptions.deadlineMs)
+      ? Math.min(68000, Math.max(1, queryOptions.deadlineMs))
+      : 68000;
+    const deadline = performance.now() + deadlineMs;
     const order = ++sequence;
     const explicit = Object.hasOwn(params, 'accountDir');
     const key = explicit ? params.accountDir : 'default';
@@ -139,6 +148,12 @@ function createModelQueries(onSpawn, fingerprintFromAuth) {
     if (scope.login) return failure('account-unverified');
     if (explicit && (!scope.confirmed || !valid(scope))) return failure('account-unverified');
     if (params.modelEpoch && params.modelEpoch !== scope.epoch) return changed();
+    const reuseFreshMs = typeof queryOptions?.reuseFreshMs === 'number' && Number.isFinite(queryOptions.reuseFreshMs)
+      ? Math.max(0, queryOptions.reuseFreshMs)
+      : 0;
+    if (reuseFreshMs > 0 && scope.catalog && Date.now() - scope.catalogAt < reuseFreshMs && valid(scope)) {
+      return { supported: true, ...scope.catalog, ...binding(scope) };
+    }
     const options = { kiroPath: scope.cli, env: explicit ? buildAccountEnv(key) : process.env, onSpawn };
     const problem = await check(scope, options, deadline);
     if (problem || !valid(scope)) return problem || changed();
@@ -164,6 +179,13 @@ function createModelQueries(onSpawn, fingerprintFromAuth) {
       if (!result.supported) return result;
       if (!result.models.length) return failure('empty-catalog');
       if (!catalogOnly) {
+        scope.catalog = {
+          models: result.models,
+          ...(Array.isArray(result.modes) && result.modes.length ? { modes: result.modes } : {}),
+          ...(typeof result.defaultMode === 'string' ? { defaultMode: result.defaultMode } : {}),
+          ...(typeof result.sessionId === 'string' && result.sessionId ? { sessionId: result.sessionId } : {}),
+        };
+        scope.catalogAt = Date.now();
         for (const alias of new Set([requested, result.sessionId])) {
           // A late response may still serve its caller, never overwrite a newer alias.
           if (alias === undefined || scope.sessions.get(alias)?.order > order) continue;
@@ -182,9 +204,9 @@ function createModelQueries(onSpawn, fingerprintFromAuth) {
   }
 
   return {
-    begin, observe, binding, reset,
+    begin, observe, binding, reset, catalogOf,
     invalidate: key => scopes.delete(key),
-    query: params => query(params).catch(() => failure('probe-failed')),
+    query: (params, queryOptions) => query(params, queryOptions).catch(() => failure('probe-failed')),
   };
 }
 

@@ -16,6 +16,7 @@ function startWorker(env, timeoutMs = 10_000) {
   });
   let buf = '';
   const pending = new Map();
+  const notifications = [];
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk) => {
     buf += chunk;
@@ -25,6 +26,10 @@ function startWorker(env, timeoutMs = 10_000) {
       buf = buf.slice(idx + 1);
       if (!line) continue;
       const msg = JSON.parse(line);
+      if (!Object.hasOwn(msg, 'id')) {
+        notifications.push(msg);
+        continue;
+      }
       const key = msg.id === null ? '__null__' : msg.id;
       const resolver = pending.get(key);
       if (resolver) {
@@ -53,6 +58,7 @@ function startWorker(env, timeoutMs = 10_000) {
   return {
     child,
     call,
+    notifications,
     close: () => {
       if (closed) return Promise.resolve(closeCode);
       child.stdin.end();
@@ -393,7 +399,7 @@ function catalogFixture(t) {
   const dir = label => path.join(root, label);
   const file = (label, name) => path.join(dir(label), name);
   const put = (label, name, value) => fs.writeFileSync(file(label, name), value);
-  for (const label of ['A', 'B', 'D']) {
+  for (const label of ['A', 'B', 'C', 'D']) {
     fs.mkdirSync(dir(label));
     put(label, 'identity', label);
   }
@@ -446,19 +452,98 @@ function catalogFixture(t) {
     await worker.close();
     fs.rmSync(root,{recursive:true,force:true});
   });
-  return {dir,file,put,call,list,status,count,kiroBin};
+  return {dir,file,put,call,list,status,count,kiroBin,notifications:worker.notifications};
 }
 
-test('catalog isolation shares only equivalent probes', async t => {
-  const {list,status,count} = catalogFixture(t);
+test('catalog isolation shares equivalent explicit probes and merges signed-in accounts globally', async t => {
+  const {call,list,status,count} = catalogFixture(t);
   await Promise.all(['A','B'].map(status));
   const [a,copy,b,d] = await Promise.all([list('A'),list('A'),list('B'),list()]);
   assert.deepEqual(a,copy);
-  assert.deepEqual([a,b,d].map(r=>r.models[1].id),['A','B','D']);
-  for (const label of ['A','B','D']) assert.deepEqual(['chat','acp'].map(e=>count(label,e)),[1,1]);
+  assert.deepEqual([a,b].map(r=>r.models[1].id),['A','B']);
+  assert.deepEqual(d.models.map(m=>m.id),['same','D','A','B']);
+  assert.deepEqual(d.modes,['default','plan']);
+  assert.equal(d.defaultSignedOut, undefined);
+  for (const label of ['A','B']) assert.deepEqual(['chat','acp'].map(e=>count(label,e)),[2,2]);
+  assert.deepEqual(['chat','acp'].map(e=>count('D',e)),[1,1]);
   assert.deepEqual([a,b].map(r=>r.models[0].defaultEffort),['low','high']);
-  assert.deepEqual(['A','B','D'].map(label=>count(label,'whoami')),[4,3,2]);
   assert.deepEqual([a,b].map(r=>r.models[0].description),['100K ctx','200K ctx']);
+
+  const beforeIncremental = Object.fromEntries(['A','B','D'].map(label => [label, count(label,'acp')]));
+  const cached = await call('listModels', {incremental: true});
+  assert.deepEqual(cached.models.map(m=>m.id),['same','D','A','B']);
+  for (const label of ['A','B','D']) assert.equal(count(label,'acp'),beforeIncremental[label]);
+
+  assert.deepEqual((await status('A')).models,['same','A']);
+  assert.deepEqual((await status('B')).models,['same','B']);
+  assert.deepEqual((await call('accountStatus', {})).models,['same','D']);
+});
+
+test('global models include verified isolated accounts while default is signed out and drop signed-out accounts', async t => {
+  const {call,count,list,status,put} = catalogFixture(t);
+  await Promise.all([status('A'), status('B')]);
+  const b = await list('B');
+  assert.deepEqual(b.models.map(m=>m.id),['same','B']);
+  put('D','identity','out');
+  const pool = await list();
+  assert.equal(pool.supported, true);
+  assert.equal(pool.defaultSignedOut, true);
+  assert.deepEqual(pool.models.map(m=>m.id),['same','A','B']);
+
+  const beforeIncremental = ['A','B','D'].map(label => count(label,'acp'));
+  const cachedPool = await call('listModels', {incremental:true});
+  assert.equal(cachedPool.defaultSignedOut, true);
+  assert.deepEqual(cachedPool.models.map(m=>m.id),['same','A','B']);
+  assert.deepEqual(['A','B','D'].map(label => count(label,'acp')), beforeIncremental);
+
+  put('A','identity','out');
+  const withoutA = await list();
+  assert.deepEqual(withoutA.models.map(m=>m.id),['same','B']);
+  assert.equal((await status('A')).state, 'signed-out');
+  const explicitA = await list('A');
+  assert.equal(explicitA.supported, false);
+  assert.ok(['account-unverified','not-signed-in'].includes(explicitA.reason));
+
+  put('B','fail','');
+  const retained = await list();
+  assert.equal(retained.supported, true);
+  assert.deepEqual(retained.models.map(m=>m.id),['same','B']);
+
+  put('B','identity','out');
+  await status('B');
+  assert.deepEqual(await list(), { supported: false, reason: 'not-signed-in' });
+});
+
+test('global model listing bounds concurrent isolated probes', async t => {
+  const {call,file,put,status} = catalogFixture(t);
+  await Promise.all(['A','B','C'].map(status));
+  put('D','identity','out');
+  for (const label of ['A','B','C']) put(label,'hold','acp');
+  const pending = call('listModels', {});
+  const started = () => ['A','B','C'].filter(label => fs.existsSync(file(label,'waiting')));
+  try {
+    await until(() => started().length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.deepEqual(started(), ['A','B'], 'only two isolated probes may run at once');
+  } finally {
+    for (const label of ['A','B','C']) fs.rmSync(file(label,'hold'), { force: true });
+  }
+  const result = await pending;
+  assert.equal(result.defaultSignedOut, true);
+  assert.deepEqual(result.models.map(m=>m.id),['same','A','B','C']);
+});
+
+test('account status transitions notify model sources only once', async t => {
+  const {status,put,notifications} = catalogFixture(t);
+  assert.equal((await status('A')).state, 'signed-in');
+  assert.deepEqual(notifications.map(note => note.method), ['account-ready']);
+  await status('A');
+  assert.deepEqual(notifications.map(note => note.method), ['account-ready']);
+  put('A','identity','out');
+  assert.equal((await status('A')).state, 'signed-out');
+  assert.deepEqual(notifications.map(note => note.method), ['account-ready','model-sources-changed']);
+  await status('A');
+  assert.deepEqual(notifications.map(note => note.method), ['account-ready','model-sources-changed']);
 });
 
 async function until(predicate) {

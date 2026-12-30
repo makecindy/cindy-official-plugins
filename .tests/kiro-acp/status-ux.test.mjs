@@ -33,6 +33,7 @@ async function loadMain({ timer = setTimeout, delayPut, detect, listModels, usag
   const publishes = [];
   const fetchCalls = [];
   const nodeRequests = [];
+  const hostListeners = [];
   const sandbox = {
     console,
     setTimeout: timer,
@@ -67,7 +68,7 @@ async function loadMain({ timer = setTimeout, delayPut, detect, listModels, usag
           return Promise.resolve({ ok: false });
         },
       },
-      onHostMessage: () => {},
+      onHostMessage: (fn) => hostListeners.push(fn),
     },
     BroadcastChannel: FakeChannel,
   };
@@ -80,6 +81,9 @@ async function loadMain({ timer = setTimeout, delayPut, detect, listModels, usag
     publishes,
     fetchCalls,
     nodeRequests,
+    hostMessage(message) {
+      for (const listener of hostListeners) listener(message);
+    },
     async detectRequest(reqId, refreshModels) {
       channel.deliver({ type: 'detect-request', reqId, refreshModels });
       const deadline = Date.now() + 2000;
@@ -847,4 +851,92 @@ test('a scheduled retry cannot probe another epoch after the next account also f
   timers[1]();
   await tick(10);
   assert.equal(probes(),3);
+});
+
+const SIGNED_OUT = {
+  ...AVAILABLE,
+  available: false,
+  reason: 'not-signed-in',
+  auth: { state: 'signed-out' },
+  message: 'Sign in with kiro-cli login.',
+};
+
+async function waitUntil(predicate, timeout = 1500) {
+  const deadline = Date.now() + timeout;
+  while (!predicate()) {
+    if (Date.now() >= deadline) throw new Error('condition timed out');
+    await tick(10);
+  }
+}
+
+function putBodies(driver, url) {
+  return driver.fetchCalls
+    .filter((call) => call.url === url && call.options && call.options.body)
+    .map((call) => JSON.parse(call.options.body));
+}
+
+test('main.js publishes pooled isolated-account models when default is signed out and refreshes on notifications', async () => {
+  let result = {
+    supported: true,
+    defaultSignedOut: true,
+    models: [{ id: 'same', name: 'Same' }, { id: 'A', name: 'A' }],
+    modes: ['default', 'plan'],
+    defaultMode: 'default',
+  };
+  const listRequests = [];
+  const driver = await loadMain({
+    detect: SIGNED_OUT,
+    listModels: (request) => {
+      listRequests.push(request);
+      return Promise.resolve({ ok: true, result });
+    },
+  });
+  assert.equal(listRequests.length, 0, 'a signed-out default does not trigger a model probe by itself');
+  driver.hostMessage({ type: 'event', name: 'node-notification', method: 'account-ready', params: {} });
+  await waitUntil(() => listRequests.length === 1 && driver.publishes.at(-1).harnesses[0].models?.length === 2);
+  assert.deepEqual({ ...listRequests[0].params }, { incremental: true });
+  const published = driver.publishes.at(-1).harnesses[0];
+  assert.equal(published.available, true);
+  assert.deepEqual(published.models.map((model) => model.id), ['same', 'A']);
+  assert.deepEqual(published.modes, ['default', 'plan']);
+  assert.equal(published.defaultMode, 'default');
+  assert.equal(putBodies(driver, '/kv').at(-1).poolModels, true);
+
+  result = { supported: false, reason: 'not-signed-in' };
+  driver.hostMessage({ type: 'event', name: 'node-notification', method: 'model-sources-changed', params: {} });
+  await waitUntil(() => driver.publishes.at(-1).harnesses[0].models === undefined);
+  const cleared = driver.publishes.at(-1).harnesses[0];
+  assert.equal(cleared.available, true);
+  assert.equal(cleared.reason, undefined);
+  const saved = putBodies(driver, '/kv').at(-1);
+  assert.equal(saved.poolModels, false);
+  assert.deepEqual(saved.models, []);
+});
+
+test('main.js restores pooled models from KV while default is signed out', async () => {
+  const listRequests = [];
+  const driver = await loadMain({
+    detect: SIGNED_OUT,
+    kv: {
+      models: [{ id: 'same', name: 'Same' }, { id: 'A', name: 'A' }],
+      modes: ['default', 'plan'],
+      defaultMode: 'default',
+      modelsListedAt: Date.now(),
+      poolModels: true,
+    },
+    listModels: (request) => {
+      listRequests.push(request);
+      return Promise.resolve({ ok: true, result: { supported: false, reason: 'not-signed-in' } });
+    },
+  });
+  await tick(20);
+  assert.equal(listRequests.length, 0);
+  const published = driver.publishes.at(-1).harnesses[0];
+  assert.equal(published.available, true);
+  assert.deepEqual(published.models.map((model) => model.id), ['same', 'A']);
+  assert.deepEqual(published.modes, ['default', 'plan']);
+  const snapshot = await driver.detectRequest('restore', false);
+  assert.equal(listRequests.length, 0);
+  assert.equal(snapshot.modelsCount, 2);
+  assert.equal(snapshot.modelsState, 'ready');
 });
