@@ -129,8 +129,9 @@ module.exports = {
 
   adaptationGuide: [
     '不要因为 parent !== window 就等待 TapTap 的 __h 启动消息，打开后应直接可玩并响应触控。',
-    '按竖屏 9:16（390×761 / 720×1560）设计，优先区分 Feed 推荐流与详情页双场景，通过 dy.onLifecycleChange() 响应 scene 切换。',
+    '按竖屏 9:16（390×761 / 720×1560）设计，优先区分 Feed 推荐流与详情页双场景，通过 dy.onLifecycleChange() 响应 scene 切换；如在 Feed 自绘进入详情按钮，在根目录配置 openplay.json（"customDetailEntryButton": true）或调用 dy.setBtnVisibility(false)。',
     '调用 dy.watchSafeArea() 避让顶部栏、底部文案区与右侧 ≥ 44pt 赞藏评转/左滑进主页热区，并用 dy.deferFeedReady() 上报首屏就绪。',
+    '尽量用 Canvas 自绘 HUD、按钮与弹窗，避免依赖 DOM 按钮/下拉框/弹窗；音效预先烘焙为 44.1 kHz MP3，避免依赖 Web Audio 实时振荡器/滤波器合成。',
     '严格离线无外链，避免文本输入框；不使用 .webp、.ogg 和 .woff2 资源（图片用 PNG/JPG、音频用 44.1 kHz MP3、字体用 TTF）；云存档使用 dy.loadArchive() / dy.saveArchive()（单份 ≤ 500 KB，先读档再保存）并降级 localStorage。',
     '最终 ZIP < 50 MB、解压 ≤ 256 MiB、文件数 ≤ 10,000，标题 1–30 字，另备 9:16 竖屏封面（JPG/PNG，≤ 10 MB）。',
   ],
@@ -145,17 +146,32 @@ module.exports = {
     let hasOgg = null;
     let hasWoff2 = null;
     let hasInputFile = null;
+    let hasDomUiFile = null;
+    let hasWebAudioSynthFile = null;
     for (const [rel, data] of files) {
       if (!hasWebp && /\.webp$/i.test(rel)) hasWebp = rel;
       if (!hasOgg && /\.ogg$/i.test(rel)) hasOgg = rel;
       if (!hasWoff2 && /\.woff2$/i.test(rel)) hasWoff2 = rel;
-      if (hasInputFile || !/\.html?$/i.test(rel)) continue;
-      const html = data.toString('utf8').replace(/<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
-      const hasTextInput = /<textarea\b/i.test(html)
-        || [...html.matchAll(/<input\b([^>]*)>/gi)].some((m) => !/\btype\s*=\s*["']?(?:hidden|range|checkbox|radio|button|submit|reset|color)\b/i.test(m[1]));
-      if (hasTextInput) hasInputFile = rel;
+      if (!hasWebAudioSynthFile && /\.(?:m?js|html?)$/i.test(rel)) {
+        const text = data.toString('utf8');
+        if (/\b(?:createOscillator|createBiquadFilter|createScriptProcessor|createWaveShaper|createDynamicsCompressor)\s*\(/.test(text)) {
+          hasWebAudioSynthFile = rel;
+        }
+      }
+      if (!/\.html?$/i.test(rel)) continue;
+      const html = data.toString('utf8').replace(/<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+      if (!hasInputFile) {
+        const hasTextInput = /<textarea\b/i.test(html)
+          || [...html.matchAll(/<input\b([^>]*)>/gi)].some((m) => !/\btype\s*=\s*["']?(?:hidden|range|checkbox|radio|button|submit|reset|color)\b/i.test(m[1]));
+        if (hasTextInput) hasInputFile = rel;
+      }
+      if (!hasDomUiFile && (/<(?:button|select|dialog|form)\b/i.test(html) || /<a\b[^>]*\bhref\s*=/i.test(html))) {
+        hasDomUiFile = rel;
+      }
     }
     if (hasInputFile) out.push(issue('warn', 'dy-input', '页面里有文本输入框', '抖音小站互动内容建议零文本输入，避免在信息流或详情页弹出系统键盘打断体验。', hasInputFile));
+    if (hasDomUiFile) out.push(issue('warn', 'dy-dom-ui', '页面包含 DOM 交互控件', '抖音小站真机互动运行时以 Canvas 渲染为主，DOM 按钮、下拉框、弹窗或链接可能无法正常交互，建议改用 Canvas 自绘 UI。', hasDomUiFile));
+    if (hasWebAudioSynthFile) out.push(issue('warn', 'dy-webaudio-synth', '使用了程序化 Web Audio 合成音效', '抖音小站真机环境对 Web Audio 实时振荡器/滤波器合成兼容性受限，建议预先烘焙为 44.1 kHz MP3 音频文件播放。', hasWebAudioSynthFile));
     if (hasWebp) out.push(issue('warn', 'dy-webp', '包含 .webp 图片', '抖音小站平台打包会剔除 .webp，建议转为 PNG 或 JPG。', hasWebp));
     if (hasOgg) out.push(issue('warn', 'dy-ogg', '包含 .ogg 音频', 'iOS 抖音宿主无法解码 .ogg，建议统一转为 44.1 kHz MP3。', hasOgg));
     if (hasWoff2) out.push(issue('warn', 'dy-woff2', '包含 .woff2 字体', '抖音小站禁用 .woff2 字体，建议更换为 .ttf 字体。', hasWoff2));
@@ -168,21 +184,39 @@ module.exports = {
 
   packageChecks(pkg, files) {
     const out = [];
-    if (pkg.bytes > MAX_UNPACKED) out.push(issue('error', 'size', '解压体积过大', `现在 ${sizeText(pkg.bytes)}，抖音小站上限 256 MiB。`));
+    const unpacked = pkg.unpackedBytes ?? pkg.bytes;
+    if (unpacked > MAX_UNPACKED) out.push(issue('error', 'size', '解压体积过大', `现在 ${sizeText(unpacked)}，抖音小站上限 256 MiB。`));
     if (pkg.files > MAX_FILES) out.push(issue('error', 'count', '文件太多', `现在 ${pkg.files} 个，抖音小站上限 10000 个。`));
-    if (files && pkg.bytes >= 40_000_000) {
-      const zipBytes = createZip(files).length;
-      if (zipBytes >= MAX_ZIP) out.push(issue('error', 'zip-size', '压缩包太大', `ZIP 约 ${(zipBytes / 1_000_000).toFixed(1)} MB，抖音小站要求小于 50 MB。`));
+    const zipBytes = pkg.zipBytes ?? (files && unpacked >= 40_000_000 ? createZip(files).length : null);
+    if (zipBytes != null && zipBytes >= MAX_ZIP) {
+      out.push(issue('error', 'zip-size', '压缩包太大', `ZIP 约 ${(zipBytes / 1_000_000).toFixed(1)} MB，抖音小站要求小于 50 MB。`));
     }
     return out;
   },
 
   async verify({ tool, pkg }) {
-    if (!tool) return { issues: [], direct: false, verification: 'unconfirmed' };
+    if (!tool) {
+      return {
+        issues: [issue('warn', 'official-skipped', '未执行抖音官方预检', '本机未安装 douyin-interact-bridge-cli，本次仅通过了本地基础检查。安装并登录后可执行官方 check 校验。')],
+        direct: false,
+        verification: 'unconfirmed',
+      };
+    }
     const result = await run(tool, ['check', pkg.path, '--json'], { timeoutMs: 60_000 });
     const data = result.json?.data || result.json;
-    if (result.code === 4 || isDenied(result) || LOGIN.test(messageOf(result))) {
-      return { issues: [], direct: false, verification: 'unconfirmed' };
+    if (isDenied(result)) {
+      return {
+        issues: [issue('warn', 'official-skipped', '未执行抖音官方预检', '当前抖音账号尚未开通使用资格（40380），官方 check 未执行；本次仅通过了本地基础检查。')],
+        direct: false,
+        verification: 'unconfirmed',
+      };
+    }
+    if (result.code === 4 || LOGIN.test(messageOf(result))) {
+      return {
+        issues: [issue('warn', 'official-skipped', '未执行抖音官方预检', '抖音小站工具尚未登录，官方 check 未执行；本次仅通过了本地基础检查，建议登录后复检或在门户上传时核验。')],
+        direct: false,
+        verification: 'unconfirmed',
+      };
     }
     if (result.code === 0 && data?.ok !== false && result.json?.ok !== false) {
       return { issues: parseOfficialWarnings(result), direct: true, verification: 'passed' };

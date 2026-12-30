@@ -661,7 +661,7 @@ function platformDetail(p) {
   };
   const hint = p.next?.kind !== 'action' ? '' : p.id === 'taptap' ? 'TapTap Play 没有草稿，发布后所有人都能玩到。' : p.id === 'douyin' && p.next?.step === 'publish' ? '抖音小站每个作品只能投稿一次，投稿后不能再覆盖更新。' : '';
   const accountText = p.account || (p.applyLink ? '已登录（未开通资格）' : (p.id === 'xiaohongshu' || p.id === 'douyin') ? (p.needsTool ? '未安装工具（可导出压缩包）' : '未登录（可导出压缩包）') : '未登录');
-  const facts = [['账号', accountText], ['平台版本', p.files ? sizeText(p.size) : '还没有'], ['安装包', p.build ? `${sizeText(p.build.bytes)}，${ago(p.build.createdAt)}` : '还没打包'], [p.id === 'douyin' ? '任务编号' : '作品编号', p.workId || '首次上传后生成']].slice(0, p.id === 'bilibili' || p.id === 'douyin' ? 4 : 3);
+  const facts = [['账号', accountText], ['平台版本', p.files ? sizeText(p.size) : '还没有'], ['安装包', p.build ? `${sizeText(p.build.bytes)}，${ago(p.build.createdAt)}` : '还没打包'], [p.id === 'douyin' ? '任务编号' : '作品编号', p.workId || '首次上传后生成']].slice(0, p.id === 'bilibili' || p.id === 'douyin' || (p.id === 'taptap' && p.workId) ? 4 : 3);
   return el('article', { class: 'detail' },
     el('header', {}, channelArt[p.id]?channelCover(p.id,state.game):overviewCover(state.game,'medium'), el('div', {}, el('span', { class: 'detail-name' }, glyph(p.id), p.name), el('h1', {}, p.headline), p.detail ? el('p', { class: 'soft' }, p.detail) : '')),
     lane(p),

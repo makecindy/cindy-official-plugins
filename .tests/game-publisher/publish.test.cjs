@@ -445,12 +445,12 @@ test('同时看多个屏幕时只有一个画面占用自动刷新连接', async
   assert.doesNotMatch(await page('&check=1'), /events=/);
 });
 
-function platformPreview(platform, layout, {device='phone',width=390,height=844,screenHeight=height,profile}={}) {
+function platformPreview(platform, layout, {device='phone',width=390,height=844,screenHeight=height,profile,extraQuery=''}={}) {
   const vm = require('node:vm');
   const events = new Map(), values = new Map(), messages = [];
   const parent = { postMessage:m=>messages.push(m) };
   const globals = {
-    document:{ currentScript:{src:'http://localhost/platforms.js?platform='+platform+'&game=test&layout='+layout+'&height='+screenHeight+'&device='+device+(profile?'&profile='+encodeURIComponent(JSON.stringify(profile)):'')}, dispatchEvent:()=>{} },
+    document:{ currentScript:{src:'http://localhost/platforms.js?platform='+platform+'&game=test&layout='+layout+'&height='+screenHeight+'&device='+device+(profile?'&profile='+encodeURIComponent(JSON.stringify(profile)):'')+extraQuery}, dispatchEvent:()=>{} },
     localStorage:{ getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v) },
     addEventListener:(k,fn)=>events.set(k,fn),dispatchEvent:e=>events.get(e.type)?.(e),
     parent,innerWidth:width,innerHeight:height,devicePixelRatio:2,URL,TextEncoder,Event,structuredClone,
@@ -1703,4 +1703,103 @@ test('会话卡片默认单行三键、按需展开双列平台面板、保留�
   assert.ok(!stoppedCard.includes('data-ghost-action="trial:stop"'));
   assert.ok(!stoppedCard.includes('data-ghost-task-shortcut'));
   assert.ok(stoppedCard.includes('重新试玩'));
+});
+
+test('安全区检查不被 CSS safe-area-inset 绕过，抖音识别 DOM 控件与 WebAudio 合成，B 站放行官方 SDK CDN 且预览防本地 toy-sdk 覆盖',async()=>{
+  put('index.html','<!doctype html><meta name="viewport" content="width=device-width"><style>body{padding-top:env(safe-area-inset-top)}</style><button id="play">开始</button><script src="//s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js"></script><script src="./toy-sdk.js"></script><script src="game.js"></script>');
+  put('toy-sdk.js','window.toy={clobbered:true};');
+  put('game.js','const c=new AudioContext();c.createOscillator();');
+
+  const biliIds=service.check(S,'bilibili').issues.map(i=>i.id);
+  assert.ok(biliIds.includes('bili-safe-area'));
+  assert.ok(!biliIds.includes('external'));
+  assert.ok(service.check(S,'xiaohongshu').issues.some(i=>i.id==='xhs-safe-area'));
+  const dyIds=service.check(S,'douyin').issues.map(i=>i.id);
+  assert.ok(dyIds.includes('dy-safe-area'));
+  assert.ok(dyIds.includes('dy-dom-ui'));
+  assert.ok(dyIds.includes('dy-webaudio-synth'));
+
+  const game=service.current(S);
+  await service.preview.start();
+  const base=service.preview.base(game.key,'bilibili');
+  const html=await (await fetch(base+'index.html')).text();
+  assert.doesNotMatch(html,/toy-sdk\.js/);
+  const localSdk=await (await fetch(base+'toy-sdk.js')).text();
+  assert.doesNotMatch(localSdk,/clobbered/);
+});
+
+test('抖音 openplay.json customDetailEntryButton 隐藏预览默认按钮，未登录构建显式报 official-skipped 并返回统一 ZIP 字节数与单文件导出',async()=>{
+  install(['douyin-interact-bridge-cli']);
+  setMode({'douyin-interact-bridge-cli':{anonymous:true}});
+  put('index.html',HTML);
+  put('game.js','window.dy?.watchSafeArea?.(()=>{});');
+  put('openplay.json',JSON.stringify({orientation:'portrait',customDetailEntryButton:true}));
+  const game=service.current(S);
+
+  await service.preview.start();
+  const dyHtml=await (await fetch(service.preview.base(game.key,'douyin')+'index.html')).text();
+  assert.match(dyHtml,/platforms\.js\?[^"]*customBtn=1/);
+
+  const {messages,api}=platformPreview('douyin','feed',{width:390,height:844,extraQuery:'&customBtn=1'});
+  assert.ok(messages.some(m=>m.type==='btnVisibility'&&m.data===false));
+  let entered=false;
+  api.enterDetail({success:()=>{entered=true;}});
+  assert.equal(entered,true);
+
+  const built=await service.build(S,'douyin',game.key);
+  assert.equal(built.ok,true);
+  assert.equal(built.verification,'unconfirmed');
+  assert.equal(built.direct,false);
+  assert.ok(built.issues.some(i=>i.id==='official-skipped'&&i.level==='warn'));
+  assert.ok(built.bytes>0&&built.zipBytes===built.bytes&&built.unpackedBytes>0);
+
+  const exp1=await service.publishSession(S,{platform:'douyin',exportOnly:true});
+  const exp2=await service.publishSession(S,{platform:'douyin',exportOnly:true});
+  assert.equal(exp1.file,exp2.file);
+  assert.equal(exp1.bytes,built.bytes);
+  assert.match(path.basename(exp1.file),/^Douyin-.+\.zip$/);
+  const dyZips=fs.readdirSync(path.dirname(exp1.file)).filter(n=>n.startsWith('Douyin-')&&n.endsWith('.zip'));
+  assert.equal(dyZips.length,1);
+
+  const b1=await service.publishSession(S,{platform:'bilibili',exportOnly:true});
+  const b2=await service.publishSession(S,{platform:'bilibili',exportOnly:true});
+  assert.equal(b1.file,b2.file);
+  assert.match(path.basename(b1.file),/^Toy-.+\.zip$/);
+  const toyZips=fs.readdirSync(path.dirname(b1.file)).filter(n=>n.startsWith('Toy-')&&n.endsWith('.zip'));
+  assert.equal(toyZips.length,1);
+});
+
+test('外部地址扫描忽略 JS 模板字符串反引号，小红书模拟好友榜与高版本号，TapTap 已绑定作品透出 workId 与线上链接',async()=>{
+  const {measure}=require('../../game-publisher/worker/diagnostics.cjs');
+  const files=new Map([
+    ['index.html',Buffer.from(HTML)],
+    ['sdk.js',Buffer.from('const a=`https://www.bilibili.com`,ct=`https://mall.bilibili.com`;function f(){return `https://s1.hdslb.com/a`;}')],
+  ]);
+  const metrics=measure(files,'bilibili',[]);
+  assert.deepEqual(metrics.hosts,['www.bilibili.com','mall.bilibili.com','s1.hdslb.com']);
+
+  const {api,send}=platformPreview('xiaohongshu','capsule',{width:390,height:844});
+  const launch=await api.getLaunchOptions();
+  assert.ok(launch.miniToolEnv.buildVersion>=9610001);
+  assert.equal((await api.getImRankList({dataType:0,rankType:'all',relationType:'friend'})).data.length,0);
+  const saved=await api.setImRankData({dataType:0,value:'42'});
+  assert.equal(saved.errMsg,'setImRankData:ok');
+  const ranked=await api.getImRankList({dataType:0,rankType:'all',relationType:'friend',rankTitle:'单局诱撞好友榜',suffix:'辆'});
+  assert.equal(ranked.errMsg,'getImRankList:ok');
+  assert.equal(ranked.data.length,1);
+  assert.equal(ranked.data[0].score,42);
+  send('env',{layout:'capsule',denied:false,offline:true});
+  await assert.rejects(()=>api.getImRankList({dataType:0}));
+
+  install(['redminitool']);
+  setMode({redminitool:{disabled:true}});
+  const xhsBuild=await service.build(S,'xiaohongshu');
+  assert.equal(xhsBuild.ok,true);
+  assert.equal(xhsBuild.verification,'unconfirmed');
+  assert.ok(xhsBuild.issues.some(i=>i.id==='official-skipped'&&i.level==='warn'));
+
+  put('.taptap-play.json',JSON.stringify({game:'block-drift',url:'https://play.taptap.com/g/mp2u39-block-drift',base:'abc123'}));
+  const tapView=service.view(service.current(S),service.platform('taptap'));
+  assert.equal(tapView.workId,'block-drift');
+  assert.equal(tapView.url,'https://play.taptap.com/g/mp2u39-block-drift');
 });

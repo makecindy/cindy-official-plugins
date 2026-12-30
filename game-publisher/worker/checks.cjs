@@ -39,7 +39,7 @@ function inspect(files) {
   return refs;
 }
 
-function commonChecks(files, { offline = false } = {}) {
+function commonChecks(files, { offline = false, allowExternal = null } = {}) {
   const issues = [];
   const entry = files.get('index.html');
   if (!entry) return [issue('error', 'no-index', '缺少 index.html', '游戏的入口文件必须叫 index.html，并放在最外层。')];
@@ -50,6 +50,7 @@ function commonChecks(files, { offline = false } = {}) {
     if (seen.has(key) || /^(data:|blob:|#|javascript:|about:|mailto:)/i.test(ref.url)) continue;
     seen.add(key);
     if (/^(https?:)?\/\//i.test(ref.url)) {
+      if (allowExternal && (typeof allowExternal === 'function' ? allowExternal(ref.url) : allowExternal.test(ref.url))) continue;
       issues.push(issue(offline ? 'error' : 'warn', 'external', '用了网上的文件', `${ref.url.slice(0, 140)}。${offline ? '这个平台不允许访问外部地址' : '网络不稳时会加载失败'}，应下载到游戏里使用。`, ref.file));
     } else if (ref.url.startsWith('/')) {
       issues.push(issue('error', 'root-path', '文件路径会失效', `${ref.url.slice(0, 140)} 以“/”开头，发布后会找不到，应改成相对路径。`, ref.file));
@@ -110,20 +111,20 @@ function platformAdaptationChecks(files, platform) {
   const hasCssSafe = /safe-area-inset/i.test(code);
   if (platform === 'bilibili') {
     const hasToySafe = /\btoy\b[\s\S]{0,80}\b(?:getContainerState|onContainerChange)\b|\b(?:getContainerState|onContainerChange)\b/.test(code);
-    if (!hasToySafe && !hasCssSafe) {
-      return [issue('warn', 'bili-safe-area', '还没适配 B 站容器安全区', '建议读取 window.toy.getContainerState() / onContainerChange() 的 safeArea，避免沉浸模式顶栏和底部手势区遮挡画面。')];
+    if (!hasToySafe) {
+      return [issue('warn', 'bili-safe-area', '还没适配 B 站容器安全区', `${hasCssSafe ? '仅靠 CSS safe-area-inset 无法准确避让 B 站沉浸顶栏与胶囊。' : ''}建议读取 window.toy.getContainerState() / onContainerChange() 的 safeArea，避免沉浸模式顶栏和底部手势区遮挡画面。`)];
     }
   }
   if (platform === 'xiaohongshu') {
     const hasXhsSafe = /\bgetWindowInfo\b|\bmenuButtons\b/.test(code);
-    if (!hasXhsSafe && !hasCssSafe) {
-      return [issue('warn', 'xhs-safe-area', '还没适配小红书胶囊与安全区', '建议读取 window.xhs.miniTool.getWindowInfo() 的 safeArea 和 menuButtons，避免右上角胶囊与刘海遮挡顶部界面。')];
+    if (!hasXhsSafe) {
+      return [issue('warn', 'xhs-safe-area', '还没适配小红书胶囊与安全区', `${hasCssSafe ? '仅靠 CSS safe-area-inset 无法感知小红书右上角胶囊与左滑热区。' : ''}建议读取 window.xhs.miniTool.getWindowInfo() 的 safeArea 和 menuButtons，避免右上角胶囊与刘海遮挡顶部界面。`)];
     }
   }
   if (platform === 'douyin') {
     const hasDySafe = /\bdy\b[\s\S]{0,80}\b(?:watchSafeArea|getSafeArea|onSafeAreaChange)\b|\b(?:watchSafeArea|getSafeArea|onSafeAreaChange)\b/.test(code);
-    if (!hasDySafe && !hasCssSafe) {
-      return [issue('warn', 'dy-safe-area', '还没适配抖音小站安全区', '建议调用 dy.watchSafeArea() 避让 Feed 顶部栏、右侧赞藏评转热区（≥ 44pt）和底部文案区。')];
+    if (!hasDySafe) {
+      return [issue('warn', 'dy-safe-area', '还没适配抖音小站安全区', `${hasCssSafe ? '仅靠 CSS safe-area-inset 无法避让抖音 Feed 右侧互动栏和底部文案区。' : ''}建议调用 dy.watchSafeArea() 避让 Feed 顶部栏、右侧赞藏评转热区（≥ 44pt）和底部文案区。`)];
     }
   }
   return [];

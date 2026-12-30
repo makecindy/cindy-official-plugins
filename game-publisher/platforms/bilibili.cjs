@@ -35,6 +35,7 @@ module.exports = {
   id: 'bilibili',
   name: 'B 站',
   offline: false,
+  allowExternal: /^(?:https?:)?\/\/s1\.hdslb\.com\/bfs\/seed\/toy\/app\/sdk\/toy-sdk\.js(?:\?[^"'#\s]*)?$/i,
   stateFiles: [],
   loginPattern: LOGIN,
   toolName: 'B 站官方工具 toy',

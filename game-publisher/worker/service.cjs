@@ -164,7 +164,7 @@ class Service {
     const work=V.workDir(game,id);
     const working=fs.existsSync(work);
     const transformed = platform.transform(working?F.readTree(work):composed.files);
-    const issues = [...C.commonChecks(transformed.files, { offline: platform.offline }), ...platform.checks(transformed.files)];
+    const issues = [...C.commonChecks(transformed.files, { offline: platform.offline, allowExternal: platform.allowExternal }), ...platform.checks(transformed.files)];
     const metrics=diagnostics.measure(transformed.files,id,issues);
     issues.push(...(platform.afterChecks?.(issues) || []));
     const value = {
@@ -290,9 +290,13 @@ class Service {
         F.writeTree(target, plan.files);
         for (const name of platform.stateFiles) V.loadState(game, id, target, name);
       }
+      const unpackedBytes = C.totalBytes(plan.files);
+      const zipBytes = platform.packageKind === 'zip'
+        ? fs.statSync(target).size
+        : platform.id === 'douyin' ? createZip(plan.files).length : null;
       const build = {
         id: buildId, kind: platform.packageKind, path: target, sourceHash: plan.sourceHash, contentHash: plan.packageHash,
-        bytes: platform.packageKind === 'zip' ? fs.statSync(target).size : C.totalBytes(plan.files), files: plan.files.size, createdAt: new Date(this.now()).toISOString(),
+        bytes: zipBytes ?? unpackedBytes, unpackedBytes, ...(zipBytes != null ? { zipBytes } : {}), files: plan.files.size, createdAt: new Date(this.now()).toISOString(),
       };
       build.hash = this.packageHash(build);
       const issues = platform.packageChecks?.(build, plan.files) || [];
@@ -311,7 +315,17 @@ class Service {
         return previous;
       });
       if (stale) F.removeOwned(this.buildDir(game, id, stale.id), path.join(this.home, 'builds'));
-      return { ok: errorsIn(issues).length === 0, issues };
+      return {
+        ok: errorsIn(issues).length === 0,
+        issues,
+        bytes: build.bytes,
+        unpackedBytes: build.unpackedBytes,
+        ...(build.zipBytes != null ? { zipBytes: build.zipBytes } : {}),
+        files: build.files,
+        verification: build.verification || null,
+        direct: Boolean(build.direct),
+        notes: plan.notes,
+      };
     } finally {
       this.building.delete(lock);
     }
@@ -498,9 +512,13 @@ class Service {
     const folder = path.join(V.publishDir(game), 'exports');
     fs.mkdirSync(folder, { recursive: true });
     const token = crypto.randomBytes(8).toString('hex');
+    const { title } = this.settings(game, platform);
+    const safeTitle = title.replace(/[\\/:*?"<>|\u0000-\u001f.]/g, ' ').trim().replace(/\s+/g, '-').slice(0, 40) || 'game';
     const prefix = platform.exportPrefix || 'Toy';
-    const target = path.join(folder, `${prefix}-${plan.packageHash.slice(0, 10)}-${token.slice(0, 6)}.zip`);
-    fs.writeFileSync(target, archive, { flag: 'wx' });
+    const target = path.join(folder, `${prefix}-${safeTitle}.zip`);
+    const tmp = path.join(folder, `.${prefix}-${token.slice(0, 8)}.tmp`);
+    fs.writeFileSync(tmp, archive);
+    fs.renameSync(tmp, target);
     const build = this.freshBuild(game, platform, plan);
     this.updateRecord(game, id, (item) => item.attempts.push({
       id: token, step: 'export', ...(build ? { buildId: build.id } : {}), digest: plan.packageHash, settings: this.settings(game, platform).key, state: 'done',
@@ -752,16 +770,17 @@ class Service {
       ...(platform.toolOptional ? [] : [{ label: '登录', done: status?.loggedIn === true && !status.blocked }]),
       { label: lastStep.stageLabel || (lastStep.id === 'export' ? '导出' : lastStep.id === 'publish' ? '公开' : '送审'), done: settled(lastStep.id) },
     ];
+    const playWork = platform.id === 'taptap' ? this.workState(game) : null;
     const playCover=platform.id==='taptap'?this.ownCover(game,plan.files):null;
     const base = {
       ...(platform.id==='taptap'?{coverThumb:playCover?`${game.key}/play-cover/${F.sha(playCover).slice(0,12)}`:null}:{}),
       metrics:plan.metrics, digest:plan.packageHash, audit:[...(plan.conflicts.length?[C.issue('error','conflict','平台版本存在合并冲突',plan.conflicts.slice(0,6).join('、'))]:[]),...(build?.issues||[]),...plan.issues],
-      stages, size: C.totalBytes(plan.files), files: plan.files.size, workId: config.workId || null, needsTool: Boolean(status && !status.installed),
+      stages, size: C.totalBytes(plan.files), files: plan.files.size, workId: config.workId || playWork?.id || null, ...(playWork?.url ? { url: playWork.url } : {}), needsTool: Boolean(status && !status.installed),
       ...(status?.agentManagement ? { agentManagement: status.agentManagement } : {}),
       ...(platform.toolOptional && status?.blocked ? { applyLink: { url: status.blocked.url, label: status.blocked.label } } : {}),
       id: platform.id, name: platform.name, account: status?.account || null, fields: [...fields, ...extra], consoleUrl: platform.consoleUrl || null,
       notes: [...plan.notes, ...(plan.merged.length ? [`已自动合并 ${plan.merged.length} 个文件的新改动。`] : [])],
-      build: effectiveBuild ? { verification: effectiveBuild.verification, direct: Boolean(effectiveBuild.direct), bytes: effectiveBuild.bytes, files: effectiveBuild.files, createdAt: effectiveBuild.createdAt } : null,
+      build: effectiveBuild ? { verification: effectiveBuild.verification, direct: Boolean(effectiveBuild.direct), bytes: effectiveBuild.bytes, ...(effectiveBuild.unpackedBytes != null ? { unpackedBytes: effectiveBuild.unpackedBytes } : {}), files: effectiveBuild.files, createdAt: effectiveBuild.createdAt } : null,
       history: attempts.slice(-6).reverse().map((a) => ({
         stepId:a.step, digest:a.digest || null, current:!!build && a.buildId===build.id && a.settings===key,
         step: a.step==='export'?'导出 ZIP':platform.steps({ build: { direct: true } }).find((s) => s.id === a.step)?.label || a.step, state: a.state, at: a.endedAt || a.startedAt, message: a.message || a.receipt?.summary || '', url: a.receipt?.url || null,
@@ -1004,7 +1023,8 @@ class Service {
     const name = '.taptap-play.json';
     const file = [path.join(V.platformDir(game, 'taptap'), 'state', name), path.join(game.root, name)].find((f) => fs.existsSync(f));
     const value = file ? F.readJson(file, {}) : {};
-    return typeof value.game === 'string' ? { id: value.game, dir: path.dirname(file) } : null;
+    const url = typeof value.url === 'string' && /^https:\/\//.test(value.url) ? value.url : null;
+    return typeof value.game === 'string' ? { id: value.game, dir: path.dirname(file), url, base: typeof value.base === 'string' ? value.base : null } : null;
   }
 
   async data(session, { platform = 'taptap', days = 7, demo = false, refresh = false } = {}) {

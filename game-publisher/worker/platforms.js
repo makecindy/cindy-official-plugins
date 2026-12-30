@@ -9,13 +9,13 @@
   const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
   const record = v => !!v && typeof v === 'object' && !Array.isArray(v);
   const invalid = (message = '参数无效', code = 10001) => { throw Object.assign(new Error(message), { code }); };
-  const empty = () => ({ cache: {}, cloud: {}, rows: [], boards: {}, ...(dy ? { archive: null } : {}) });
+  const empty = () => ({ cache: {}, cloud: {}, rows: [], boards: {}, ...(red ? { imRank: {} } : {}), ...(dy ? { archive: null } : {}) });
   let db = empty();
   try { db = JSON.parse(localStorage.getItem(key)) || db; } catch { log('本地存储不可用'); }
   let denied = q.has('denied'), offline = q.has('offline'), layout = q.get('layout');
   let muted = q.has('muted'), moving = false, background = false;
   const persist = (next) => {
-    if (!record(next) || !record(next.cache) || !record(next.cloud) || !record(next.boards) || !Array.isArray(next.rows)) invalid('存档结构无效');
+    if (!record(next) || !record(next.cache) || !record(next.cloud) || !record(next.boards) || !Array.isArray(next.rows) || (next.imRank !== undefined && !record(next.imRank))) invalid('存档结构无效');
     const text = JSON.stringify(next);
     localStorage.setItem(key, text);
     db = JSON.parse(text);
@@ -140,9 +140,26 @@
     share:() => mockAction('分享'), sharePicture:() => mockAction('分享图片'), navigate:() => mockAction('跳转'),
     closeBrowser:() => notify('close'),
   };
-  const launchOptions = { miniToolEnv:{ buildVersion:layout === 'legacy' ? 9540001 : 9550001, ...(red && {windowInfo:geometry()}) } };
+  const launchOptions = { miniToolEnv:{ buildVersion:layout === 'legacy' ? 9540001 : 9610001, ...(red && {windowInfo:geometry()}) } };
   const mini = {
     getLaunchOptions:() => structuredClone(launchOptions), getWindowInfo:geometry,
+    setImRankData({ dataType = 0, value, priority = 0, extra = '' } = {}) {
+      cloud(true);
+      if (![0, 1].includes(Number(dataType)) || value === undefined || value === null || String(value).trim() === '') invalid('参数无效');
+      const text = String(value).slice(0, 64);
+      const numeric = Number(text);
+      const imRank = { ...(db.imRank || {}), [dataType]: { value: text, numeric: Number.isFinite(numeric) ? numeric : 0, priority: Number(priority) || 0, extra: String(extra || '').slice(0, 128), updatedAt: Date.now() } };
+      persist({ ...db, imRank });
+      return {};
+    },
+    getImRankList({ dataType = 0, rankType = 'all', relationType = 'friend', rankTitle = '好友榜', suffix = '' } = {}) {
+      cloud(true);
+      if (![0, 1].includes(Number(dataType)) || !['day', 'week', 'month', 'all'].includes(rankType) || !['friend', 'default'].includes(relationType)) invalid('参数无效');
+      const entry = db.imRank?.[dataType];
+      const list = entry ? [{ rank: 1, nickname: '试玩玩家', score: entry.numeric, value: entry.value, suffix: String(suffix || '') }] : [];
+      log(`好友榜 · ${String(rankTitle).slice(0, 24)}（${entry ? entry.value + String(suffix || '') : '暂无成绩'} · 仅预览）`);
+      return { data: list };
+    },
     setStorage({ key, data, encrypt = false }) {
       if (!key || typeof data !== 'string' || bytes(data) > 1048576) invalid();
       const cache = { ...db.cache, [key]:{ data, encrypt } };
@@ -259,9 +276,22 @@
       refreshSafeArea() { notify('safeArea', dySafeSnapshot()); },
       onWindowResize(fn) { if (typeof fn === 'function') listeners.windowResize.add(fn); },
       offWindowResize(fn) { if (fn) listeners.windowResize.delete(fn); else listeners.windowResize.clear(); },
-      enterDetail() { log('enterDetail ✓'); switchDyScene('detail'); },
-      exitDetail() { log('exitDetail ✓'); switchDyScene('feed'); },
+      enterDetail(opts) {
+        log('enterDetail ✓');
+        switchDyScene('detail');
+        const r = { errMsg: 'enterDetail:ok' };
+        opts?.success?.(r);
+        opts?.complete?.(r);
+      },
+      exitDetail(opts) {
+        log('exitDetail ✓');
+        switchDyScene('feed');
+        const r = { errMsg: 'exitDetail:ok' };
+        opts?.success?.(r);
+        opts?.complete?.(r);
+      },
       setBtnVisibility(show) { const visible = Boolean(show); emit('btnVisibility', visible); log(visible ? '显示进入详情按钮' : '隐藏进入详情按钮'); return Promise.resolve(); },
+      setEnterDetailButtonVisibility(show) { const visible = Boolean(show); emit('btnVisibility', visible); log(visible ? '显示进入详情按钮' : '隐藏进入详情按钮'); return Promise.resolve(); },
       vibrateShort(opts) { emit('haptic', '轻振'); log('vibrateShort ✓'); const r = { errMsg: 'vibrateShort:ok' }; opts?.success?.(r); opts?.complete?.(r); },
       vibrateLong(opts) { emit('haptic', '长振'); log('vibrateLong ✓'); const r = { errMsg: 'vibrateLong:ok' }; opts?.success?.(r); opts?.complete?.(r); },
       loadArchive() {
@@ -319,7 +349,7 @@
           notify('lifecycle', { type: 'scene', visible: !background, scene: dyScene });
         }
       }
-      if(!profile) launchOptions.miniToolEnv.buildVersion = layout === 'legacy' ? 9540001 : 9550001;
+      if(!profile) launchOptions.miniToolEnv.buildVersion = layout === 'legacy' ? 9540001 : 9610001;
       resize();
       if (red || dy) dispatchEvent(new Event('resize'));
     }
@@ -350,6 +380,7 @@
     }
   });
   resize();
+  if (dy && q.get('customBtn') === '1') emit('btnVisibility', false);
   emit('store', db);
   emit('video',video);
 })();

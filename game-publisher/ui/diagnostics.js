@@ -23,6 +23,7 @@ function auditPackage(target){
     m.hosts.length?el('div',{class:'audit-hosts'},...m.hosts.map(host=>el('code',{},host))):'',
     miniText('请核对实际请求和已授权域名。字符串扫描无法识别所有动态请求。'));
   if(target.id==='douyin')return inspectorGroup(groupTitle('抖音小站包',miniText(target.files+' 个文件')),
+    auditMeter('最终 ZIP',build?.bytes,50000000,'50 MB'),
     auditMeter('解压后',target.size,256*mb,'256 MiB'),auditMeter('文件数',target.files,10000,'10000 个'),
     auditLine('官方 CLI check',({passed:'检查通过',failed:'有阻断项'})[build?.verification]||'未确认'),
     auditLine('外部地址线索',m.hosts?.length?m.hosts.length+' 个':'未检出'),

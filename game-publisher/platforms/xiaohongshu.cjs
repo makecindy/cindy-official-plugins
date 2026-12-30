@@ -120,15 +120,35 @@ module.exports = {
   packageChecks: (pkg) => (pkg.bytes > 10 * MB ? [issue('error', 'zip-size', '压缩包太大', `现在 ${sizeText(pkg.bytes)}，小红书上限 10 MiB。`)] : pkg.bytes > 2 * MB ? [issue('warn','zip-target','ZIP 超过建议的 2 MiB','仍在 10 MiB 硬上限内，建议压缩资源并在低端机检查首次打开。')] : []),
 
   async verify({ tool, pkg, cwd }) {
-    if (!tool) return { issues: [], direct: false };
+    if (!tool) {
+      return {
+        issues: [issue('warn', 'official-skipped', '未执行小红书官方预检', '本机未安装 redminitool，本次仅完成了本地离线与 CSP 检查。导出 ZIP 后在创作服务平台导入时会再检查。')],
+        direct: false,
+        verification: 'unconfirmed',
+      };
+    }
     const result = await run(tool, ['upload', '--file', pkg.path, '--type', 'pkg', '--dry-run', '--json'], { cwd, timeoutMs: 60_000 });
     const value = result.json?.data || result.json;
     if (result.code === 0 && (value?.dryRun === true || value?.dry_run === true)) return { issues: [], direct: true, verification: 'passed', agentManagement: 'on' };
-    if (isManagementDisabled(result)) return { issues: [], direct: false, agentManagement: 'off' };
-    if (isWindowsFchmodError(result)) return { issues: [], direct: false, agentManagement: 'on', cliWindowsFchmod: true };
+    if (isManagementDisabled(result)) {
+      return {
+        issues: [issue('warn', 'official-skipped', '未执行小红书官方预检', '当前项目未开启小红书 Agent 托管，官方 dry-run 预检未执行；本次仅完成了本地检查，可直接导出 ZIP 或征得同意后开启托管。')],
+        direct: false,
+        verification: 'unconfirmed',
+        agentManagement: 'off',
+      };
+    }
+    if (isWindowsFchmodError(result)) return { issues: [issue('warn', 'official-skipped', '未执行小红书官方预检', '检测到 Windows 下 redminitool fchmod 兼容限制，官方 dry-run 预检未执行；本次仅完成了本地检查。')], direct: false, verification: 'unconfirmed', agentManagement: 'on', cliWindowsFchmod: true };
     const message = messageOf(result);
-    if (this.loginPattern.test(`${errorCodeOf(result)} ${message}`)) return { issues: [], direct: false, agentManagement: 'on' };
-    return { issues: [issue('warn', 'official', '官方工具没有完成预检', message || '可以继续导出 ZIP，在小红书后台导入时会再检查。')], direct: false };
+    if (this.loginPattern.test(`${errorCodeOf(result)} ${message}`)) {
+      return {
+        issues: [issue('warn', 'official-skipped', '未执行小红书官方预检', '小红书工具尚未登录，官方 dry-run 预检未执行；本次仅完成了本地检查，可直接导出 ZIP 或登录后复检。')],
+        direct: false,
+        verification: 'unconfirmed',
+        agentManagement: 'on',
+      };
+    }
+    return { issues: [issue('warn', 'official', '官方工具没有完成预检', message || '可以继续导出 ZIP，在小红书后台导入时会再检查。')], direct: false, verification: 'unconfirmed' };
   },
 
   steps: ({ build } = {}) => [

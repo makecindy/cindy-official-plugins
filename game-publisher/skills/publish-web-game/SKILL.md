@@ -70,7 +70,8 @@ description: 当用户说要把网页游戏上架、发布、迁移或适配到 
 
 ## 抖音小站（`douyin` · DouBridge）适配规范
 
-- **启动与双场景**：竖屏 9:16（推荐 390×761 / 720×1560）设计，打开即玩，不等待 TapTap `__h: 1` 消息。区分 **Feed 推荐流**（轻量可交互首屏，调用 `dy.deferFeedReady()` 上报就绪）与 **详情页**（完整游玩态，通过 `dy.onLifecycleChange()` 监听 `scene: 'feed' | 'detail'` 以及前后台 `show` / `hide` 切换），无 `window.dy` 时安全降级。
+- **启动与双场景**：竖屏 9:16（推荐 390×761 / 720×1560）设计，打开即玩，不等待 TapTap `__h: 1` 消息。区分 **Feed 推荐流**（轻量可交互首屏，调用 `dy.deferFeedReady()` 上报就绪）与 **详情页**（完整游玩态，通过 `dy.onLifecycleChange()` 监听 `scene: 'feed' | 'detail'` 以及前后台 `show` / `hide` 切换），无 `window.dy` 时安全降级。如在 Feed 自绘进入详情按钮，在根目录配置 `openplay.json`（`"customDetailEntryButton": true`、`orientation`、`feedOrientation`、`detailEntry`）或调用 `dy.setBtnVisibility(false)`。
+- **Canvas UI 与音频兼容性**：抖音小站真机互动运行时以 Canvas 渲染为主，DOM 按钮/下拉框/弹窗可能不可点击或异常，HUD 与结算弹窗尽量改 Canvas 自绘；音效预先烘焙为 44.1 kHz MP3，避免依赖 Web Audio 实时振荡器/滤波器合成。
 - **安全区与右侧避让**：调用 `dy.watchSafeArea()` 读取安全区与避让区，避开 Feed 顶部栏、底部文案区与右侧赞藏评转区；详情页右侧预留 ≥ 44pt 空白防止与「左滑进主页」手势冲突。
 - **离线、输入、资源格式与体积限制**：严格离线无外链，零文本输入框（避免弹出系统键盘）；包内不使用 `.webp`（平台打包会剔除）、`.ogg`（iOS 无法解码）和 `.woff2`（平台禁用，改用 `.ttf`）；标题须 1–30 字；最终 ZIP 严格 `< 50 MB`、解压 `≤ 256 MiB`、文件数 `≤ 10,000`；另备 9:16 竖屏封面（推荐 1080×1920 JPG/PNG，≤ 10 MB）。
 - **云存档**：优先使用 `dy.loadArchive()` / `dy.saveArchive()`（单份上限 500 KB，先读档再保存），失败或未登录时降级到 `localStorage`。

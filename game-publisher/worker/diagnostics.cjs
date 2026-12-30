@@ -44,10 +44,10 @@ function measure(files,id,issues){
     if(!toy&&!red&&!dy)continue;
     const source=data.toString('utf8');
     if(toy||dy){
-      for(const match of source.matchAll(/\b(?:https?|wss?):\/\/[^\s"'\\<>?#)]+/gi)){
+      for(const match of source.matchAll(/\b(?:https?|wss?):\/\/[^\s"'`\\<>?#),;{}[\]]+/gi)){
         try{
-          const host=new URL(match[0]).host;
-          if(host&&!['www.w3.org','schemas.microsoft.com'].includes(host))hosts.add(host);
+          const host=new URL(match[0]).host.toLowerCase();
+          if(host&&/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d{1,5})?$|^localhost(?::\d{1,5})?$|^\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?$/i.test(host)&&!['www.w3.org','schemas.microsoft.com'].includes(host))hosts.add(host);
         }catch{}
         if(hosts.size>=24)break;
       }

@@ -166,6 +166,10 @@ class Preview {
     let rel;
     try { rel = decodeURIComponent(rest.join('/')) || 'index.html'; } catch { rel = ''; }
     const files = this.files(gameKey, variant);
+    if (variant === 'bilibili' && /(?:^|\/)toy-sdk\.js$/i.test(rel)) {
+      this.send(req, res, headers, TYPES.js, '/* Bilibili Toy SDK mocked by game-publisher preview */\n');
+      return;
+    }
     const data = files.get(rel);
     if (!data) {
       res.writeHead(404, { ...headers, 'content-type': 'text/plain; charset=utf-8' }).end('找不到文件');
@@ -186,7 +190,7 @@ class Preview {
         const policy = this.getPolicy(variant, this.origin);
         if (policy) headers['content-security-policy'] = policy;
       }
-      body = this.inject(data.toString('utf8'), gameKey, variant, url.searchParams.get('frame') || '', { play, params: url.searchParams, live: !checking && !url.searchParams.has('quiet'), touch: url.searchParams.has('touch') });
+      body = this.inject(data.toString('utf8'), gameKey, variant, url.searchParams.get('frame') || '', { play, params: url.searchParams, live: !checking && !url.searchParams.has('quiet'), touch: url.searchParams.has('touch'), files });
     }
     this.send(req, res, headers, type, body);
   }
@@ -205,7 +209,7 @@ class Preview {
     res.end(req.method === 'HEAD' ? undefined : data);
   }
 
-  inject(html, gameKey, variant, frame, { live, touch, play, params }) {
+  inject(html, gameKey, variant, frame, { live, touch, play, params, files }) {
     const query = new URLSearchParams({ frame });
     if (['xiaohongshu', 'bilibili', 'douyin'].includes(variant)) query.set('platform', variant);
     if (touch) query.set('touch', '1');
@@ -215,7 +219,13 @@ class Preview {
     if (play) tag = playPolicy.STUDIO_PREVIEW + '<script>' + this.probe.replace('new URL(document.currentScript.src).searchParams', 'new URLSearchParams(location.search)') + '</script>';
     if (['bilibili', 'xiaohongshu', 'douyin'].includes(variant)) {
       if (variant==='bilibili') {
-        html=html.replace(/<script\b[^>]*?\ssrc\s*=\s*(["'])(?:https?:)?\/\/s1\.hdslb\.com\/bfs\/seed\/toy\/app\/sdk\/toy-sdk\.js(?:\?[^"']*)?\1[^>]*>\s*<\/script\s*>/gi,'');
+        html=html.replace(/<script\b[^>]*?\ssrc\s*=\s*(["'])(?:(?:https?:)?\/\/s1\.hdslb\.com\/bfs\/seed\/toy\/app\/sdk\/toy-sdk\.js|(?:\.\/)?(?:[^"'/]+\/)*toy-sdk\.js)(?:\?[^"']*)?\1[^>]*>\s*<\/script\s*>/gi,'');
+      }
+      if (variant==='douyin' && files?.has('openplay.json')) {
+        try {
+          const cfg = JSON.parse(files.get('openplay.json').toString('utf8'));
+          if (cfg?.customDetailEntryButton === true) query.set('customBtn', '1');
+        } catch {}
       }
       query.delete('events');
       query.set('platform', variant);
