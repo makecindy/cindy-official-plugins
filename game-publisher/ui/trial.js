@@ -1676,25 +1676,28 @@ function attachRelease(root,dock,variant,gameKey) {
     const facts=[p.account,p.build&&sizeText(p.build.bytes),p.workId&&(p.id==='douyin'?'任务 ':'作品 ')+p.workId].filter(Boolean);
     const actions=busy?[]:platformActions(p,run,gameKey);
     const loginPanel=typeof oauthLoginBox==='function'?oauthLoginBox(p):'';
+    const statusTone=loginFlow?.state==='blocked'?'warn':p.tone;
+    const statusTitle=message||(loginFlow?.state==='blocked'?'账号还没开通':p.headline);
+    const statusDetail=(loginFlow?.state==='blocked'||loginFlow?.state==='pending')?'':p.detail;
     body.replaceChildren(head,el('div',{class:'release-status','aria-live':'polite'},
-      el('h3',{},el('i',{class:'lamp '+p.tone}),message||p.headline),
-      p.detail?el('p',{},p.detail):'',facts.length?el('small',{},facts.join(' · ')):''),
+      el('h3',{},el('i',{class:'lamp '+statusTone}),statusTitle),
+      statusDetail?el('p',{},statusDetail):'',facts.length?el('small',{},facts.join(' · ')):''),
       loginPanel,
       note?el('p',{class:'release-note'},note):'',
       channelArt[p.id]?el('p',{class:'release-note'},p.id==='bilibili'?'另备 4∶3 封面与方形图标。本机保存后，B 站上传时会自动一并带上。':p.id==='douyin'?'另备 9∶16 竖屏封面（1080 × 1920，≤ 10 MB）。本机保存后上传新作品会自动带上。':'连接账号后可在发行台内选择图标和封面、生成试玩码并提审。'):'',
       errors.length?issueList(errors.slice(0,3)):'',
-      el('div',{class:'actions'},...actions),
+      actions.length?el('div',{class:'actions'},...actions):'',
       !busy?button('换个平台',()=>choose(null),{kind:'link'}):'');
   }
   function show() {
     if(!sheet.open)sheet.showModal();
     sync();
   }
-  async function run(work) {
+  async function run(work, actionKind = '') {
     if(busy||!valid())return;
     busy=true;
-    const kind=platformOf(target)?.next?.kind;
-    message=kind==='build'?'正在打包并检查…':kind==='install'?'正在安装官方工具…':kind==='upgrade'?'正在升级官方工具…':'正在处理…';
+    const kind=actionKind||platformOf(target)?.next?.kind;
+    message=kind==='export'?'正在导出 ZIP…':kind==='build'?'正在打包并检查…':kind==='install'?'正在安装官方工具…':kind==='upgrade'?'正在升级官方工具…':'正在处理…';
     sync();
     try {
       await work();
