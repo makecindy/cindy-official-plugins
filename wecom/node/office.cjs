@@ -57,12 +57,14 @@ function parseIdentity(data) {
   return { ...(botName ? { botName } : {}), ...(userName ? { userName } : {}) };
 }
 
-// Documents can quote signed links. Mask only the credential value so the rest of
-// the result stays readable. The value stops at the first character outside the
-// token alphabet, which keeps the JSON valid and the surrounding text intact.
+// Documents can quote signed links. Mask the whole credential value so the rest of
+// the result stays readable. `body` is JSON text: a value runs until a character
+// that ends a URL query value (& # quote, angle bracket, space, non-ASCII) or a JSON
+// escape other than an escaped backslash, so the JSON stays valid. Punctuation right
+// after a link may be masked too; leaving part of a credential visible is worse.
 // scode is the share code in ordinary WeCom document links and is left alone.
 function maskLinkCredentials(body) {
-  return body.replace(/([?&](?:uaKey|apikey|access_token)=)[\w.~%+/=-]+/gi, '$1[redacted]');
+  return body.replace(/([?&](?:uaKey|apikey|access_token)=)(?:[^\s&#"<>\\\u007f-\uffff]|\\\\)+/gi, '$1[redacted]');
 }
 
 async function probeIdentity(send, token) {

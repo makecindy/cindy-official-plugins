@@ -418,9 +418,20 @@ test('credentials quoted in a document link are masked without losing the surrou
     '"https://example.test/b?uaKey=leak-two" 与 https://example.test/c?APIKEY=leak-three&y=2，结尾。';
   state.action = () => ok({ content });
   const result = await call('doc/contents/get', { docid: 'd1' });
-  assert.equal(result.data.content, '接口 [示例](https://example.test/a?x=1&access_token=[redacted])，后文保留\n' +
+  assert.equal(result.data.content, '接口 [示例](https://example.test/a?x=1&access_token=[redacted]，后文保留\n' +
     '"https://example.test/b?uaKey=[redacted]" 与 https://example.test/c?APIKEY=[redacted]&y=2，结尾。');
   assert.doesNotMatch(JSON.stringify([app.messages, result]), /leak-/);
+  // Every character a query value can hold belongs to the credential.
+  for (const value of ['!leak-key', 'abc!leak-', 'prefix:leak-key', "a'(leak-)*,;=@/?$", '{leak-}|^`[leak-]~', 'a\\leak-\\', '%21leak-+/=']) {
+    for (const [tail, kept] of [['', ''], ['&y=2', '&y=2'], ['#leak', '#leak'], ['，后文', '，后文'], [' next', ' next'],
+      ['\nnext', '\nnext'], ['"next', '"next'], ['<br>', '<br>']]) {
+      const reply = { content: 'https://example.test/?apikey=' + value + tail, ['https://example.test/?uaKey=' + value]: 1 };
+      state.action = () => ok(reply);
+      assert.deepEqual((await call('doc/contents/get', { docid: 'd1' })).data, {
+        content: 'https://example.test/?apikey=[redacted]' + kept, 'https://example.test/?uaKey=[redacted]': 1,
+      });
+    }
+  }
   // Writing masked text back would destroy the original link.
   const before = state.paths.length;
   const refused = await call('doc/contents/overwrite', { docid: 'd1', content: result.data.content });
