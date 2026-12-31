@@ -1,4 +1,5 @@
 'use strict';
+const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { MB, awayFromPlay, platformAdaptationChecks, limit, issue } = require('../worker/checks.cjs');
@@ -19,7 +20,7 @@ function flagsOf(help, command) {
   return new Map((node?.flags || []).map((flag) => [String(flag.name).replace(/^--/, ''), flag]));
 }
 
-function publishArgs({ config, pkg, title, info }) {
+function publishArgs({ config, pkg, title, info, coverPath, iconPath }) {
   const updating = Boolean(config.workId);
   const flags = new Map(info?.flags?.[updating ? 'update' : 'create'] || []);
   const args = updating ? ['update', String(config.workId), pkg.path] : ['create', pkg.path];
@@ -28,6 +29,8 @@ function publishArgs({ config, pkg, title, info }) {
   if (!updating && flags.get('category')?.includes('GAME')) args.push('--category', 'GAME');
   const visibility = config.visibility || 'link-only';
   if (flags.get('visibility')?.includes(visibility)) args.push('--visibility', visibility);
+  if (flags.has('poster') && coverPath && fs.existsSync(coverPath)) args.push('--poster', coverPath);
+  if (flags.has('icon') && iconPath && fs.existsSync(iconPath)) args.push('--icon', iconPath);
   return args;
 }
 

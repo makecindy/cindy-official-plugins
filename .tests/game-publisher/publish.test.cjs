@@ -3269,3 +3269,137 @@ test('#tabs 项目菜单 CSS 约束：不泄漏到外观/语言分段控件且�
   assert.match(themeCss,/#work\s+#tabs\s*\{[\s\S]*width:\s*min\(264px,\s*calc\(100vw - 20px\)\)/);
   assert.match(themeCss,/#work\s+#tabs\s+\.menu-pref-seg\s*\{[\s\S]*grid-auto-columns:\s*minmax\(0,\s*1fr\)/);
 });
+
+test('小红书 AUTH_PROMPT 保留白名单 HTTPS H5 授权链接供手机直跳，拒绝非白名单链接且绝不落盘',async()=>{
+  install(['redminitool']);
+  const game=service.current(S);
+  const pollPrompt=async(authUrl)=>{
+    setMode({redminitool:{flow:true,loggedIn:false,scan:300,authUrl}});
+    const flow='red-auth-'+Math.random().toString(36).slice(2);
+    const {loginId}=await service.red.connect({session:S,gameKey:game.key,flow,allow:true});
+    let prompt=null;
+    for(let i=0;i<25;i++){
+      const r=service.red.poll({session:S,gameKey:game.key,flow,loginId});
+      if(r.image){prompt=r;break;}
+      await new Promise((res)=>setTimeout(res,25));
+    }
+    service.red.poll({session:S,gameKey:game.key,flow,loginId,cancel:true});
+    await new Promise((res)=>setTimeout(res,60));
+    return prompt;
+  };
+  const validUrl='https://www.xiaohongshu.com/fe_api/auth?code=123456';
+  const okPrompt=await pollPrompt(validUrl);
+  assert.ok(okPrompt&&okPrompt.image.startsWith('data:image/png;base64,'));
+  assert.equal(okPrompt.userCode,'123456');
+  assert.equal(okPrompt.authUrl,validUrl);
+
+  const badPrompt=await pollPrompt('https://evil.example/steal?code=123456');
+  assert.ok(badPrompt&&badPrompt.image.startsWith('data:image/png;base64,'));
+  assert.equal(badPrompt.authUrl,undefined);
+
+  const recordPath=path.join(dir,'.publish','record.json');
+  const recordRaw=fs.existsSync(recordPath)?fs.readFileSync(recordPath,'utf8'):'';
+  assert.equal(recordRaw.includes('xiaohongshu.com/fe_api/auth'),false);
+  assert.equal(recordRaw.includes('123456'),false);
+});
+
+test('B 站本机保存的封面与图标在 toy create/update 时自动附带 --poster 与 --icon',async()=>{
+  install(['toy']);
+  setMode({toy:{account:'B站创作者'}});
+  const game=service.current(S);
+  const jpg='data:image/jpeg;base64,'+Buffer.from([0xff,0xd8,0xff,0xe0,0,16,74,70,73,70,0,1,1,0,0,1,0,1,0,0,0xff,0xd9]).toString('base64');
+  service.materials(S,{gameKey:game.key,platform:'bilibili',kind:'cover',image:jpg});
+  service.materials(S,{gameKey:game.key,platform:'bilibili',kind:'icon',image:jpg});
+  await service.build(S,'bilibili',game.key);
+  const prep=await service.prepareAction(S,'bilibili','preview',game.key);
+  await service.runAction(S,prep.ticket);
+  while(service.running.has(`${game.key}/bilibili`)) await new Promise((r)=>setTimeout(r,20));
+  const createCall=calls().filter(c=>c.name==='toy'&&c.args[0]==='create').at(-1);
+  assert.ok(createCall,'expected toy create call');
+  const posterIdx=createCall.args.indexOf('--poster');
+  const iconIdx=createCall.args.indexOf('--icon');
+  assert.ok(posterIdx>0&&fs.existsSync(createCall.args[posterIdx+1]),'expected valid --poster path');
+  assert.ok(iconIdx>0&&fs.existsSync(createCall.args[iconIdx+1]),'expected valid --icon path');
+
+  service.saveSettings(S,'bilibili',{workId:'T100'});
+  await service.build(S,'bilibili',game.key);
+  const updPrep=await service.prepareAction(S,'bilibili','preview',game.key);
+  await service.runAction(S,updPrep.ticket);
+  while(service.running.has(`${game.key}/bilibili`)) await new Promise((r)=>setTimeout(r,20));
+  const updateCall=calls().filter(c=>c.name==='toy'&&c.args[0]==='update').at(-1);
+  assert.ok(updateCall&&updateCall.args.includes('--poster')&&updateCall.args.includes('--icon'),'expected toy update to carry --poster and --icon');
+});
+
+test('抖音未装 CLI 引导安装并保留导出备选，导出后卡片主推上传后台直链，桌面 publish 自动拉起官方投稿页',async()=>{
+  const openedUrls=[];
+  const s=new Service({open:()=>{},openUrl:(u)=>{openedUrls.push(u);return true;}});
+  try{
+    install([]);
+    s.bind(S,dir);
+    const game=s.current(S);
+    await s.status('douyin',true,game.dir);
+    const vNoCli=s.view(game,s.platform('douyin'));
+    assert.equal(vNoCli.next.kind,'cindy');
+    assert.equal(vNoCli.next.task,'install');
+    assert.equal(vNoCli.alternate?.kind,'export');
+    assert.equal(vNoCli.consoleUrl,'https://creator.douyin.com/doubridge');
+
+    await s.build(S,'douyin',game.key);
+    const vBuilt=s.view(game,s.platform('douyin'));
+    assert.equal(vBuilt.next.kind,'export');
+    assert.equal(vBuilt.alternate?.kind,'cindy');
+    assert.equal(vBuilt.alternate?.task,'install');
+
+    await s.exportPackage(S,'douyin',game.key);
+    const vDone=s.view(game,s.platform('douyin'));
+    assert.equal(vDone.next.kind,'reveal');
+    assert.equal(vDone.url,'https://creator.douyin.com/doubridge');
+
+    const sent=[];
+    const runCalls=[];
+    const mainSrc=fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8');
+    const {releaseCard,publish}=require('node:vm').runInNewContext(mainSrc+'\n;({releaseCard,publish})',{
+      cindy:{
+        onHostMessage(){},
+        send:m=>sent.push(m),
+        confirm:async()=>({ok:true,confirmed:true}),
+        request:async()=>({ok:true,context:{uiLocale:'zh-CN',theme:'light'}}),
+        taskView:async()=>({ok:true}),
+        node:{request:async({method,params})=>{
+          if(method==='state') return {ok:true,result:{ok:true,value:await s.state(params.session,{refresh:Boolean(params.refresh),wait:Boolean(params.wait)})}};
+          if(method==='prepare') return {ok:true,result:{ok:true,value:{ticket:'tk-1',confirm:{body:'ok'}}}};
+          if(method==='run'){ runCalls.push(params); return {ok:true,result:{ok:true,value:{started:true}}}; }
+          return {ok:true,result:{ok:true,value:{}}};
+        }},
+      },
+      crypto:require('node:crypto'),
+      BroadcastChannel:class{postMessage(){}},
+      setTimeout(){},
+    });
+    await releaseCard({sessionId:S,callId:'card-dy-exported'},'douyin',game.key,'show');
+    const card=sent.filter(m=>m.type==='card-update').at(-1);
+    assert.ok(card&&card.html.includes('data-ghost-link="https://creator.douyin.com/doubridge" data-ghost-primary'));
+    assert.ok(card.html.includes('打开平台后台上传'));
+
+    await publish({session:S,platform:'douyin',step:'publish',gameKey:game.key,openBrowser:true},'mobile-page-1');
+    await publish({session:S,platform:'douyin',step:'publish',gameKey:game.key,openBrowser:true},null);
+    assert.equal(runCalls[0].openBrowser,false);
+    assert.equal(runCalls[1].openBrowser,true);
+
+    install(['douyin-interact-bridge-cli']);
+    setMode({'douyin-interact-bridge-cli':{account:'抖音创作者',publishCode:7,taskId:'dy-open-1'}});
+    await s.status('douyin',true,game.dir);
+    await s.build(S,'douyin',game.key);
+    const upPrep=await s.prepareAction(S,'douyin','upload',game.key);
+    await s.runAction(S,upPrep.ticket,{openBrowser:true});
+    while(s.running.has(`${game.key}/douyin`)) await new Promise((r)=>setTimeout(r,20));
+    assert.equal(openedUrls.length,0);
+
+    const pubPrep=await s.prepareAction(S,'douyin','publish',game.key);
+    await s.runAction(S,pubPrep.ticket,{openBrowser:true});
+    while(s.running.has(`${game.key}/douyin`)) await new Promise((r)=>setTimeout(r,20));
+    assert.deepEqual(openedUrls,['https://creator.douyin.com/doubridge/publish/dy-task-1']);
+  }finally{
+    await s.close();
+  }
+});

@@ -16,6 +16,19 @@ const message = (r, fallback) => redact(clean(r.json?.error?.message || r.json?.
 const expires = t => typeof t === 'number' ? (t < 1e12 ? t * 1000 : t) : Date.parse(t);
 const validId = s => typeof s === 'string' && s.length > 0 && s.length <= 128 && !/[\x00-\x20]/.test(s);
 
+function validRedAuthUrl(raw) {
+  if (typeof raw !== 'string' || !raw || raw.length > 2048 || /[\x00-\x1f\x7f\s]/.test(raw)) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' || u.username || u.password) return null;
+    const h = u.hostname.toLowerCase();
+    if (h === 'xiaohongshu.com' || h.endsWith('.xiaohongshu.com') || h.endsWith('.xhscdn.com') || h.endsWith('.xhslink.com')) {
+      return u.href;
+    }
+  } catch {}
+  return null;
+}
+
 // Login prompts stay in memory in the originating view. Never persist CLI output or send it to chat.
 function readPrompt(prompt) {
   const file = prompt.qrCodePath;
@@ -28,8 +41,13 @@ function readPrompt(prompt) {
   const bytes = fs.readFileSync(file);
   const userCode = String(prompt.userCode || '');
   need(bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' && /^[\w-]{1,32}$/.test(userCode), '授权码无效');
-  return { image: 'data:image/png;base64,' + bytes.toString('base64'), userCode,
-    expiresAt: Math.min(expires(prompt.expiresAt) || Date.now() + 300000, Date.now() + 600000) };
+  const authUrl = validRedAuthUrl(prompt.authorizeH5Url) || validRedAuthUrl(prompt.authorizeCommonUrl);
+  return {
+    image: 'data:image/png;base64,' + bytes.toString('base64'),
+    userCode,
+    ...(authUrl ? { authUrl } : {}),
+    expiresAt: Math.min(expires(prompt.expiresAt) || Date.now() + 300000, Date.now() + 600000),
+  };
 }
 
 // Prefer complete phrases from local game metadata over cutting an introduction mid-word.

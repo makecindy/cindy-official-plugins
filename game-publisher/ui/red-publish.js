@@ -43,8 +43,11 @@ function openRedPublish(gameKey,embedded=null) {
   else dialog.showModal();
   function retry(e){
     if(!live())return;
+    const portalNode=embedded
+      ?button('打开小红书创作后台 ↗',()=>embedded.portal())
+      :el('a',{class:'button',href:channelArt.xiaohongshu.url,target:'_blank',rel:'noopener noreferrer'},'打开小红书创作后台 ↗');
     show(el('h3',{},'暂未连接'),text(e.message),e.code==='NO_TOOL'?primary('让 Cindy 安装',()=>askCindy('xiaohongshu','install')):primary('重新连接',()=>connect(false,false,true)),
-      button('返回',()=>dialog.close()));
+      portalNode,button('返回',()=>dialog.close()));
   }
   async function connect(switchAccount=false,editVersion=false,explicit=false){
     const seq=++generation;
@@ -78,9 +81,18 @@ function openRedPublish(gameKey,embedded=null) {
           if(r.image&&!displayed){
             displayed=true;
             expiry={at:r.expiresAt||Date.now()+300000,node:text('等待扫码')};
-            show(el('div',{class:'red-qr'},el('h3',{},'用小红书 App 扫码登录'),
+            const authBtn=r.authUrl
+              ?(embedded
+                ?primary('无法扫码？打开小红书授权页 ↗',()=>embedded.openAuth(r.authUrl))
+                :el('a',{class:'button primary',href:r.authUrl,target:'_blank',rel:'noopener noreferrer'},'直接打开小红书授权页 ↗'))
+              :'';
+            const copyBtn=r.userCode&&navigator.clipboard?.writeText
+              ?button('复制授权码',async()=>{await navigator.clipboard.writeText(r.userCode);notice.textContent='已复制终端授权码：'+r.userCode;})
+              :'';
+            show(el('div',{class:'red-qr'},el('h3',{},'用小红书 App 扫码或直接打开授权页'),
               el('img',{src:r.image,alt:'本次登录二维码'}),text('手机提示输入终端授权码时，输入下面的代码。'),
               el('strong',{},r.userCode),expiry.node,
+              authBtn,copyBtn,
               embedded?text('登录后会自动核对作品并在这条对话里跟进，无需回复。'):'',
               button('重新获取二维码',()=>connect(false,editVersion,true))));
           }

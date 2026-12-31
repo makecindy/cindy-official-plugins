@@ -518,7 +518,9 @@ function douyinCloudPanel({ compact = false } = {}) {
   if (c.state === 'no-tool') {
     return wrap([
       el('p', { class: 'soft' }, '还没有安装抖音小站官方工具。安装并登录后，可以直接在这里查看云端处理进度、最近上传的作品和抖音 App 真机预览码。'),
-      el('div', { class: 'actions' }, button('让 Cindy 安装', () => askCindy('douyin', 'install'), { kind: 'primary' })),
+      el('div', { class: 'actions' },
+        button('让 Cindy 安装', () => askCindy('douyin', 'install'), { kind: 'primary' }),
+        el('a', { class: 'button', href: c.consoleUrl || 'https://creator.douyin.com/doubridge', target: '_blank', rel: 'noopener noreferrer' }, '打开抖音小站门户 ↗')),
     ]);
   }
   if (c.state === 'blocked') {
@@ -857,7 +859,7 @@ function platformActions(p, run = async work=>{await work();await load();}, game
   const act = (label, work, kind = 'primary') => button(label, () => run(work), { kind });
   const n = p.next;
   const id = p.id;
-  const upload = (step) => () => call('publish', { platform: id, step, gameKey }, { timeout: 180_000 });
+  const upload = (step) => () => call('publish', { platform: id, step, gameKey, openBrowser: true }, { timeout: 180_000 });
   const out = [];
   const linked = new Set();
   const addLink = (url, label, primary = false) => {
@@ -872,7 +874,10 @@ function platformActions(p, run = async work=>{await work();await load();}, game
   if (n?.kind === 'cindy') out.push(button(n.label, () => askCindy(id, n.task, n.task === 'fix' ? p.issues : undefined), { kind: 'primary' }));
   if (n?.kind === 'build') out.push(act(n.label, () => call('build', { platform: id, gameKey }, { timeout: 150_000 })));
   if (n?.kind === 'export') out.push(act(n.label, () => call('export', { platform: id, gameKey })));
-  if (n?.kind === 'reveal') out.push(act(n.label, () => call('reveal', { platform: id }), ''));
+  if (n?.kind === 'reveal') {
+    if (p.url) addLink(p.url, '打开平台后台上传 ↗', true);
+    out.push(act(n.label, () => call('reveal', { platform: id }), ''));
+  }
   if (n?.kind === 'action') out.push(act(n.label, upload(n.step)));
   if (n?.kind === 'follow') out.push(act(n.label, () => call('follow', { platform: id }, { timeout: 90_000 })));
   if (n?.kind === 'refresh') out.push(button(n.label, () => load(true), { kind: 'primary' }));
@@ -882,10 +887,11 @@ function platformActions(p, run = async work=>{await work();await load();}, game
     out.push(act('后台有，已成功', () => call('resolve', { platform: id, succeeded: true }), ''), act('后台没有', () => call('resolve', { platform: id, succeeded: false }), ''));
   }
   if (p.alternate?.kind === 'login' && !loginActive) out.push(button(p.alternate.label, () => beginDirectLogin(id), ''));
+  else if (p.alternate?.kind === 'cindy') out.push(button(p.alternate.label, () => askCindy(id, p.alternate.task, p.alternate.task === 'fix' ? p.issues : undefined), ''));
   else if (p.alternate?.kind==='export') out.push(act('导出 ZIP',async()=>{await call('build',{platform:id,gameKey},{timeout:150000});return call('export',{platform:id,gameKey});},''));
   else if (p.alternate) out.push(act(p.alternate.label, upload(p.alternate.step), ''));
   if (p.applyLink?.url) addLink(p.applyLink.url, `${p.applyLink.label || '申请资格'} ↗`, false);
-  if (p.url) {
+  if (p.url && !linked.has(p.url)) {
     linked.add(p.url);
     out[n?.kind === 'action' ? 'unshift' : 'push'](el('a', { class: 'button', href: p.url, target: '_blank', rel: 'noopener noreferrer' }, p.tone === 'done' ? '打开 ↗' : '打开预览 ↗'));
   }

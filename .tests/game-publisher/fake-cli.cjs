@@ -31,7 +31,7 @@ if (name === 'toy') {
     if (mode.statsFail) err('统计服务暂时不可用');
     else out(mode.statsShape || { list: [{ date: '2026-12-26', pv: 200, uv: 100 }, { date: '2026-12-25', pv: 150, uv: 80, uv_retained_1d: 8, retention_1d: 0.1 }], dyn_stat: { like: 5, favorite: 4, comment: 3, share: 2 } });
   } else if (args[0] === '--help-json') {
-    const flags = mode.hideVisibility?[]:[{ name: '--title' }, { name: '--visibility', choices: ['link-only', 'public'] }];
+    const flags = mode.hideVisibility?[]:[{ name: '--title' }, { name: '--visibility', choices: ['link-only', 'public'] }, { name: '--poster' }, { name: '--icon' }];
     out({ commands: [{ path: ['create'], flags: [...flags, { name: '--category', choices: ['GAME'] }] }, { path: ['update'], flags }] });
   } else if (has('--yes')) effect('submit', () => out({ id: 'T100', status: 'reviewing', preview_url: 'https://example.test/preview/index.html' }));
   else effect('preview', () => out({ preview_url: 'https://example.test/preview/index.html' }));
@@ -93,7 +93,7 @@ if (name === 'toy') {
     const cleanup=()=>fs.rmSync(tmp,{recursive:true,force:true});
     process.once('exit',cleanup);process.once('SIGTERM',()=>process.exit(1));
     process.stderr.write('AUTH_PRO');
-    setTimeout(()=>process.stderr.write('MPT:'+JSON.stringify({qrCodePath,userCode:'123456',expiresAt:Date.now()+30000})+'\n'),20);
+    setTimeout(()=>process.stderr.write('MPT:'+JSON.stringify({qrCodePath,userCode:'123456',...(mode.authUrl!==undefined?{authorizeH5Url:mode.authUrl}:{}),expiresAt:Date.now()+30000})+'\n'),20);
     setTimeout(()=>{next({loggedIn:true});out({authenticated:true});},mode.scan);
   }else if (mode.flow && mode.loggedIn && !mode.disabled) {
     const file=args[args.indexOf('--file')+1];

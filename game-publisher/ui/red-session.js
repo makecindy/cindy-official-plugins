@@ -3,6 +3,7 @@ let app, controller;
 const embedded={
   flow:state.flow,status:state.status,stopped:false,
   async portal(){await app.openLink({url:channelArt.xiaohongshu.url});},
+  async openAuth(url){if(typeof url==='string'&&/^https:\/\//i.test(url))await app.openLink({url});},
   report(phase,appId,version){
     if(!app.updateModelContext||!appId)return;
     app.updateModelContext({content:[{type:'text',text:JSON.stringify({platform:'xiaohongshu',phase,appId,version})}]}).catch(()=>{});

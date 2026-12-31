@@ -1681,7 +1681,7 @@ function attachRelease(root,dock,variant,gameKey) {
       p.detail?el('p',{},p.detail):'',facts.length?el('small',{},facts.join(' · ')):''),
       loginPanel,
       note?el('p',{class:'release-note'},note):'',
-      channelArt[p.id]?el('p',{class:'release-note'},p.id==='bilibili'?'另备 4∶3 封面与方形图标。本机素材需在 Toy 后台单独上传。':p.id==='douyin'?'另备 9∶16 竖屏封面（1080 × 1920，≤ 10 MB）。本机保存后上传新作品会自动带上。':'连接账号后可在发行台内选择图标和封面、生成试玩码并提审。'):'',
+      channelArt[p.id]?el('p',{class:'release-note'},p.id==='bilibili'?'另备 4∶3 封面与方形图标。本机保存后，B 站上传时会自动一并带上。':p.id==='douyin'?'另备 9∶16 竖屏封面（1080 × 1920，≤ 10 MB）。本机保存后上传新作品会自动带上。':'连接账号后可在发行台内选择图标和封面、生成试玩码并提审。'):'',
       errors.length?issueList(errors.slice(0,3)):'',
       el('div',{class:'actions'},...actions),
       !busy?button('换个平台',()=>choose(null),{kind:'link'}):'');

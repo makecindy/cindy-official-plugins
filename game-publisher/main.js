@@ -57,6 +57,7 @@ const CARD_L = {
   applyAccess: ['申请资格', 'Apply for Access', '権限を申請', '권한 신청'],
   openLoginPage: ['前往官方授权登录', 'Open Official Sign-In', '公式ログインを開く', '공식 로그인 열기'],
   openConsole: ['打开平台后台', 'Open Console', '管理画面を開く', '콘솔 열기'],
+  openConsoleUpload: ['打开平台后台上传', 'Open Upload Console', '公式管理画面でアップロード', '콘솔에서 업로드'],
   checkLogin: ['我已登录，刷新', 'Signed In · Refresh', 'ログイン完了・更新', '로그인 완료 · 새로고침'],
   latestBelow: ['最新状态在下方', 'Latest status below', '最新ステータスは下部にあります', '최신 상태는 아래에 있습니다'],
   noteNoGame: ['先选择游戏文件夹或点击内置示例即可体验', 'Choose a game folder or try the built-in sample', 'ゲームフォルダを選ぶか、サンプルでお試しください', '게임 폴더를 선택하거나 내장 샘플을 열어보세요'],
@@ -107,12 +108,12 @@ async function worker(method, params, callId) {
   return result.value;
 }
 
-async function publish({ session, platform, step, gameKey }, mobilePageId) {
+async function publish({ session, platform, step, gameKey, openBrowser = false }, mobilePageId) {
   const prepared = await worker('prepare', { session, platform, step, gameKey });
   const answer = await cindy.confirm({ ...prepared.confirm, ...(mobilePageId && { mobilePageId }) });
   if (!answer?.ok) throw fail(answer?.message || '没能打开确认窗口，没有上传。', answer?.errorCode);
   if (!answer.confirmed) throw fail('已取消，没有上传。', 'CANCELLED');
-  return worker('run', { session, ticket: prepared.ticket });
+  return worker('run', { session, ticket: prepared.ticket, openBrowser: !mobilePageId && Boolean(openBrowser) });
 }
 
 async function pick({ session }) {
@@ -510,8 +511,10 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
   }
   if(p.url&&/^https:\/\//i.test(p.url)&&!linkedUrls.has(p.url)){
     linkedUrls.add(p.url);
-    const lbl=p.tone==='done'?cl('openWork'):cl('openPreview');
-    actions.push('<a data-ghost-link="'+cardText(p.url)+'" style="'+CARD_BTN+CARD_SEC+'">'+cardText(lbl)+'<span data-ghost-icon="external-link" style="display:inline-flex;width:12px;height:12px;color:var(--text-tertiary)">↗</span></a>');
+    const isReveal=p.next?.kind==='reveal';
+    const isPri=isReveal&&!activeLogin;
+    const lbl=isReveal?cl('openConsoleUpload'):p.tone==='done'?cl('openWork'):cl('openPreview');
+    actions.push('<a data-ghost-link="'+cardText(p.url)+'"'+(isPri?' data-ghost-primary':'')+' style="'+CARD_BTN+(isPri?CARD_PRI:CARD_SEC)+'">'+cardText(lbl)+'<span data-ghost-icon="external-link" style="display:inline-flex;width:12px;height:12px;color:'+(isPri?'currentColor':'var(--text-tertiary)')+'">↗</span></a>');
   }
   if(p.applyLink?.url&&/^https:\/\//i.test(p.applyLink.url)&&!linkedUrls.has(p.applyLink.url)){
     linkedUrls.add(p.applyLink.url);

@@ -65,7 +65,7 @@ const methods = {
   check: (p) => service.check(p.session, p.platform),
   build: (p) => service.build(p.session, p.platform, p.gameKey),
   prepare: (p) => service.prepareAction(p.session, p.platform, p.step, p.gameKey),
-  run: (p) => service.runAction(p.session, p.ticket),
+  run: (p) => service.runAction(p.session, p.ticket, { openBrowser: Boolean(p.openBrowser) }),
   resolve: (p) => service.resolveUnknown(p.session, p.platform, p.succeeded === true),
   follow: (p) => service.followUp(p.session, p.platform),
   export: (p) => service.exportPackage(p.session, p.platform, p.gameKey, p.digest),

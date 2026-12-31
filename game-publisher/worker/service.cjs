@@ -15,7 +15,7 @@ const { cindyPrompt } = require('./prompts.cjs');
 const { analyseFiles, Versions } = require('./library.cjs');
 const { normalizeStats, sampleStats, normalizeToyStats, sampleToyStats, normalizeQuality } = require('./insight.cjs');
 const { qr } = require('./qr.cjs');
-const { startPlatformLogin, openUrlInSystem } = require('./oauth-login.cjs');
+const { startPlatformLogin, openUrlInSystem, validateOAuthUrl } = require('./oauth-login.cjs');
 
 const PLATFORMS = ['bilibili', 'taptap', 'xiaohongshu', 'douyin', 'itch'].map((id) => require(`../platforms/${id}.cjs`));
 const byId = new Map(PLATFORMS.map((p) => [p.id, p]));
@@ -426,7 +426,7 @@ class Service {
     return { ticket, confirm: step.confirm({ account, config, title: shown, bound, uploads }) };
   }
 
-  async runAction(session, ticketId) {
+  async runAction(session, ticketId, { openBrowser = false } = {}) {
     const ticket = this.tickets.get(ticketId);
     this.tickets.delete(ticketId);
     const game = this.requireGame(session);
@@ -454,14 +454,15 @@ class Service {
     }));
     if (platform.stateFiles.length) for (const name of platform.stateFiles) V.loadState(game, id, build.path, name);
     const coverPath = this.materialFile(game, id, 'cover');
-    const command = step.command({ config, pkg: build, title, info: status.info, cwd: game.dir, coverPath });
-    const job = this.execute({ game, platform, step, build, attemptId, command, tool: status.tool });
+    const iconPath = this.materialFile(game, id, 'icon');
+    const command = step.command({ config, pkg: build, title, info: status.info, cwd: game.dir, coverPath, iconPath });
+    const job = this.execute({ game, platform, step, build, attemptId, command, tool: status.tool, openBrowser });
     this.running.set(lock, { step: stepId, label: step.label, since: this.now(), job });
     job.finally(() => this.running.delete(lock));
     return { started: true };
   }
 
-  async execute({ game, platform, step, build, attemptId, command, tool }) {
+  async execute({ game, platform, step, build, attemptId, command, tool, openBrowser = false }) {
     let outcome;
     try {
       const result = await T.run(tool, command.args, { cwd: command.cwd, timeoutMs: command.timeoutMs });
@@ -478,6 +479,10 @@ class Service {
       if (outcome.state === 'done') for (const a of item.attempts) if (a.buildId === build.id && a.state === 'done') a.settings = key;
     });
     if (outcome.login) this.statuses.delete(this.statusKey(platform.id, game.dir));
+    if (openBrowser && platform.id === 'douyin' && step.id === 'publish' && outcome.state === 'done') {
+      const publishUrl = validateOAuthUrl('douyin', outcome.receipt?.url);
+      if (publishUrl) this.openUrl(publishUrl);
+    }
     return outcome;
   }
 
@@ -883,6 +888,14 @@ class Service {
       return result('ready','可以发布到小红书',next,{...extra,detail:'确认资料后自动打包、上传并提交审核。'});
     }
     if (needTool) return { ...install(), issues: plan.issues };
+    if (platform.id === 'douyin' && !status.installed && !build) {
+      return {
+        ...install(),
+        detail: '安装抖音小站官方工具并登录后，可直接上传、生成抖音 App 真机码并打开投稿页；也可以先导出 ZIP 到抖音小站门户手动上传。',
+        issues: plan.issues,
+        alternate: { kind: 'export', step: 'export', label: '导出 ZIP' },
+      };
+    }
     if (status.blocked && !platform.toolOptional) return result('warn', '账号还没开通', { kind: 'link', url: status.blocked.url, label: status.blocked.label }, { detail: status.blocked.text, issues: plan.issues });
     const loginNeeded = !platform.toolOptional || status.loggedIn;
     const canDirectLogin = ['bilibili', 'taptap', 'douyin'].includes(platform.id) && status.installed && status.loggedIn === false && !status.blocked;
@@ -909,7 +922,9 @@ class Service {
         ? { kind: 'action', step: 'upload', label: '直接上传' }
         : step.local && canDirectLogin
           ? { kind: 'login', label: `登录${platform.name}` }
-          : null;
+          : step.local && platform.id === 'douyin' && !status.installed
+            ? cindy('install', '安装抖音官方工具')
+            : null;
       return result(failed ? 'warn' : 'ready', failed ? '上次没有成功' : previous ? previous.step.done : '安装包已准备好',
         { kind: step.local ? 'export' : 'action', step: step.id, label: step.label },
         { detail: failed ? failed.message : previous?.done.receipt?.summary || (platform.toolOptional && !effectiveBuild.direct ? (status.blocked?.text || status.detail) : undefined), url: previous?.done.receipt?.url, issues: all,
