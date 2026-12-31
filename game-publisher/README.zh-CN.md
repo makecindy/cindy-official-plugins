@@ -4,6 +4,8 @@
 
 ## 主要能力
 
+- **手机与电脑联动试玩**。在同一任务中，卡片和电脑工作台会同步试玩平台及单屏、五屏模式。手机上可切换尺寸，宽屏可同时对比。点「停止」会撤销本任务的手机预览链接。
+
 - **五端隔离适配与自动合并**：通过 `start_platform_edit` / `save_platform_edit` 为 B 站、TapTap Play、小红书、抖音小站、itch.io 分别维护独立平台版本；原版更新时自动合并，冲突时停下提示。
 - **贴近真实 App 的多端试玩与运行时冒烟检查**：支持 B 站（普通 / 沉浸 / 边看边玩）、TapTap Play（真实 App 外壳与演示接手遥测）、小红书（胶囊 / 独立按钮 / 创作预览 / 半屏）、抖音小站（Feed 推荐流 / 详情页双场景与 `dy.*` SDK 模拟）及 itch.io HTML5 的窗口与安全区模拟、并排对比、多设备五屏对比与局域网手机试玩；同时提供 `verify_runtime` 在带平台 CSP、安全区与 SDK 模拟的内置预览服务上自动排查白屏、报错、资源 404、CSP 拦截与安全区遮挡。
 - **对话内端到端发布与素材管理**：可在当前对话直接调用 `check_game`、`verify_runtime`、`set_platform_material`、`build_platform_package`、`export_platform_package` 与 `publish_game`（逐次原生授权确认；小红书与 itch.io 直接在对话卡片完成授权、核对与发布），完整记录回执、预览链接、公开链接与作品/任务编号。

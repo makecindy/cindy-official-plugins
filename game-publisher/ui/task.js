@@ -315,7 +315,7 @@ $('send-now').onclick = () => attempt(null, () => {
   go('publish', { platform: target || 'taptap' });
 });
 
-function go(tab, patch = {}) {
+function go(tab, patch = {}, fromCard = false) {
   if ($('tabs').matches(':popover-open')) $('tabs').hidePopover();
   if (tab === 'check' && view.tab !== 'check') patch.checkVariant ??= view.variant;
   if (tab === 'publish' && view.tab !== 'publish') patch.platform ??= view.variant;
@@ -334,6 +334,7 @@ function go(tab, patch = {}) {
   render(moved);
   if (moved) $('drawer').scrollTop = 0;
   if (tab === 'publish') load();
+  if (tab === 'play' && !fromCard) notifyTrialSelection();
 }
 
 addEventListener('keydown', (e) => {
@@ -348,9 +349,17 @@ channel.onmessage = ({ data }) => {
     channel.postMessage({type:'trialAck',session,nonce:data.nonce});
     if(lastTrial===data.nonce)return;
     lastTrial=data.nonce;
-    load().then(()=>{if(state?.game && lastTrial===data.nonce){if(data.redKey && data.redKey===state.game.key)openRedPublish(data.redKey);else go('play',{variant:data.variant,device:data.wall?'all':'phone'});}});
+    load().then(()=>{if(state?.game && (!data.gameKey || data.gameKey===state.game.key) && lastTrial===data.nonce){if(data.redKey && data.redKey===state.game.key)openRedPublish(data.redKey);else go('play',{variant:data.variant,device:data.wall?'all':'phone'},true);}});
   }
-  if (data?.session === session && data.type === 'stopTrial') {lastTrial=null;if(view.tab==='play') { disposeTrial(); $('page').replaceChildren(); go('home'); }}
+  if (data?.session === session && data.type === 'trialMirror' && data.gameKey && data.gameKey===state?.game?.key) {
+    if (!state.variants.some(v=>v.id===data.variant)) return;
+    lastTrial=null;
+    const device=data.wall?'all':view.device==='all'?trialPrefs.last||'phone':view.device;
+    if (view.variant===data.variant && view.device===device && !trialPrefs.compare) return;
+    if (view.tab==='play') go('play',{variant:data.variant,device},true);
+    else { selectTrialPlatform(data.variant); view.device=device; }
+  }
+  if (data?.session === session && data.type === 'stopTrial' && (!data.gameKey || data.gameKey===state?.game?.key)) {lastTrial=null;if(view.tab==='play') { disposeTrial(); $('page').replaceChildren(); go('home'); }}
   if (data?.type === 'ack') pending.get(data.reqId)?.ack();
   if (data?.type === 'reply') pending.get(data.reqId)?.done(data);
   if (data?.type === 'changed' && (!data.session || data.session === session)) load();
@@ -1248,4 +1257,4 @@ call('appContext', {}).then((ctx) => {
   syncThemeToggle();
 }, () => {});
 darkness();
-load().then(()=>channel.postMessage({type:'trialReady',session}));
+load().then(()=>channel.postMessage({type:'trialReady',session,gameKey:state?.game?.key}));

@@ -94,6 +94,11 @@ function writeText(node,value) {
   if(node && node.textContent!==text)node.textContent=text;
 }
 
+function notifyTrialSelection() {
+  if (!state?.game?.key || trialPrefs.compare || view.tab !== 'play') return;
+  channel.postMessage({type:'trialSelection',session,gameKey:state.game.key,variant:view.variant,wall:view.device==='all'});
+}
+
 const lastPaneByPlatform=new Map();
 function selectTrialPlatform(id) {
   if(!trialPrefs.compare)lastPaneByPlatform.set(view.variant,trialPrefs.pane);
@@ -152,7 +157,7 @@ function playPage() {
   const variant = state.variants.find(v=>v.id===view.variant) || state.variants[0];
   const prefs = trialPrefs, wall = view.device === 'all';
   const update = patch => { Object.assign(prefs,patch); render(); };
-  const device = id => { if(id==='all')prefs.compare=false;view.device = id; render(); };
+  const device = id => { if(id==='all')prefs.compare=false;view.device = id; render(); notifyTrialSelection(); };
   const platform = id => {
     if(id==='compare'){
       if(!prefs.compare)lastPaneByPlatform.set(view.variant,prefs.pane);
@@ -164,6 +169,7 @@ function playPage() {
     if (!prefs.compare && id === variant.id) return;
     selectTrialPlatform(id);
     render();
+    notifyTrialSelection();
   };
   const studio=variant.id==='taptap';
   const toggle=k=>{

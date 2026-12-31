@@ -59,7 +59,7 @@ const methods = {
       if(hint)Object.assign(platform,hint);
     }
     if (p.cardId && res && typeof res === 'object') {
-      const tracked = service.trackSessionCard(p.session, p.cardId);
+      const tracked = service.trackSessionCard(p.session, p.cardId, p.preview || 'original');
       res.prevCardId = tracked.prev;
       res.prevCardIds = tracked.prevList;
     }
@@ -67,13 +67,13 @@ const methods = {
   },
   bind: (p) => {
     const g = service.bind(p.session, p.dir);
-    const tracked = p.cardId ? service.trackSessionCard(p.session, p.cardId) : null;
+    const tracked = p.cardId ? service.trackSessionCard(p.session, p.cardId, p.preview || 'original') : null;
     return { key:g.key, dir: g.dir, title: service.title(g), ...(tracked ? { prevCardId: tracked.prev, prevCardIds: tracked.prevList } : {}) };
   },
   sample: (p) => {
     const g = service.useSample(p.session);
-    const tracked = p.cardId ? service.trackSessionCard(p.session, p.cardId) : null;
-    return { dir: g.dir, title: service.title(g), ...(tracked ? { prevCardId: tracked.prev, prevCardIds: tracked.prevList } : {}) };
+    const tracked = p.cardId ? service.trackSessionCard(p.session, p.cardId, p.preview || 'original') : null;
+    return { key:g.key, dir: g.dir, title: service.title(g), ...(tracked ? { prevCardId: tracked.prev, prevCardIds: tracked.prevList } : {}) };
   },
   check: async (p) => {
     const res = service.check(p.session, p.platform, { target: p.target });
@@ -130,12 +130,13 @@ const methods = {
   restoreVersion: (p) => service.restoreVersion(p.session, p.id),
   share: (p) => service.startShare(p.session, p.variant || 'original'),
   stopShare: () => service.stopShare(),
+  trialSelection: p => service.trialSelection(p.session, p),
   phone: async p => {
-    if (p.stop) { service.preview.mobile.delete(p.session); return { stopped:true }; }
-    const game = service.requireGame(p.session);
+    if (p.stop) { if (p.gameKey) service.requireGame(p.session, p.gameKey); service.preview.mobile.delete(p.session); return { stopped:true }; }
+    const game = service.requireGame(p.session, p.gameKey);
     if (p.variant !== 'original') service.platform(p.variant);
     await service.preview.start();
-    return { gameKey:game.key,url:service.preview.mobileLink(p.session,{key:game.key,title:service.title(game)},p.variant,p.wall) };
+    return { gameKey:game.key,url:service.preview.mobileLink(p.session,{key:game.key,title:service.title(game)},p.variant,p.wall,p.locale) };
   },
   playDocs:({locale,topic})=>{
     const lang=['zh-CN','en','ja','ko'].includes(locale)?locale:'en';

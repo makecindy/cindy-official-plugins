@@ -4,6 +4,8 @@ Playtest, adapt, package, and publish HTML5 web games to **Bilibili Toy**, **Tap
 
 ## Highlights
 
+- **Play across devices.** The chat card and desktop workbench share the platform and preview mode within a task. Switch between five sizes on a phone or compare them side by side on a wide screen. Stop revokes the task’s mobile preview links.
+
 - **Isolated per-platform variants**: `start_platform_edit` / `save_platform_edit` maintain separate overlays per platform (`bilibili`, `taptap`, `xiaohongshu`, `douyin`, `itch`) and automatically merge upstream updates from your original game while flagging conflicts.
 - **Multi-platform preview & runtime smoke checks**: Preview games across realistic Bilibili (normal / immersive / video-split), TapTap Play (real App shell + demo takeover telemetry), Xiaohongshu (capsule / legacy / creator / half-screen), Douyin Xiaozhan (Feed / Detail dual-scene + `dy.*` mock SDK), and itch.io HTML5 viewports, including side-by-side comparison, 5-screen multi-device preview, and LAN mobile preview. Run `verify_runtime` against the built-in preview server (with platform CSP, safe areas, and SDK shims) to inspect blank screens, console/page errors, 404 assets, CSP blocks, and safe-area overlaps.
 - **In-session end-to-end publishing & artwork binding**: Run `check_game`, `verify_runtime`, `set_platform_material`, `build_platform_package`, `export_platform_package`, and `publish_game` directly in chat with explicit per-call confirmation, receipts, preview/live links, and work IDs.

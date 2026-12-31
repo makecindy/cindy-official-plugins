@@ -87,7 +87,32 @@ class Service {
 
   cardsFile() { return path.join(this.home, 'cards.json'); }
 
-  trackSessionCard(session, callId) {
+  trialSelection(session, { cardId, gameKey, variant, wall, stopped } = {}) {
+    const history = F.readJson(this.cardsFile(), {})[session];
+    const latest = Array.isArray(history) ? history.at(-1) : history;
+    if (cardId && latest !== cardId) throw new UserError('请使用最新的游戏卡片。', 'STALE');
+    if (!latest) return null;
+    const file = path.join(this.home, 'trial-selections.json');
+    const entries = F.readJson(file, {});
+    const game = this.current(session);
+    const saved = entries[session];
+    if (gameKey && gameKey !== game?.key) throw new UserError('游戏已切换，请重新打开试玩。', 'STALE');
+    if (variant !== undefined) {
+      if (variant !== 'original') this.platform(variant);
+      delete entries[session];
+      entries[session] = { cardId:latest, gameKey:game?.key, variant, wall:wall===true, stopped:stopped===true };
+      F.writeJson(file, Object.fromEntries(Object.entries(entries).slice(-200)));
+    } else if (saved?.cardId === latest && saved.gameKey && saved.gameKey !== game?.key) {
+      throw new UserError('游戏已切换，请重新打开试玩。', 'STALE');
+    }
+    const selection = entries[session];
+    return {
+      ...(selection?.cardId === latest ? selection : {cardId:latest,variant:'original'}),
+      gameKey:game?.key, title:game ? this.title(game) : '', hasGame:Boolean(game),
+    };
+  }
+
+  trackSessionCard(session, callId, preview) {
     if (typeof session !== 'string' || !session || typeof callId !== 'string' || !callId) return { prev: null, prevList: [] };
     const cards = F.readJson(this.cardsFile(), {});
     const raw = cards[session];
@@ -98,6 +123,7 @@ class Service {
     cards[session] = [...prevList.slice(-19), callId];
     const entries = Object.entries(cards).slice(-200);
     F.writeJson(this.cardsFile(), Object.fromEntries(entries));
+    if (preview !== undefined) this.trialSelection(session, {cardId:callId, variant:preview});
     return { prev, prevList };
   }
 

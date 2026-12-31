@@ -384,11 +384,11 @@ function attachRuntimeFrame({ src, playMessages, clickToPlay }) {
   }
 }
 
-function playStartup(dev) {
+function playStartup(dev, mode = 'ai', visit = 'agent') {
   const viewport = loadViewport();
   const device = ({ se: 'small', pro: 'large', ipad: 'tablet' })[dev.id] || dev.id;
-  const safe = viewport.playSafe('ai', device, dev.width, dev.height);
-  return viewport.playStart('ai', safe, 'agent', true);
+  const safe = viewport.playSafe(mode, device, dev.width, dev.height, dev.strip);
+  return viewport.playStart(mode, safe, visit, true);
 }
 
 async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, device = 'phone', home, playwrightOverride, timeoutMs = 15_000 }) {
@@ -550,5 +550,5 @@ async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, de
 module.exports = {
   DEVICES, DEFAULT_LAYOUT, ALLOWED_LAYOUTS, resolveLayout,
   resolvePlaywrightPath, resolvePlaywright, resolveBrowserExecutable,
-  runRuntimeCheck, convertPlayCover, closeSharedBrowser,
+  runRuntimeCheck, playStartup, convertPlayCover, closeSharedBrowser,
 };

@@ -1628,7 +1628,7 @@ test('抖音小站云端进度、作品列表与真机预览二维码（含权�
   assert.equal(service.statuses.has(service.statusKey('douyin',dir)),false);
 });
 
-test('会话卡片默认单行三键、按需展开双列平台面板、保留五屏当前平台与停止恢复入口',async()=>{
+test('会话卡片按试玩、五屏、停止、切换平台排列，保留当前平台与停止恢复入口',async()=>{
   const posts=[],sent=[],workerCalls=[];
   const state={
     game:{key:'a123456789012345',title:'街区甩尾',dir:'/games/drift'},
@@ -1654,9 +1654,12 @@ test('会话卡片默认单行三键、按需展开双列平台面板、保留�
   const lastCard=()=>sent.filter(e=>e.type==='card-update').at(-1);
   const click=actionId=>trialAction({callId:'card-1',sessionId:S,clickId:'c-'+sent.length,actionId});
 
-  // 1. 默认打开工作台：单行三键（试玩 / 切换平台 / 五屏）+ 右上角停止，不含平铺四平台按钮
   await tool({tool:'open_workbench',callId:'card-1',args:{session_context:{session_id:S,workdir_is_local:true}}});
   const initial=lastCard().html;
+  const actionOrder=html=>[...html.matchAll(/data-ghost-action="trial:([^"]+)"/g)].map(m=>m[1]);
+  assert.deepEqual(actionOrder(initial),['open','wall','stop','platforms']);
+  assert.doesNotMatch(initial,/data-ghost-(?:status|details|progress|callout)/);
+  assert.match(initial,/data-ghost-action="trial:open" data-ghost-primary [^>]*>试玩<\/button>/);
   assert.ok(initial.includes('data-ghost-action="trial:open"'));
   assert.ok(initial.includes('data-ghost-action="trial:platforms"'));
   assert.ok(initial.includes('切换平台'));
@@ -1670,6 +1673,8 @@ test('会话卡片默认单行三键、按需展开双列平台面板、保留�
   const expanded=lastCard().html;
   assert.ok(expanded.includes('data-ghost-details'));
   assert.ok(expanded.includes('收起平台'));
+  assert.match(expanded,/<div data-ghost-details [^>]*><button data-ghost-action="trial:open"/);
+  assert.deepEqual(actionOrder(expanded).slice(0,4),['open','wall','stop','platforms']);
   assert.ok(expanded.includes('已上线'));
   assert.ok(expanded.includes('2 项待修'));
   assert.ok(expanded.includes('可导出'));
@@ -1677,7 +1682,6 @@ test('会话卡片默认单行三键、按需展开双列平台面板、保留�
   await click('trial:platforms');
   assert.ok(!lastCard().html.includes('data-ghost-details'));
 
-  // 3. 切到抖音后：自动收起抽屉，主按钮变为“试玩 抖音”，且仍走 trial:open 避免与抽屉内 trial:douyin 冲突
   await click('trial:douyin');
   assert.equal(posts.at(-1).variant,'douyin');
   assert.equal(posts.at(-1).wall,false);
@@ -1698,7 +1702,6 @@ test('会话卡片默认单行三键、按需展开双列平台面板、保留�
   assert.ok(!wallExpanded.includes('预览中'));
   assert.ok(wallExpanded.includes('抖音 五屏对比视图'));
 
-  // 5. 从五屏点主按钮“试玩 抖音”：平滑回到单屏抖音
   await click('trial:open');
   assert.equal(posts.at(-1).variant,'douyin');
   assert.equal(posts.at(-1).wall,false);
@@ -2784,7 +2787,7 @@ test('四语本地化（zh-CN/en/ja/ko）：宿主驱动卡片翻译与工作台
   assert.equal(textNode.nodeValue,'原版游戏');
 
   for(const [hostLocale,expectedPlay,expectedWall] of [
-    ['en-US','Play','5-Wall'],
+    ['en-US','Play','5 sizes'],
     ['ja-JP','プレイ','5画面'],
     ['ko-KR','플레이','5화면'],
     ['zh-CN','试玩','五屏'],
@@ -4944,4 +4947,123 @@ test('MCP App publish.html 深色主题适配与 publish_game 终态单卡去重
   const dyUp = await callPub('action-dy-up', { platform: 'douyin', step: 'upload' });
   assert.equal(dyUp.cards.length, 1, '抖音上传调试包需要真机码与投稿按钮，应保留交互卡');
   assert.equal(dyUp.reply._meta.summary.cardInChat, true);
+});
+
+test('同一任务的手机卡片与电脑共享试玩平台和五屏状态，重启能恢复，过期卡片和其他游戏不能覆盖',async()=>{
+  const session='linked-preview';
+  const game=service.bind(session,dir);
+  const snapshot={game:{key:game.key,title:'大爷，靠边停车！'},platforms:[{id:'taptap',name:'TapTap Play',headline:'本地预览'}]};
+  const events=[],previews=[],posts=[];
+  let response={ok:true};
+  function start(){
+    const instance=newService();
+    const cindy={
+      onHostMessage(){},send:msg=>events.push(msg),taskView:async()=>({ok:true}),
+      preview:async args=>{previews.push(args);return response;},
+      node:{request:async({method,params})=>{
+        let value;
+        if(method==='trialSelection')value=instance.trialSelection(params.session,params);
+        else if(method==='state'){
+          const tracked=params.cardId?instance.trackSessionCard(params.session,params.cardId,params.preview):{};
+          value={...snapshot,prevCardId:tracked.prev,prevCardIds:tracked.prevList};
+        }else if(method==='phone'){
+          assert.equal(params.gameKey,game.key);
+          value=params.stop?{stopped:true}:{gameKey:game.key,url:'http://127.0.0.1/'+params.variant+(params.wall?'/compare.html':'/index.html')};
+        }else throw Error(method);
+        return {ok:true,result:{ok:true,value}};
+      }},
+    };
+    return require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8')+'\n;({tool,trialAction,channel})',{
+      cindy,crypto:require('node:crypto'),BroadcastChannel:class{postMessage(msg){posts.push(msg);}},setTimeout(){},
+    });
+  }
+  let main=start();
+  const open=callId=>main.tool({tool:'open_workbench',callId,args:{preview:'taptap',session_context:{session_id:session,workdir_is_local:true}}});
+  const click=async (action,callId='linked-card')=>{
+    await main.trialAction({callId,clickId:'tap-'+events.length,sessionId:session,actionId:'trial:'+action,mobilePageId:'ios'});
+    return events.filter(m=>m.type==='card-action-ack').at(-1);
+  };
+  const html=()=>events.filter(m=>m.type==='card-update').at(-1).html;
+  const desktop=(variant,wall,gameKey=game.key)=>main.channel.onmessage({data:{type:'trialSelection',session,gameKey,variant,wall}});
+  await open('linked-card');
+  assert.equal((await click('wall')).status,'done');
+  assert.match(html(),/TapTap 五屏对比视图/);
+  assert.match(html(),/trial:wall" data-ghost-selected/);
+  const preview=previews.at(-1);
+  assert.equal(preview.mobilePageId,'ios');
+  assert.equal(preview.computer.sessionId,session);
+  assert.equal(preview.computer.url,preview.url);
+  assert.equal(preview.computer.reuseExisting,true);
+  assert.match(preview.url,/taptap\/compare\.html$/);
+  assert.equal(posts.at(-1).type,'trialMirror');
+  assert.equal(posts.at(-1).wall,true);
+  assert.equal((await click('platforms')).status,'done');
+  assert.match(html(),/trial:original/);
+  await click('bilibili');
+  assert.match(previews.at(-1).url,/bilibili\/compare\.html$/);
+  await desktop('itch',false,'another-game');
+  assert.equal(service.trialSelection(session).variant,'bilibili');
+  await desktop('itch',false);
+  assert.match(html(),/itch.io · 本地预览/);
+  main=start();
+  await main.channel.onmessage({data:{type:'trialReady',session,gameKey:game.key}});
+  assert.equal(posts.at(-1).variant,'itch');
+  assert.equal(posts.at(-1).wall,false);
+  response={ok:false,errorCode:'RATE_LIMITED'};
+  const count=posts.length;
+  assert.equal((await click('wall')).status,'rejected');
+  assert.equal(service.trialSelection(session).wall,false);
+  assert.equal(posts.length,count);
+  response={ok:true,openedOn:'computer'};
+  assert.equal((await click('wall')).status,'done');
+  assert.match(previews.at(-1).url,/itch\/compare\.html$/);
+  assert.equal((await click('stop')).status,'done');
+  assert.match(html(),/重新试玩/);
+  assert.equal(service.trialSelection(session).stopped,true);
+  assert.equal(posts.at(-1).type,'stopTrial');
+  main=start();
+  await main.channel.onmessage({data:{type:'trialReady',session,gameKey:game.key}});
+  assert.equal(posts.at(-1).type,'stopTrial');
+  assert.equal((await click('open')).status,'done');
+  assert.match(previews.at(-1).url,/itch\/index\.html$/);
+  await open('next-card');
+  const opened=previews.length;
+  assert.equal((await click('open')).status,'rejected');
+  main=start();
+  assert.equal((await click('open')).status,'rejected');
+  const other=fs.mkdtempSync(path.join(root,'another-game-'));
+  fs.writeFileSync(path.join(other,'index.html'),HTML);
+  service.bind(session,other);
+  assert.equal((await click('open','next-card')).status,'rejected');
+  assert.equal(previews.length,opened);
+  assert.throws(()=>service.trialSelection(session,{cardId:'next-card',gameKey:game.key,variant:'taptap'}),{code:'STALE'});
+});
+
+test('手机五屏按需启动 TapTap Play 真人模式，沿用设备安全区，并提供四语单屏回退',()=>{
+  const {mobileWall}=require('../../game-publisher/worker/mobile-preview.cjs');
+  const {playStartup}=require('../../game-publisher/worker/runtime-check.cjs');
+  const vm=require('node:vm');
+  function project(html){
+    const script=html.match(/<script>([\s\S]*)<\/script>/)[1];
+    new vm.Script(script);
+    return JSON.parse(script.slice(script.lastIndexOf(')([')+2,-1));
+  }
+  const html=mobileWall({variant:'taptap',title:'Game </script><script>unsafe()</script>'});
+  assert.doesNotMatch(html,/<script>unsafe/);
+  const presets=project(html);
+  assert.deepEqual(presets.map(d=>[d.width,d.height]),[[320,568],[390,844],[430,932],[626,890],[890,626]]);
+  for(const {messages} of presets){
+    assert.deepEqual(messages.map(m=>m.type),['init','run','mode','safe']);
+    assert.equal(messages[0].mode,'human');
+    assert.equal(messages[0].safe.right,0);
+    assert.equal(messages[1].on,true);
+    assert.deepEqual(messages[0].safe,messages[3].safe);
+  }
+  assert.equal(presets[4].messages[0].safe.bottom,97);
+  assert.equal(playStartup({id:'phone',width:390,height:844})[0].mode,'ai');
+  for(const [locale,label] of [['zh-CN','进入全屏真机试玩'],['en','Play fullscreen'],['ja','全画面でプレイ'],['ko','전체 화면 플레이']]){
+    const wall=mobileWall({variant:'original',locale});
+    assert.ok(wall.includes(label));
+    assert.ok(project(wall).every(d=>d.messages===null));
+  }
 });

@@ -72,16 +72,16 @@ class Preview {
     return `${this.origin}/${this.token}/${variant==='itch'?'html':'g'}/${gameKey}/${variant}/`;
   }
 
-  mobileLink(session, game, variant, wall) {
+  mobileLink(session, game, variant, wall, locale) {
     const files = this.files(game.key, variant);
     const token = crypto.randomBytes(18).toString('hex');
     const links = this.mobile.get(session) || [];
-    this.mobile.set(session, [...links.slice(-3), { token, key: game.key, title: game.title, variant, until: Date.now() + 1800000 }]);
+    this.mobile.set(session, [...links.slice(-3), { token, key: game.key, title: game.title, variant, locale, until: Date.now() + 1800000 }]);
     const entry = wall ? 'compare.html' : 'index.html';
     const url = new URL(this.origin + '/' + token + '/' + entry);
     if (variant==='itch' && !wall) url.searchParams.set('itchLaunch','1');
     url.searchParams.set('cindyView', 'immersive');
-    url.searchParams.set('cindyTitle', mobileTitle(game.title, variant, wall));
+    url.searchParams.set('cindyTitle', mobileTitle(game.title, variant, wall, locale));
     const sdkExtra = hasMobileSdk(variant) ? this.platforms.length + 5200 : 0;
     url.searchParams.set('cindyBytes', String([...files.values()].reduce((n, b) => n + b.length, 0) + sdkExtra));
     const poster = pickPoster(files);
@@ -105,7 +105,7 @@ class Preview {
     });
   }
 
-  serveMobileAsset(req, res, files, rel, gameKey, variant, headers, title) {
+  serveMobileAsset(req, res, files, rel, gameKey, variant, headers, title, locale) {
     if (variant==='itch' && rel!=='compare.html') {
       const request=new URL(req.url,'http://local');
       if (rel==='index.html' && (request.searchParams.get('itchLaunch')==='1'||request.pathname.endsWith('/'))) {
@@ -117,7 +117,7 @@ class Preview {
       return this.send(req,res,{...headers,...asset.headers},asset.type,data);
     }
     if (rel === 'compare.html') {
-      this.send(req, res, headers, TYPES.html, mobileWall({ title, variant }));
+      this.send(req, res, headers, TYPES.html, mobileWall({ title, variant, locale }));
       return;
     }
     if (rel === MOBILE_SDK_FILE && hasMobileSdk(variant)) {
@@ -143,7 +143,7 @@ class Preview {
     this.serveMobileAsset(
       req, res, files, rel, item.key, item.variant,
       { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' },
-      item.title,
+      item.title, item.locale,
     );
   }
 

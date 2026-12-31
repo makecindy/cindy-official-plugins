@@ -41,9 +41,15 @@ const CARD_L = {
   openStudio: ['打开工作台', 'Open Studio', 'スタジオを開く', '스튜디오 열기'],
   play: ['试玩', 'Play', 'プレイ', '플레이'],
   playPrefix: ['试玩 ', 'Play ', 'プレイ ', '플레이 '],
-  collapsePlatforms: ['收起平台', 'Hide Platforms', 'プラットフォームを閉じる', '플랫폼 접기'],
-  switchPlatforms: ['切换平台', 'Platforms', 'プラットフォーム切替', '플랫폼 전환'],
-  wall: ['五屏', '5-Wall', '5画面', '5화면'],
+  originalGame: ['原版游戏', 'Original', 'オリジナル', '원본 게임'],
+  wallMode: ['五屏对比视图', '5 sizes', '5画面比較', '5화면 비교'],
+  staleTrial: ['试玩已切换，请使用最新的游戏卡片。', 'Use the latest game card.', '最新のゲームカードを開いてください。', '최신 게임 카드를 사용하세요.'],
+  busyTrial: ['正在切换，请稍候。', 'Switching, please wait.', '切り替え中です。', '전환 중입니다.'],
+  retryTrial: ['刚打开过预览，请等 5 秒再试。', 'Wait 5 seconds and try again.', '5秒後に再試行してください。', '5초 후에 다시 시도하세요.'],
+  failedTrial: ['预览未打开，请检查与电脑的连接后重试。', 'Check the computer connection and try again.', 'パソコンとの接続を確認してください。', '컴퓨터 연결을 확인하세요.'],
+  collapsePlatforms: ['收起平台', 'Collapse', '閉じる', '접기'],
+  switchPlatforms: ['切换平台', 'Platforms', '切り替え', '플랫폼 전환'],
+  wall: ['五屏', '5 sizes', '5画面', '5화면'],
   stop: ['停止', 'Stop', '停止', '중지'],
   opening: ['打开中', 'Opening…', '開いています…', '여는 중…'],
   switching: ['切换中', 'Switching…', '切替中…', '전환 중…'],
@@ -61,7 +67,6 @@ const CARD_L = {
   checkLogin: ['我已登录，刷新', 'Signed In · Refresh', 'ログイン完了・更新', '로그인 완료 · 새로고침'],
   latestBelow: ['最新状态在下方', 'Latest status below', '最新ステータスは下部にあります', '최신 상태는 아래에 있습니다'],
   noteNoGame: ['先选择游戏文件夹或点击内置示例即可体验', 'Choose a game folder or try the built-in sample', 'ゲームフォルダを選ぶか、サンプルでお試しください', '게임 폴더를 선택하거나 내장 샘플을 열어보세요'],
-  noteDefault: ['点「试玩」直接体验，点「切换平台」可切五端并发布', 'Select Play to test, or Platforms to switch & publish', '「プレイ」で試遊、「プラットフォーム切替」で配信できます', '「플레이」로 테스트하고 「플랫폼 전환」으로 배포하세요'],
   noteStopped: ['预览已停止，点「重新试玩」随时恢复', 'Preview stopped. Select Play Again anytime', 'プレビューを停止しました。「もう一度試遊」で再開できます', '미리보기가 중지되었습니다. 「다시 테스트」로 언제든 재개하세요'],
   noteSelectPlat: ['选一个平台查看进度、打包或上传', 'Pick a platform to check readiness, package, or publish', 'プラットフォームを選んで進捗確認・パッケージ・公開を行います', '플랫폼을 선택해 상태 확인, 패키징 또는 업로드를 진행하세요'],
   doneSuffix: [' · 已完成', ' · Done', ' · 完了', ' · 완료'],
@@ -90,6 +95,7 @@ const cl = (key) => (CARD_L[key] || [])[LOCALE_IDX[uiLocale] ?? 0] || (CARD_L[ke
 const platLabel = (id, short = false) => {
   const i = LOCALE_IDX[uiLocale] ?? 0;
   const map = {
+    original: CARD_L.originalGame,
     taptap: short ? ['TapTap', 'TapTap', 'TapTap', 'TapTap'] : ['TapTap Play', 'TapTap Play', 'TapTap Play', 'TapTap Play'],
     bilibili: short ? ['B 站', 'Bilibili', 'Bilibili', 'Bilibili'] : ['B 站', 'Bilibili', 'Bilibili', 'Bilibili'],
     xiaohongshu: short ? ['小红书', 'XHS', '小紅書', '샤오홍슈'] : ['小红书', 'Xiaohongshu', '小紅書', '샤오홍슈'],
@@ -384,16 +390,29 @@ async function handle(method, params, reqId, sessionCard=false) {
 }
 
 const pendingTrials = new Map();
-function requestTrial(session,variant,wall,redKey) {
-  const request={type:'trial',session,variant,wall,redKey,nonce:crypto.randomUUID()};
+function requestTrial(session,variant,wall,gameKey) {
+  const request={type:'trial',session,variant,wall,gameKey,nonce:crypto.randomUUID()};
   pendingTrials.set(session,request);
   channel.postMessage(request);
   setTimeout(()=>{if(pendingTrials.get(session)===request)pendingTrials.delete(session);},15000);
 }
 channel.onmessage = async ({ data }) => {
   const request=pendingTrials.get(data?.session);
-  if(request && data.type==='trialReady') channel.postMessage(request);
+  if(data?.type==='trialReady' && data.session) {
+    if(request)channel.postMessage(request);
+    else if(data.gameKey) {
+      const saved=await worker('trialSelection',{session:data.session}).catch(()=>null);
+      if(saved && saved.gameKey===data.gameKey && !pendingTrials.has(data.session)){
+        channel.postMessage({type:saved.stopped?'stopTrial':'trialMirror',session:data.session,gameKey:saved.gameKey,variant:saved.variant,wall:saved.wall});
+      }
+    }
+    return;
+  }
   if(request && data.type==='trialAck' && request.nonce===data.nonce) pendingTrials.delete(data.session);
+  if (data?.type === 'trialSelection') {
+    await syncTrialSelection(data).catch(()=>{});
+    return;
+  }
   if (data?.type !== 'request' || typeof data.reqId !== 'string') return;
   channel.postMessage({ type: 'ack', reqId: data.reqId });
   if (seen.has(data.reqId)) {
@@ -431,6 +450,7 @@ const CARD_THEMES={
   douyin:{name:'抖音小站',short:'抖音',color:'#fe2c55'},
 };
 const CARD_ORDER=['taptap','bilibili','xiaohongshu','douyin','itch'];
+const TRIAL_CHOICES=[...CARD_ORDER,'original'];
 const CARD_CSS='<style>'
   +'*{box-sizing:border-box}'
   +'button,a{font:inherit;color:inherit;margin:0;padding:0;border:0;background:var(--bg,transparent);cursor:pointer;text-decoration:none;-webkit-user-select:none;user-select:none;transition:background-color var(--motion-fast,120ms) var(--motion-ease-out,ease-out),border-color var(--motion-fast,120ms) var(--motion-ease-out,ease-out)}'
@@ -442,7 +462,6 @@ const CARD_CSS='<style>'
   +'</style>';
 const CARD_FONT="font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif";
 const CARD_BTN='display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;max-width:100%;padding:6px 11px;border-radius:8px;font:inherit;font-size:13px;line-height:18px;white-space:nowrap;';
-const CARD_STOP='display:inline-flex;align-items:center;justify-content:center;min-height:22px;padding:2px 8px;border-radius:6px;font:inherit;font-size:11.5px;line-height:16px;white-space:nowrap;border:1px solid var(--border-default,rgba(128,128,128,.28));color:var(--text-secondary);--bg:transparent;--hover:color-mix(in srgb,transparent,currentColor 8%)';
 const CARD_TILE='display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;min-width:0;min-height:34px;padding:6px 10px;border-radius:8px;font:inherit;font-size:12.5px;line-height:17px;text-align:left;';
 const CARD_PRI='border:0;--bg:var(--text-primary,#18181b);--hover:color-mix(in srgb,var(--text-primary) 88%,transparent);color:var(--surface,#fff);font-weight:600';
 const CARD_SEC='border:1px solid var(--border-default,rgba(128,128,128,.32));color:inherit;--bg:transparent;--hover:color-mix(in srgb,transparent,currentColor 7%)';
@@ -523,43 +542,47 @@ function setCardMeta(callId,meta){
   if(cardMeta.size>40)cardMeta.delete(cardMeta.keys().next().value);
 }
 
+function trialCaption(platform,wall){
+  const name=platform && CARD_THEMES[platform]?platLabel(platform):cl('originalGame');
+  return wall ? (platform?platLabel(platform,true):name)+' '+cl('wallMode') : name+' · '+cl('localPreview');
+}
+
 function trialCard(callId,note,stopped=false,release='',meta={}){
   const activeId=meta.platform&&CARD_THEMES[meta.platform]?meta.platform:null;
   const activeTheme=activeId?CARD_THEMES[activeId]:null;
   const isWall=Boolean(meta.wall);
   const platformsOpen=Boolean(!stopped&&meta.platformsOpen);
   const hasRelease=Boolean(!stopped&&!platformsOpen&&release);
-  const hasReleasePrimary=Boolean(hasRelease&&release.includes('data-ghost-primary'));
+  const structured=platformsOpen||hasRelease;
   const title=meta.title?String(meta.title).trim().slice(0,48):cl('appName');
-  const statusEl=stopped
-    ?cardStatusTag('stopped',cl('stopped'),'cancelled')
-    :meta.pill
-      ?cardStatusTag(meta.pill.tone,meta.pill.label,meta.pill.status)
-      :cardStatusTag('ready',cl('localPreview'),'success');
+  const statusEl=hasRelease&&meta.pill?cardStatusTag(meta.pill.tone,meta.pill.label,meta.pill.status):'';
   const platById=new Map((Array.isArray(meta.platforms)?meta.platforms:[]).map(p=>[p.id,p]));
-  const priLabel=activeTheme?cl('playPrefix')+platLabel(activeId,true):meta.hasGame===false?cl('openStudio'):cl('play');
-  const priContent=activeTheme?cardDot(activeTheme.color)+cardText(priLabel):cardText(priLabel);
+  const priLabel=meta.hasGame===false?cl('openStudio'):cl('play');
+  const playTitle=activeTheme?cl('playPrefix')+platLabel(activeId,true):priLabel;
   const toggleLabel=platformsOpen?cl('collapsePlatforms'):cl('switchPlatforms');
-  const wallStyle=CARD_BTN+(isWall
+  const btn=CARD_BTN+'padding:6px clamp(6px,calc(8vw - 17px),11px);';
+  const wallStyle=btn+(isWall
     ?(activeTheme
       ?'border:1px solid '+activeTheme.color+';color:inherit;--bg:color-mix(in srgb,'+activeTheme.color+' 14%,transparent);--hover:color-mix(in srgb,'+activeTheme.color+' 20%,transparent);font-weight:500'
       :CARD_ACTIVE)
     :CARD_SEC);
-  const playIsPri=!hasReleasePrimary;
-  const useDisclosure=!hasRelease;
-  const acts=stopped?[
-    '<button data-ghost-action="trial:open" data-ghost-primary data-ghost-restore-workspace data-ghost-pending-label="'+cardText(cl('opening'))+'" aria-label="'+cardText(cl('reopen'))+'" style="'+CARD_BTN+CARD_SEC+'">'+cardText(cl('reopen'))+'</button>',
+  const playIsPri=!structured;
+  const acts=meta.hasGame===false?[
+    '<button data-ghost-action="trial:open" data-ghost-primary data-ghost-restore-workspace style="'+btn+CARD_PRI+'">'+cardText(priLabel)+'</button>',
+  ]:stopped?[
+    '<button data-ghost-action="trial:open" data-ghost-primary data-ghost-restore-workspace data-ghost-pending-label="'+cardText(cl('opening'))+'" aria-label="'+cardText(cl('reopen'))+'" style="'+CARD_BTN+CARD_PRI+'">'+cardText(cl('reopen'))+'</button>',
   ]:[
-    '<button data-ghost-action="trial:open"'+(playIsPri?' data-ghost-primary':'')+' data-ghost-restore-workspace data-ghost-pending-label="'+cardText(cl('opening'))+'" data-ghost-task-shortcut="gamepad" data-ghost-task-shortcut-title="'+cardText(meta.title||cl('appName'))+'" aria-label="'+cardText(priLabel)+'" style="'+CARD_BTN+(playIsPri?CARD_PRI:CARD_SEC)+'">'+priContent+'</button>',
-    '<button data-ghost-action="trial:platforms"'+(useDisclosure?' data-ghost-disclosure="'+(platformsOpen?'open':'closed')+'"':'')+' data-ghost-pending-label="'+cardText(cl('switching'))+'" aria-label="'+cardText(toggleLabel)+'" style="'+CARD_BTN+(platformsOpen?CARD_ACTIVE:CARD_SEC)+'">'+cardText(toggleLabel)+'</button>',
-    ...(hasRelease?[]:['<button data-ghost-action="trial:wall"'+(isWall?' data-ghost-selected':'')+' data-ghost-restore-workspace data-ghost-pending-label="'+cardText(cl('opening'))+'" aria-label="'+cardText(cl('wall'))+'" style="'+wallStyle+'">'+cardText(cl('wall'))+'</button>']),
+    '<button data-ghost-action="trial:open"'+(playIsPri?' data-ghost-primary':'')+' data-ghost-restore-workspace data-ghost-pending-label="'+cardText(cl('opening'))+'" data-ghost-task-shortcut="gamepad" data-ghost-task-shortcut-title="'+cardText(meta.title||cl('appName'))+'" title="'+cardText(playTitle)+'" aria-label="'+cardText(priLabel)+'" style="'+btn+(hasRelease?CARD_SEC:CARD_PRI)+'">'+cardText(priLabel)+'</button>',
+    '<button data-ghost-action="trial:wall"'+(isWall?' data-ghost-selected':'')+' data-ghost-restore-workspace data-ghost-pending-label="'+cardText(cl('opening'))+'" aria-label="'+cardText(cl('wall'))+'" style="'+wallStyle+'">'+cardText(cl('wall'))+'</button>',
+    '<button data-ghost-action="trial:stop" data-ghost-restore-workspace data-ghost-pending-label="'+cardText(cl('stopping'))+'" aria-label="'+cardText(cl('stop'))+'" style="'+btn+CARD_SEC+'">'+cardText(cl('stop'))+'</button>',
+    '<button data-ghost-action="trial:platforms"'+(hasRelease?'':' data-ghost-disclosure="'+(platformsOpen?'open':'closed')+'"')+' data-ghost-pending-label="'+cardText(cl('switching'))+'" aria-label="'+cardText(toggleLabel)+'" style="'+btn+'margin-left:auto;'+(platformsOpen?CARD_ACTIVE:CARD_SEC)+'">'+cardText(toggleLabel)+'</button>',
   ];
   const drawerHtml=platformsOpen
     ?'<div data-ghost-details style="grid-column:1/-1;margin-top:8px;padding:8px;border-radius:10px;background:rgba(128,128,128,.09);border:1px solid var(--border-default,rgba(128,128,128,.20))">'
       +'<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px">'
-      +CARD_ORDER.map(id=>{
-        const t=CARD_THEMES[id];
-        const isSel=!isWall&&activeId===id;
+      +TRIAL_CHOICES.map(id=>{
+        const t=CARD_THEMES[id]||{color:'#71717a'};
+        const isSel=!isWall&&(activeId||'original')===id;
         const brief=platformBrief(platById.get(id),isSel,t.color);
         const tileStyle=CARD_TILE+(isSel
           ?'border:1px solid '+t.color+';color:inherit;--bg:color-mix(in srgb,'+t.color+' 14%,transparent);--hover:color-mix(in srgb,'+t.color+' 20%,transparent);font-weight:500'
@@ -571,20 +594,16 @@ function trialCard(callId,note,stopped=false,release='',meta={}){
       }).join('')
       +'</div></div>'
     :'';
-  const stopBtn=stopped?'':'<button data-ghost-action="trial:stop" data-ghost-restore-workspace data-ghost-pending-label="'+cardText(cl('stopping'))+'" aria-label="'+cardText(cl('stop'))+'" style="grid-column:3;grid-row:1;'+CARD_STOP+'">'+cardText(cl('stop'))+'</button>';
-  const cols=stopped?'minmax(0,1fr) auto':'minmax(0,1fr) auto auto';
   const activeRelease=hasRelease?release:'';
   const html=CARD_CSS
-    +'<div style="display:grid;grid-template-columns:'+cols+';align-items:center;column-gap:8px;padding:12px 14px;color:var(--text-primary);overflow-wrap:anywhere;'+CARD_FONT+';font-size:13px;line-height:1.45">'
-    +'<div style="grid-column:1;grid-row:1;font-size:14px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+cardText(title)+'</div>'
-    +'<div style="grid-column:2;grid-row:1">'+statusEl+'</div>'
-    +(note?'<div style="grid-column:1/-1;font-size:12px;color:var(--text-secondary);margin-top:3px">'+cardText(note)+'</div>':'')
-    +(activeRelease?'<div style="grid-column:1/-1">'+activeRelease+'</div>':'')
-    +(acts.length?'<div style="grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">'+acts.join('')+'</div>':'')
+    +'<div style="padding:12px 14px;color:var(--text-primary);overflow-wrap:anywhere;'+CARD_FONT+';font-size:13px;line-height:1.45">'
+    +'<div style="display:flex;align-items:center;gap:8px"><div style="font-size:14px;font-weight:600;min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+cardText(title)+'</div>'+statusEl+'</div>'
+    +(note?'<div style="font-size:12px;color:var(--text-secondary);margin-top:3px">'+cardText(note)+'</div>':'')
+    +activeRelease
+    +'<div'+(structured?' data-ghost-details':'')+' style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:10px">'+acts.join('')+'</div>'
     +drawerHtml
-    +stopBtn
     +'</div>';
-  const height=cardHeight({note,acts,releaseHtml:activeRelease,drawerCount:platformsOpen?CARD_ORDER.length:0});
+  const height=cardHeight({note,acts,releaseHtml:activeRelease,drawerCount:platformsOpen?TRIAL_CHOICES.length:0});
   return sendCardMsg({type:'card-update',v:2,callId,height,html});
 }
 
@@ -611,7 +630,7 @@ function sendCardMsg(msg) {
   }
   let resolveDone;
   const done = new Promise((resolve) => { resolveDone = resolve; });
-  const entry = { msg, done };
+  const entry = { msg, done, resolveDone };
   const timer = setTimeout(() => {
     if (cardQueued.get(id) !== entry) return;
     cardQueued.delete(id);
@@ -1098,7 +1117,7 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
   const {sessionId:session,callId,mobilePageId}=msg;
   const read=async refresh=>{
     const state=await worker('state',{session,refresh,wait:true});
-    if(!state.game||state.game.key!==expectedKey)throw fail('当前游戏已切换，请重新试玩。');
+    if(!state.game||state.game.key!==expectedKey)throw fail('当前游戏已切换，请重新试玩。','STALE');
     return state;
   };
   const button=(id,code,label,primary=!['show','refresh'].includes(code))=>{
@@ -1131,7 +1150,7 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
     const relHtml='<div data-ghost-details style="margin-top:9px;padding:8px;border-radius:10px;background:rgba(128,128,128,.09);border:1px solid var(--border-default,rgba(128,128,128,.20))">'
       +'<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px">'+rows+'</div></div>';
     const sub=cl('noteSelectPlat');
-    const meta={title:state.game.title,hasGame:true,platform:null,wall:false,platformsOpen:false,platforms:state.platforms,releaseHtml:relHtml,note:sub};
+    const meta={gameKey:expectedKey,title:state.game.title,hasGame:true,platform:null,wall:false,platformsOpen:false,platforms:state.platforms,releaseHtml:relHtml,note:sub};
     setCardMeta(callId,meta);
     return trialCard(callId,sub,false,relHtml,meta);
   }
@@ -1291,10 +1310,11 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
     +'<div data-ghost-details style="display:flex;gap:6px;flex-wrap:wrap;margin-top:'+(stepsHtml||note?'9px':'0')+'">'+actions.join('')+'</div></div>';
   const sub=p.name+' · '+(p.headline||'待处理')+(p.workId?' · '+p.workId:'');
   const meta={
+    gameKey:expectedKey,
     title:state.game.title,
     hasGame:true,
     platform:variant,
-    wall:false,
+    wall:cardMeta.get(callId)?.platform===variant && !!cardMeta.get(callId)?.wall,
     platformsOpen:false,
     platforms:state.platforms,
     releaseHtml:relHtml,
@@ -1321,6 +1341,7 @@ async function supersedePrevCard(session,callId,persistedPrev,persistedPrevList)
   if(sessionCards.size>100)sessionCards.delete(sessionCards.keys().next().value);
   for(const prevCallId of stale){
     cardMeta.delete(prevCallId);
+    cardQueued.get(prevCallId)?.resolveDone();
     cardQueued.delete(prevCallId);
     try{
       await cindy.send({
@@ -1330,17 +1351,51 @@ async function supersedePrevCard(session,callId,persistedPrev,persistedPrevList)
     }catch{}
   }
 }
+const activeTrials=new Set();
+async function readTrialCard(session,callId){
+  const existing=callId && cardMeta.get(callId);
+  const saved=await worker('trialSelection',{session,cardId:callId});
+  if(existing){
+    if(saved?.gameKey && existing.gameKey && saved.gameKey!==existing.gameKey)throw fail(cl('staleTrial'),'STALE');
+    return saved?.cardId ? {...existing,gameKey:saved.gameKey,title:saved.title,hasGame:saved.hasGame} : existing;
+  }
+  if(!saved?.cardId)return {};
+  if(callId && saved.cardId!==callId)throw fail(cl('staleTrial'),'STALE');
+  const platform=CARD_ORDER.includes(saved.variant)?saved.variant:null;
+  const meta={...saved,platform,note:saved.stopped?cl('noteStopped'):trialCaption(platform,saved.wall)};
+  setCardMeta(saved.cardId,meta);
+  sessionCards.set(session,new Set([saved.cardId]));
+  return meta;
+}
+
+async function showTrialSelection(session,callId,prev,variant,wall,{stopped=false,defer=false}={}){
+  const platform=CARD_ORDER.includes(variant)?variant:null;
+  const saved=await worker('trialSelection',{session,cardId:callId,gameKey:prev.gameKey,variant,wall,stopped});
+  if(sessionCards.has(session) && !sessionCards.get(session).has(callId))return;
+  const note=stopped?cl('noteStopped'):prev.hasGame===false?cl('noteNoGame'):trialCaption(platform,wall);
+  const next={...prev,...saved,platform,wall,stopped,platformsOpen:false,releaseHtml:'',pill:null,note};
+  setCardMeta(callId,next);
+  if(!defer)return trialCard(callId,note,stopped,'',next);
+}
+
+async function syncTrialSelection({session,gameKey,variant,wall}){
+  if(!session||!gameKey||!(variant==='original'||CARD_ORDER.includes(variant)))return;
+  if(activeTrials.has(session)||activeReleases.has(session))return;
+  const id=sessionCards.get(session)?.values().next().value;
+  const prev=await readTrialCard(session,id);
+  const callId=id||prev.cardId;
+  if(!callId||prev.gameKey!==gameKey||activeTrials.has(session)||activeReleases.has(session))return;
+  if(!prev.stopped && (prev.platform||'original')===variant && !!prev.wall===!!wall)return;
+  await showTrialSelection(session,callId,prev,variant,!!wall);
+}
+
 async function trialAction(msg) {
   const {sessionId:session,actionId,clickId,mobilePageId,callId}=msg;
-  if(session&&callId){
-    let set=sessionCards.get(session);
-    if(!set){set=new Set();sessionCards.set(session,set);}
-    set.add(callId);
-  }
+  const current=sessionCards.get(session);
   const ack=(status,note)=>clickId && cindy.send({type:'card-action-ack',clickId,status,note});
   const pubAct=/^pub:([0-9a-f]{16}):(bilibili|taptap|xiaohongshu|douyin|itch):([a-z_]+)$/.exec(actionId);
   if(session && pubAct) {
-    if(activeReleases.has(session))return ack('rejected','正在处理，请稍等。');
+    if(activeReleases.has(session)||activeTrials.has(session))return ack('rejected',cl('busyTrial'));
     activeReleases.add(session);
     try {
       await ack('accepted');
@@ -1353,7 +1408,7 @@ async function trialAction(msg) {
   }
   const release=/^release:([0-9a-f]{16}):(bilibili|taptap|xiaohongshu|douyin|itch):([a-z]+)$/.exec(actionId);
   if(session && release) {
-    if(activeReleases.has(session))return ack('rejected','正在处理，请稍等。');
+    if(activeReleases.has(session)||activeTrials.has(session))return ack('rejected',cl('busyTrial'));
     activeReleases.add(session);
     try {
       await ack('accepted');
@@ -1365,68 +1420,63 @@ async function trialAction(msg) {
     return;
   }
   if(!session || !/^trial:(original|open|wall|platforms|taptap|bilibili|xiaohongshu|douyin|itch|stop)$/.test(actionId)) return;
-  await ack('accepted');
+  if(current && !current.has(callId))return ack('rejected',cl('staleTrial'));
+  if(activeTrials.has(session)||activeReleases.has(session))return ack('rejected',cl('busyTrial'));
+  activeTrials.add(session);
   const kind=actionId.slice(6);
-  const prev=cardMeta.get(callId)||{};
   try {
+    await ack('accepted');
+    const prev=await readTrialCard(session,callId);
     if (kind==='stop') {
-      await worker('phone',{session,stop:true});
+      await worker('phone',{session,stop:true,gameKey:prev.gameKey});
       pendingTrials.delete(session);
-      channel.postMessage({type:'stopTrial',session});
-      const stopNote=cl('noteStopped');
-      const nextMeta={...prev,wall:false,platformsOpen:false,releaseHtml:'',pill:null,note:stopNote};
-      setCardMeta(callId,nextMeta);
-      await trialCard(callId,stopNote,true,'',nextMeta);
+      channel.postMessage({type:'stopTrial',session,gameKey:prev.gameKey});
+      await showTrialSelection(session,callId,prev,prev.platform||'original',false,{stopped:true});
     } else if (kind==='platforms') {
       const nextOpen=!prev.platformsOpen;
       let platforms=prev.platforms||null, title=prev.title||'', hasGame=prev.hasGame;
       if(nextOpen){
-        const state=await worker('state',{session}).catch(()=>null);
-        if(state){
-          platforms=state.platforms||platforms;
-          if(state.game?.title)title=state.game.title;
-          hasGame=Boolean(state.game);
-        }
+        const state=await worker('state',{session});
+        if(prev.gameKey && state?.game?.key!==prev.gameKey)throw fail(cl('staleTrial'),'STALE');
+        platforms=state?.platforms||platforms;
+        if(state?.game?.title)title=state.game.title;
+        hasGame=Boolean(state?.game);
       }
       const nextMeta={...prev,title,hasGame,platforms,platformsOpen:nextOpen};
       setCardMeta(callId,nextMeta);
-      const note=prev.note||(hasGame===false?cl('noteNoGame'):cl('noteDefault'));
+      const note=prev.note||(hasGame===false?cl('noteNoGame'):trialCaption(prev.platform,prev.wall));
       await trialCard(callId,note,false,nextOpen?'':(prev.releaseHtml||''),nextMeta);
     } else {
-      const wall=kind==='wall';
-      const variant=wall||kind==='open'
-        ?(prev.platform&&CARD_THEMES[prev.platform]?prev.platform:'original')
-        :kind;
-      if (mobilePageId) {
-        const {url,gameKey}=await worker('phone',{session,variant,wall});
-        const opened=await cindy.preview({url,mobilePageId});
-        if(!opened?.ok) throw fail(opened?.errorCode==='RATE_LIMITED'?'请隔 5 秒后再打开。':'暂时无法在这台设备打开预览。');
-        await releaseCard(msg,variant,gameKey);
+      const switching=kind!=='open' && kind!=='wall';
+      const wall=kind==='wall' || (switching && !!prev.wall);
+      const variant=switching ? kind : prev.platform||'original';
+      if (mobilePageId && prev.hasGame!==false) {
+        const {url,gameKey}=await worker('phone',{session,variant,wall,gameKey:prev.gameKey,locale:uiLocale});
+        const opened=await cindy.preview({url,mobilePageId,computer:{url,sessionId:session,slot:'game-publisher',reuseExisting:true,reload:true,pauseWhenHidden:true}});
+        if(!opened?.ok)throw fail(cl(opened?.errorCode==='RATE_LIMITED'?'retryTrial':'failedTrial'));
+        const release=switching && !wall;
+        pendingTrials.delete(session);
+        await showTrialSelection(session,callId,{...prev,gameKey,hasGame:true},variant,wall,{defer:release});
+        channel.postMessage({type:'trialMirror',session,gameKey,variant,wall});
+        if(release){
+          try { await releaseCard(msg,variant,gameKey); }
+          catch(error){
+            if(error.code==='STALE')throw error;
+            const next=cardMeta.get(callId);
+            if(next)await trialCard(callId,next.note,false,'',next);
+            throw error;
+          }
+        }
       } else {
         const opened=await cindy.taskView({sessionId:session});
-        if(!opened?.ok) throw fail('暂时无法打开工作台。');
-        if(prev.hasGame!==false||kind!=='open')requestTrial(session,variant,wall);
-        const theme=CARD_THEMES[variant]||null;
-        const msgNote=wall
-          ?(uiLocale==='en'?`Opened ${theme?platLabel(variant,true)+' ':''}5-device comparison in the side workbench`
-            :uiLocale==='ja'?`右側ワークベンチで${theme?platLabel(variant,true)+' ':''}5画面比較を開きました`
-            :uiLocale==='ko'?`오른쪽 워크벤치에서 ${theme?platLabel(variant,true)+' ':''}5화면 비교를 열었습니다`
-            :'已在右侧工作台打开'+(theme?' '+theme.short+' ':'')+'五屏对比视图')
-          :theme
-            ?(uiLocale==='en'?`Active: ${platLabel(variant)} · Select Platforms to switch`
-              :uiLocale==='ja'?`選択中：${platLabel(variant)} · 「プラットフォーム切替」で切替`
-              :uiLocale==='ko'?`현재: ${platLabel(variant)} · 「플랫폼 전환」으로 전환`
-              :'当前：'+theme.name+' · 点「切换平台」可切五端')
-            :prev.hasGame===false&&kind==='open'
-              ?cl('noteNoGame')
-              :cl('noteDefault');
-        const nextMeta={...prev,platform:theme?variant:kind==='original'?null:prev.platform||null,wall,platformsOpen:false,releaseHtml:'',pill:null,note:msgNote};
-        setCardMeta(callId,nextMeta);
-        await trialCard(callId,msgNote,false,'',nextMeta);
+        if(!opened?.ok)throw fail(cl('failedTrial'));
+        if(prev.hasGame!==false||kind!=='open')requestTrial(session,variant,wall,prev.gameKey);
+        await showTrialSelection(session,callId,prev,variant,wall);
       }
     }
     await ack('done');
   } catch(error) { await ack('rejected',String(error.message).slice(0,180)); }
+  finally { activeTrials.delete(session); }
 }
 
 async function tool(msg) {
@@ -1444,7 +1494,7 @@ async function tool(msg) {
   let snapshot = null;
   let prevCardId = null;
   let prevCardIds = [];
-  const cardParam = msg.tool === 'open_workbench' ? { cardId: msg.callId } : {};
+  const cardParam = msg.tool === 'open_workbench' ? { cardId: msg.callId, preview: preview || 'original' } : {};
   const current = async () => {
     if(msg.tool==='open_workbench' && sample){
       const res=await worker('sample',{session,...cardParam},msg.callId);
@@ -1489,18 +1539,11 @@ async function tool(msg) {
   if(msg.tool==='open_workbench'){
     const opened = await cindy.taskView({ sessionId: session });
     if (!opened?.ok) throw fail(opened?.message || '没能打开工作台。', opened?.errorCode);
-    if(preview && game)requestTrial(session,preview,false);
+    if(preview && game)requestTrial(session,preview,false,game.key);
     else channel.postMessage({ type: 'changed', session });
     const activePlatform=game&&CARD_THEMES[preview]?preview:null;
-    const note=!game
-      ?cl('noteNoGame')
-      :activePlatform
-        ?(uiLocale==='en'?`Active: ${platLabel(activePlatform)} · Select Play or Platforms to publish`
-          :uiLocale==='ja'?`選択中：${platLabel(activePlatform)} · 「プレイ」または「プラットフォーム切替」で公開`
-          :uiLocale==='ko'?`현재: ${platLabel(activePlatform)} · 「플레이」 또는 「플랫폼 전환」으로 배포`
-          :'当前：'+CARD_THEMES[activePlatform].name+' · 点「试玩」体验或「切换平台」发布')
-        :cl('noteDefault');
-    const meta={title:game?.title||'',hasGame:Boolean(game),platform:activePlatform,wall:false,platformsOpen:false,releaseHtml:'',platforms:snapshot?.platforms||null,note};
+    const note=game?trialCaption(activePlatform,false):cl('noteNoGame');
+    const meta={gameKey:game?.key,title:game?.title||'',hasGame:Boolean(game),platform:activePlatform,wall:false,platformsOpen:false,releaseHtml:'',platforms:snapshot?.platforms||null,note};
     setCardMeta(msg.callId,meta);
     await supersedePrevCard(session,msg.callId,prevCardId,prevCardIds);
     await trialCard(msg.callId,note,false,'',meta);

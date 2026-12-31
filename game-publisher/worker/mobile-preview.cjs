@@ -1,5 +1,6 @@
 'use strict';
 
+const { playStartup } = require('./runtime-check.cjs');
 const MOBILE_SDK_FILE = '__gp_mobile_sdk.js';
 const POSTER_MAX_BYTES = 300 * 1024;
 const POSTER_CANDIDATES = [
@@ -55,11 +56,12 @@ function pickPoster(files) {
   return null;
 }
 
-function mobileTitle(title, variant, wall) {
+function mobileTitle(title, variant, wall, locale) {
   const base = String(title || '游戏发行台').trim() || '游戏发行台';
   const meta = VARIANT_META[variant];
+  const sizes = WALL_TEXT[locale]?.[0] || WALL_TEXT['zh-CN'][0];
   const suffix = wall
-    ? (meta ? ` · ${meta.short} 多屏` : ' · 多屏')
+    ? (meta ? ` · ${meta.short} ${sizes}` : ` · ${sizes}`)
     : (meta ? ` · ${meta.name}` : '');
   return (base + suffix).slice(0, 80);
 }
@@ -279,21 +281,110 @@ function buildMobileSdk({ viewportSource, platformsSource, variant, gameKey, cus
   return '(() => {\n' + viewportSource + '\n' + patchedPlatforms + '\n' + mobileHudScript(variant) + '\n})();';
 }
 
-function mobileWall({ title = '游戏发行台', variant = 'original' } = {}) {
+const WALL_TEXT = {
+  'zh-CN': ['多屏','单屏试玩','切换屏幕尺寸','当前手机视口','进入全屏真机试玩','此处无法嵌入游戏。可在手机上全屏试玩，或在电脑工作台同时对比五种尺寸。',['小屏','标准','大屏','折叠','横屏']],
+  en: ['5 sizes','Play','Screen size','Current viewport','Play fullscreen','This preview cannot embed the game. Play fullscreen here or compare five sizes on your computer.',['Small','Phone','Large','Fold','Wide']],
+  ja: ['5画面','プレイ','画面サイズ','現在の画面','全画面でプレイ','ゲームを埋め込めません。全画面でプレイするか、PC で5つのサイズを比較できます。',['小型','標準','大型','折畳','横向き']],
+  ko: ['5화면','플레이','화면 크기','현재 화면','전체 화면 플레이','게임을 삽입할 수 없습니다. 전체 화면으로 플레이하거나 컴퓨터에서 5가지 크기를 비교하세요.',['소형','기본','대형','폴더블','가로']],
+};
+
+function wallClient(presets) {
+  const main=document.querySelector('main'), tabs=document.querySelector('.tabs');
+  const list=document.querySelector('.fb-list'), viewport=document.getElementById('fb-vp');
+  const compact=matchMedia('(max-width:680px), (max-height:500px)');
+  const screens=[];
+  let active=1;
+  const updateViewport=()=>{viewport.textContent=innerWidth+' × '+innerHeight;};
+  updateViewport();
+  addEventListener('resize',updateViewport);
+  function fallback() {
+    document.body.classList.add('no-frames');
+    for(const screen of screens)screen.frame.remove();
+  }
+  addEventListener('securitypolicyviolation',event=>{
+    if(event.effectiveDirective==='frame-src'||event.effectiveDirective==='child-src')fallback();
+  });
+  function sync() {
+    for(const [index,screen] of screens.entries()){
+      const {frame,section,button,messages}=screen;
+      const selected=index===active;
+      section.classList.toggle('active',selected);
+      button.setAttribute('aria-pressed',String(selected));
+      const visible=!compact.matches||selected;
+      if(visible && !frame.isConnected && !document.body.classList.contains('no-frames')){
+        frame.src='./index.html';
+        section.lastElementChild.append(frame);
+        if(!frame.contentWindow){fallback();return;}
+      }
+      const on=visible && !document.hidden;
+      if(!screen.ready || !messages || screen.running===on)continue;
+      screen.running=on;
+      const run=messages.find(m=>m.type==='run');
+      frame.contentWindow?.postMessage({...run,on},'*');
+    }
+  }
+  for(const [index,{name,width,height,messages}] of presets.entries()){
+    const label=name+' · '+width+' × '+height;
+    const item=document.createElement('div');
+    item.className='fb-item';
+    item.textContent=label;
+    list.append(item);
+    const button=document.createElement('button');
+    button.type='button';
+    button.textContent=name;
+    button.setAttribute('aria-label',label);
+    button.onclick=()=>{active=index;sync();};
+    tabs.append(button);
+    const section=document.createElement('section'), caption=document.createElement('b'), stage=document.createElement('div');
+    const frame=document.createElement('iframe');
+    frame.width=width;
+    frame.height=height;
+    frame.title=caption.textContent=label;
+    stage.className='stage';
+    section.append(caption,stage);
+    main.append(section);
+    const screen={frame,section,button,messages,ready:false,running:false};
+    screens.push(screen);
+    frame.addEventListener('load',()=>{
+      if(!frame.isConnected || !frame.contentWindow)return;
+      if(messages){
+        screen.running=!document.hidden && (!compact.matches||index===active);
+        for(const m of messages)frame.contentWindow.postMessage(m.type==='run'?{...m,on:screen.running}:m,'*');
+      }
+      screen.ready=true;
+    });
+    new ResizeObserver(()=>{
+      const scale=Math.min((stage.clientWidth-8)/width,(stage.clientHeight-8)/height);
+      if(scale>0)frame.style.transform='translate(-50%,-50%) scale('+scale+')';
+    }).observe(stage);
+  }
+  compact.addEventListener('change',sync);
+  document.addEventListener('visibilitychange',sync);
+  sync();
+}
+
+function mobileWall({ title = '游戏发行台', variant = 'original', locale = 'zh-CN' } = {}) {
+  const lang=Object.hasOwn(WALL_TEXT,locale)?locale:'zh-CN';
+  const [wall,single,sizes,current,play,info,names]=WALL_TEXT[lang];
   const meta = VARIANT_META[variant];
   const accent = meta?.color || '#0f9f94';
-  const heading = escapeHtml(mobileTitle(title, variant, true));
-  const sub = meta ? `${escapeHtml(meta.name)} · 五屏尺寸参考` : '五屏尺寸参考';
-  return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+  const heading = escapeHtml(title);
+  const sub = meta ? escapeHtml(meta.name)+' · '+wall : wall;
+  const presets=[['small',320,568],['phone',390,844],['large',430,932],['fold',626,890],['wide',890,626,84]]
+    .map(([id,width,height,strip],i)=>({
+      name:names[i],width,height,
+      messages:variant==='taptap'?playStartup({id,width,height,strip},'human',id):null,
+    }));
+  return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8">`
     + '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
     + `<title>${heading}</title><style>`
     + `:root{color-scheme:light dark;--bg:#f5f5f7;--card:#ffffff;--soft:rgba(0,0,0,.04);--text:#18181b;--mute:#71717a;--edge:rgba(0,0,0,.09);--accent:${accent};--dot:rgba(0,0,0,.06)}`
     + '@media(prefers-color-scheme:dark){:root{--bg:#111114;--card:#1c1c21;--soft:rgba(255,255,255,.06);--text:#f4f4f5;--mute:#a1a1aa;--edge:rgba(255,255,255,.12);--dot:rgba(255,255,255,.06)}}'
     + '*{box-sizing:border-box}html,body{margin:0;min-height:100%}body{background:var(--bg);background-image:radial-gradient(var(--dot) 1px,transparent 1px);background-size:18px 18px;color:var(--text);font:13.5px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;padding-bottom:max(18px,env(safe-area-inset-bottom,0px))}'
     + 'header{position:sticky;top:0;z-index:4;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:max(10px,env(safe-area-inset-top,0px)) max(108px,env(safe-area-inset-right,0px)) 10px max(14px,env(safe-area-inset-left,0px));background:color-mix(in srgb,var(--card) 92%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-bottom:1px solid var(--edge)}'
-    + '.head-text{min-width:0}header strong{display:block;font-size:14px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}header span{display:block;font-size:11.5px;color:var(--mute)}'
-    + '.cta{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 14px;border-radius:999px;background:var(--accent);color:#fff;font-size:12.5px;font-weight:600;text-decoration:none;white-space:nowrap}'
-    + '.tabs{display:none;gap:6px;padding:10px 12px 0;overflow-x:auto;-webkit-overflow-scrolling:touch}.tabs button{appearance:none;border:1px solid var(--edge);background:var(--card);color:var(--mute);padding:6px 11px;border-radius:999px;font:500 12px/1.2 inherit;white-space:nowrap;cursor:pointer}.tabs button.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,var(--card));color:var(--text);font-weight:600}'
+    + '.head-text{min-width:0}header strong{display:block;font-size:14px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}header span{display:block;font-size:11.5px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
+    + '.cta{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 14px;border-radius:999px;min-height:38px;background:var(--text);color:var(--card);font-size:12.5px;font-weight:600;text-decoration:none;white-space:nowrap}'
+    + '.tabs{display:none;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;padding:8px 10px 0}.tabs button{appearance:none;border:0;background:transparent;color:var(--mute);padding:4px 1px;border-radius:10px;font:inherit;font-size:12px;min-height:40px;cursor:pointer}.tabs button[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 16%,var(--card));box-shadow:inset 0 0 0 1px var(--accent);color:var(--text);font-weight:600}'
     + 'main{display:grid;gap:10px;padding:12px;grid-template-columns:repeat(6,1fr)}'
     + 'section{grid-column:span 2;min-width:0;background:var(--card);border:1px solid var(--edge);border-radius:14px;padding:10px;box-shadow:0 2px 10px rgba(0,0,0,.04)}'
     + 'section:nth-child(n+4){grid-column:span 3}section b{display:block;font-size:11.5px;font-weight:600;color:var(--mute);margin-bottom:8px;text-align:center;font-variant-numeric:tabular-nums}'
@@ -301,43 +392,21 @@ function mobileWall({ title = '游戏发行台', variant = 'original' } = {}) {
     + 'iframe{position:absolute;top:50%;left:50%;border:none;border-radius:16px;box-shadow:0 0 0 1px var(--edge),0 8px 20px rgba(0,0,0,.14)}'
     + '.fallback{display:none;max-width:460px;margin:14px auto;padding:0 14px;flex-direction:column;gap:12px}'
     + '.fb-card{background:var(--card);border:1px solid var(--edge);border-radius:16px;padding:16px;display:flex;flex-direction:column;gap:12px}'
-    + '.fb-card h2{margin:0;font-size:15px;font-weight:650}.fb-card p{margin:0;font-size:12.5px;color:var(--mute);line-height:1.55}'
+    + '.fb-card p{margin:0;font-size:12.5px;color:var(--mute);line-height:1.55}'
     + '.fb-now{display:flex;align-items:center;justify-content:space-between;padding:9px 12px;border-radius:10px;background:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}'
     + '.fb-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}'
     + '.fb-item{padding:10px 11px;border-radius:11px;background:var(--soft);border:1px solid var(--edge);display:flex;flex-direction:column;gap:3px}'
-    + '.fb-item strong{font-size:12.5px}.fb-item span{font-size:11.5px;color:var(--mute);font-variant-numeric:tabular-nums}'
+    + ''
     + '.fb-cta{width:100%;padding:11px 16px;font-size:14px;border-radius:12px}'
-    + '@media(max-width:680px){.tabs{display:flex}main{grid-template-columns:1fr}section,section:nth-child(n+4){grid-column:auto;display:none}section.active{display:block}section .stage{height:calc(100vh - 180px);min-height:360px}}'
+    + '@media(max-width:680px),(max-height:500px){.tabs{display:grid}main{grid-template-columns:1fr;padding:8px 10px}section,section:nth-child(n+4){grid-column:auto;display:none;padding:8px}section.active{display:block}section .stage{height:calc(100vh - 190px);height:calc(100dvh - 185px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));min-height:180px}}'
+    + '@media(max-height:500px){header{position:static}.tabs{padding-top:2px}main{padding-top:4px}section .stage{height:calc(100dvh - 165px - env(safe-area-inset-bottom,0px));min-height:130px}}'
     + 'body.no-frames .tabs,body.no-frames main{display:none}body.no-frames .fallback{display:flex}'
     + '</style></head><body>'
-    + `<header><div class="head-text"><strong>${heading}</strong><span>${sub}</span></div><a class="cta" href="./index.html">单屏试玩</a></header>`
-    + '<nav class="tabs" aria-label="切换屏幕尺寸"></nav>'
-    + '<main></main>'
-    + '<div class="fallback"><div class="fb-card">'
-    + '<h2>真机全屏试玩更清晰</h2>'
-    + '<p>手机端安全沙盒不允许嵌套五屏 iframe。直接进入全屏即可体验当前真机尺寸与安全区，五屏同屏对比可在电脑右侧工作台查看。</p>'
-    + '<div class="fb-now"><span>当前手机视口</span><strong id="fb-vp">--</strong></div>'
-    + '<a class="cta fb-cta" href="./index.html">进入全屏真机试玩</a>'
-    + '<div class="fb-list"></div>'
-    + '</div></div>'
-    + '<script>'
-    + 'const PRESETS=[["小屏手机",320,568],["主流手机",390,844],["大屏手机",430,932],["折叠屏",626,890],["横屏",890,626]];'
-    + 'const main=document.querySelector("main"),tabs=document.querySelector(".tabs"),fbList=document.querySelector(".fb-list"),fbVp=document.getElementById("fb-vp");'
-    + 'const updateVp=()=>{if(fbVp)fbVp.textContent=innerWidth+"×"+innerHeight+" · @"+(Math.round((devicePixelRatio||1)*10)/10)+"x";};'
-    + 'updateVp();addEventListener("resize",updateVp);'
-    + 'for(const [name,w,h] of PRESETS){const d=document.createElement("div");d.className="fb-item";d.innerHTML="<strong>"+name+"</strong><span>"+w+" × "+h+"</span>";fbList.append(d);}'
-    + 'const probe=document.createElement("iframe");probe.style.display="none";document.body.append(probe);'
-    + 'const framesBlocked=!probe.contentWindow;probe.remove();'
-    + 'if(framesBlocked){document.body.classList.add("no-frames");}else{'
-    + 'let active=1;const sections=[],btns=[];'
-    + 'const activate=(idx)=>{active=idx;sections.forEach((s,i)=>s.classList.toggle("active",i===idx));btns.forEach((b,i)=>b.classList.toggle("on",i===idx));};'
-    + 'PRESETS.forEach(([name,w,h],i)=>{'
-    + 'const b=document.createElement("button");b.type="button";b.textContent=name;b.onclick=()=>activate(i);tabs.append(b);btns.push(b);'
-    + 'const s=document.createElement("section"),lbl=document.createElement("b"),v=document.createElement("div"),f=document.createElement("iframe");'
-    + 'lbl.textContent=name+" · "+w+"×"+h;v.className="stage";f.width=w;f.height=h;f.src="./index.html";v.append(f);s.append(lbl,v);main.append(s);sections.push(s);'
-    + 'new ResizeObserver(()=>{const cw=Math.max(1,v.clientWidth-10),ch=Math.max(1,v.clientHeight-10);f.style.transform="translate(-50%,-50%) scale("+Math.min(cw/w,ch/h)+")";}).observe(v);'
-    + '});activate(active);}'
-    + '</script></body></html>';
+    + `<header><div class="head-text"><strong>${heading}</strong><span>${sub}</span></div><a class="cta" href="./index.html">${single}</a></header>`
+    + `<nav class="tabs" aria-label="${sizes}"></nav><main></main>`
+    + `<div class="fallback"><div class="fb-card"><p>${info}</p><div class="fb-now"><span>${current}</span><strong id="fb-vp">--</strong></div>`
+    + `<a class="cta fb-cta" href="./index.html">${play}</a><div class="fb-list"></div></div></div>`
+    + `<script>(${wallClient.toString()})(${JSON.stringify(presets)})</script></body></html>`;
 }
 
 module.exports = {
