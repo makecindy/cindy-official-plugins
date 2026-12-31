@@ -174,8 +174,14 @@ function call(method, params = {}, { timeout = 60_000 } = {}) {
   return new Promise((resolve, reject) => {
     const message = { type: 'request', reqId, method, params: { ...params, session } };
     // Keep QR images, account details and review receipts out of other task views.
-    const replies = ['redPoll','redForm','redResult','redReviewStatus','managePlay','itchListing'].includes(method) ? new BroadcastChannel('game-publisher-red-'+reqId) : null;
-    if (replies) replies.onmessage = ({data}) => pending.get(reqId)?.done(data);
+    const replies = ['redPoll','redForm','redResult','redReviewStatus','managePlay','itchListing','data','playerReport'].includes(method) ? new BroadcastChannel('game-publisher-red-'+reqId) : null;
+    // Send report contents only to the waiting request channel.
+    if (method === 'playerReport') delete message.params.report;
+    if (replies) replies.onmessage = ({data}) => {
+      if (method === 'playerReport' && data.type === 'report-ready') {
+        replies.postMessage({ type: 'report-content', report: params.report });
+      } else pending.get(reqId)?.done(data);
+    };
     const repeat = setInterval(() => { wake(); channel.postMessage(message); }, 900);
     const finish = (done) => { clearInterval(repeat); clearTimeout(timer); replies?.close(); pending.delete(reqId); done(); };
     const timer = setTimeout(() => finish(() => reject(new Error('Cindy 没有回应，请稍后再试。'))), timeout);
@@ -214,8 +220,8 @@ function button(label, work, { kind = '', image = null, title = null } = {}) {
   return el('button', { class: kind, title, 'aria-label': !label && title ? title : null, onclick: (e) => attempt(e.currentTarget, work) }, image && icon(image), label);
 }
 
-const askCindy = async (platform, task, issues) => {
-  await call('ask', { platform, task, issues: issues?.map(({ level, title, detail, file }) => ({ level, title, detail, file })).slice(0, 20) });
+const askCindy = async (platform, task, issues, selection) => {
+  await call('ask', { platform, task, selection, issues: issues?.map(({ level, title, detail, file }) => ({ level, title, detail, file })).slice(0, 20) });
   toast('已经告诉 Cindy，请看左边的对话。');
 };
 

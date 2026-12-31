@@ -106,7 +106,11 @@ const methods = {
   xhsCapabilities: (p) => service.xhsCapabilities(p.session,p.gameKey),
   materials: (p) => service.materials(p.session,p),
   thumb: (p) => service.saveThumb(p.session, p.image),
-  data: (p) => service.data(p.session, { platform: p.platform || 'taptap', days: p.days, demo: p.demo === true, refresh: p.refresh === true }),
+  data: (p) => service.data(p.session, {
+    platform: p.platform, days: p.days, workId: p.workId, gameKey: p.gameKey, report: p.report,
+    listWorks: p.listWorks === true, page: p.page, demo: p.demo === true, refresh: p.refresh === true,
+  }),
+  playerReport: (p) => service.playerData.report(p.session, p),
   history: (p) => service.liveVersions(p.session,p.gameKey),
   playPublishPrepare: p => service.publishSession(p.session,{platform:'taptap',gameKey:p.gameKey,step:'publish',title:p.title,submitForReview:p.submitForReview===true},true),
   playPublishFinish: p => service.finishPublication(p.session,p.ticket),

@@ -42,7 +42,7 @@ function plot(items, { height, width, format }) {
   const unit = 10 ** Math.floor(Math.log10(max));
   const ceiling = [1, 2, 2.5, 5, 10].map((n) => n * unit).find((n) => n >= max);
   const slot = (width - 44) / items.length;
-  const wide = Math.min(24, slot - 2);
+  const wide = Math.min(24, Math.max(slot * 0.66, slot - 2));
   const y = (v) => base - (v / ceiling) * (base - top);
   const every = Math.max(1, Math.ceil(46 / slot));
   const chart = svg('svg', { viewBox: `0 0 ${width} ${height}`, class: 'columns', role: 'img', 'aria-label': items.map((i) => `${i.name} ${format(i.value)}`).join('，') });
@@ -55,7 +55,7 @@ function plot(items, { height, width, format }) {
     const r = Math.min(4, h, wide / 2);
     const group = svg('g', { class: 'column', tabindex: 0 }, svg('rect', { x: 44 + slot * i, y: top, width: slot, height: base - top, fill: 'transparent' }),
       svg('path', { d: `M${x},${base}V${base - h + r}q0,${-r} ${r},${-r}H${x + wide - r}q${r},0 ${r},${r}V${base}Z` }));
-    tip(group, [item.name, ...item.tip]);
+    tip(group, [item.name, ...(item.tip || [format(item.value)])]);
     chart.append(group);
     if (i % every === 0) chart.append(Object.assign(svg('text', { x: 44 + slot * i + slot / 2, y: height - 5, 'text-anchor': 'middle' }), { textContent: item.name }));
   });
@@ -90,7 +90,7 @@ function flow(steps) {
     upper += `${i ? 'L' : 'M'}${x},${50 - h}L${x + w * 0.55},${50 - h}C${x + w * 0.8},${50 - h} ${x + w * 0.8},${50 - next} ${x + w},${50 - next}`;
     lower = `L${x + w},${50 + next}C${x + w * 0.8},${50 + next} ${x + w * 0.8},${50 + h} ${x + w * 0.55},${50 + h}L${x},${50 + h}${lower}`;
   });
-  const cells = list.map(([name, v], i) => tip(el('div', { class: `flow-step ${i === worst && lost[i] ? 'worst' : ''}`, tabindex: 0 }, el('span', {}, name), num(v, count), el('small', {}, i ? `留下 ${percent(v / list[i - 1][1])}` : '全部')),
+  const cells = list.map(([name, v], i) => tip(el('div', { class: `flow-step ${i === worst && lost[i] ? 'worst' : ''}`, tabindex: 0 }, el('span', {}, name), num(v, count), el('small', {}, i ? `留下 ${percent(list[i - 1][1] ? v / list[i - 1][1] : null)}` : '全部')),
     [name, count(v), i ? `这一步走掉 ${count(lost[i])}` : '从这里开始', i ? `占最开始的 ${percent(v / top)}` : ''].filter(Boolean)));
   return el('div', { class: 'flow', style: `--n:${n}` }, svg('svg', { viewBox: `0 0 ${n * 100} 100`, preserveAspectRatio: 'none', 'aria-hidden': 'true' }, svg('path', { d: `${upper}${lower}Z` })), el('div', { class: 'flow-steps' }, ...cells),
     worst > 0 && lost[worst] ? el('p', { class: 'flow-note' }, `走掉最多的一步：${list[worst - 1][0]} → ${list[worst][0]}，少了 ${count(lost[worst])}`) : '');

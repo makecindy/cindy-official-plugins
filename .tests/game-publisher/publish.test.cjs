@@ -415,7 +415,8 @@ test('B 站数据：按作品读取，未结算的留存不当成 0', async () =
   assert.equal((await service.data(S, { platform: 'bilibili', days: 7, refresh: true })).state, 'error');
   setMode({ toy: { statsFail: true } });
   assert.equal((await service.data(S, { platform: 'bilibili', days: 7, refresh: true })).state, 'error');
-  await assert.rejects(service.data(S, { platform: 'xiaohongshu' }), code('NO_DATA'));
+  assert.equal((await service.data(S, { platform: 'xiaohongshu' })).state, 'external');
+  await assert.rejects(service.data(S, { platform: 'other' }), code('NO_DATA'));
 });
 
 test('游戏自带封面时直接用它，换游戏后仍能在列表里看到', async () => {
@@ -1347,7 +1348,7 @@ test('抖音小站 CLI 状态机：40380 白名单未开通与未登录自动降
   assert.equal(pub.workId,'dy-task-88');
   const publishCall=calls().filter(c=>c.name==='douyin-interact-bridge-cli'&&c.args[0]==='publish').at(-1);
   assert.ok(publishCall.args.includes('--task')&&publishCall.args.includes('dy-task-88'));
-  await assert.rejects(service.data(S,{platform:'douyin'}),code('NO_DATA'));
+  assert.equal((await service.data(S,{platform:'douyin'})).state,'external');
 
   put('game.js','window.dy?.watchSafeArea?.(()=>{});console.log(2);');
   const up2=await service.publishSession(S,{platform:'douyin'});

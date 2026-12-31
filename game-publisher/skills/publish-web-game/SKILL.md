@@ -57,5 +57,5 @@ Play Studio 全量能力（愿望立项、多屏、封面、自检、测试链�
 ## 其他常用能力
 
 - **原版通用问题**：直接修改原游戏目录，并用 `check_game({})` / `verify_runtime({ platform: "original" })` 验证。
-- **玩家数据与评论**：`get_game_data({ platform, days })` 支持 `taptap` 与 `bilibili`（小红书与抖音暂不支持；玩家评论仅作反馈资料）。
+- **玩家数据与评论**。`get_game_data` 用 `workId` 或 `listWorks` 查 Play、B 站和 itch.io（累计）。小红书和抖音小站读手动导入的日报。注明范围和缺项，评论仅作反馈。
 - **可视化试玩与对比**：仅当用户想亲自试玩、看多端对比或启动 TapTap 深度官方实测时，调用 `open_workbench({ dir, preview: platform })`。

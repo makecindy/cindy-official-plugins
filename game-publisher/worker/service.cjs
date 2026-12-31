@@ -15,7 +15,8 @@ const { Preview } = require('./preview.cjs');
 const { runRuntimeCheck, convertPlayCover, closeSharedBrowser, DEVICES, resolveLayout, resolvePlaywrightPath, resolveBrowserExecutable } = require('./runtime-check.cjs');
 const { cindyPrompt } = require('./prompts.cjs');
 const { analyseFiles, Versions } = require('./library.cjs');
-const { normalizeStats, sampleStats, normalizeToyStats, sampleToyStats, normalizeQuality } = require('./insight.cjs');
+const { PlayerData } = require('./player-data.cjs');
+const { normalizeQuality } = require('./insight.cjs');
 const { qr } = require('./qr.cjs');
 const { startPlatformLogin, openUrlInSystem, validateOAuthUrl } = require('./oauth-login.cjs');
 const { describeToolInstall, installPlatformTool } = require('./tool-installer.cjs');
@@ -24,7 +25,6 @@ const PLATFORMS = ['bilibili', 'taptap', 'xiaohongshu', 'douyin', 'itch'].map((i
 const byId = new Map(PLATFORMS.map((p) => [p.id, p]));
 const STATUS_TTL = 120_000;
 const TICKET_TTL = 150_000;
-const STATS_TTL = 180_000;
 const SHARE_MS = 30 * 60_000;
 const { UserError } = F;
 
@@ -68,6 +68,7 @@ class Service {
     this.running = new Map();
     this.building = new Map();
     this.stats = new Map();
+    this.playerData = new PlayerData(this);
     this.quality = new Map();
     this.preview = new Preview({
       loadFiles: (key, variant) => this.variantFiles(this.gameByKey(key), variant),
@@ -1661,29 +1662,8 @@ class Service {
     return typeof value.game === 'string' ? { id: value.game, dir: path.dirname(file), url, base: typeof value.base === 'string' ? value.base : null } : null;
   }
 
-  async data(session, { platform = 'taptap', days = 7, demo = false, refresh = false } = {}) {
-    if (!['taptap', 'bilibili'].includes(platform)) throw new UserError('这个平台还不能在这里看数据。', 'NO_DATA');
-    const toy = platform === 'bilibili';
-    const game = this.requireGame(session);
-    const range = [1, 7, 30].includes(days) ? days : 7;
-    if (demo) return { state: 'ready', data: toy ? sampleToyStats(range) : sampleStats(range) };
-    const workId = toy ? V.readConfig(game).platforms?.bilibili?.workId : null;
-    const work = toy ? workId && { id: String(workId) } : this.workState(game);
-    const status = await this.status(platform, refresh);
-    if (!status.installed) return { state: 'install' };
-    if (status.loggedIn === false) return { state: 'login' };
-    if (!work) return { state: 'unpublished' };
-    if (status.loggedIn !== true) return { state: 'error', message: status.detail || '暂时查不到登录状态。' };
-    const id = `${platform}/${work.id}/${range}/${status.account || ''}`;
-    const hit = this.stats.get(id);
-    if (!refresh && hit && this.now() - hit.at < STATS_TTL) return hit.value;
-    const result = await T.run(status.tool, toy ? ['stats', work.id, '--days', String(range), '--json'] : ['stats', '--game', work.id, '--days', String(range), '--all', '--json'], { timeoutMs: 90_000 });
-    if (result.code !== 0 || !result.json) return { state: 'error', message: T.messageOf(result) || '没有取到数据，请稍后再试。' };
-    const data = toy ? normalizeToyStats(result.json, range) : normalizeStats(result.json);
-    if (!data) return { state: 'error', message: 'B 站返回的数据格式和预期不同，暂时无法显示。' };
-    const value = { state: 'ready', data: { ...data, at: new Date(this.now()).toISOString() } };
-    this.stats.set(id, { at: this.now(), value });
-    return value;
+  data(session, options) {
+    return this.playerData.read(session, options);
   }
 
   async liveVersions(session, key) {
@@ -2020,6 +2000,7 @@ class Service {
     const exec = id === 'douyin' && platform.runCli ? platform.runCli : T.run;
     const res = await exec(tool, ['logout', '--json'], { cwd: game.dir, timeoutMs: 30_000 });
     this.statuses.delete(this.statusKey(id, game.dir));
+    for (const [key, item] of this.stats) if (item.platform === id) this.stats.delete(key);
     if (res.code !== 0 && !/未登录|not logged|not signed|anonymous/i.test(T.messageOf(res))) {
       throw new UserError(T.messageOf(res) || `退出${platform.name}登录失败。`, 'LOGOUT_FAILED');
     }
@@ -2215,7 +2196,7 @@ class Service {
         if (key === platform || key.startsWith(`${platform}:`)) this.statuses.delete(key);
       }
       for (const key of [...this.stats.keys()]) {
-        if (key.includes(`/${platform}/`)) this.stats.delete(key);
+        if (this.stats.get(key)?.platform === platform) this.stats.delete(key);
       }
       const game = session ? this.current(session) : null;
       if (game && platform === 'douyin') {

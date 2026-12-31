@@ -3,25 +3,37 @@ const number = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const text = (v, max = 200) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max) : '');
 const ratio = (a, b) => (number(a) !== null && b > 0 ? a / b : null);
 const TOTALS = ['impressions', 'skips', 'took', 'takeovers', 'players', 'back', 'actors', 'rounds', 'effectivePlayers', 'deepPlayers', 'longPlayers', 'heavyPlayers',
-  'medianPlayerPlay', 'corePlayerPlay', 'medianVisitPlay', 'playSec', 'fails', 'preReadySkips', 'loadP50Ms', 'loadP90Ms', 'likes', 'bookmarks', 'comments', 'shareOpens', 'live'];
+  'sharers', 'shareInvites', 'shareSystem', 'shareCopies', 'shareOpened', 'sharePlayed', 'shareLong',
+  'commentOpens', 'likeClicks', 'unlikeClicks', 'medianPlayerPlay', 'corePlayerPlay', 'medianVisitPlay', 'playSec', 'fails', 'preReadySkips', 'loadP50Ms', 'loadP90Ms', 'likes', 'bookmarks', 'comments', 'shareOpens', 'live'];
 
-function findSeries(source, depth = 0) {
-  if (!source || typeof source !== 'object' || depth > 3) return null;
-  if (Array.isArray(source)) {
-    const rows = source.filter((r) => r && typeof r === 'object' && number(r.impressions) !== null);
-    if (rows.length < 2) return null;
-    return rows.slice(-48).map((r, i) => ({ label: text(String(r.day ?? r.date ?? r.hour ?? r.at ?? i + 1), 24), impressions: r.impressions, players: number(r.players), takeovers: number(r.takeovers) }));
-  }
-  for (const value of Object.values(source)) {
-    const found = findSeries(value, depth + 1);
-    if (found) return found;
-  }
-  return null;
+const listOf = x => Array.isArray(x) ? x.filter(v => v && typeof v === 'object') : [];
+function trendSeries(overview) {
+  const current = overview?.current;
+  const hourly = Array.isArray(current?.hours);
+  const rows = listOf(current?.hours ?? current?.points ?? current?.series ?? current);
+  const day = Date.parse(overview?.today + 'T00:00:00Z');
+  const rowsWithLabels = rows.map((r, index) => {
+    const date = !hourly && Number.isFinite(day) ? new Date(day - (rows.length - index - 1) * 86400000).toISOString().slice(5, 10) : null;
+    const label = r.day ?? r.date ?? r.hour ?? r.at ?? date ?? (hourly ? String(index).padStart(2, '0') + ':00' : index + 1);
+    return { label: text(String(label), 24), impressions: number(r.impressions), players: number(r.players), takeovers: number(r.takeovers) };
+  });
+  return rowsWithLabels.some(r => r.impressions !== null || r.players !== null || r.takeovers !== null) ? rowsWithLabels.slice(-48) : null;
+}
+
+function breakdown(raw) {
+  return Object.entries(raw || {}).filter(([, item]) => number(item?.impressions) !== null).slice(0, 16)
+    .map(([name, v]) => ({ name: text(name, 40), views: v.impressions, take: ratio(v.took, v.impressions) }));
 }
 
 const totalsOf = (raw) => (raw ? Object.fromEntries(TOTALS.map((k) => [k, number(raw[k])])) : null);
 
 function normalizeStats(json) {
+  if (!json || (!Array.isArray(json.games) && !json.totals && !Array.isArray(json.comments) && json.metricsAvailable !== false)) return null;
+  // Permission-denied sections must not contribute zeros or stale values.
+  if (json.metricsAvailable === false) json = {
+    days: json.days, games: [{ title: json.games?.[0]?.title }], metricsAvailable: false,
+    comments: json.comments, commentsAvailable: json.commentsAvailable,
+  };
   const game = json.games?.[0] || {};
   const totals = totalsOf({ ...json.totals, ...game });
   if (totals.playSec === null) totals.playSec = number(json.totals?.play);
@@ -31,16 +43,21 @@ function normalizeStats(json) {
   const buckets = json.frames?.totals?.buckets;
   const replay = json.replays?.current?.replay;
   const first = json.replays?.firstPlay;
-  const levels = Array.isArray(json.levels?.levels) ? json.levels.levels : Array.isArray(json.levels?.items) ? json.levels.items : Array.isArray(json.levels) ? json.levels : [];
+  const levels = listOf(json.levels?.rows ?? json.levels?.levels ?? json.levels?.items ?? json.levels);
+  const live = Object.values(json.trends?.live || {}).filter(Number.isFinite);
+  const places = game.byPlace || json.totals?.byPlace || {};
   return {
     days: json.days, title: text(game.title, 60), totals,
     current: totalsOf(overview?.current?.totals), previous: totalsOf(previous),
-    online: json.trends?.live ? Object.values(json.trends.live).reduce((a, n) => a + (number(n) || 0), 0) : totals.live,
-    series: findSeries(overview?.current),
+    online: live.length ? live.reduce((a, n) => a + n, 0) : totals.live,
+    series: trendSeries(overview),
     reference: Object.fromEntries(['take', 'play', 'back'].filter((k) => json.reference?.[k]).map((k) => [k, { good: number(json.reference[k].good), top: number(json.reference[k].top) }])),
-    sources: Object.entries(json.bySrc || {}).map(([name, v]) => ({ name: text(name, 40), views: v.impressions || 0, take: ratio(v.took, v.impressions) })).sort((a, b) => b.views - a.views).slice(0, 8),
-    languages: (Array.isArray(json.byLang) ? json.byLang : []).map((l) => ({ name: text(l.lang, 20), players: l.players || 0, views: l.impressions || 0 })).slice(0, 8),
-    missingLanguages: json.languageCoverage?.complete === false ? [] : (json.languageCoverage?.missing || []).slice(0, 14).map((v) => text(v, 20)),
+    sources: breakdown(json.bySrc).sort((a, b) => b.views - a.views).slice(0, 8),
+    positions: breakdown(json.byPos),
+    places: breakdown(places).map(p => ({ ...p, players: number(places[p.name]?.players), play: number(places[p.name]?.medianPlayerPlay) })),
+    search: { clicks: number(json.search?.totals?.clicked), people: number(json.search?.totals?.uniqueActors) },
+    languages: listOf(json.byLang).map((l) => ({ name: text(l.lang, 20), players: number(l.players), views: number(l.impressions) })).slice(0, 8),
+    missingLanguages: json.languageCoverage?.complete === false || !Array.isArray(json.languageCoverage?.missing) ? [] : json.languageCoverage.missing.slice(0, 14).map((v) => text(v, 20)),
     platforms: ['mobile', 'desktop'].filter((k) => game.byPlatform?.[k]?.impressions).map((k) => {
       const p = game.byPlatform[k];
       return { id: k, views: p.impressions, take: ratio(p.took, p.impressions), play: number(p.medianPlayerPlay), load: p.rates?.avgLoadMs ?? ratio(p.loadSum, p.loadN), fail: ratio(p.fails, p.impressions) };
@@ -51,10 +68,10 @@ function normalizeStats(json) {
       week: ratio(first?.week?.current?.returned, first?.week?.current?.base), weekBase: number(first?.week?.current?.base),
     },
     frames: json.frames?.totals?.samples ? { samples: json.frames.totals.samples, buckets: ['lt20', 'lt28', 'lt45', 'lt55', 'full'].map((k) => buckets?.[k] || 0) } : null,
-    smoothness: { early: share(json.smoothness?.play), late: share(json.smoothness?.late), devices: [...(json.smoothness?.systems || []), ...(json.smoothness?.models || [])].map((x) => ({ name: text(x.name || x.os, 40), ...share(x) })).filter((x) => x.samples).slice(0, 8) },
-    diagnostics: (json.diagnostics || []).slice(0, 8).map((d) => ({ count: d.n, kind: text(d.data?.kind, 20), error: text(d.data?.error, 200), file: text(d.data?.file, 80), line: number(d.data?.line), stage: text(d.data?.stage, 30) })),
-    levels: levels.filter((l) => number(l.entrants)).slice(0, 40).map((l) => ({ level: l.level, entrants: l.entrants, clear: ratio(l.clears, l.entrants), first: ratio(l.firsts, l.entrants), seconds: number(l.p50) === null ? null : l.p50 / 1000 })),
-    comments: (json.comments || []).slice(0, 20).map((c) => ({ id: text(String(c.id), 30), body: text(c.body, 400), at: text(c.createdAt, 40), name: text(c.nickname, 30), likes: c.likes || 0, replies: c.replies || 0 })),
+    smoothness: { early: share(json.smoothness?.play), late: share(json.smoothness?.late), devices: [...listOf(json.smoothness?.systems), ...listOf(json.smoothness?.models)].map((x) => ({ name: text(x.name || x.os, 40), ...share(x) })).filter((x) => x.samples).slice(0, 8) },
+    diagnostics: listOf(json.diagnostics).slice(0, 8).map((d) => ({ count: d.n, kind: text(d.data?.kind, 20), error: text(d.data?.error, 200), file: text(d.data?.file, 80), line: number(d.data?.line), stage: text(d.data?.stage, 30) })),
+    levels: levels.filter((l) => number(l.entrants) && number(l.level) !== null).slice(0, 40).map((l) => ({ level: number(l.level), entrants: l.entrants, clear: ratio(l.clears, l.entrants), first: ratio(l.firsts, l.entrants), seconds: number(l.p50) === null ? null : l.p50 / 1000 })),
+    comments: (json.commentsAvailable === false ? [] : listOf(json.comments)).slice(0, 20).map((c) => ({ id: text(String(c.id), 30), body: text(c.body, 400), at: text(c.createdAt, 40), name: text(c.nickname, 30), likes: number(c.likes), replies: number(c.replies) })),
     commentsAvailable: json.commentsAvailable !== false, metricsAvailable: json.metricsAvailable !== false,
   };
 }
@@ -63,14 +80,17 @@ function normalizeToyStats(json, days) {
   const body = json?.data && typeof json.data === 'object' && !Array.isArray(json.data) ? json.data : json;
   const list = [body?.list, body?.items, body?.stats, json?.data].find(Array.isArray);
   if (!list) return null;
-  const rows = list.filter((r) => r && number(r.pv) !== null).map((r) => ({ label: text(String(r.date ?? ''), 24), views: r.pv, visitors: number(r.uv), returned: number(r.uv_retained_1d) }))
+  const rows = list.filter((r) => r && (number(r.pv) !== null || number(r.uv) !== null)).map((r) => ({ label: text(String(r.date ?? ''), 24), views: number(r.pv), visitors: number(r.uv), returned: number(r.uv_retained_1d) }))
     .sort((a, b) => a.label.localeCompare(b.label));
+  if (list.length && !rows.length) return null;
+  const visits = rows.filter(r => r.views !== null);
+  const visitors = rows.filter(r => r.visitors !== null);
   const settled = rows.filter((r) => r.returned !== null && r.visitors > 0);
   const sum = (items, key) => items.reduce((a, r) => a + (r[key] || 0), 0);
   const dyn = body.dyn_stat;
   return {
-    kind: 'bilibili', days, rows, views: sum(rows, 'views'),
-    dailyVisitors: rows.length ? sum(rows, 'visitors') / rows.length : null,
+    kind: 'bilibili', days, rows, views: visits.length ? sum(visits, 'views') : null,
+    dailyVisitors: visitors.length ? sum(visitors, 'visitors') / visitors.length : null,
     nextDay: settled.length ? sum(settled, 'returned') / sum(settled, 'visitors') : null, nextDayDays: settled.length,
     social: dyn ? { likes: number(dyn.like), favorites: number(dyn.favorite), comments: number(dyn.comment), shares: number(dyn.share) } : null,
   };

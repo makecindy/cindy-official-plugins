@@ -14,7 +14,16 @@ Playtest, adapt, package, and publish HTML5 web games to **Bilibili Toy**, **Tap
   - **Xiaohongshu MiniTool**: Extracts inline scripts, enforces offline/CSP/classic-script checks, supports local ZIP export, and integrates with the official `redminitool` CLI (per-project `cwd` & `agent-management` status detection, plus graceful fallback on the Windows `fchmod` compatibility issue).
   - **Douyin Xiaozhan**: Enforces offline/zero-external-link and text-input checks, supports 9:16 portrait cover materials, local compliant ZIP export (< 50 MB), and integrates with the official `douyin-interact-bridge-cli` (`auth status --require-access`, `40380` whitelist detection, `check`, `upload`, and single-shot `publish`, while preserving `.douyin-interact-bridge-cli/state.json`).
 - **Published TapTap Play games**. Open Publish → TapTap Play → Review or Versions. Compare the live, community and submitted versions, sync changes into the platform copy, inspect queue position, feedback and screenshots, reply or request a recheck. Submit a public community snapshot directly. Confirm the target before replacing a submission or rolling back. Player saves stay intact. Optional read-only monitoring checks every three minutes for up to 30 days and reports changes to the current task.
-- **Analytics**: Read-only player funnel, retention, performance, and comments for TapTap Play and daily PV/UV/retention/engagement for Bilibili.
+- **Analytics**. Choose a platform, project and date range under Data. These choices leave the publishing destination unchanged. Missing and unsettled values are shown separately from zero.
+
+## Analytics sources and coverage
+
+- [TapTap Play](https://play.taptap.com/create/) reports impressions, starts, return visits, sources, search, sharing, clients, levels, performance and comments. Existing publishing links take priority. First-party projects can also use the ID in `games/<id>/game.json`. Access to metrics and comments is checked separately.
+- [Bilibili Toy](https://github.com/bilibili/toy/blob/main/skills/toy/SKILL.md) uses the signed-in official CLI to read daily views, visitors and next-day retention through yesterday for up to 90 days, plus cumulative engagement.
+- [itch.io](https://itch.io/docs/api/serverside#profilegames) returns lifetime views, downloads, purchases and earnings by currency. Save a separate API key with `profile:games` access in the plugin settings. Cindy injects it only for `api.itch.io`. The plugin returns only the selected project or a short picker list. The uploader never receives this key.
+- For [Xiaohongshu MiniTool](https://miniapp-sandbox.xiaohongshu.com/minitool/guide) and [Douyin Xiaozhan](https://creator.douyin.com/doubridge/portal/guide), choose **Import daily data**. Use a UTF-8 CSV, TSV or pasted table with one project and one row per day. Include a YYYY-MM-DD date and at least one metric, for example `date,impressions,views,plays,gameplays,visitors,players,likes,comments,favorites,shares`. The range ends on the last date. People counts use daily averages over recorded days. Blank cells are excluded. Only dates and metrics stay in local plugin memory per task, project and platform until cleared or restarted. **Analyze with Cindy** lets the current conversation read those metrics.
+
+Use `get_game_data` with `workId` for read-only queries or `listWorks: true` to page through available projects. For Xiaohongshu and Douyin it reads the current task’s imported report. Supplying `report` runs a one-off calculation.
 
 ## TapTap Play Studio
 

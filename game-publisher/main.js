@@ -1,7 +1,7 @@
 'use strict';
 const channel = new BroadcastChannel('game-publisher');
 const seen = new Map();
-const DIRECT = new Set(['itchListing','redDraft','redReviewStatus','redPoll', 'redForm', 'redResult', 'xhsCapabilities', 'materials', 'guide', 'state', 'sample', 'check', 'build', 'follow', 'export', 'reveal', 'settings', 'resolve', 'switch', 'thumb', 'data', 'history', 'douyinCloud', 'douyinStyleCheck', 'bilibiliCloud', 'quality', 'shot', 'image', 'saveVersion', 'stopShare', 'loginStart', 'loginStatus', 'loginCancel']);
+const DIRECT = new Set(['itchListing','redDraft','redReviewStatus','redPoll', 'redForm', 'redResult', 'xhsCapabilities', 'materials', 'guide', 'state', 'sample', 'check', 'build', 'follow', 'export', 'reveal', 'settings', 'resolve', 'switch', 'thumb', 'history', 'douyinCloud', 'douyinStyleCheck', 'bilibiliCloud', 'quality', 'shot', 'image', 'saveVersion', 'stopShare', 'loginStart', 'loginStatus', 'loginCancel']);
 const LONG = new Set(['itchListing','itchPage','itchRetake','itchPrepare','itchStart','redLoginReceipt','redRetry','redPrepare','redConnect','redForm','redStart','build', 'follow', 'prepare', 'run', 'publishSession', 'platformStatus', 'data', 'history', 'douyinCloud', 'douyinStyleCheck', 'bilibiliCloud', 'quality', 'loginStart', 'loginStatus', 'toolInstallRun']);
 const EDIT_TOOLS = { start_platform_edit: 'startEdit', save_platform_edit: 'saveEdit' };
 
@@ -223,12 +223,67 @@ async function share({ session, variant }) {
   return worker('share', { session, variant });
 }
 
-async function ask({ session, platform, task, issues }, reqId) {
+async function ask({ session, platform, task, issues, selection }, reqId) {
   if (typeof cindy.targets?.send !== 'function') throw fail('当前 Cindy 版本不支持从这里发消息，请直接在对话里告诉 Cindy。');
-  const { text } = await worker('prompt', { session, platform, task, issues });
+  let { text } = await worker('prompt', { session, platform, task, issues });
+  if (['insights','comments'].includes(task) && selection && ['taptap','bilibili','xiaohongshu','douyin','itch'].includes(platform)) {
+    const args = { platform };
+    if (/^[a-z0-9][a-z0-9_-]{0,119}$/i.test(selection.workId || '')) args.workId = String(selection.workId);
+    if (platform !== 'itch' && [1,7,30,90].includes(selection.days)) args.days = selection.days;
+    text += '\n本页查询参数 ' + JSON.stringify(args);
+  }
   const sent = await cindy.targets.send({ target: { kind: 'task', id: session }, requestKey: `ask-${reqId}`, text });
   if (!sent?.accepted) throw fail(sent?.message || '没能确认消息已送达，请先看看左边的对话。', sent?.errorCode);
   return { sent: true };
+}
+
+// Workbench and Agent use the same read path. Only the Host injects the
+// optional itch.io key. Do not forward the account-wide response to the worker.
+async function playerData(params, callId) {
+  const query = await worker('data', params, callId);
+  if (query?.state !== 'itch-query' || params.platform !== 'itch') return query;
+  const auth = { state: 'credential', message: '请在游戏发行台插件设置中配置 itch.io API 密钥。上传授权不能代替统计授权。' };
+  const unavailable = { state: 'error', message: '无法读取 itch.io 数据，请检查网络并稍后重试。' };
+  let response;
+  try {
+    response = await cindy.fetch({
+      url: 'https://api.itch.io/profile/games', method: 'GET',
+      headers: { Accept: 'application/json' }, timeoutMs: 30000, ...(callId ? { callId } : {}),
+    });
+  } catch { return unavailable; }
+  if (!response?.ok) return /secret|credential|密钥|凭证|未配置|API key/i.test(response?.message || '') ? auth : unavailable;
+  if (response.status === 401 || response.status === 403) return auth;
+  if (response.status === 429) return { state: 'error', message: 'itch.io 请求过于频繁，请稍后刷新。' };
+  if (response.status !== 200 || response.truncated) return unavailable;
+  let games;
+  try {
+    const decoded = JSON.parse(response.body);
+    if (decoded?.errors?.length) return unavailable;
+    games = decoded?.games;
+  } catch { return unavailable; }
+  if (!Array.isArray(games)) return unavailable;
+  const safeString = (v, n = 100) => typeof v === 'string' ? v.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, n) : '';
+  const project = g => {
+    const m = /^https?:\/\/([a-z0-9][a-z0-9-]{0,62})\.itch\.io\/([a-z0-9][a-z0-9_-]{0,119})\/?$/i.exec(g.url);
+    return m ? (m[1] + '/' + m[2]).toLowerCase() : null;
+  };
+  const list = games.filter(g => Number.isSafeInteger(g?.id) && g.id > 0);
+  if (query.listWorks) {
+    const page = query.page || 1;
+    return { state: 'works', page, more: list.length > page * 20,
+      items: list.slice((page - 1) * 20, page * 20).map(g => ({ id: String(g.id), title: safeString(g.title), project: project(g) })) };
+  }
+  const matches = list.filter(g => query.target && (String(g.id) === query.target || project(g) === query.target));
+  if (matches.length !== 1) return { state: 'unavailable', message: '当前 itch.io 账号找不到此作品，请选择有管理权限的项目。' };
+  const game = matches[0];
+  const counter = v => Number.isSafeInteger(v) && v >= 0 ? v : null;
+  const earnings = Array.isArray(game.earnings) ? game.earnings
+    .filter(e => /^[A-Z]{3}$/.test(e?.currency) && (Number.isSafeInteger(e.amount) || typeof e.amount_formatted === 'string'))
+    .slice(0, 20).map(e => ({ currency: e.currency, amount: Number.isSafeInteger(e.amount) ? e.amount : null, formatted: safeString(e.amount_formatted, 48) })) : null;
+  return { state: 'ready', data: { kind: 'itch', platform: 'itch', period: 'lifetime', source: 'profile/games',
+    workId: String(game.id), title: safeString(game.title), project: project(game), published: typeof game.published === 'boolean' ? game.published : null,
+    views: counter(game.views_count), downloads: counter(game.downloads_count), purchases: counter(game.purchases_count),
+    earnings, at: new Date().toISOString() } };
 }
 
 async function handle(method, params, reqId, sessionCard=false) {
@@ -306,6 +361,23 @@ async function handle(method, params, reqId, sessionCard=false) {
     channel.postMessage({ type: 'changed', session: params.session });
     return out;
   }
+  if (method === 'data') return playerData(params);
+  if (method === 'playerReport') {
+    if (params.clear === true) return worker(method, params);
+    const input = new BroadcastChannel('game-publisher-red-' + reqId);
+    try {
+      const report = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(fail('接收报表超时，请重新选择文件。')), 10000);
+        input.onmessage = ({ data }) => {
+          if (data?.type !== 'report-content') return;
+          clearTimeout(timer);
+          resolve(data.report);
+        };
+        input.postMessage({ type: 'report-ready' });
+      });
+      return worker(method, { ...params, report });
+    } finally { input.close(); }
+  }
   if (method === 'ask') return ask(params, reqId);
   if (DIRECT.has(method)) return worker(method, params);
   throw fail('不支持这个操作。');
@@ -336,7 +408,7 @@ channel.onmessage = async ({ data }) => {
   } catch (error) {
     reply = { type: 'reply', reqId: data.reqId, ok: false, code: error.code, message: error.message };
   }
-  if (['redPoll','redForm','redResult','redReviewStatus','managePlay','itchListing'].includes(data.method)) {
+  if (['redPoll','redForm','redResult','redReviewStatus','managePlay','itchListing','data','playerReport'].includes(data.method)) {
     seen.delete(data.reqId);
     const replies=new BroadcastChannel('game-publisher-red-'+data.reqId);
     replies.postMessage(reply);
@@ -1395,6 +1467,11 @@ async function tool(msg) {
     if (!PLAY_FLOW_ACTIONS.has(msg.args?.action)) throw fail('请传有效的 action，或用 command:"describe" 查看 Play Studio 命令。');
     if (context.workdir_is_read_only && !['status','shots'].includes(msg.args.action)) throw fail('当前任务是只读的。');
   }
+  if (msg.tool === 'get_game_data') {
+    const { days, workId, listWorks, page, report, refresh } = msg.args;
+    const game = dir || !(workId || listWorks || report !== undefined) ? await current() : null;
+    return playerData({ session, platform: platform || 'taptap', days, workId, listWorks, page, report, refresh, gameKey: game?.key }, msg.callId);
+  }
   const game = await current();
   if (msg.tool==='manage_play') {
     const {action,gameKey,snapshot,replace,thread,round,message,succeeded}=msg.args;
@@ -1484,7 +1561,6 @@ async function tool(msg) {
       }),
     };
   }
-  if (msg.tool === 'get_game_data') return worker('data', { session, platform: msg.args.platform, days: msg.args.days }, msg.callId);
   if (EDIT_TOOLS[msg.tool]) {
     if (context.workdir_is_read_only) throw fail('当前任务是只读的，不能修改平台版本。');
     const result = await worker(EDIT_TOOLS[msg.tool], { session, platform }, msg.callId);

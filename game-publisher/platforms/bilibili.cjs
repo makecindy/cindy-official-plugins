@@ -79,7 +79,7 @@ module.exports = {
     for (const command of ['create', 'update']) {
       flags[command] = [...flagsOf(help.json, command)].map(([name, flag]) => [name, Array.isArray(flag.choices) ? flag.choices.map(String) : []]);
     }
-    return { loggedIn: true, account: accountName(who.json), info: { flags } };
+    return { loggedIn: true, account: accountName(who.json), accountId: who.json?.mid ?? who.json?.uid ?? who.json?.data?.mid ?? who.json?.data?.uid ?? null, info: { flags } };
   },
 
   supportsVisibility(config,info){

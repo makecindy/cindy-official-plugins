@@ -321,7 +321,7 @@ function go(tab, patch = {}) {
   if (tab === 'publish' && view.tab !== 'publish') patch.platform ??= view.variant;
   if (['home','data'].includes(tab) && view.tab!==tab && view.variant!=='original'){
     patch.source ??= view.tab==='publish'?view.platform:view.tab==='check'&&view.checkVariant!=='original'?view.checkVariant:view.variant;
-    if(patch.source!==view.source)patch.demo=false;
+    if(patch.source!==view.source){patch.demo=false;patch.metric='impressions';}
   }
   if(tab==='versions'&&view.tab!=='versions')patch.versionPlatform=view.tab==='publish'?view.platform:view.tab==='check'?view.checkVariant:view.variant;
   if (tab === 'play' && patch.variant) selectTrialPlatform(patch.variant);
@@ -402,9 +402,12 @@ function reset() {
   lastPaneByPlatform.clear();
   trialPrefs.compare = false;
   trialPrefs.pane = '运行';
-  Object.assign(view, { tab:'play', platform: null, variant: 'taptap', device: 'phone', checkVariant: 'taptap', demo: false, source: null, gamesOpen: false });
+  Object.assign(view, { tab:'play', platform: null, variant: 'taptap', device: 'phone', checkVariant: 'taptap', demo: false, metric: 'impressions', source: null, gamesOpen: false });
   insight = null;
   insightKey = '';
+  dataSequence++;
+  dataTargets.clear();
+  document.querySelectorAll('dialog.data-dialog').forEach(d => d.close());
   checked = null;
   liveVersions = null;
   douyinCloud = null;
@@ -414,18 +417,6 @@ function reset() {
 
 const platformOf = (id) => state.platforms.find((p) => p.id === id);
 const dataSource = () => view.source || (platformOf('bilibili').workId && !platformOf('taptap').stages.at(-1).done ? 'bilibili' : 'taptap');
-
-function loadInsight(refresh = false) {
-  const source = dataSource();
-  const key = `${source}/${state.game.key}/${view.days}/${view.demo}`;
-  if (!refresh && insightKey === key) return;
-  if(source==='xiaohongshu'||source==='douyin'||source==='itch'){insightKey=key;insight={state:'external'};return;}
-  insightKey = key;
-  insight = { state: 'loading' };
-  call('data', { platform: source, days: view.days, demo: view.demo, refresh }, { timeout: 130_000 })
-    .catch((error) => ({ state: 'error', message: error.message }))
-    .then((value) => { if (insightKey === key) { insight = value; render(); } });
-}
 
 const darkness = () => {
   const isDark = themePref === 'dark' || (themePref === 'auto' && resolveHostDark());
@@ -802,9 +793,11 @@ const segmented = (items, value, change, label) => el('div', { class: 'segmented
 const change = (now, before) => (now !== null && before ? now / before - 1 : null);
 
 function kpis(d) {
+  if (d.kind === 'itch' || d.kind === 'report') return extraKpis(d);
+  if (d.metricsAvailable === false) return [el('p', { class: 'soft' }, '当前账号无权查看游玩指标。')];
   if (d.kind === 'bilibili') return toyKpis(d);
-  const take = d.totals.impressions ? d.totals.took / d.totals.impressions : null;
-  const back = d.totals.actors ? d.totals.back / d.totals.actors : null;
+  const take = d.totals.impressions && d.totals.took !== null ? d.totals.took / d.totals.impressions : null;
+  const back = d.totals.actors && d.totals.back !== null ? d.totals.back / d.totals.actors : null;
   return [gauge('展示', d.totals.impressions, count, null, 1, change(d.current?.impressions, d.previous?.impressions)), gauge('玩家', d.totals.players, count, null, 1, change(d.current?.players, d.previous?.players)),
     gauge('看到后开始玩', take, percent, d.reference.take, 100), gauge('玩多久（中位数）', d.totals.medianPlayerPlay, span, d.reference.play, 1), gauge('再次回来', back, percent, d.reference.back, 100)];
 }
@@ -935,21 +928,6 @@ function publishPage() {
     ['rail', [state.platforms.map((p) => [p.headline, p.tone]), current.id, state.checking], () => el('div', { class: 'rail', role: 'tablist' }, ...state.platforms.map((p) => el('button', { role: 'tab', 'aria-selected': String(p.id === current.id), onclick: () => { view.platform = p.id; render(); } }, glyph(p.id), el('span', {}, el('b', {}, p.name), el('small', {}, p.headline)), el('i', { class: `lamp ${p.tone}` }))))],
     ['detail', [current, state.game.key, state.game.thumb, current.id === 'douyin' ? douyinCloud : current.id === 'bilibili' ? bilibiliCloud : null], () => current.id==='taptap'?playDetail(current):platformDetail(current)],
     ['refresh', state.checking, () => button(state.checking ? '正在刷新登录和作品状态' : '刷新登录和作品状态', () => load(true), { kind: 'link', image: 'reload' })],
-  ];
-}
-
-function dataPage() {
-  const source = dataSource();
-  const pickSource = (id) => { view.demo=false; view.source = id; loadInsight(); render(true); };
-  const pickDays = (days) => { view.days = days; loadInsight(); render(true); };
-  const ready = insight?.state === 'ready';
-  const sources=segmented(['taptap','bilibili','xiaohongshu','douyin','itch'].map(id=>[id,platformOf(id).name,glyph(id)]),source,pickSource,'平台');
-  if(source==='xiaohongshu'||source==='douyin'||source==='itch')return [['bar',source,()=>el('div',{class:'toolbar'},sources)],['body',source,()=>insightGate(false)]];
-  return [
-    ['bar', [source, view.days, view.demo, insight?.state], () => el('div', { class: 'toolbar' }, sources, segmented([[1, source === 'bilibili' ? '昨天' : '今天'], [7, '7 天'], [30, '30 天']], view.days, pickDays, '时间'), el('span', { class: 'grow' }),
-      el('button', { onclick: () => { view.demo = !view.demo; loadInsight(); render(true); } }, view.demo ? '退出示例' : '看示例数据'),
-      ready && !view.demo ? button('让 Cindy 分析', () => askCindy(source, 'insights'), { kind: 'primary', image: 'chat' }) : '', view.demo ? '' : button('', async () => { loadInsight(true); render(); }, { image: 'reload', title: '刷新数据' }))],
-    ['body', [insight, view.metric], () => (ready ? [insight.data.demo ? el('p', { class: 'notice' }, '这是示例数据，用来看页面长什么样，不是真实玩家。') : '', ...(insight.data.kind === 'bilibili' ? toyDashboard(insight.data) : dashboard(insight.data))] : [insightGate(false)])],
   ];
 }
 
@@ -1156,12 +1134,23 @@ function insightGate(compact) {
   const s = insight?.state;
   const source = dataSource();
   const { name } = platformOf(source);
-  if(source==='itch')return el('section',{class:'gate'},el('b',{},'在 itch.io 创作后台查看访问与下载数据'),el('a',{class:'button primary',href:'https://itch.io/dashboard',rel:'noopener noreferrer'},'打开创作后台 ↗'));
-  if(source==='xiaohongshu')return el('section',{class:'gate'},el('div',{},el('b',{},'小红书小工具暂不提供接口化玩家数据'),el('p',{class:'soft'},'小红书通过官方工具上传和提审，作品访问和互动数据需前往创作服务平台查看。')),el('div',{class:'actions'},el('a',{class:'button primary',href:channelArt[source].url,rel:'noopener noreferrer'},'打开创作服务平台 ↗'),button('查看发布进度',()=>go('publish',{platform:'xiaohongshu'}))));
-  if(source==='douyin')return el('section',{class:'gate'},el('div',{},el('b',{},'抖音小站暂不提供接口化玩家数据'),el('p',{class:'soft'},'抖音小站官方工具目前不提供播放与留存统计，请前往抖音小站门户查看；但你可以直接在本工作台查看云端处理进度和真机预览码。')),el('div',{class:'actions'},button('查看云端进度与真机码',()=>go('versions',{versionPlatform:'douyin'}),{kind:'primary'}),el('a',{class:'button',href:channelArt[source].url,rel:'noopener noreferrer'},'打开抖音小站门户 ↗')));
+  if (s === 'external' || s === 'credential' || s === 'blocked' || s === 'unavailable' ||
+      (source === 'itch' && s !== 'loading') || (usesReport(source) && s === 'error')) {
+    const p = platformOf(source);
+    return el('section', { class: 'gate' }, el('div', {},
+      el('b', {}, insight.message || '暂时没有数据。'),
+      s === 'external' ? el('p', { class: 'soft' }, '可从创作后台整理日报，导入后在这里查看趋势和明细。') : ''),
+      el('div', { class: 'actions' },
+        source === 'douyin' ? button('查看云端进度与真机码', () => go('versions', { versionPlatform: 'douyin' })) : '',
+        source === 'xiaohongshu' ? button('查看发布进度', () => go('publish', { platform: source })) : '',
+        p.consoleUrl ? el('a', { class: 'button', href: p.consoleUrl, rel: 'noopener noreferrer' }, '打开创作后台 ↗') : ''));
+  }
+  if (s === 'unpublished') return el('section', { class: 'gate' },
+    el('div', {}, el('b', {}, '当前项目还没有关联线上作品'), el('p', { class: 'soft' }, '已有作品可以直接选择，无需重新发布。')),
+    button('去发布', () => go('publish', { platform: source })));
   const gateLoginFlow = s === 'login' ? loginFlows.get(source) : null;
   const gateLoginActive = Boolean(gateLoginFlow && ['starting', 'pending', 'failed', 'blocked'].includes(gateLoginFlow.state));
-  const show = { loading: ['正在读取数据…', ''], install: [`装好 ${name} 官方工具后就能看数据`, ['一键安装官方工具', 'direct-install']], login: [`登录 ${name} 后就能看数据`, [`登录 ${name}`, 'direct-login']], unpublished: [`发布到 ${name} 后，这里会显示玩家数据`, null], error: [insight?.message || '没有取到数据', null] }[s] || ['正在读取数据…', ''];
+  const show = { loading: ['正在读取数据…', ''], install: [`装好 ${name} 官方工具后就能看数据`, ['一键安装官方工具', 'direct-install']], login: [`登录 ${name} 后就能看数据`, [`登录 ${name}`, 'direct-login']], error: [insight?.message || '没有取到数据', null] }[s] || ['正在读取数据…', ''];
   const hideAction = show[1]?.[1] === 'direct-login' && gateLoginActive;
   return el('section', { class: `gate ${compact ? 'compact' : ''}` }, el('div', {}, el('b', {}, show[0]), compact ? '' : el('p', { class: 'soft' }, source === 'bilibili' ? '包括每天的访问次数、访问人数、次日留存，以及点赞、收藏、评论和分享。' : '包括展示和游玩漏斗、时长、回访、加载速度、真机帧率、来源、语言、报错和玩家评论。'), s === 'login' ? oauthLoginBox({ id: source, name }) : ''),
     el('div', { class: 'actions' }, show[1] && !hideAction ? button(show[1][0], () => (show[1][1] === 'direct-login' ? beginDirectLogin(source) : show[1][1] === 'direct-install' ? installPlatformTool(source) : askCindy(source, show[1][1])), { kind: ['direct-login', 'direct-install'].includes(show[1][1]) ? 'primary' : '' }) : s === 'unpublished' ? button('去发布', async () => go('publish', { platform: source })) : '', compact ? '' : el('button', { onclick: () => { view.demo = true; loadInsight();  render(); } }, '看示例数据')));
@@ -1171,17 +1160,17 @@ const languageNames = new Intl.DisplayNames(['zh-CN'], { type: 'language', fallb
 const language = (code) => { try { return languageNames.of(code); } catch { return code; } };
 
 function toyKpis(d) {
-  return [gauge('访问次数', d.views, count), gauge('平均每天访问人数', d.dailyVisitors, count), gauge('次日留存', d.nextDay, (v) => percent(v, 1)),
+  return [gauge('访问次数', d.views, count), gauge('平均每天访问人数', d.dailyVisitors, dailyMean), gauge('次日留存', d.nextDay, (v) => percent(v, 1)),
     ...(d.social ? [gauge('点赞', d.social.likes, count), gauge('收藏', d.social.favorites, count)] : [])];
 }
 
 function toyDashboard(d) {
   const next = (r) => (r.returned === null || !r.visitors ? '未结算' : percent(r.returned / r.visitors, 1));
-  const chart = (title, key) => el('section', {}, heading(title), columns(d.rows.map((r) => ({ name: r.label.replace(/^\d{4}-/, ''), value: r[key] || 0, tip: [`访问 ${count(r.views)} 次`, `${count(r.visitors)} 人`, `次日留存 ${next(r)}`] })), { height: 200, width: 460 }));
+  const chart = (title, key) => el('section', {}, heading(title), columns(d.rows.filter(r => r[key] !== null).map((r) => ({ name: r.label.replace(/^\d{4}-/, ''), value: r[key] || 0, tip: [`访问 ${count(r.views)} 次`, `${count(r.visitors)} 人`, `次日留存 ${next(r)}`] })), { height: 200, width: 460 }));
   return [
     el('div', { class: 'gauges large' }, ...toyKpis(d)),
     el('p', { class: 'soft gap' }, '数据截至昨天。次日留存晚 2 天结算。访问人数按天去重，所以不跨天相加。'),
-    d.rows.length ? el('div', { class: 'split' }, chart('每天访问次数', 'views'), chart('每天访问人数', 'visitors')) : el('p', { class: 'soft' }, '这段时间还没有访问记录。'),
+    d.rows.length ? el('div', { class: 'split' }, d.rows.some(r => r.views !== null) ? chart('每天访问次数', 'views') : '', d.rows.some(r => r.visitors !== null) ? chart('每天访问人数', 'visitors') : '') : el('p', { class: 'soft' }, '这段时间还没有访问记录。'),
     d.social ? el('section', {}, heading('互动累计'), el('div', { class: 'scores' }, ...[['点赞', d.social.likes], ['收藏', d.social.favorites], ['评论', d.social.comments], ['分享', d.social.shares]].map(([k, v]) => el('div', {}, num(v, count), el('span', {}, k))))) : '',
     d.rows.length ? el('section', {}, heading('每日明细'), table(['日期', '访问次数', '访问人数', '次日留存'], [...d.rows].reverse().map((r) => [r.label, count(r.views), count(r.visitors), next(r)]))) : '',
   ];
@@ -1191,12 +1180,18 @@ function dashboard(d) {
   const t = d.totals;
   const section = (title, ...body) => el('section', {}, heading(title), ...body);
   const none = (text) => el('p', { class: 'soft' }, text);
+  const comments = el('section', {}, heading('最新评论', d.comments.length && !d.demo ? button('让 Cindy 整理', () => askCindy('taptap', 'comments', null, { workId: d.workId, days: d.days })) : ''), d.comments.length ? el('ul', { class: 'comments' }, ...d.comments.map((c) => el('li', {}, el('div', {}, el('b', {}, c.name || '玩家'), el('small', {}, ago(c.at))), el('p', {}, c.body), el('small', {}, `${count(c.likes)} 个赞${c.replies ? `，${c.replies} 条回复` : ''}`)))) : none(d.commentsAvailable ? '还没有评论。' : '当前登录没有读取评论的权限。'));
+  if (d.metricsAvailable === false) return [
+    el('p', { class: 'notice' }, '当前账号无权查看游玩指标。'), comments,
+  ];
   const fps = d.frames?.buckets || [];
+  const metrics = [['impressions', '展示'], ['players', '玩家'], ['takeovers', '开始玩']].filter(([key]) => d.series?.some(r => r[key] != null));
+  const metric = metrics.some(([key]) => key === view.metric) ? view.metric : metrics[0]?.[0];
   return [
     el('div', { class: 'gauges large' }, ...kpis(d)),
-    d.series ? el('section', {}, heading('趋势', segmented([['impressions', '展示'], ['players', '玩家'], ['takeovers', '开始玩']], view.metric, (v) => { view.metric = v; render(); }, '指标')), columns(d.series.map((r) => ({ name: r.label, value: r[view.metric] || 0, tip: [`展示 ${count(r.impressions)}`, `玩家 ${count(r.players)}`, `开始玩 ${count(r.takeovers)}`] })), { height: 190 }),
+    metric ? el('section', {}, heading('趋势', segmented(metrics, metric, (v) => { view.metric = v; render(); }, '指标')), columns(d.series.filter(r => r[metric] != null).map((r) => ({ name: r.label, value: r[metric], tip: [`展示 ${count(r.impressions)}`, `玩家 ${count(r.players)}`, `开始玩 ${count(r.takeovers)}`] })), { height: 190 }),
       el('details', { 'data-id': 'series' }, el('summary', {}, '看表格'), table(['时间', '展示', '玩家', '开始玩'], d.series.map((r) => [r.label, count(r.impressions), count(r.players), count(r.takeovers)])))) : '',
-    section('从看到到开始玩', flow([['看到游戏', t.impressions], ['没有划走', t.skips === null ? null : t.impressions - t.skips], ['开始玩', t.took]])),
+    section('从看到到开始玩', flow([['看到游戏', t.impressions], ['没有划走', t.skips === null || t.impressions === null ? null : t.impressions - t.skips], ['开始玩', t.took]])),
     section('玩了多久', flow([['玩家', t.players], ['玩满 8 秒', t.effectivePlayers], ['玩满 20 秒', t.deepPlayers], ['玩满 2 分钟', t.longPlayers], ['玩满 10 分钟', t.heavyPlayers]])),
     el('div', { class: 'split' },
       section('会不会回来', d.retention.repeatBase || d.retention.d1Base ? bars([['重复玩', d.retention.repeat, d.retention.repeatBase], ['第二天回来', d.retention.d1, d.retention.d1Base], ['7 天内回来', d.retention.week, d.retention.weekBase]].filter((r) => r[1] !== null).map(([name, v, base]) => ({ name, value: v, text: percent(v), tip: [`样本 ${count(base)}`] })), { max: 1 }) : none('样本还不够。')),
@@ -1204,13 +1199,14 @@ function dashboard(d) {
     el('div', { class: 'split' }, section('玩家从哪来', d.sources.length ? bars(d.sources.map((s) => ({ name: s.name, value: s.views, text: count(s.views), note: `${percent(s.take)} 开始玩` }))) : none('还没有来源记录。')),
       section('玩家语言', d.languages.length ? bars(d.languages.map((l) => ({ name: language(l.name), value: l.players, text: `${count(l.players)} 人` }))) : none('还没有语言记录。'), d.missingLanguages.length ? el('p', { class: 'soft gap' }, `还没翻译：${d.missingLanguages.map(language).join('、')}`) : '')),
     el('div', { class: 'split' }, section('真机帧率', d.frames ? columns(['低于 20', '20 到 28', '28 到 45', '45 到 55', '55 以上'].map((name, i) => ({ name, value: fps[i], tip: [percent(fps[i] / d.frames.samples, 1), `${count(fps[i])} 个样本`] })), { height: 200, width: 460 }) : none('还没有真机样本。')),
-      section('加载和稳定', el('dl', { class: 'facts' }, ...[['一半玩家在', t.loadP50Ms], ['九成玩家在', t.loadP90Ms]].map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, v === null ? '暂无' : `${msText(v)}内打开`))), el('div', {}, el('dt', {}, '没等加载完就走'), el('dd', {}, percent(t.impressions ? t.preReadySkips / t.impressions : null, 1))), el('div', {}, el('dt', {}, '加载失败'), el('dd', {}, percent(t.impressions ? t.fails / t.impressions : null, 1)))),
+      section('加载和稳定', el('dl', { class: 'facts' }, ...[['一半玩家在', t.loadP50Ms], ['九成玩家在', t.loadP90Ms]].map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, v === null ? '暂无' : `${msText(v)}内打开`))), el('div', {}, el('dt', {}, '没等加载完就走'), el('dd', {}, percent(t.impressions && t.preReadySkips !== null ? t.preReadySkips / t.impressions : null, 1))), el('div', {}, el('dt', {}, '加载失败'), el('dd', {}, percent(t.impressions && t.fails !== null ? t.fails / t.impressions : null, 1)))),
         d.smoothness.early && d.smoothness.late ? el('p', { class: 'soft gap' }, `低于 28 帧的比例：刚开始 ${percent(d.smoothness.early.slow, 1)}，玩 10 分钟后 ${percent(d.smoothness.late.slow, 1)}。`) : '')),
     d.platforms.length || d.smoothness.devices.length ? section('不同设备', d.platforms.length ? table(['设备', '展示', '开始玩', '时长中位数', '平均加载', '失败'], d.platforms.map((p) => [p.id === 'mobile' ? '手机' : '电脑', count(p.views), percent(p.take), span(p.play), msText(p.load), percent(p.fail, 1)])) : '',
       d.smoothness.devices.length ? table(['系统或机型', '样本', '低于 28 帧', '卡住超过半秒'], d.smoothness.devices.map((x) => [x.name, count(x.samples), percent(x.slow, 1), percent(x.stall, 1)])) : '') : '',
+    ...playBreakdowns(d),
     d.levels.length ? section('关卡', table(['关卡', '进入', '通关率', '一次通过', '用时中位数'], d.levels.map((l) => [`第 ${l.level} 关`, count(l.entrants), percent(l.clear), percent(l.first), span(l.seconds)]))) : '',
     d.diagnostics.length ? section('玩家遇到的报错', table(['次数', '内容', '位置'], d.diagnostics.map((x) => [count(x.count), x.error || x.kind, `${x.file}${x.line ? `:${x.line}` : ''}`]))) : '',
-    el('section', {}, heading('最新评论', d.comments.length && !d.demo ? button('让 Cindy 整理', () => askCindy('taptap', 'comments')) : ''), d.comments.length ? el('ul', { class: 'comments' }, ...d.comments.map((c) => el('li', {}, el('div', {}, el('b', {}, c.name || '玩家'), el('small', {}, ago(c.at))), el('p', {}, c.body), el('small', {}, `${c.likes} 个赞${c.replies ? `，${c.replies} 条回复` : ''}`)))) : none(d.commentsAvailable ? '还没有评论。' : '当前登录没有读取评论的权限。')),
+    comments,
   ];
 }
 

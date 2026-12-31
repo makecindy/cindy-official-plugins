@@ -14,7 +14,16 @@
   - **小红书小工具**：自动外置内联脚本、校验离线/CSP/经典脚本与包体预算，支持合规 ZIP 导出及官方 `redminitool` CLI 直传（按游戏目录传 `cwd` 识别 Agent 托管状态，并在命中 Windows `fchmod` 已知兼容问题时清晰降级导出 ZIP）。
   - **抖音小站**：校验离线零外链、文本输入、安全区适配与包体上限（ZIP < 50 MB / 解压 ≤ 256 MiB / 文件 ≤ 10,000），支持 9:16 竖屏封面素材、合规 ZIP 导出及官方 `douyin-interact-bridge-cli` 直传与打开投稿页（自动保留 `.douyin-interact-bridge-cli/state.json`，准确识别 `40380` 未开通白名单并降级导出）。
 - **TapTap Play 已发布作品**。在「发布 → TapTap Play」切换到「评审」或「线上版本」。对照线上版、社区版与送审版，同步线上更新，查看排队、评审意见与截图，逐条回复或请求复核。已公开的社区版可直接申请推荐，替换在审版和回退前都会确认目标版本。回退不还原玩家存档。可选跟进每 3 分钟只读检查一次，最多 30 天，有变化才通知当前任务。
-- **运营数据**：只读查看 TapTap Play 漏斗/留存/性能/玩家评论及 B 站每日 PV/UV/次日留存与互动量。
+- **运营数据**。在「数据」选择平台、作品和周期。切换查询对象不会改动发布目标。缺失和未结算的指标显示为「暂无」或「未结算」。
+
+## 数据来源和统计范围
+
+- [TapTap Play](https://play.taptap.com/create/) 按当前账号权限读取展示、开玩、回访、来源、搜索、分享、分端、关卡、性能和评论。优先使用已有发布绑定。仓库第一方游戏还可按 `games/<id>/game.json` 的编号查询。游玩指标和评论分别校验权限。
+- [B 站 Toy](https://github.com/bilibili/toy/blob/main/skills/toy/SKILL.md) 使用官方 CLI 读取截至昨天的每日访问次数、人数、次日留存和累计互动，最长 90 天。需要已开通权限的登录账号。
+- [itch.io](https://itch.io/docs/api/serverside#profilegames) 按作品查询累计浏览、下载、购买和分币种收入。请在插件设置页单独保存有 `profile:games` 权限的 API 密钥。Cindy 只对 `api.itch.io` 注入密钥。插件仅返回选中的作品或精简的候选列表，上传工具不接收此密钥。
+- [小红书小工具](https://miniapp-sandbox.xiaohongshu.com/minitool/guide) 和 [抖音小站](https://creator.douyin.com/doubridge/portal/guide) 支持在「数据」中选择「导入每日明细」。使用单款作品的 UTF-8 CSV、TSV 或粘贴表格，每天一行，例如 `日期,曝光量,浏览量,播放量,游玩次数,访问人数,玩家人数,点赞,评论,收藏,分享`。保留日期和至少一项指标，日期用 YYYY-MM-DD。按报表最后一天向前统计，人数取有记录日的平均值，空值不计。只在本机插件内存中按任务、项目、平台保留日期和指标，清除或重启插件后失效。点击「让 Cindy 分析」会让当前对话读取指标。
+
+对话工具 `get_game_data` 支持按 `workId` 只读查询，或使用 `listWorks: true` 分页选作品。小红书和抖音可直接读取当前任务导入的报表，传入 `report` 时只计算本次内容。
 
 ## TapTap Play 创作工作台
 
