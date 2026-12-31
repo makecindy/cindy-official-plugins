@@ -167,6 +167,8 @@
     ],
     '我已登录，刷新': ['Signed In · Refresh', 'ログイン完了・更新', '로그인 완료 · 새로고침'],
     '重新登录': ['Sign In Again', '再ログイン', '다시 로그인'],
+    '切换账号重登': ['Switch Account', '別アカウントでログイン', '다른 계정으로 로그인'],
+    '当前账号未开通官方 CLI 权限': ['Official CLI access not enabled', '公式CLI権限が未開放です', '공식 CLI 권한이 열려 있지 않습니다'],
     '正在获取官方授权链接…': ['Fetching official sign-in link…', '公式認証リンクを取得中…', '공식 인증 링크를 가져오는 중…'],
     '等待官方授权确认…': ['Waiting for sign-in approval…', '認証の完了を待機中…', '로그인 승인을 기다리는 중…'],
     '登录未完成': ['Sign-in did not complete', 'ログインが完了しませんでした', '로그인이 완료되지 않았습니다'],

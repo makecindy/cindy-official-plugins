@@ -35,6 +35,10 @@ function scheduleLoginPoll() {
           loginFlows.delete(plat);
           changed = true;
           toast(`${platformOf(plat)?.name || plat} 登录成功`);
+        } else if (r.state === 'blocked') {
+          loginFlows.set(plat, r);
+          changed = true;
+          toast(r.error || '当前账号未开通官方 CLI 权限');
         } else if (r.state === 'failed' || r.state === 'idle') {
           if (r.error) loginFlows.set(plat, { state: 'failed', error: r.error });
           else loginFlows.delete(plat);
@@ -84,6 +88,9 @@ async function checkDirectLogin(plat) {
       toast(`${platformOf(plat)?.name || plat} 登录成功`);
       await load(true);
       if (plat === 'douyin') { douyinCloud = null; loadDouyinCloud({ refresh: true }); }
+    } else if (res.state === 'blocked') {
+      loginFlows.set(plat, res);
+      toast(res.error || '当前账号未开通官方 CLI 权限');
     } else if (res.state === 'failed') {
       loginFlows.set(plat, res);
       toast(res.error || '授权未完成，请重试');
@@ -109,6 +116,30 @@ function oauthLoginBox(p) {
   if (flow.state === 'starting') {
     return el('div', { class: 'oauth-login-box' },
       el('div', { class: 'oauth-login-head' }, el('span', {}, '正在获取官方授权链接…'), el('small', {}, p.name)));
+  }
+  if (flow.state === 'blocked') {
+    const canExport = p.id === 'bilibili' || p.id === 'douyin';
+    const exportBtn = canExport
+      ? button('导出 ZIP', async () => {
+        try {
+          const gameKey = state?.game?.key;
+          await call('export', { platform: p.id, gameKey });
+          loginFlows.delete(p.id);
+          toast('ZIP 已导出到电脑');
+          await load(true);
+        } catch (err) {
+          toast(err?.message || '导出失败', true);
+        }
+      })
+      : '';
+    return el('div', { class: 'oauth-login-box' },
+      el('div', { class: 'oauth-login-head' }, el('span', {}, '当前账号未开通官方 CLI 权限'), flow.code ? el('small', {}, flow.code) : ''),
+      el('p', { class: 'soft' }, flow.error || '当前账号暂未在官方 CLI 白名单内，请先申请权限或切换已开通账号。'),
+      el('div', { class: 'actions' },
+        flow.applyUrl ? el('a', { class: 'button primary', href: flow.applyUrl, rel: 'noopener noreferrer' }, `${flow.applyLabel || '申请资格'} ↗`) : '',
+        button('切换账号重登', () => beginDirectLogin(p.id, { force: true })),
+        exportBtn,
+        button('关闭', () => stopDirectLogin(p.id))));
   }
   if (flow.state === 'failed') {
     return el('div', { class: 'oauth-login-box' },
@@ -891,7 +922,9 @@ function platformActions(p, run = async work=>{await work();await load();}, game
     linked.add(url);
     out.push(el('a', { class: primary ? 'button primary' : 'button', href: url, rel: 'noopener noreferrer' }, label));
   };
-  const loginActive = loginFlows.get(id)?.state === 'pending' || loginFlows.get(id)?.state === 'starting';
+  const loginFlow = loginFlows.get(id);
+  const loginActive = Boolean(loginFlow && ['starting', 'pending', 'failed', 'blocked'].includes(loginFlow.state));
+  if (loginFlow?.state === 'blocked' && loginFlow.applyUrl) linked.add(loginFlow.applyUrl);
   if (n?.kind === 'red') out.push(button(n.label,()=>openRedPublish(gameKey),{kind:'primary'}));
   if (id==='xiaohongshu' && p.agentManagement==='on' && p.tone!=='busy') out.push(act('关闭项目管理',()=>call('redDisable',{gameKey}),''));
   if (n?.kind === 'install') out.push(act(n.label, () => installPlatformTool(id)));

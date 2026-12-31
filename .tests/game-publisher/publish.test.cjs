@@ -3565,3 +3565,30 @@ test('旧版插件遗留的抖音自动更新脏构建缓存自动作废，且�
   assert.equal(vFailed.next.kind,'cindy');
   assert.equal(vFailed.alternate?.kind,'build');
 });
+
+test('B 站 OAuth 登录遇到 TOY_AUTH_DENIED 时准确识别白名单未开通而非误报过期，且工作台不重复显示两个登录主按钮',async()=>{
+  const binDir=fs.mkdtempSync(path.join(os.tmpdir(),'gp-bili-denied-'));
+  const toyPath=path.join(binDir,'toy');
+  const script=`#!${process.execPath}\nconst a=process.argv.slice(2);\nif(a[0]==='whoami'){console.error('登录态已失效');process.exit(1);}\nif(a[0]==='login'){\n  console.log('https://account.bilibili.com/pc/account-pc/auth/oauth?response_type=code&client_id=test');\n  setTimeout(()=>{console.error('TOY_AUTH_DENIED 当前账号未在 Toy CLI 白名单内');process.exit(1);},80);\n}\n`;
+  fs.writeFileSync(toyPath,script,{mode:0o755});
+  const prevPath=process.env.PATH;
+  process.env.PATH=`${binDir}${path.delimiter}${prevPath}`;
+  const s=new Service({open:()=>{},openUrl:()=>true});
+  try{
+    s.bind(S,dir);
+    const r1=await s.startLogin(S,{platform:'bilibili',openBrowser:false});
+    assert.equal(r1.state,'pending');
+    await new Promise((r)=>setTimeout(r,200));
+    const r2=await s.loginStatus(S,{platform:'bilibili'});
+    assert.equal(r2.state,'blocked');
+    assert.equal(r2.code,'TOY_AUTH_DENIED');
+    assert.equal(r2.applyUrl,'https://www.bilibili.com/toy/intro');
+    assert.match(r2.error,/白名单/);
+    const taskSrc=fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/task.js'),'utf8');
+    assert.match(taskSrc,/\['starting',\s*'pending',\s*'failed',\s*'blocked'\]\.includes\(loginFlow\.state\)/);
+  }finally{
+    await s.close();
+    process.env.PATH=prevPath;
+    fs.rmSync(binDir,{recursive:true,force:true});
+  }
+});

@@ -1633,6 +1633,8 @@ class Service {
       qr: code,
       expiresAt: job.expiresAt || null,
       error: job.error || null,
+      ...(job.code ? { code: job.code } : {}),
+      ...(job.applyUrl ? { applyUrl: job.applyUrl, applyLabel: job.applyLabel || '申请资格' } : {}),
       ...extra,
     };
   }
@@ -1696,7 +1698,7 @@ class Service {
       }
     }
     if (!job) return { state: 'idle', platform };
-    if (job.state === 'failed') {
+    if (job.state === 'failed' || job.state === 'blocked') {
       this.logins.delete(platform);
       return this.loginView(platform, job);
     }

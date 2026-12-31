@@ -128,9 +128,11 @@ function startBilibiliLogin(tool, { onStateChange } = {}) {
   };
 
   let buf = '';
+  const BILI_DENIED = /TOY_AUTH_DENIED|白名单|未开通|无权限|准入校验/;
   const handleChunk = (chunk) => {
-    if (cancelled || job.url) return;
+    if (cancelled) return;
     buf = (buf + chunk).slice(-32_768);
+    if (job.url) return;
     const url = extractOAuthUrl('bilibili', buf);
     if (url) {
       clearTimeout(startTimer);
@@ -197,14 +199,23 @@ function startBilibiliLogin(tool, { onStateChange } = {}) {
       }
       onStateChange?.('done');
     } else {
-      const msg = T.redact(stripAnsi(buf)).trim().slice(0, 180);
-      job.state = 'failed';
-      job.error = job.url ? 'B 站授权未完成或已过期，请重新登录。' : (msg || '未能获取 B 站授权链接，请重试。');
+      const raw = stripAnsi(buf);
+      if (BILI_DENIED.test(raw)) {
+        job.state = 'blocked';
+        job.code = 'TOY_AUTH_DENIED';
+        job.applyUrl = 'https://www.bilibili.com/toy/intro';
+        job.applyLabel = '申请 B 站 Toy 权限';
+        job.error = '当前 B 站账号未在 Toy CLI 白名单内（TOY_AUTH_DENIED），无法保存 CLI 登录态。请先申请权限、切换已开通账号，或直接导出 Toy ZIP 手动上传。';
+      } else {
+        const msg = T.redact(raw).trim().slice(0, 180);
+        job.state = 'failed';
+        job.error = job.url ? 'B 站授权未完成或已过期，请重新登录。' : (msg || '未能获取 B 站授权链接，请重试。');
+      }
       if (!settledStart) {
         settledStart = true;
-        rejectStart(new UserError(job.error, 'AUTH'));
+        rejectStart(new UserError(job.error, job.code || 'AUTH'));
       } else {
-        onStateChange?.('failed');
+        onStateChange?.(job.state);
       }
     }
   });
