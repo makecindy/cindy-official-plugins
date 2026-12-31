@@ -3,13 +3,13 @@
   "id": "cindy-pet",
   "name": "Cindy Pet",
   "icon": "assets/icon.png",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "minCindyVersion": "0.1.184",
   "description": "Customize and name a cat, a dog, a fish or a lizard in the plugin details, then show it beside supported chat composers.",
   "entry": "main.js",
   "settingsHtml": "settings.html",
   "whenToUse": "Use when a user wants to switch the chat pet between cat, dog, fish (or blue whale) and lizard, customize it or name it.",
-  "releaseNotes": "现在可以养小蜥蜴了：变色龙、守宫、鬃狮蜥，也可以把它们的部件混着搭。\n头型、瞳孔、背脊、尾巴和花纹都能换，身体、肚皮、斑纹、眼睛和瞳孔的颜色随便调。\n它有自己的动作：平时趴着，抬起上半身看你，吓到会窜到一边，还会吐舌头、卷尾巴、晒太阳。瞳孔跟着情绪变大变小，变色龙会随心情变色。\n在装扮页就能换宠物，每只各自记住名字和装扮。小猫、小狗和小鱼的样子、动作不变。",
+  "releaseNotes": "四种宠物换了新质感：像哑光的搪胶小手办，光影更柔和，看起来更立体，各种底色上都清楚。\n身体、腿、脚、尾巴和耳朵连得更自然，动作里爪子和尾巴穿进身体的情况少了很多。\n小狗的蓬蓬头变成软软的一整团，变色龙的头冠边缘更柔和。\n名字、装扮和位置都不变，动作还是原来那些。",
   "mcpApps": {
     "ui": {
       "resources": [
