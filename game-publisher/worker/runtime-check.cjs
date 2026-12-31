@@ -47,7 +47,7 @@ function pushUnique(list, seen, candidate) {
   list.push(normalized);
 }
 
-function playwrightCandidates(home, override, gameDir) {
+function playwrightCandidates(home, override) {
   const list = [];
   const seen = new Set();
   const addPkg = (dir) => {
@@ -55,37 +55,13 @@ function playwrightCandidates(home, override, gameDir) {
     pushUnique(list, seen, path.join(dir, 'playwright-core'));
     pushUnique(list, seen, path.join(dir, 'playwright'));
   };
-  if (typeof override === 'string') pushUnique(list, seen, override);
-  pushUnique(list, seen, process.env.GAME_PUBLISHER_PLAYWRIGHT);
-  pushUnique(list, seen, process.env.XD_QUALITY_PLAYWRIGHT);
+  for (const configured of [override, process.env.GAME_PUBLISHER_PLAYWRIGHT, process.env.XD_QUALITY_PLAYWRIGHT]) {
+    if (typeof configured === 'string' && path.isAbsolute(configured)) pushUnique(list, seen, configured);
+  }
   if (home) addPkg(path.join(home, 'tools', 'node_modules'));
   const pluginRoot = path.resolve(__dirname, '..');
   pushUnique(list, seen, path.join(__dirname, 'play', 'vendor', 'playwright-core'));
   pushUnique(list, seen, path.join(pluginRoot, 'vendor', 'playwright-core'));
-  pushUnique(list, seen, path.resolve(pluginRoot, '..', 'taptap-play', 'vendor', 'playwright-core'));
-  pushUnique(list, seen, path.resolve(pluginRoot, '..', '..', '_root', 'taptap-play', 'vendor', 'playwright-core'));
-  pushUnique(list, seen, path.resolve(pluginRoot, '..', '..', 'local', 'taptap-play', 'vendor', 'playwright-core'));
-  if (gameDir) {
-    let cur = path.resolve(gameDir);
-    for (let depth = 0; depth < 5; depth += 1) {
-      addPkg(path.join(cur, 'node_modules'));
-      const parent = path.dirname(cur);
-      if (parent === cur) break;
-      cur = parent;
-    }
-  }
-  if (process.env.NODE_PATH) {
-    for (const entry of process.env.NODE_PATH.split(path.delimiter)) addPkg(entry);
-  }
-  if (process.platform === 'darwin') {
-    addPkg('/opt/homebrew/lib/node_modules');
-    addPkg('/usr/local/lib/node_modules');
-  } else if (process.platform === 'win32') {
-    if (process.env.APPDATA) addPkg(path.join(process.env.APPDATA, 'npm', 'node_modules'));
-  } else {
-    addPkg('/usr/local/lib/node_modules');
-    addPkg('/usr/lib/node_modules');
-  }
   return list;
 }
 
@@ -98,31 +74,20 @@ function isLoadableModulePath(target) {
   return false;
 }
 
-function resolvePlaywrightPath(home, override, gameDir) {
+function resolvePlaywrightPath(home, override) {
   if (override === false) return null;
-  for (const target of playwrightCandidates(home, override, gameDir)) {
+  for (const target of playwrightCandidates(home, override)) {
     if (isLoadableModulePath(target)) return target;
-  }
-  for (const pkg of ['playwright-core', 'playwright']) {
-    try {
-      return require.resolve(pkg);
-    } catch {}
   }
   return null;
 }
 
-function resolvePlaywright(home, override, gameDir) {
+function resolvePlaywright(home, override) {
   if (override === false) return null;
-  for (const target of playwrightCandidates(home, override, gameDir)) {
+  for (const target of playwrightCandidates(home, override)) {
     if (!isLoadableModulePath(target)) continue;
     try {
       const mod = require(target);
-      if (mod?.chromium) return mod;
-    } catch {}
-  }
-  for (const pkg of ['playwright-core', 'playwright']) {
-    try {
-      const mod = require(pkg);
       if (mod?.chromium) return mod;
     } catch {}
   }
@@ -272,11 +237,11 @@ async function closeSharedBrowser() {
   try { await browser?.close?.(); } catch {}
 }
 
-async function convertPlayCover(bytes, mime, { home, gameDir, playwrightOverride, timeoutMs = 15_000 } = {}) {
+async function convertPlayCover(bytes, mime, { home, playwrightOverride, timeoutMs = 15_000 } = {}) {
   if (!Buffer.isBuffer(bytes) || !bytes.length || !['image/png', 'image/jpeg', 'image/webp'].includes(mime)) {
     return { ok: false, reason: 'bad-image' };
   }
-  const pw = resolvePlaywright(home, playwrightOverride, gameDir);
+  const pw = resolvePlaywright(home, playwrightOverride);
   if (!pw?.chromium) return { ok: false, reason: 'no-playwright' };
   const executablePath = resolveBrowserExecutable(pw.chromium);
   if (!executablePath) return { ok: false, reason: 'no-browser' };
@@ -391,7 +356,7 @@ function playStartup(dev, mode = 'ai', visit = 'agent') {
   return viewport.playStart(mode, safe, visit, true);
 }
 
-async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, device = 'phone', home, playwrightOverride, timeoutMs = 15_000 }) {
+async function runRuntimeCheck({ preview, gameKey, platform, layout, device = 'phone', home, playwrightOverride, timeoutMs = 15_000 }) {
   const screen = DEVICES[device] || DEVICES.phone;
   const requested = resolveLayout(platform, layout) || DEFAULT_LAYOUT[platform] || 'none';
   const itch = platform==='itch';
@@ -406,7 +371,7 @@ async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, de
     device: { id: dev.id, name: dev.name, width: dev.width, height: dev.height },
     previewUrl,
   };
-  const pw = resolvePlaywright(home, playwrightOverride, gameDir);
+  const pw = resolvePlaywright(home, playwrightOverride);
   if (!pw?.chromium) {
     return {
       ...baseInfo,

@@ -355,8 +355,7 @@ class RedPublish {
   async prepare(p) {
     const game=this.game(p), f=this.lookup(p), preview=p.preview===true;
     const fields=this.review(f,p.fields||{},preview);
-    const item=this.s.record(game).platforms[ID];
-    need(item?.attempts?.at(-1)?.state!=='unknown','上次结果未知，请先核对平台记录。','UNKNOWN_RESULT');
+    need(!this.s.unknownAttempt(this.s.attempts(game, ID)),'上次结果未知，请先核对平台记录。','UNKNOWN_RESULT');
     await this.verifyAccount(p,f);
     if(!preview)await this.target(p,f,fields);
     const checked=await this.s.build(p.session,ID,p.gameKey);
@@ -364,8 +363,10 @@ class RedPublish {
     const build=this.currentBuild(this.game(p));
     const art=this.s.materials(p.session,{gameKey:game.key,platform:ID});
     need(preview || (art.cover && art.icon),'请补齐封面和图标。');
+    const attempts = this.s.attempts(game, ID);
+    need(!this.s.unknownAttempt(attempts),'上次结果未知，请先核对平台记录。','UNKNOWN_RESULT');
     const fingerprint=sha(JSON.stringify([f.owner,fields,build.hash,sha(art.icon||""),sha(art.cover||"")]));
-    if(!preview)need(!item?.attempts?.some(a=>a.step==='redSubmit'&&a.fingerprint===fingerprint&&a.state==='done'),'这份内容已提审，请勿重复提交。','DUPLICATE');
+    if(!preview)need(!attempts.some(a=>a.step==='redSubmit'&&a.fingerprint===fingerprint&&a.state==='done'),'这份内容已提审，请勿重复提交。','DUPLICATE');
     const ticket=token();
     f.pending={ticket,fields,buildId:build.id,art,fingerprint,preview,expires:Date.now()+150000};
     const acct=/^[a-zA-Z0-9_-]{20,}$/.test(String(f.account||''))?`${f.account.slice(0,6)}…${f.account.slice(-5)}`:f.account;
@@ -440,7 +441,7 @@ class RedPublish {
     need(!this.s.running.has(lock)&&!this.s.building.has(lock),'已有任务正在处理。','BUSY');
     const attemptId=token(), step=q.preview?'redPreview':'redSubmit';
     this.s.updateRecord(game,ID,item=>{
-      need(item.attempts.at(-1)?.state!=='unknown','请先核对上次提交。','UNKNOWN_RESULT');
+      need(!this.s.unknownAttempt(item.attempts),'请先核对上次提交。','UNKNOWN_RESULT');
       need(q.preview||!item.attempts.some(a=>a.state==='done'&&a.step===step&&a.fingerprint===q.fingerprint),'这份内容已提审。','DUPLICATE');
       if(q.retryOf)need(item.attempts.at(-1)?.id===q.retryOf && item.attempts.at(-1)?.state==='failed','发布记录已变化，请刷新。','STALE');
       item.attempts.push({id:attemptId,step,state:'running',...(q.retryOf?{retryOf:q.retryOf}:{}),account:f.account,buildId:build.id,digest:build.contentHash,

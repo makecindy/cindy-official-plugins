@@ -141,6 +141,29 @@ export function sync(check = true) {
       s = patch(s, "for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.once(sig, stopWorker);",'');
       s = rename(s);
     }
+    if (file === 'taptap-play.mjs') {
+      const loader = s.match(/async function loadPlaywright\(dir\)\{[\s\S]*?\r?\n\}/);
+      assert.ok(loader, 'Playwright loader changed, check the bundled adapter');
+      s = patch(s, loader[0], [
+        'async function loadPlaywright(){',
+        '  const bundled = fileURLToPath(new URL("../../vendor/playwright-core", import.meta.url));',
+        '  const configured = process.env.XD_QUALITY_PLAYWRIGHT;',
+        '  const candidates = configured && path.isAbsolute(configured) ? [configured, bundled] : [bundled];',
+        '  const tried = [];',
+        '  for (const target of candidates) {',
+        '    try {',
+        '      const file = createRequire(import.meta.url).resolve(target);',
+        '      const pw = await importFrom(file);',
+        '      if (pw) return { pw, from: target };',
+        '    } catch {}',
+        '    tried.push(target === bundled ? "bundled Playwright" : "XD_QUALITY_PLAYWRIGHT");',
+        '  }',
+        '  return { pw: null, tried };',
+        '}',
+      ].join('\n'));
+      s = patch(s, 'It is optional: install it next to the game folder (npm i playwright-core) or set XD_QUALITY_PLAYWRIGHT.',
+        'Use the packaged browser driver or set XD_QUALITY_PLAYWRIGHT to an absolute path.');
+    }
     if(file==='quality-browser.cjs')s=patch(s,"'../vendor/playwright-core'","'../../vendor/playwright-core'");
     if(file==='follow.cjs')s=s.replaceAll('taptap-play-follow','game-publisher-play-follow');
     if(file==='wish-followup.cjs')s=rename(s);

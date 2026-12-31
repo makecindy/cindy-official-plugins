@@ -129,9 +129,17 @@ function messageOf(result) {
 
 const UNCERTAIN = /超时|网络|连接|中断|timed?.?out|timeout|network|socket|ECONN|EPIPE|ENOTFOUND|EAI_AGAIN|OUTCOME_UNKNOWN|fetch failed|50[234]/i;
 
+function hasUncertainError(json) {
+  const error = json?.error;
+  const errorCode = typeof error === 'string' ? error : error?.code;
+  const status = Number(json?.status ?? error?.status);
+  return status === 408 || (status >= 500 && status < 600)
+    || /^(?:http_(?:408|5\d{2})|internal_error|server_error|network_error|outcome_unknown)$/i.test(errorCode || '');
+}
+
 function failureKind(result) {
   if (result.spawnError) return 'failed';
-  if (result.timedOut) return 'unknown';
+  if (result.timedOut || hasUncertainError(result.json)) return 'unknown';
   const message = messageOf(result);
   return !message || UNCERTAIN.test(message) ? 'unknown' : 'failed';
 }
@@ -146,4 +154,4 @@ function accountName(json) {
   return null;
 }
 
-module.exports = { WINDOWS, dataHome, which, resolveTool, nodeTool, run, messageOf, failureKind, accountName, redact, parseJson };
+module.exports = { WINDOWS, dataHome, which, resolveTool, nodeTool, run, messageOf, failureKind, hasUncertainError, accountName, redact, parseJson };

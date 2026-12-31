@@ -274,7 +274,11 @@ class Service {
     const item = record.platforms[id] ??= { attempts: [] };
     item.attempts ??= [];
     const result = change(item);
-    item.attempts = item.attempts.slice(-60);
+    const exports = item.attempts.filter((attempt) => attempt.step === 'export');
+    const remote = item.attempts.filter((attempt) => attempt.step !== 'export');
+    const recent = new Set([...exports.slice(-60), ...remote.slice(-60)]);
+    item.attempts = item.attempts.filter((attempt) =>
+      recent.has(attempt) || attempt.state === 'running' || attempt.state === 'unknown');
     this.saveRecord(game, record);
     return result;
   }
@@ -440,6 +444,10 @@ class Service {
 
   attempts(game, id) { return this.record(game).platforms[id]?.attempts || []; }
 
+  unknownAttempt(attempts = []) {
+    return attempts.findLast((attempt) => attempt.state === 'unknown');
+  }
+
   doneStep(game, id, step, build, key) {
     return this.attempts(game, id).filter((a) => a.step === step && a.buildId === build.id && a.settings === key && a.state === 'done').pop();
   }
@@ -468,7 +476,7 @@ class Service {
     const { config, title, key } = this.settings(game, platform);
     const attempts = this.attempts(game, id);
     if (this.running.has(`${game.key}/${id}`)) throw new UserError('正在上传，请等它结束。', 'BUSY');
-    if (attempts.at(-1)?.state === 'unknown') throw new UserError('上一次的结果还不确定，请先去平台后台看看。', 'UNKNOWN_RESULT');
+    if (this.unknownAttempt(attempts)) throw new UserError('上一次的结果还不确定，请先去平台后台看看。', 'UNKNOWN_RESULT');
     if (this.doneStep(game, id, stepId, build, key)) throw new UserError('这一版已经发过了，不用重复上传。', 'DUPLICATE');
     if (step.needs && !this.doneStep(game, id, step.needs, build, key)) throw new UserError(step.needs === 'upload' ? '请先上传调试包并真机验收后再投稿。' : '请先生成预览并看一遍。', 'NEEDS_PREVIEW');
     if(platform.supportsVisibility&&!platform.supportsVisibility(config,status.info))throw new UserError('当前 Toy 工具无法确认所选可见范围，请更新工具或在官方后台操作。','VISIBILITY');
@@ -489,7 +497,7 @@ class Service {
     const uploads = attempts.filter((a) => a.step === stepId && a.state === 'done').length;
     const ticket = crypto.randomBytes(16).toString('hex');
     this.tickets.clear();
-    this.tickets.set(ticket, { game: game.key, playState, id, stepId, buildId: build.id, key, account, expires: this.now() + TICKET_TTL });
+    this.tickets.set(ticket, { game: game.key, playState, id, stepId, buildId: build.id, key, account, accountId: status.accountId ?? null, expires: this.now() + TICKET_TTL });
     const shown = title.length > 24 ? `${title.slice(0, 24)}…` : title;
     const confirm = step.confirm({ account, config, title: shown, bound:playState?!!playState.workId:bound, uploads });
     if (playState) {
@@ -512,15 +520,15 @@ class Service {
     const platform = this.platform(id);
     const lock = `${game.key}/${id}`;
     if (this.running.has(lock)) throw new UserError('正在上传，请等它结束。', 'BUSY');
-    this.forget(game, id);
-    const plan = this.analyse(game, id);
-    this.assertReady(platform, plan);
-    const build = this.freshBuild(game, platform, plan);
-    const { config, title, key } = this.settings(game, platform);
-    if (!build || build.id !== ticket.buildId || key !== ticket.key || this.packageHash(build) !== build.hash) {
-      throw new UserError('确认之后内容又变了，没有上传。请重新打包。', 'STALE');
+    const pendingStatus = this.statuses.get(this.statusKey(id, game.dir))?.promise;
+    if (pendingStatus) await pendingStatus;
+    const status = await this.status(id, true, game.dir);
+    if (status.blocked) throw new UserError(status.blocked.text, 'BLOCKED');
+    if (!status.tool || status.loggedIn !== true || (status.accountId ?? null) !== ticket.accountId
+        || (status.account || '当前登录账号') !== ticket.account) {
+      throw new UserError('登录账号变了，没有上传。请再确认一次。', 'ACCOUNT_CHANGED');
     }
-    const status = await this.status(id, id==='taptap', game.dir);
+    this.requireGame(session, game.key);
     if (id==='taptap') {
       const stamp=ticket.playState;
       const bound=Play.binding(game);
@@ -528,12 +536,19 @@ class Service {
       const remote=bound ? await Play.readRemote(status.tool,bound,{review:false}) : null;
       this.requireGame(session,game.key);
       this.play.assertPublishable(game);
-      if((remote?Play.transition(remote):null)!==stamp.remote || Play.binding(game)?.fingerprint!==stamp.binding || ticket.expires<this.now() ||
-         this.settings(game,platform).key!==key || this.freshBuild(game,platform,this.analyse(game,id))?.id!==build.id || this.packageHash(build)!==build.hash) throw new UserError('Play 版本已变化，请重新确认。','STALE');
-      if (this.attempts(game,id).at(-1)?.state==='unknown' || this.doneStep(game,id,stepId,build,key)) throw new UserError('已有上传记录，请先核对结果。','DUPLICATE');
+      if((remote?Play.transition(remote):null)!==stamp.remote || Play.binding(game)?.fingerprint!==stamp.binding) throw new UserError('Play 版本已变化，请重新确认。','STALE');
     }
-    if (!status.tool || (status.account || '当前登录账号') !== ticket.account) throw new UserError('登录账号变了，没有上传。请再确认一次。', 'ACCOUNT_CHANGED');
-    if (this.running.has(lock)) throw new UserError('正在上传，请等它结束。', 'BUSY');
+    this.forget(game, id);
+    const plan = this.analyse(game, id);
+    this.assertReady(platform, plan);
+    const build = this.freshBuild(game, platform, plan);
+    const { config, title, key } = this.settings(game, platform);
+    if (ticket.expires < this.now() || !build || build.id !== ticket.buildId || key !== ticket.key || this.packageHash(build) !== build.hash) {
+      throw new UserError('确认之后内容又变了，没有上传。请重新打包。', 'STALE');
+    }
+    if (this.unknownAttempt(this.attempts(game, id))) throw new UserError('请先核对上一次上传结果。', 'UNKNOWN_RESULT');
+    if (this.doneStep(game, id, stepId, build, key)) throw new UserError('这一版已经发过了，不用重复上传。', 'DUPLICATE');
+    if (this.running.has(lock) || this.building.has(lock)) throw new UserError('请等当前操作结束。', 'BUSY');
     if(platform.supportsVisibility&&!platform.supportsVisibility(config,status.info))throw new UserError('当前 Toy 工具无法确认可见范围，已停止上传。','VISIBILITY');
     const step = platform.steps({ build }).find((s) => s.id === stepId);
     const attemptId = crypto.randomBytes(8).toString('hex');
@@ -585,6 +600,9 @@ class Service {
     if (receipt) return { state: 'done', receipt, message: receipt.summary };
     if (result.spawnError) return { state: 'failed', message: `没能启动${platform.toolName}，没有上传。` };
     const message = T.messageOf(result);
+    if (T.hasUncertainError(result.json)) {
+      return { state: 'unknown', message: `上传中断，不确定平台有没有收到。${message}` };
+    }
     const login = platform.loginPattern.test(`${message} ${result.json?.error || ''}`) || (platform.loginExit && result.code === platform.loginExit);
     if (login && !result.timedOut) return { state: 'failed', login: true, message: '登录已失效，没有上传。请重新登录。' };
     const known = step.explain?.(result.json);
@@ -600,8 +618,8 @@ class Service {
   resolveUnknown(session, id, succeeded, gameKey) {
     const game = this.requireGame(session,gameKey);
     return this.updateRecord(game, id, (item) => {
-      const last = item.attempts.at(-1);
-      if (last?.state !== 'unknown') return { ok: false };
+      const last = this.unknownAttempt(item.attempts);
+      if (!last) return { ok: false };
       last.resolvedByUser = true;
       if(id==='itch')last.endedAt=new Date(this.now()).toISOString();
       last.state = succeeded ? 'done' : 'failed';
@@ -640,7 +658,7 @@ class Service {
     const game = this.requireGame(session, gameKey);
     const platform = this.platform(id);
     if (this.running.has(game.key + '/' + id) || this.building.has(game.key + '/' + id)) throw new UserError('请等当前操作结束。', 'BUSY');
-    if (this.attempts(game, id).at(-1)?.state === 'unknown') throw new UserError('请先核对上一次上传结果。', 'UNKNOWN_RESULT');
+    if (this.unknownAttempt(this.attempts(game, id))) throw new UserError('请先核对上一次上传结果。', 'UNKNOWN_RESULT');
     this.forget(game, id);
     const dyTarget = id === 'douyin' ? platform.normalizeTarget(rawTarget || V.readConfig(game).platforms?.douyin?.target) : null;
     const plan = this.analyse(game, id, dyTarget ? { target: dyTarget } : {});
@@ -1078,7 +1096,7 @@ class Service {
     const { config, fields, key } = this.settings(game, platform);
     const build = this.freshBuild(game, platform, plan);
     const attempts = this.attempts(game, platform.id);
-    const last = attempts.at(-1);
+    const last = this.unknownAttempt(attempts) || attempts.at(-1);
     const extra = platform.id === 'bilibili' || platform.supportsWorkId
       ? [{ key: 'workId', label: platform.id === 'douyin' ? '已有任务编号（更新未投稿作品时填）' : '已有作品编号（更新旧作品时填）', type: 'text', value: config.workId || '', max: 40 }]
       : [];
@@ -1550,7 +1568,7 @@ class Service {
     let converted = false;
     let sourceDims = imageDimensions(bytes);
     if (mime !== 'image/webp' || !validPlayCover(bytes)) {
-      const conv = await convertPlayCover(bytes, mime, { home: this.home, gameDir: game.dir, playwrightOverride: this.playwrightOverride });
+      const conv = await convertPlayCover(bytes, mime, { home: this.home, playwrightOverride: this.playwrightOverride });
       if (!conv.ok || !validPlayCover(conv.bytes)) {
         const msg = conv.reason === 'no-playwright' || conv.reason === 'no-browser'
           ? 'TapTap Play 封面须为 600 × 800 的 WebP 图片（≤ 300 KiB）；当前环境未检测到无头浏览器，无法自动裁切转换。'
@@ -1594,7 +1612,6 @@ class Service {
     return runRuntimeCheck({
       preview: this.preview,
       gameKey: game.key,
-      gameDir: game.dir,
       platform: target,
       layout: resolvedLayout,
       device,
@@ -2073,7 +2090,7 @@ class Service {
     const target = path.join(home, 'game');
     F.removeOwned(target, home);
     F.writeTree(target, plan.files);
-    const playwright = resolvePlaywrightPath(this.home, this.playwrightOverride, game.dir) || path.join(__dirname, '..', 'vendor', 'playwright-core');
+    const playwright = resolvePlaywrightPath(this.home, this.playwrightOverride) || path.join(__dirname, '..', 'vendor', 'playwright-core');
     const browser = process.platform === 'win32' ? resolveBrowserExecutable(null) : null;
     const job = { running: true, since: this.now() };
     this.quality.set(game.key, job);

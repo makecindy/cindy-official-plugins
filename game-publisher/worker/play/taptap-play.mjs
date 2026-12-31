@@ -7013,30 +7013,19 @@ async function importFrom(file){
   return pw && pw.chromium ? pw : null;
 }
 
-async function loadPlaywright(dir){
+async function loadPlaywright(){
+  const bundled = fileURLToPath(new URL("../../vendor/playwright-core", import.meta.url));
+  const configured = process.env.XD_QUALITY_PLAYWRIGHT;
+  const candidates = configured && path.isAbsolute(configured) ? [configured, bundled] : [bundled];
   const tried = [];
-  const dirs = new Set();
-  const climb = from => { let d = path.resolve(from); for (let i = 0; i < 12; i++) { dirs.add(d); const up = path.dirname(d); if (up === d) break; d = up; } };
-  climb(dir); climb(process.cwd());
-  const explicit = process.env.XD_QUALITY_PLAYWRIGHT;
-  if (explicit) {
-    try { const abs = path.resolve(explicit); const file = fs.existsSync(path.join(abs, 'package.json')) ? createRequire(path.join(abs, 'noop.js')).resolve(abs) : abs; const pw = await importFrom(file); if (pw) return { pw, from: 'XD_QUALITY_PLAYWRIGHT' }; } catch (e) { tried.push('XD_QUALITY_PLAYWRIGHT'); }
+  for (const target of candidates) {
+    try {
+      const file = createRequire(import.meta.url).resolve(target);
+      const pw = await importFrom(file);
+      if (pw) return { pw, from: target };
+    } catch {}
+    tried.push(target === bundled ? "bundled Playwright" : "XD_QUALITY_PLAYWRIGHT");
   }
-  for (const d of dirs) {
-    for (const name of ['playwright-core', 'playwright']) {
-      try { const pw = await importFrom(createRequire(path.join(d, 'noop.js')).resolve(name)); if (pw) return { pw, from: d }; } catch (e) { /* 这一层没有 */ }
-    }
-  }
-  for (const name of ['playwright-core', 'playwright']) {
-    try { const m = await import(name); const pw = m.chromium ? m : m.default; if (pw && pw.chromium) return { pw, from: 'cli' }; } catch (e) { /* 没装 */ }
-  }
-  try {
-    const root = execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['root', '-g'], { encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    for (const name of ['playwright-core', 'playwright']) {
-      const f = path.join(root, name);
-      if (fs.existsSync(f)) { try { const pw = await importFrom(createRequire(path.join(root, 'noop.js')).resolve(name)); if (pw) return { pw, from: 'global' }; } catch (e) { /* 下一个 */ } }
-    }
-  } catch (e) { /* 没有 npm */ }
   return { pw: null, tried };
 }
 
@@ -15490,7 +15479,7 @@ async function runQuality(dir, { flags = {}, ignore = [], log = () => {}, progre
     if (flags['no-browser']) rep.browser.reason = 'Skipped on request (--no-browser).';
     else {
       const { pw, tried } = await loadPlaywright(root);
-      if (!pw) rep.browser.reason = `playwright-core was not found${tried?.length ? ` (${tried.join(', ')} failed to load)` : ''}. It is optional: install it next to the game folder (npm i playwright-core) or set XD_QUALITY_PLAYWRIGHT.`;
+      if (!pw) rep.browser.reason = `playwright-core was not found${tried?.length ? ` (${tried.join(', ')} failed to load)` : ''}. Use the packaged browser driver or set XD_QUALITY_PLAYWRIGHT to an absolute path.`;
       else {
         const b = findBrowser(pw);
         if (!b) rep.browser.reason = 'No Chrome, Chromium, Edge or Brave was found on this computer. Install one, or set XD_QUALITY_BROWSER to its executable.';

@@ -238,6 +238,17 @@ test('TapTap：缺作品信息时拦下，发布后记住作品，线上有新�
   assert.ok(!writes().some((c) => c.args.includes('--force')));
 });
 
+test('TapTap：结构化的服务端异常保留发布结果未知', async () => {
+  makePlay();
+  await service.build(S, 'taptap');
+  setMode({ 'taptap-play': { publish: { ok: false, error: 'http_500', status: 500, message: 'The server had an error.' } } });
+  const result = await service.publishSession(S, { platform: 'taptap', step: 'publish' });
+  assert.equal(result.execution, 'unknown');
+  assert.equal(last('taptap').state, 'unknown');
+  await assert.rejects(service.prepareAction(S, 'taptap', 'publish'), code('UNKNOWN_RESULT'));
+  assert.equal(writes().filter((call) => call.args[0] === 'publish').length, 1);
+});
+
 test('TapTap：等待公开时不会要求重传', async () => {
   makePlay();
   setMode({ 'taptap-play': { pending: true } });
@@ -266,8 +277,20 @@ test('账号在确认后变化时不上传', async () => {
   await service.build(S, 'bilibili');
   const { ticket } = await service.prepareAction(S, 'bilibili', 'preview');
   setMode({ toy: { account: '另一个账号' } });
-  await service.status('bilibili', true);
   await assert.rejects(service.runAction(S, ticket), code('ACCOUNT_CHANGED'));
+  assert.equal(writes().length, 0);
+});
+
+test('上传前刷新登录状态期间更改设置时拒绝继续', async () => {
+  await service.build(S, 'bilibili');
+  const { ticket } = await service.prepareAction(S, 'bilibili', 'preview');
+  const refresh = service.status.bind(service);
+  service.status = async (...args) => {
+    const status = await refresh(...args);
+    service.saveSettings(S, 'bilibili', { title: '确认后修改的标题' });
+    return status;
+  };
+  await assert.rejects(service.runAction(S, ticket), code('STALE'));
   assert.equal(writes().length, 0);
 });
 
@@ -2113,7 +2136,7 @@ test('build_platform_package 与 get_publish_status 的 direct 标记在各登�
   assert.equal(s2.platforms.find(p=>p.id==='bilibili').build.direct,false);
 });
 
-test('verify_runtime 扩展探测游戏祖先 node_modules 与环境变量中的 Playwright',async()=>{
+test('verify_runtime 忽略游戏依赖并接受显式配置的 Playwright',async()=>{
   const {resolvePlaywrightPath}=require('../../game-publisher/worker/runtime-check.cjs');
   const sandbox=fs.mkdtempSync(path.join(os.tmpdir(),'gp-pw-find-'));
   try{
@@ -2122,8 +2145,13 @@ test('verify_runtime 扩展探测游戏祖先 node_modules 与环境变量中的
     fs.mkdirSync(nestedGame,{recursive:true});
     fs.mkdirSync(pwDir,{recursive:true});
     fs.writeFileSync(path.join(pwDir,'index.js'),'module.exports = { chromium: {} };\n');
-    assert.equal(resolvePlaywrightPath(path.join(sandbox,'empty-home'),undefined,nestedGame),pwDir);
+    assert.notEqual(resolvePlaywrightPath(path.join(sandbox,'empty-home'),undefined,nestedGame),pwDir);
     assert.equal(resolvePlaywrightPath(path.join(sandbox,'empty-home'),false,nestedGame),null);
+    const fixture = path.join(__dirname, 'fake-cli.cjs');
+    const relativeFixture = path.relative(process.cwd(), fixture);
+    assert.equal(path.isAbsolute(relativeFixture), false);
+    assert.notEqual(resolvePlaywrightPath(path.join(sandbox,'empty-home'),relativeFixture),fixture);
+    assert.equal(resolvePlaywrightPath(path.join(sandbox,'empty-home'),fixture),fixture);
 
     const prevEnv=process.env.XD_QUALITY_PLAYWRIGHT;
     const envPw=path.join(sandbox,'custom-pw');
@@ -2262,7 +2290,34 @@ test('小红书上传文件摘要异常不提交，提审断网不重投',async(
   const b=await redRun(p);
   assert.equal(b.state,'unknown');
   await assert.rejects(service.red.prepare(p),code('UNKNOWN_RESULT'));
+  const game = service.current(S);
+  const pendingId = last('xiaohongshu').id;
+  assert.ok(fs.statSync(service.exportPackage(S, 'xiaohongshu').file).size > 0);
+  await assert.rejects(service.red.prepare(p),code('UNKNOWN_RESULT'));
+
+  const exportAttempt = last('xiaohongshu');
+  service.updateRecord(game, 'xiaohongshu', (item) => {
+    for (let i = 0; i < 60; i++) item.attempts.push({ ...exportAttempt, id: 'export-' + i });
+  });
+  assert.equal(service.view(game, service.platform('xiaohongshu')).next.kind, 'unknown');
+  assert.equal(service.attempts(game, 'xiaohongshu').find((attempt) => attempt.id === pendingId).state, 'unknown');
+  assert.equal(service.resolveUnknown(S, 'xiaohongshu', false).ok, true);
+  assert.equal(service.attempts(game, 'xiaohongshu').find((attempt) => attempt.id === pendingId).state, 'failed');
+  assert.equal(service.resolveUnknown(S, 'xiaohongshu', false).ok, false);
+  await service.red.prepare(p);
 });
+test('小红书执行已确认票据前仍会核对未决提审', async () => {
+  const p = await redForm();
+  const { ticket } = await service.red.prepare(p);
+  const game = service.current(S);
+  service.updateRecord(game, 'xiaohongshu', (item) => item.attempts.push({
+    id: 'prior-submission', step: 'redSubmit', state: 'unknown',
+  }));
+  service.exportPackage(S, 'xiaohongshu');
+  await assert.rejects(service.red.start({ ...p, ticket }), code('UNKNOWN_RESULT'));
+  assert.equal(writes().length, 0);
+});
+
 test('小红书切换登录账号前单独确认，确认后才退出并开始扫码',async()=>{
   redMode({scan:20000});
   const p={...redContext(),switchAccount:true};
