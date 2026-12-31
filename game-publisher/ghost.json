@@ -2,6 +2,7 @@
   "schemaVersion": 3,
   "id": "game-publisher",
   "name": "游戏发行台",
+  "icon": "assets/icon.png",
   "version": "0.20.0",
   "author": "xuzini-xzn",
   "minCindyVersion": "0.1.212",
