@@ -414,6 +414,18 @@ Host 自动回调插件。旧 `cindy-request` 图片/视频生成接口用于存
 官方仓插件通过 PR 和仓库工作流发布；客户端社区投稿有独立贡献流程，Forge 的
 `intent: 'publish'` 面向当前组织。仅打包既不选择这些发布目标，也不会发布插件。
 
+### 设置页与 Agent 同步开放
+
+用户能在设置页改的偏好，Agent 也要能读、能改。新增或修改设置页时：
+
+- 在 `agentSettings` 声明设置分组，用一对 `read_settings` / `update_settings` 工具读写，按 `key` 区分。写入走设置页的同一条保存函数，在同一事务里核对 `revision`，一次更新要么全部生效，要么全部不生效。
+- 更新工具标 `approval: "each-call"`。新插件的读取工具可标 `approval: "auto"`；给已发布插件补读取工具时不要写 `approval`，新增的 `auto` 工具会让所有老用户在更新时重新确认授权。
+- 保存前核对外部引用，例如模型要在所选位置确实可用；不能保存时返回 `errorCode` 和原因，不改动任何设置。
+- 会扩大授权的开关，例如自动合并，Agent 可以读取和关闭，开启仍由用户本人在界面确认。需要确认时返回 `USER_CONFIRMATION_REQUIRED`。
+- 密码、令牌和账号连接不放进 `agentSettings`，继续走受保护的连接流程。
+
+`.tests/plugin-contract.test.mjs` 会检查每个设置页。只有登录和凭证的页面登记在 `.tests/fixtures/agent-settings-coverage.json` 的 `connectionOnly`；`pending` 是加入检查时已有的欠账，接入后删除对应条目，不为新插件添加。可参考 `cindy-github` 和 `cindy-gitlab`。
+
 ### 当前能力声明与后续同步
 
 以下字段以 [Host `v0.1.216-beta`（`12624c9ee5`）](https://github.com/makecindy/cindy/blob/12624c9ee50777eb64dd33d794fb9673fdd8c2d5/packages/plugin-protocol/src/manifest.ts)（2026-12-30）

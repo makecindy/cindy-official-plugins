@@ -1641,6 +1641,11 @@ var MESSAGES = {
     "prSaveFailed": "卡片状态没能保存，请稍后重试",
     "prSettingsLater": "卡片设置暂时读不到，改名和跟进的待办留到下次调用 mr_card 时再给",
     "prSettingsReadFailed": "无法读取 MR 跟进设置，请稍后重试；当前不能判断自动跟进是否开启。",
+    "agentSettingsChanged": "设置刚被改过，请重新读取后再改",
+    "agentSettingsModelMissing": "所选位置没有提供 {model}（{provider}），设置没有改动。请从可用模型里重新选择",
+    "agentSettingsModelUnverified": "读不到模型列表，无法确认所选模型可用，设置没有改动。请稍后再试",
+    "agentSettingsGroupMissing": "找不到智能路由 {group}，设置没有改动",
+    "agentSettingsInvalid": "需要 {fields}",
     "prSettingsUnreadable": "卡片设置暂时读不到，没有发出。请稍后再点一次",
     "prOwnershipUnknown": "无法确认 MR 卡片所属任务，请先回原任务刷新已有卡片，不要新建自动跟进。",
     "prOtherTask": "已展示只读 MR 状态卡片。跳转入口已在卡片内，不要在回复中重复显示 task_url；不要改名、操作原卡片或在当前任务启动自动跟进。",
@@ -1774,6 +1779,11 @@ var MESSAGES = {
     "prSaveFailed": "Could not save the card state. Try again in a moment.",
     "prSettingsLater": "The card settings could not be read, so the rename and follow to-do list will come with the next mr_card call.",
     "prSettingsReadFailed": "Could not read MR follow-up settings. Try again later; whether auto-follow is enabled is currently unknown.",
+    "agentSettingsChanged": "The settings just changed. Read them again before updating.",
+    "agentSettingsModelMissing": "{model} ({provider}) is not offered at the selected location. Nothing was changed. Choose one of the available models.",
+    "agentSettingsModelUnverified": "Could not read the model list to confirm the selected model. Nothing was changed. Try again later.",
+    "agentSettingsGroupMissing": "Smart route {group} was not found. Nothing was changed.",
+    "agentSettingsInvalid": "Required: {fields}",
     "prSettingsUnreadable": "The card settings could not be read, so nothing was sent. Try again in a moment.",
     "prOwnershipUnknown": "Cannot verify the MR card task. Refresh the existing card in its original task before starting any follow-up.",
     "prOtherTask": "A read-only MR status card is shown. The card contains the task link; do not repeat task_url in your reply; do not rename, operate the original card, or start following here.",
@@ -1907,6 +1917,11 @@ var MESSAGES = {
     "prSaveFailed": "カードの状態を保存できませんでした。しばらくしてからもう一度お試しください",
     "prSettingsLater": "カードの設定を読み込めなかったため、改名とフォローの作業は次回の mr_card 呼び出しでお知らせします",
     "prSettingsReadFailed": "MR のフォロー設定を読み取れません。後で再試行してください。自動フォローが有効かどうかは現在不明です。",
+    "agentSettingsChanged": "設定が変更されたばかりです。読み直してから更新してください。",
+    "agentSettingsModelMissing": "選択した場所では {model}（{provider}）を利用できません。設定は変更されていません。利用可能なモデルから選び直してください。",
+    "agentSettingsModelUnverified": "モデル一覧を読み取れず、選択したモデルを確認できませんでした。設定は変更されていません。後で再試行してください。",
+    "agentSettingsGroupMissing": "スマートルート {group} が見つかりません。設定は変更されていません。",
+    "agentSettingsInvalid": "必須パラメータ: {fields}",
     "prSettingsUnreadable": "カードの設定を読み込めなかったため、何も送信していません。しばらくしてからもう一度お試しください",
     "prOwnershipUnknown": "MR カードの所属タスクを確認できません。元のタスクで既存カードを更新してからフォローしてください。",
     "prOtherTask": "読み取り専用の MR 状態カードを表示しました。タスクへのリンクはカード内にあるため返信で task_url を繰り返さず、改名・元のカードの操作・ここでのフォローは行わないでください。",
@@ -2040,6 +2055,11 @@ var MESSAGES = {
     "prSaveFailed": "카드 상태를 저장하지 못했습니다. 잠시 후 다시 시도하세요",
     "prSettingsLater": "카드 설정을 읽지 못해 이름 변경과 팔로우 할 일은 다음 mr_card 호출 때 알려 드립니다",
     "prSettingsReadFailed": "MR 팔로우 설정을 읽을 수 없습니다. 나중에 다시 시도하세요. 자동 팔로우 활성화 여부는 현재 알 수 없습니다.",
+    "agentSettingsChanged": "설정이 방금 변경되었습니다. 다시 읽은 후 수정하세요.",
+    "agentSettingsModelMissing": "선택한 위치에서 {model}({provider})을 제공하지 않습니다. 변경된 내용은 없습니다. 사용 가능한 모델에서 다시 선택하세요.",
+    "agentSettingsModelUnverified": "모델 목록을 읽지 못해 선택한 모델을 확인할 수 없습니다. 변경된 내용은 없습니다. 나중에 다시 시도하세요.",
+    "agentSettingsGroupMissing": "스마트 라우팅 {group}을(를) 찾을 수 없습니다. 변경된 내용은 없습니다.",
+    "agentSettingsInvalid": "필수 파라미터: {fields}",
     "prSettingsUnreadable": "카드 설정을 읽지 못해 아무것도 보내지 않았습니다. 잠시 후 다시 시도하세요",
     "prOwnershipUnknown": "MR 카드의 작업을 확인할 수 없습니다. 팔로우를 시작하기 전에 원래 작업에서 기존 카드를 새로 고치세요.",
     "prOtherTask": "읽기 전용 MR 상태 카드가 표시되었습니다. 작업 링크는 카드 안에 있으므로 답변에 task_url을 반복하지 마세요. 이름 변경, 원래 카드 조작 또는 여기서 팔로우를 시작하지 마세요.",
@@ -2661,8 +2681,10 @@ async function readPrSettings() {
   }
 }
 
-async function writePrSettings(change) {
+async function writePrSettings(change, guard) {
   var kv = await readKv();
+  if (guard) guard(kv);
+  var agentRevision = agentRevisionCount(kv.prCard);
   var next = prSettingsFrom(kv);
   change(next);
   next.repoOverrides = prRepoOverridesFrom(next.repoOverrides);
@@ -2671,6 +2693,7 @@ async function writePrSettings(change) {
   if (Object.keys(next.repoOverrides).length > 0) kv.prCard.repoOverrides = next.repoOverrides;
   if (next.followModel) kv.prCard.followModel = next.followModel;
   if (next.lastFollowModel) kv.prCard.lastFollowModel = next.lastFollowModel;
+  if (agentRevision) kv.prCard.agentRevision = agentRevision;
   var r = await fetch('/kv', { method: 'PUT', body: JSON.stringify(kv) });
   if (!r || r.ok === false) throw new Error('kv write failed');
   return next;
@@ -4940,6 +4963,253 @@ async function applySettingsPageUpdate(m) {
 }
 
 
+/* ── Agent 可读写的插件设置（ghost.json agentSettings） ──
+ * 与设置页共用存储和保存函数。新增设置项时同时补进这里,否则 Agent 看得到界面却改不了。 */
+
+var AGENT_MR_BOOLS = { auto_follow: 'autoFollow', auto_rename: 'autoRename', auto_archive: 'autoArchive' };
+var AGENT_INHERIT = 'inherit';
+var AGENT_MODEL_FIELDS = ['model_agent_kind', 'provider_id', 'model', 'effort', 'fast_mode', 'agent_device_id', 'model_group', 'label'];
+var hasOwnKey = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k); };
+
+function isPlainRecord(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function agentSettingError(code, message) {
+  var err = new Error(message);
+  err.agentCode = code;
+  return err;
+}
+
+function agentModelValue(m) {
+  if (!m || !m.route) return null;
+  var out = {
+    model_agent_kind: m.route.agentKind === 'cc' ? 'claude-code' : m.route.agentKind,
+    provider_id: m.route.providerId,
+    model: m.route.model,
+    effort: m.route.effort,
+    fast_mode: m.route.fastMode,
+    label: m.label,
+  };
+  if (m.route.agentDeviceId) out.agent_device_id = m.route.agentDeviceId;
+  if (m.route.modelGroup) out.model_group = m.route.modelGroup;
+  return out;
+}
+
+function agentMrSettingsValue(settings) {
+  var defaults = {};
+  Object.keys(AGENT_MR_BOOLS).forEach(function (field) { defaults[field] = settings[AGENT_MR_BOOLS[field]] === true; });
+  defaults.follow_model = agentModelValue(settings.followModel);
+  var repos = {};
+  Object.keys(settings.repoOverrides || {}).sort().forEach(function (repo) {
+    var ov = settings.repoOverrides[repo];
+    var out = {};
+    Object.keys(AGENT_MR_BOOLS).forEach(function (field) {
+      if (typeof ov[AGENT_MR_BOOLS[field]] === 'boolean') out[field] = ov[AGENT_MR_BOOLS[field]];
+    });
+    if (hasOwnKey(ov, 'followModel')) out.follow_model = agentModelValue(ov.followModel);
+    repos[repo] = out;
+  });
+  return { defaults: defaults, repos: repos };
+}
+
+/** 内容指纹 + 写入序号:界面改动会变指纹,Agent 每次提交会变序号,所以重复提交同一个值也有新版本。 */
+function agentSettingRevision(value, count) {
+  var text = JSON.stringify(value);
+  var a = 0x811c9dc5, b = 0x1b873593;
+  for (var i = 0; i < text.length; i++) {
+    var c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193) >>> 0;
+    b = Math.imul(b ^ c, 0x5bd1e995) >>> 0;
+    b = (b ^ (b >>> 15)) >>> 0;
+  }
+  return count + '-' + a.toString(16) + b.toString(16);
+}
+
+function agentRevisionCount(section) {
+  var n = isPlainRecord(section) ? Number(section.agentRevision) : 0;
+  return Number.isSafeInteger(n) && n > 0 ? n : 0;
+}
+
+/** Agent 传来的模型换成宿主选择器的组合,并向所选运行位置核对确实提供,避免存下一个跑不起来的组合。 */
+async function agentModelRoute(value, current, field) {
+  if (value === null) return null;
+  var shape = field + ' (null, or {model_agent_kind: "claude-code"|"codex"|"pi"|"acp", provider_id, model, effort?, fast_mode?, agent_device_id?, model_group?})';
+  var invalid = function () { return agentSettingError('SETTING_VALUE_INVALID', t('agentSettingsInvalid', { fields: shape })); };
+  if (!isPlainRecord(value) || Object.keys(value).some(function (k) { return AGENT_MODEL_FIELDS.indexOf(k) < 0; })) throw invalid();
+  var kind = value.model_agent_kind;
+  var device = value.agent_device_id === undefined || value.agent_device_id === null || value.agent_device_id === 'local' ? '' : value.agent_device_id;
+  var group = value.model_group === undefined || value.model_group === null ? '' : value.model_group;
+  if ((kind !== 'claude-code' && kind !== 'codex' && kind !== 'pi' && kind !== 'acp') || typeof device !== 'string' || typeof group !== 'string' ||
+      typeof value.provider_id !== 'string' || !value.provider_id || typeof value.model !== 'string' || !value.model) throw invalid();
+  group = group.trim();
+  var route = {
+    agentKind: kind === 'claude-code' ? 'cc' : kind, providerId: value.provider_id, model: value.model,
+    effort: value.effort === undefined || value.effort === null ? '' : value.effort,
+    fastMode: value.fast_mode === undefined || value.fast_mode === null ? false : value.fast_mode,
+  };
+  if (device) route.agentDeviceId = device;
+  if (group) route.modelGroup = group;
+  if (!prFollowModelFrom({ route: route })) throw invalid();
+  // 原样写回当前值不算重新选择,来源暂时离线也不该挡住对其他项的修改。
+  if (current && sameFollowModel(current, { route: route })) return current;
+
+  var readCatalog = async function (path) {
+    try {
+      var res = await fetch(path);
+      var data = res && res.ok !== false ? await res.json() : null;
+      return data && Array.isArray(data.models) ? data : null;
+    } catch (e) { return null; }
+  };
+  var groupKnown = false;
+  if (group) {
+    var local = await readCatalog('/agent-models');
+    if (!local) throw agentSettingError('MODEL_CATALOG_UNAVAILABLE', t('agentSettingsModelUnverified'));
+    groupKnown = Array.isArray(local.modelGroups) && local.modelGroups.some(function (g) { return g && g.id === group; });
+    // src: 是选择器给合并来源的内部编号,不在路由列表里,只能靠下面的具体模型核对。
+    if (!groupKnown && group.indexOf('src:') !== 0) {
+      throw agentSettingError('MODEL_GROUP_NOT_FOUND', t('agentSettingsGroupMissing', { group: group }));
+    }
+  }
+  var catalog = await readCatalog(device ? '/agent-models?agent_device_id=' + encodeURIComponent(device) : '/agent-models');
+  if (!catalog && !groupKnown) throw agentSettingError('MODEL_CATALOG_UNAVAILABLE', t('agentSettingsModelUnverified'));
+  var hit = catalog && catalog.models.find(function (m) {
+    return m && m.id === route.model && m.providerId === route.providerId && (m.agent === undefined || m.agent === kind);
+  });
+  if (!hit && !groupKnown) {
+    throw agentSettingError('MODEL_NOT_OFFERED', t('agentSettingsModelMissing', { model: route.model, provider: route.providerId }));
+  }
+  if (hit && !route.effort && typeof hit.defaultEffort === 'string') route.effort = hit.defaultEffort;
+  if (hit && route.effort && Array.isArray(hit.efforts) && hit.efforts.length && hit.efforts.indexOf(route.effort) < 0) {
+    throw agentSettingError('SETTING_VALUE_INVALID', t('agentSettingsInvalid', { fields: field + '.effort (' + hit.efforts.join('|') + ')' }));
+  }
+  return resolveFollowModelValue(route);
+}
+
+/** 只收本项声明过的字段;repos 的值为 null 表示清掉该仓库的全部单独设置。 */
+function agentSettingPatchShape(value, defaultFields, repoFields) {
+  var bad = function (fields) { return agentSettingError('SETTING_VALUE_INVALID', t('agentSettingsInvalid', { fields: fields })); };
+  var only = function (record, allowed) { return Object.keys(record).every(function (k) { return allowed.indexOf(k) >= 0; }); };
+  if (!isPlainRecord(value) || !only(value, ['defaults', 'repos']) || !Object.keys(value).length) throw bad('value ({defaults?, repos?})');
+  var defaults = value.defaults === undefined ? {} : value.defaults;
+  if (!isPlainRecord(defaults) || !only(defaults, defaultFields)) throw bad('defaults {' + defaultFields.join(', ') + '}');
+  var rawRepos = value.repos === undefined ? {} : value.repos;
+  if (!isPlainRecord(rawRepos)) throw bad('repos {"group/project": {...}}');
+  var repos = {};
+  Object.keys(rawRepos).forEach(function (name) {
+    var repo = name.trim().toLowerCase();
+    var fields = rawRepos[name];
+    if (!PR_REPO_RE.test(repo) || hasOwnKey(repos, repo)) throw bad('repos {"group/project": {...}}');
+    if (fields !== null && (!isPlainRecord(fields) || !only(fields, repoFields))) throw bad('repos["' + repo + '"] {' + repoFields.join(', ') + '}');
+    repos[repo] = fields;
+  });
+  return { defaults: defaults, repos: repos };
+}
+
+function agentBool(value, field) {
+  if (typeof value !== 'boolean') throw agentSettingError('SETTING_VALUE_INVALID', t('agentSettingsInvalid', { fields: field + ' (boolean)' }));
+  return value;
+}
+
+function dropRepoOverride(next, repo, key) {
+  var ov = next.repoOverrides && next.repoOverrides[repo];
+  if (!ov) return;
+  delete ov[key];
+  if (Object.keys(ov).length === 0) delete next.repoOverrides[repo];
+}
+
+/** 在 /kv 事务里再核对一次版本并推进写入序号。 */
+function agentRevisionGuard(section, read, revision) {
+  return function (kv) {
+    var count = agentRevisionCount(kv[section]);
+    if (agentSettingRevision(read(kv), count) !== revision) throw agentSettingError('SETTING_REVISION_CHANGED', t('agentSettingsChanged'));
+    kv[section] = Object.assign({}, isPlainRecord(kv[section]) ? kv[section] : {}, { agentRevision: count + 1 });
+  };
+}
+
+/** 先把整份补丁核对完,再一次写入;任何一项不合法都不会只改一半。 */
+async function agentMrSettingsPlan(value, settings) {
+  var changes = [];
+  var modelScopes = [];
+  var fields = Object.keys(AGENT_MR_BOOLS).concat(['follow_model']);
+  var patch = agentSettingPatchShape(value, fields, fields);
+  var scopes = [''].concat(Object.keys(patch.repos));
+  for (var i = 0; i < scopes.length; i++) {
+    await (async function (repo) {
+      var src = repo ? patch.repos[repo] : patch.defaults;
+      var label = repo ? 'repos["' + repo + '"].' : 'defaults.';
+      var prev = (repo && settings.repoOverrides[repo]) || {};
+      if (src === null) {
+        if (hasOwnKey(prev, 'followModel')) modelScopes.push(repo);
+        changes.push(function (next) { delete next.repoOverrides[repo]; });
+        return;
+      }
+      var put = function (key, v) {
+        changes.push(function (next) {
+          if (!repo) next[key] = v;
+          else if (v === AGENT_INHERIT) dropRepoOverride(next, repo, key);
+          else setRepoOverrideKey(next, repo, key, v);
+        });
+      };
+      Object.keys(AGENT_MR_BOOLS).forEach(function (field) {
+        if (!hasOwnKey(src, field)) return;
+        put(AGENT_MR_BOOLS[field], repo && src[field] === AGENT_INHERIT ? AGENT_INHERIT : agentBool(src[field], label + field));
+      });
+      if (!hasOwnKey(src, 'follow_model')) return;
+      var current = hasOwnKey(prev, 'followModel') ? prev.followModel : settings.followModel;
+      var model = repo && src.follow_model === AGENT_INHERIT ? AGENT_INHERIT : await agentModelRoute(src.follow_model, current, label + 'follow_model');
+      put('followModel', model);
+      if (model && model !== AGENT_INHERIT) changes.push(function (next) { next.lastFollowModel = model; });
+      if (repo || !sameFollowModel(model, settings.followModel)) modelScopes.push(repo);
+    })(scopes[i]);
+  }
+  return { apply: function (next) { changes.forEach(function (change) { change(next); }); }, modelScopes: modelScopes };
+}
+
+function readAgentMrSettings(kv) {
+  return agentMrSettingsValue(prSettingsFrom(kv));
+}
+
+function agentMrSnapshot(kv) {
+  var value = readAgentMrSettings(kv);
+  return { value: value, revision: agentSettingRevision(value, agentRevisionCount(kv.prCard)) };
+}
+
+async function readAgentSetting(args) {
+  await ensureLocale();
+  if (!args || args.key !== 'mr_follow') return fail(t('agentSettingsInvalid', { fields: 'key (mr_follow)' }));
+  return enqueuePr(async function () {
+    try { return { ok: true, result: agentMrSnapshot(await readKv()) }; }
+    catch (e) { return fail(t('prSettingsReadFailed')); }
+  });
+}
+
+async function updateAgentSetting(args) {
+  await ensureLocale();
+  var a = isPlainRecord(args) ? args : {};
+  if (a.key !== 'mr_follow') return fail(t('agentSettingsInvalid', { fields: 'key (mr_follow)' }));
+  if (typeof a.revision !== 'string' || !a.revision) return fail(t('agentSettingsInvalid', { fields: 'revision' }));
+  return enqueuePr(async function () {
+    var kv;
+    try { kv = await readKv(); } catch (e) { return fail(t('prSettingsReadFailed')); }
+    var committed = null;
+    var guard = agentRevisionGuard('prCard', readAgentMrSettings, a.revision);
+    try {
+      if (agentMrSnapshot(kv).revision !== a.revision) throw agentSettingError('SETTING_REVISION_CHANGED', t('agentSettingsChanged'));
+      var plan = await agentMrSettingsPlan(a.value, prSettingsFrom(kv));
+      var saved = await writePrSettings(plan.apply, function (fresh) { guard(fresh); committed = fresh; });
+      if (plan.modelScopes.length) {
+        var onlyRepo = plan.modelScopes.length === 1 ? plan.modelScopes[0] : '';
+        await syncLiveFollowModelSchedules(null, saved, onlyRepo ? { repo: onlyRepo } : {});
+      }
+    } catch (e) {
+      if (e && e.agentCode) return { ok: true, result: { ok: false, errorCode: e.agentCode, message: e.message } };
+      return fail(t('prSettingFailed'));
+    }
+    return { ok: true, result: Object.assign({ ok: true }, agentMrSnapshot(committed)) };
+  });
+}
+
 async function pickSettingsPageFollowModel(m) {
   await ensureLocale();
   var scope = m.scope === 'repo' ? 'repo' : 'global';
@@ -5889,6 +6159,10 @@ cindy.onHostMessage(async function (msg) {
       r = settings.unreadable
         ? fail(t('prSettingsReadFailed'))
         : { ok: true, result: { settings: prSettingsForAgent(settings, settings.autoFollow) } };
+    } else if (msg.tool === 'read_settings') {
+      r = await readAgentSetting(msg.args || {});
+    } else if (msg.tool === 'update_settings') {
+      r = await updateAgentSetting(msg.args || {});
     } else if (msg.tool === 'mr_card') {
       r = await enqueuePr(function () { return prCardTool(msg.args || {}, msg.callId); });
     } else {

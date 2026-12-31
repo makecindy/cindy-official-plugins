@@ -103,6 +103,14 @@
       }
     ]
   },
+  "agentSettings": [
+    {
+      "key": "mr_follow",
+      "scope": "device",
+      "readTool": "read_settings",
+      "updateTool": "update_settings"
+    }
+  ],
   "tools": [
     {
       "name": "list_tools",
@@ -143,6 +151,66 @@
         "required": [
           "name"
         ]
+      }
+    },
+    {
+      "name": "read_settings",
+      "description": "读取本插件可由 Agent 管理的 MR 跟进设置，返回 value 与 revision：自动跟进、自动改名、自动归档、跟进模型。value.defaults 是全局默认，value.repos 只列各项目的单独设置。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "enum": [
+              "mr_follow"
+            ],
+            "description": "设置分组"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "update_settings",
+      "approval": "each-call",
+      "description": "修改 read_settings 返回的设置，与设置页共用保存路径。value 只写要改的项：{defaults?:{…}, repos?:{\"group/project\":{…}}}；项目项写 \"inherit\" 恢复跟随全局，整个项目写 null 清掉全部单独设置。revision 原样传回最近一次读取的值，冲突时重新读取。改模型会先核对所选位置确实提供，并同步到已开启的跟进。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "enum": [
+              "mr_follow"
+            ],
+            "description": "设置分组"
+          },
+          "value": {
+            "type": "object",
+            "description": "只含要改的项：auto_follow、auto_rename、auto_archive（boolean），follow_model。模型为 null（跟随任务）或 {model_agent_kind: claude-code|codex|pi|acp, provider_id, model, effort?, fast_mode?, agent_device_id?, model_group?}；agent_device_id 省略 = 本机，model_group 是智能路由 id，仍需给出其中一个具体模型。",
+            "properties": {
+              "defaults": {
+                "type": "object"
+              },
+              "repos": {
+                "type": "object"
+              }
+            },
+            "additionalProperties": false
+          },
+          "revision": {
+            "type": "string",
+            "description": "read_settings 返回的 revision"
+          }
+        },
+        "required": [
+          "key",
+          "value",
+          "revision"
+        ],
+        "additionalProperties": false
       }
     },
     {
@@ -245,7 +313,7 @@
     ]
   },
   "sessionContext": true,
-  "releaseNotes": "网络慢时，点「发 MR」「自动跟进」等按钮后会一直显示「正在发…」这类处理中状态，直到卡片真正更新，不再像没点成功一样变回原按钮（需新版 Cindy）。",
+  "releaseNotes": "可以直接让 Agent 改 MR 跟进设置，例如“把跟进模型换成某条智能路由”，已开启的跟进会一起更新。所选位置用不了的模型会当场说明，不再等到后台运行才失败。",
   "skill": {
     "items": [
       {

@@ -173,6 +173,11 @@ function runtime(draft = false, followModel = null, nativeScheduler = true, onCr
       assert.equal(result?.ok, true, result?.message);
       return { ...result.result, html: card.html, anchor: card.callId };
     },
+    async tool(tool, args = {}) {
+      result = null;
+      await handler({ type: 'tool-call', tool, callId: 'c' + ++call, args });
+      return JSON.parse(JSON.stringify(result));
+    },
     async click(callId, actionId, extra = {}) {
       await handler({ type: 'event', name: 'card-action', sessionId: 's1', callId, actionId, userActionToken: 'click', ...extra });
     },
@@ -1249,4 +1254,47 @@ test('search_globally documents advanced-search scope limits and guides fallback
   assert.match(result.message, /HTTP 403/);
   assert.doesNotMatch(result.message, /未开启高级搜索/);
   assert.match(result.message, /\n该操作参数:scope\*:projects/);
+});
+
+test('agents read and change MR follow settings through the shared save path', async () => {
+  const manifest = JSON.parse(readFileSync(new URL('../cindy-gitlab/ghost.json', import.meta.url), 'utf8'));
+  assert.deepEqual(manifest.agentSettings, [{ key: 'mr_follow', scope: 'device', readTool: 'read_settings', updateTool: 'update_settings' }]);
+  const r = runtime(false, null, true, null, {
+    agentModels: (device) => device === 'mini' ? []
+      : [{ id: 'claude-sonnet-5-6', name: 'Sonnet 5.6', agent: 'claude-code', providerId: 'anthropic', providerName: 'Anthropic', efforts: ['high'], defaultEffort: 'high' }],
+    agentModelGroups: [{ id: 'worker-route', name: '苦工' }],
+  });
+  const read = async () => (await r.tool('read_settings', { key: 'mr_follow' })).result;
+  const update = async (value, revision) => (await r.tool('update_settings', { key: 'mr_follow', value, revision: revision ?? (await read()).revision })).result;
+  const before = await read();
+  assert.deepEqual(before.value, { defaults: { auto_follow: true, auto_rename: true, auto_archive: true, follow_model: null }, repos: {} });
+
+  const model = { model_agent_kind: 'claude-code', provider_id: 'anthropic', model: 'claude-sonnet-5-6', model_group: 'worker-route' };
+  const pub = await r.show({ mr: url, published: true });
+  assert.equal(pub.follow_state, 'active');
+  const saved = await update({ defaults: { follow_model: model, auto_rename: false } }, before.revision);
+  assert.equal(saved.ok, true);
+  assert.equal(saved.value.defaults.follow_model.label, '苦工');
+  assert.equal(r.getKv().prCard.followModel.route.modelGroup, 'worker-route');
+  // An active follow-up picks up the new model, as it does after a settings-page change.
+  assert.deepEqual([r.updateAttempts.at(-1).model, r.updateAttempts.at(-1).modelGroup], ['claude-sonnet-5-6', 'worker-route']);
+  assert.deepEqual(await read(), { value: saved.value, revision: saved.revision });
+  assert.equal((await update({ defaults: { auto_rename: true } }, before.revision)).errorCode, 'SETTING_REVISION_CHANGED');
+  const again = await update({ defaults: { auto_rename: false } });
+  assert.notEqual(again.revision, saved.revision);
+
+  const kept = structuredClone(r.getKv());
+  for (const [value, code] of [
+    [{ defaults: { follow_model: { ...model, model_group: undefined, agent_device_id: 'mini' } } }, 'MODEL_NOT_OFFERED'],
+    [{ defaults: { follow_model: { ...model, model_group: 'gone' } } }, 'MODEL_GROUP_NOT_FOUND'],
+    [{ defaults: { auto_follow: 'yes' } }, 'SETTING_VALUE_INVALID'], [{ repos: { nope: {} } }, 'SETTING_VALUE_INVALID'],
+  ]) assert.equal((await update(value)).errorCode, code, JSON.stringify(value));
+  assert.deepEqual(r.getKv(), kept);
+
+  const scoped = await update({ repos: { 'Group/Sub/Repo': { auto_follow: false, follow_model: null } } });
+  assert.deepEqual(scoped.value.repos, { 'group/sub/repo': { auto_follow: false, follow_model: null } });
+  assert.deepEqual((await update({ repos: { 'group/sub/repo': { follow_model: 'inherit' } } })).value.repos, { 'group/sub/repo': { auto_follow: false } });
+  assert.deepEqual((await update({ repos: { 'group/sub/repo': null } })).value.repos, {});
+  r.setSettingsReadable(false);
+  assert.equal((await r.tool('read_settings', { key: 'mr_follow' })).ok, false);
 });

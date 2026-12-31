@@ -25,6 +25,12 @@
     "pr_gate_finish": {
       "description": "Read or finish PR follow-up gate state directly through the plugin worker without needing shell access to external skill or cache directories (equivalent to pr-heartbeat-gate.mjs --last-result / --ack / --resume / --wait). Touches only local follow-up state cache, never GitHub or repository files."
     },
+    "read_settings": {
+      "description": "Read the plugin settings an agent can manage; returns value and revision. key=pr_follow: auto-follow, auto-rename, auto-archive, independent following, ready action, CI re-push and follow model. key=actions_card: progress card, automatic status notifications, notification rule and notification model. value.defaults holds the global defaults; value.repos lists only repository-specific settings."
+    },
+    "update_settings": {
+      "description": "Change settings returned by read_settings, using the same save path as the settings page. Put only the changes in value: {defaults?:{…}, repos?:{\"owner/repo\":{…}}}; \"inherit\" returns a repository field to the global default, and null clears every setting of that repository. Pass back the latest revision; on a conflict, read again. A model change is first checked against the selected location and then applied to active follow-ups. Turning on auto-merge (ready_action=merge) or ci_retry_repush needs the user's own confirmation in the settings page; both can be read and turned off."
+    },
     "actions_card": {
       "description": "Show the native Actions card (even for failures) when the user shares a run URL or asks to view or notify on a run. Open cards as useful for releases, publishing, deployments or rollouts, including runs you trigger. Skip cards for tests, lint or PR checks unless requested (use pr_card for PR checks). Direct queries are fine for brief waits. When you trigger a release/deploy without an explicit notification request, pass triggered=true and omit follow so the user's auto-notify setting (default off) applies; pass follow=true only when the user explicitly requests notifications for one confirmed run. Never write polling scripts or separate schedules. If card_disabled=true, reply concisely in plain text with the summary and URL and stop calling actions_card. Open with run_url or repo+run_id; refresh with card_id. follow_rule picks exceptions, final or custom. Only follow_state=active confirms notifications; read-only, never starts or reruns workflows."
     }

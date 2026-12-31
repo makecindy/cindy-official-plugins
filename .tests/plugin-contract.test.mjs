@@ -1016,6 +1016,73 @@ test('authoring docs provide a harness-independent Manifest-v3 path', () => {
   assert.match(pullRequestTemplate, /direct capability\s+fields/, 'the PR template must review direct capability declarations');
 });
 
+// Every settings page either exposes its preferences to agents or states why it does not.
+// `connectionOnly` pages hold nothing but sign-in and credentials, which stay in the protected connection flow.
+// `pending` is the debt that existed when this check was added: remove entries, never add one for a new plugin.
+const AGENT_SETTINGS_PENDING_MAX = 21;
+
+function agentSettingsProblems(manifests, coverage) {
+  const problems = [];
+  const connectionOnly = new Set(coverage.connectionOnly);
+  const pending = new Set(Object.keys(coverage.pending));
+  for (const id of new Set([...connectionOnly, ...pending])) {
+    if (connectionOnly.has(id) && pending.has(id)) problems.push(`${id}: listed as both connectionOnly and pending`);
+    if (!manifests.get(id)?.settingsHtml) problems.push(`${id}: listed without a settings page`);
+  }
+  if (pending.size > AGENT_SETTINGS_PENDING_MAX) problems.push('pending must not grow; declare agentSettings instead');
+  for (const [id, manifest] of manifests) {
+    const listed = connectionOnly.has(id) || pending.has(id);
+    if (manifest.agentSettings === undefined) {
+      if (manifest.settingsHtml && !listed) problems.push(`${id}: settings page needs agentSettings (or a connectionOnly entry)`);
+      continue;
+    }
+    if (listed) problems.push(`${id}: declares agentSettings; remove its coverage entry`);
+    // The Host drops an invalid declaration silently, so an agent would see no settings at all.
+    const tools = new Map((manifest.tools ?? []).map((tool) => [tool.name, tool]));
+    const settings = Array.isArray(manifest.agentSettings) ? manifest.agentSettings : [];
+    if (settings.length < 1 || settings.length > 64) problems.push(`${id}: agentSettings must list 1-64 settings`);
+    if (new Set(settings.map((item) => item?.key)).size !== settings.length) problems.push(`${id}: duplicate agentSettings key`);
+    const readers = new Set(settings.map((item) => item?.readTool));
+    for (const item of settings) {
+      const at = `${id}: agentSettings ${item?.key}`;
+      if (!/^[a-z][a-z0-9_-]{0,63}$/.test(item?.key ?? '')) problems.push(`${at} has an invalid key`);
+      if (item?.scope !== 'device' && item?.scope !== 'account') problems.push(`${at} needs scope device or account`);
+      if (!tools.has(item?.readTool)) problems.push(`${at} reads through an undeclared tool`);
+      if (item?.updateTool === undefined) continue;
+      if (!tools.has(item.updateTool)) problems.push(`${at} updates through an undeclared tool`);
+      if (readers.has(item.updateTool)) problems.push(`${at} must not reuse a read tool for updates`);
+      if (tools.get(item.updateTool)?.approval !== 'each-call') problems.push(`${at} needs approval "each-call" on its update tool`);
+    }
+  }
+  return problems;
+}
+
+test('every plugin settings page is open to agents or listed with a reason', () => {
+  const coverage = readJson(path.join(root, '.tests/fixtures/agent-settings-coverage.json'), 64 * 1024);
+  const manifests = new Map(pluginDirs.map((dir) => [dir, readJson(path.join(root, dir, 'ghost.json'), MAX_MANIFEST_BYTES)]));
+  assert.deepEqual(agentSettingsProblems(manifests, coverage), []);
+});
+
+test('agent settings coverage rejects undeclared pages and declarations the Host would drop', () => {
+  const none = { connectionOnly: [], pending: {} };
+  const tools = [{ name: 'read_settings', approval: 'auto' }, { name: 'update_settings', approval: 'each-call' }];
+  const setting = { key: 'digest', scope: 'device', readTool: 'read_settings', updateTool: 'update_settings' };
+  const check = (manifest, coverage = none) => agentSettingsProblems(new Map([['demo', { settingsHtml: 'settings.html', tools, ...manifest }]]), coverage);
+  assert.deepEqual(check({ agentSettings: [setting] }), []);
+  assert.deepEqual(check({}, { connectionOnly: ['demo'], pending: {} }), []);
+  assert.match(check({})[0], /needs agentSettings/);
+  assert.match(check({ agentSettings: [setting] }, { connectionOnly: [], pending: { demo: 'x' } })[0], /remove its coverage entry/);
+  assert.match(check({ settingsHtml: undefined }, { connectionOnly: ['demo'], pending: {} })[0], /without a settings page/);
+  for (const [change, problem] of [
+    [{ key: 'Digest' }, /invalid key/], [{ scope: 'task' }, /needs scope/], [{ readTool: 'gone' }, /undeclared tool/],
+    [{ updateTool: 'gone' }, /undeclared tool/], [{ updateTool: 'read_settings' }, /must not reuse/],
+  ]) assert.match(check({ agentSettings: [{ ...setting, ...change }] }).join('\n'), problem);
+  assert.match(check({ agentSettings: [setting], tools: [tools[0], { name: 'update_settings', approval: 'auto' }] })[0], /each-call/);
+  assert.match(check({ agentSettings: [] })[0], /1-64/);
+  const many = Object.fromEntries(Array.from({ length: AGENT_SETTINGS_PENDING_MAX + 1 }, (_, i) => [`p${i}`, 'x']));
+  assert.ok(check({ agentSettings: [setting] }, { connectionOnly: [], pending: many }).includes('pending must not grow; declare agentSettings instead'));
+});
+
 test('all official plugins satisfy the repository publish contract', () => {
   assert.ok(pluginDirs.length > 0, 'no official plugins found');
   for (const pluginDir of pluginDirs) {
