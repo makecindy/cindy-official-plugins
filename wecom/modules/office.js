@@ -3,6 +3,7 @@ const officeErrors = {
   OFFICE_FORBIDDEN: '请在企业微信确认该项权限已授权，并检查组织的使用限制。',
   OFFICE_BUSY: '企业微信暂时限制了请求频率，请稍后再试。',
   OFFICE_UNAVAILABLE: '未取得完整响应。请检查本地进程权限或在插件中测试连接。',
+  OFFICE_RESULT_BLOCKED: '企微已返回结果，但其中包含本机连接的凭证，插件已拦截。这不是授权问题，无需重新授权。',
   OFFICE_REJECTED: '企微未接受这次请求。仅凭错误码无法确定具体原因。',
   INVALID_ARGUMENT: '请先用 office_tools 核对工具名称和参数。',
 };
@@ -72,6 +73,11 @@ async function officeOperation(operation, input, callId) {
   if (listing ? !OFFICE_MODULES.includes(params.module) ||
       (params.tool !== undefined && (!known || !params.tool.startsWith(params.module + '/'))) : !known) {
     throw problem('INVALID_ARGUMENT', officeErrors.INVALID_ARGUMENT);
+  }
+  // Reads mask credentials inside links. Writing that text back would replace the
+  // original link in the user's document, so refuse before sending anything.
+  if (write && /[?&](?:uaKey|apikey|access_token)=\[redacted\]/i.test(JSON.stringify(params.arguments))) {
+    throw problem('INVALID_ARGUMENT', '内容里有读取时被打码的链接凭证，写回会覆盖原链接。请去掉这部分，或请用户在企业微信中修改。');
   }
   if (write && OFFICE_CONFIRM.has(params.tool)) {
     if (input.confirmed !== true) throw problem('CONFIRMATION_REQUIRED', '请先向用户确认具体对象与内容，再传 confirmed: true。');

@@ -15,10 +15,13 @@ function parseWecomContentUrl(raw) {
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !WECOM_CONTENT_HOSTS.has(parsed.hostname)) {
     throw problem('INVALID_ARGUMENT', '仅支持企业微信官方链接（doc.weixin.qq.com / drive.weixin.qq.com / wedrive.weixin.qq.com）。');
   }
-  for (const key of parsed.searchParams.keys()) {
-    if (/^(?:uaKey|apikey|access_token|scode)$/i.test(key)) {
+  // Links copied from WeCom normally carry scode. It is a share code that the
+  // API ignores, not a credential, so drop it instead of refusing the link.
+  for (const key of [...parsed.searchParams.keys()]) {
+    if (/^(?:uaKey|apikey|access_token)$/i.test(key)) {
       throw problem('INVALID_ARGUMENT', '该链接包含敏感凭证参数，请不要通过 open_url 传入。');
     }
+    if (/^scode$/i.test(key)) parsed.searchParams.delete(key);
   }
   parsed.hash = '';
   const url = parsed.href;
