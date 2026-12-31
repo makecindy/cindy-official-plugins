@@ -1017,3 +1017,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Little Lizard
+The lizard (cat3d/lizard.ts, cat3d/lizardShader.ts, cat3d/lizardClips.ts)
+is adapted from Little Lizard by Loopyla (https://github.com/Loopyla),
+contributed in kirozeng/cindy-pet#1 under the Apache License 2.0: its head,
+eyes, spike, proportions, poses, coiling tail, colours, shader, tongue and
+moves, moved onto the rig the cat and the dog share.
+Licensed under the Apache License, Version 2.0. See LICENSE.
