@@ -102,12 +102,14 @@ async function start(t){
     assert.ok(done,'duplicate response for '+r.id);
     pending.delete(r.id);done(r.error?{ok:false,message:r.error.message}:{ok:true,result:r.result});
   });
-  const request=({method,params})=>new Promise((resolve,reject)=>{
+  const request=({method,params,timeoutMs})=>{
+    if(timeoutMs!==undefined)assert.ok(Number.isInteger(timeoutMs)&&timeoutMs>=1000&&timeoutMs<=120000,'timeoutMs out of host bounds: '+method+'='+timeoutMs);
+    return new Promise((resolve,reject)=>{
     const key=++id;
     const timer=setTimeout(()=>reject(new Error('timeout '+method+': '+stderr.slice(-500))),30000);
     pending.set(key,r=>{clearTimeout(timer);resolve(r);});
     child.stdin.write(JSON.stringify({jsonrpc:'2.0',id:key,method,params})+'\n');
-  });
+  });};
   const rpc=async(method,params)=>{const r=await request({method,params});assert.ok(r.ok,r.message);return r.result;};
   return {dir,rpc,h:sandbox({request},dir)};
 }

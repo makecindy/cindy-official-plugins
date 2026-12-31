@@ -100,8 +100,9 @@ const platLabel = (id, short = false) => {
 };
 
 async function worker(method, params, callId) {
-  const timeoutMs = method.startsWith('play') ? 240_000 : method === 'toolInstallRun' ? 240_000 : (method === 'publishSession' || method === 'platformStatus') ? 130_000 : LONG.has(method) ? 120_000 : 45_000;
-  const response = await cindy.node.request({ method, params, timeoutMs, ...(callId ? { callId } : {}) });
+  const budgetMs = method === 'playDocs' ? 45_000 : method.startsWith('play') || method === 'toolInstallRun' ? 240_000 : (method === 'publishSession' || method === 'platformStatus') ? 130_000 : LONG.has(method) ? 120_000 : 45_000;
+  const timeoutMs = Math.min(budgetMs, 120_000);
+  const response = await cindy.node.request({ method, params, timeoutMs, ...(budgetMs > 120_000 ? { maxTotalMs: budgetMs } : {}), ...(callId ? { callId } : {}) });
   if (!response?.ok) throw fail(response?.message || '插件后台没有回应，请重试。', response?.errorCode || 'WORKER');
   const result = response.result;
   if (!result?.ok) {
