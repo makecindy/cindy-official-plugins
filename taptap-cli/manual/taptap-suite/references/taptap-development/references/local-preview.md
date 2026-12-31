@@ -58,3 +58,15 @@ taptap-cli development preview stop
    - 游戏运行在手机 TapTap 原生容器中，不经过本机浏览器；对 `miniapp` 会话执行 `logs`/`inspect`/`screenshot` 会返回 `validation/failed_precondition`。
    - 仅在显式传 `--sync-game-json --yes` 时才把缺失的 `appId`/`productName` 补写到目标 `game.json`（不覆盖已有字段，可先 `--dry-run` 查看 diff）。
 5. **安全隔离**：控制面仅监听 `127.0.0.1` 且校验 Host 与会话独立密钥；`web` 业务面校验允许的 Host、屏蔽点文件（`.well-known` 除外，返回 `404`）并在请求时拦截越界符号链接（返回 `403`）；`miniapp` 打包前在启动/`--dry-run` 阶段即拒绝目录内符号链接并自动过滤敏感文件；`--host 0.0.0.0` 开启局域网访问时输出 `lan_exposed: true` 提示。
+
+### 录制 H5 实机视频
+
+先用 `development preview start` 启动可信本地游戏，将返回的游戏地址 `app_url`（以 `/app/` 结尾）传给录制命令。`url` 是带控制栏的预览首页，不能用于录制。需要 Chrome 或 Chromium 和带 libx264 的 ffmpeg。优先用标准入口，不要自行把物理像素当成浏览器窗口尺寸。
+
+```sh
+taptap-cli development preview record http://127.0.0.1:8080/app/ --duration 20s --out gameplay.mp4
+```
+
+需要点击或按键时追加 `--actions play.json`。操作文件按毫秒升序给出实际玩法操作，例如 `[{"ms":300,"tap":[270,480]},{"ms":900,"key":"1"}]`。点击坐标使用 CSS 像素。自动演示可省略操作文件。默认 540×960、DPR 2，输出 1080×1920、30 fps 的无声 MP4，横屏可指定 `--width 960 --height 540`。支持 `--dry-run`，不会覆盖已有文件。仅录浏览器预览，不代表物理设备测试。
+
+逐帧检查录制尺寸，按秒检查页面与主画布，并对编码后的文件每秒抽两帧估算留边。上传实机视频时也会自动复检。请预览首段和后续关卡，确认展示真实玩法、界面完整、没有调试层。遇到缩小或降级先修正渲染再录，不能裁掉 UI 或放大小画面。录制不会上传、改草稿或提交审核。

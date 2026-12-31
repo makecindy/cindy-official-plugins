@@ -8,6 +8,8 @@
 - [图片与视频](#图片与视频)
 - [小游戏广告](#小游戏广告)
 - [包体槽位](#包体槽位)
+- [只移除安卓包](#只移除安卓包)
+- [选包和清包流程](#选包和清包流程)
 
 ### 提交准备度
 
@@ -15,14 +17,6 @@
 
 Skill 分析只用于资料准备建议。用户明确要求提审后，展示 `prepare-review-snapshot` 和 `precheck-app-review` 的当前结果；预检发现问题时说明风险；用户明确跳过预检或继续时按 [audit and history](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md) 提交，由提交接口做最终校验。
 
-`list-packages.result.package_slots` 固定返回
-`main`、`windows` 和 `apk_mini_game_play`。每个槽位包含 `available` 与可原样
-回传的 `expected`；空槽位明确返回 `{"kind":"none"}`。响应缺少
-`package_slots` 时必须停止资料页包体绑定并向用户说明缺少绑定所需的信息，当前无法完成包体绑定，不得从
-`current_bindings` 或候选补造槽位快照。`current_bindings` 只有展示摘要，不能
-作为 `select-package` / `clear-package` 的写入前置条件。
-
-需要人工打开资料编辑页时，入口按 [shared execution](taptap-suite/references/shared-execution.md)「人工页面交接和链接输出」的推导规则生成；`/v3/<developerId>/app/<appId>/store` 不是资料编辑页，禁止使用。
 
 ### 文字字段
 
@@ -79,7 +73,7 @@ Skill 分析只用于资料准备建议。用户明确要求提审后，展示 `
 call_tool(name:"app save-changes", args:{app_id:"<appId>", developer_id:"<developerId>", data:{changes:[{field_id:"screenshots", op:"replace_one", old_value:{url:"https://example.com/old.png"}, value:{url:"https://example.com/new.png", info:{width:750, height:1334, size:826326, format:"png", image_ave:{rgb:"0x223344"}}}, expected:[{url:"https://example.com/old.png"},{url:"https://example.com/keep.png"}]}]}, idempotency_key:"<stable-save-intent-key>", dry_run:true})
 ```
 
-开放 Android 或官方 PC 下载、试玩时，盘点素材就核对实机录屏。当前草稿可能要到开放游玩后才显示必填。缺少时询问是否有真实录屏或可否录制本次构建的实际游玩过程，转 materials 手册用 `upload-video`（`scene:"gameplay_demo_video"`）上传。
+开放 Android 或官方 PC 下载、试玩时，盘点素材就核对实机录屏。当前草稿可能要到开放游玩后才显示必填；保存分发设置（`platform-status`）或推荐素材设置（`profile-promotion`）后，准备提审前必须重读 `assets-upload`（`prepare-review-snapshot` 返回 ready 不能替代重读素材模块与完整预检）。缺少时询问是否有真实录屏或可否录制本次构建的实际游玩过程，转 materials 手册用 `upload-video`（`scene:"gameplay_demo_video"`）上传。
 
 资料视频规格必须以 `get-app-module("assets-upload")` 返回的 `video_spec` 为准。用户询问 `trailer` / `gameplay_demo_video` 的格式、大小、时长、分辨率、比例或内容要求时，先读取规格，只做判断，不调用 `save-changes`。
 
@@ -114,12 +108,13 @@ call_tool(name:"app get-module", args:{developer_id:"<developerId>", app_id:"<ap
 
 | 当前字段 | 处理 |
 | --- | --- |
-| `current_value` 为字符串 `"true"` 或 `"false"` | 分别显示「小游戏广告：开启」或「小游戏广告：关闭」。沿用已有选择，不重复询问。 |
+| `current_value` 为字符串 `"true"` 或 `"false"` | 分别显示「小游戏广告：开启」或「小游戏广告：关闭」。默认沿用已有选择。 |
 | `filled=false` 且 `current_value` 缺失或为空 | 显示「小游戏广告：未选择」。不能按广告变现状态或上一版代填。 |
 
 查能否开启、用户要求开启或准备提审时，按以下规则处理。只做预检时报告现状和阻塞原因，不追问、不写入。
 
-- 已关闭的版本直接沿用。预检和提审只显示「小游戏广告：关闭」，忽略开通条件和提示，不引导办理。用户明确要求关闭时按下方步骤保存。
+- 本版已关闭且 `options` 包含 `"true"` 时，预检提醒“本版「小游戏广告」开关已关闭，正式版将无法播放广告。”准备提审时，若用户尚未表态，随提审确认问一次“本版「小游戏广告」开关已关闭，正式版将无法播放广告。要为本版开启吗？”可保持关闭继续提审。已明确选择时不重复询问。只有用户明确同意开启，才按下方步骤保存，`expected` 传 `"false"`，`value` 传 `true`，读回后重新预检。
+- 已关闭且不能确认可开启时，预检和提审只显示「小游戏广告：关闭」，不引导办理。用户明确要求关闭时按下方步骤保存。
 - `options` 允许开启且尚未选择时，仅在准备提审时询问「本次版本是否开启小游戏广告？」用户已明确选择时不重复询问。
 - 若仅可选 `"false"`，只在用户查询或请求开启、或广告阻塞提审时根据 `hint` 区分原因。明确不可用时提示「暂无法开启小游戏广告，请前往开发者中心「广告变现」查看。」无权限请联系厂商管理员。查询失败只提示「暂无法获取广告变现状态，请稍后重试。」
 - 不主动建议关闭广告。`options` 仅用于判断能否开启。未选择或已开启时，不列出关闭选项，不说「只能关闭」，不转述原文中的关闭建议。仅说明当前选择、实际阻塞原因和办理指引，不自动改开关。
@@ -138,7 +133,49 @@ call_tool(name:"app get-module", args:{developer_id:"<developerId>", app_id:"<ap
 
 绑定前先遵守[固定包体类型边界](taptap-suite/references/package-type-boundary.md)：仅更新已确认类型的版本或明确支持的附加用途。槽位 `available=true`、空 `expected` 或清空其它判别字段的协议行为都不是改变类型的许可；类型未知或不匹配时停止绑定，不能先清空再换类型。
 
-**完整绑定输入示例**：`developer_id` / `app_id` 用 scope 参数，`data` 无需重复填写。`package.id` 来自本次 `list-packages` 候选的 `package_id`，保持字符串；不要使用 `current_bindings[].revision` 作为包体 ID。
+国内普通非关卡游戏（排除关卡、UrhoX、Maker、Spark）先核对当前目录中 `listPackagesV2`、`selectPackageV2` 和 `clearPackageV2` 均可用。使用 `call_tool(name:"app list-packages-v2", args:{developer_id:"<developerId>", app_id:"<appId>"})` 读取同一草稿的 `revision`、`list` 和 `package_slots`，无需 `current_bindings`。按权限、平台和实际候选选择。每次只改一个槽。
+
+| V2 槽位 | `package.type` | 已选版本的 `expected` 示例 |
+| --- | --- | --- |
+| `apk` | `apk` | `{"kind":"apk","apk_id":"101"}` |
+| `mini_app` | `h5` | `{"kind":"h5","h5_version_id":"201"}` |
+| `mini_app` | `mini_app` | `{"kind":"mini_app","mini_app_package_id":"301"}` |
+| `windows` | `windows` | `{"kind":"windows","source":"legacy","package_id":"401"}`，分支模式原样保留分支快照及说明 |
+
+已有 APK 和 Windows，小游戏为空时，预览添加 H5 的请求如下。换 APK 只选 `apk`。[只移除安卓包](#只移除安卓包)时保留已选小游戏。Tap 小游戏可独立绑定，与 H5 互斥。
+
+```text
+call_tool(name:"app select-package-v2", args:{developer_id:"<developerId>", app_id:"<appId>", data:{slot:"mini_app", package:{type:"h5", id:"201"}, expected:{kind:"none"}}, idempotency_key:"<stable-key>", dry_run:true})
+```
+
+用户明确要撤下小游戏时，才用 `app clear-package-v2` 清 `mini_app`。例如当前选中 H5 版本 201 时，清包请求为 `data:{slot:"mini_app", expected:{kind:"h5", h5_version_id:"201"}}`。用户确认后使用同一参数及幂等键执行 `yes:true`。该单实际发布时才撤下线上小游戏。不要传 ID 0、补空对象、按线上包回填已清空的草稿或先清再选。仅改资料、隐私、广告和其他包均不附带小游戏清包。H5 更新日志可选。
+
+写后重读三槽，核对目标和保留项的类型、ID 和 Windows 分支说明。`revision` 是草稿 ID，同草稿换包不变。V2 失败后停止，不改用 V1 重试。旧网关和特殊形态沿用 V1 已有安全操作，不跨类型替换 `main`，不通过清主槽组包。
+
+### 只移除安卓包
+
+仅适用于国内普通非关卡游戏已绑定 APK + H5 或 APK + Tap 小游戏、只删 APK 并保留小游戏的请求。若另有 Windows 包也要保留。单包、仅 APK + Windows 和特殊形态沿用各自原流程。
+
+1. [三项 V2 能力](#包体槽位)缺一就停止。确认草稿可编辑，用 `call_tool(name:"app list-packages-v2", args:{developer_id:"<developerId>", app_id:"<appId>"})` 重读同一草稿的 `package_slots`。缺少槽位或快照时停止，不能从候选补造。
+2. 核对 `mini_app.expected.kind` 为 `h5` 或 `mini_app`，对应的 `h5_version_id` 或 `mini_app_package_id` 必须是正整数字符串。不符合就停止。记录当前小游戏和 Windows 快照。若 APK 已空（`apk.expected.kind="none"`），报告现状，不重复写入。
+3. 仅当 `apk.expected.kind="apk"` 且 `apk_id` 是正整数字符串时，用 `app clear-package-v2` 只清 `apk`。将 `package_slots.apk.expected` 完整原样填入 `expected`。以下仅示例当前 APK 为 `101` 的情况。
+
+```text
+call_tool(name:"app clear-package-v2", args:{developer_id:"<developerId>", app_id:"<appId>", data:{slot:"apk", expected:{kind:"apk", apk_id:"101"}}, idempotency_key:"<clear-key>", dry_run:true})
+```
+
+4. `dry_run:true` 仅预览请求，不代表服务端校验通过。核对目标并确认授权后，仅将 `dry_run:true` 换成 `yes:true`，其余参数和幂等键保持不变。失败时停止，不退回 V1 清 `main`，不用 `force` 覆盖。禁止先清小游戏再删 APK。
+5. 用 `app list-packages-v2` 重读同一草稿，确认 `apk.expected.kind` 为 `none`，小游戏类型和版本 ID、Windows 包及分支说明均未变。无法核实时说明实际结果，不报告已完成。
+
+### V1 完整绑定输入示例
+
+V1 完整绑定输入示例使用 `list-packages` 返回的 `package_slots`，固定包含 `main`、`windows` 和 `apk_mini_game_play`。每个槽位包含 `available` 与可原样回传的 `expected`；空槽位明确返回 `{"kind":"none"}`。响应缺少 `package_slots` 时必须停止资料页包体绑定并向用户说明缺少绑定所需的信息，当前无法完成包体绑定，不得从 `current_bindings` 或候选补造槽位快照。`current_bindings` 可用于核对绑定摘要及草稿归属，不能替代 `select-package` / `clear-package` 所需的 `expected`。
+
+需要人工打开资料编辑页时，入口按 [shared execution](taptap-suite/references/shared-execution.md)「人工页面交接和链接输出」的推导规则生成；`/v3/<developerId>/app/<appId>/store` 不是资料编辑页，禁止使用。
+
+绑定前先遵守[固定包体类型边界](taptap-suite/references/package-type-boundary.md)：仅更新已确认类型的版本或明确支持的附加用途。槽位 `available=true`、空 `expected` 或清空其它判别字段的协议行为都不是改变类型的许可；类型未知或不匹配时停止绑定，不能先清空再换类型。
+
+`developer_id` / `app_id` 用 scope 参数，`data` 无需重复填写。`package.id` 来自本次 `list-packages` 候选的 `package_id`，保持字符串；不要使用 `current_bindings[].revision` 作为包体 ID。
 
 例如，本次读取确认 `main.available=true`，`main.expected` 恰为 `{"kind":"none"}`，且目标候选是 `type="h5"`、`package_id="12345"`、`status="ready"` 时，`data` 的完整内容为：
 
@@ -162,15 +199,16 @@ call_tool(name:"app select-package", args:{
 
 参数校验失败时，根据错误指出的字段、预期类型和恢复提示修正；不要连续猜测不同枚举或来回切换 ID 类型。若错误与本次读取结果不一致，核对当前命令定义及原始读取结果；仍无法确定正确输入时停止，不重复提交相同错误请求。
 
-选择或清空包体走统一流程（顺序不可交换）：
+### 选包和清包流程
 
-1. **先确认可编辑草稿**：同一 app / developer 下调用 `list-app-versions`，必要时 `get-app-version` 核对当前草稿状态。上传成功只表示包体进入包体库，不表示已有资料草稿；不要凭上次绑定成功或对话历史认定草稿仍存在。
+按以下顺序操作。
+
+1. **先确认可编辑草稿**：同一 app / developer 下调用 `app list-versions`，必要时 `app get-version` 核对当前草稿状态。上传成功只表示包体进入包体库，不表示已有资料草稿；不要凭上次绑定成功或对话历史认定草稿仍存在。
 2. **无草稿时先处理草稿创建**：检查 `create-draft` 的当前前置条件；用户已授权本次资料换包且前置条件满足时创建草稿。审核中、定时上线或状态不明确时先说明阻断，不自动撤审、重置或覆盖。`create-draft` 失败就停止绑定。
-3. **创建草稿后必须重读**：`create-draft` 成功后丢弃创建前取得的所有槽位快照，再调 `list-packages(package_types: [...])` 读取本次候选、`current_bindings` 和 `package_slots`。即使先前返回 `expected={"kind":"none"}` 也不能沿用；新草稿可能继承旧版本绑定。已有可编辑草稿也必须在本次绑定前读取。响应缺少 `package_slots` 时停止并向用户说明缺少绑定所需的信息，当前无法完成包体绑定。
-4. 选包时，候选必须来自同次 `list`、类型匹配且 `status=ready`。目标槽位必须 `available=true`，仅下述清理残留 Windows 正式包的情况例外。把 `package_slots.<slot>.expected` 原样写入 `select-package` / `clear-package`，不改变字段名或 ID 类型。`expected` 描述修改前的槽位。
-5. 使用稳定 `idempotency_key` 先 `dry_run: true`；按已有授权用相同 payload 和 key 加 `yes: true`。预览后若创建、更换或重置了草稿，返回第 3 步重新读取和预览，不复用旧快照。
-
-6. 写入后重新调用 `list-packages`，核对同一 app、slot、包体类型与 ID 和新 `expected`。二维码成功、上传成功或开发包创建成功均不能替代绑定读回；仅上传或自测目标不强加绑定。
+3. **读取目标草稿的包体与槽位**。创建草稿后必须重读：`create-draft` 成功后丢弃创建前取得的所有槽位快照；即使先前返回 `expected={"kind":"none"}` 也不能沿用，新草稿可能继承旧版本绑定。创建或更换草稿后按[包体槽位](#包体槽位)重读：V2 用 `app list-packages-v2`，V1 用 `app list-packages` 并另核对 `current_bindings`。缺少必要快照时停止写入。国内普通非关卡游戏已绑定 APK + H5 或 APK + Tap 时，[只删 APK 保留小游戏](#只移除安卓包)必须用 V2。
+4. 选择同次 `list` 中类型匹配且 `status=ready` 的候选，目标槽须 `available=true`。将 `package_slots.<slot>.expected` 原样回填给同一协议的选包或清包命令。清包无需旧包仍列在候选中。
+5. 使用稳定 `idempotency_key` 先 `dry_run:true`；按已有授权用相同 payload 和 key 加 `yes:true`。预览后若创建、更换或重置了草稿，返回第 3 步重新读取和预览，不复用旧快照。
+6. 写入后重读同一协议的包体列表，核对同一 app、slot、包体类型与 ID 和新 `expected`。二维码成功、上传成功或开发包创建成功均不能替代绑定读回；仅上传或自测目标不强加绑定。
 
 读回确认主包已绑定后，用 [`app +readiness --play-on`](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#正式发布) 核对本轮目标平台，未指定时只查看 `platform-status` 已启用的平台。对 `release.play_targets` 中包体类型和 ID 与本次主包一致、状态为 `change_required` 的平台，合并建议将「敬请期待」改为游玩或下载。保留用户明确的分发选择。仅绑包时只建议，已授权开放时按原范围保存并读回。
 
@@ -200,13 +238,15 @@ payload 和 idempotency key，用户确认后必须原样执行该命令。apply
 | --- | --- | --- |
 | `main` | `apk` / `mini_app` / `spark` / `h5` | 互斥型主包体 |
 | `windows` | `windows` | Windows 包体，可带 branch |
-| `apk_mini_game_play` | `mini_app` | APK 下附加的 Tap 小游戏游玩方式 |
+| `apk_mini_game_play` | `mini_app` / `h5` | APK 附加的 Tap 小游戏或 H5 版本，两者不能互相覆盖 |
 
 - 槽位、`available` 或 `expected` 缺失时必须停止。`available=false` 时禁止选包。仅当本次 `list-packages` 返回完整的 `package_slots.windows.expected` 且 `kind="windows"` 时，可在确认后用 `clear-package` 清理残留的 `windows` 槽。此操作会清空 Windows 正式包、全部正式分支和更新日志 `pc_whatsnew`，保留预下载包。
 - Tap 小游戏主包体使用 `slot:"main"` + `package.type:"mini_app"`；只有 APK 附加游玩方式使用 `apk_mini_game_play`。
 - 普通星火和 TapTap 制造共用 `main/spark` 地图主包，官方 PC 无需另传 EXE。用 `+bind-spark-version` 绑定已有 ready 版本，写前重查候选。地图版本号不能与 Tap 小游戏的包体 ID 互换。
-- H5 使用 `slot:"main"` + `package.type:"h5"`；即使开启 `PC_OFFICIAL` 也不得使用 `windows` 槽或调用 `upload-pc-package`。ID 取 H5 版本 ID，`select-package` 的 package 严格只传 `type` 和 `id`，不得带入返回项中的 `h5Package`。H5 元数据仅用于本地 pending state / 提审 override。是否已绑定以 `package_slots.main.expected`（`kind:"h5"` + `h5_version_id`）为准，不要靠 form_data 里的判别字段推断；若 `package_slots.windows` 带有历史绑定，按最新 `expected` 调 `clear-package` 清理；若因该槽位 `available=false` 被拒绝，停止并报告契约缺口，不要改写其它槽位。
-- Windows 使用 `select-package` / `clear-package`，不写 `save-changes.pc_package_id`。同时设置启动器包和游戏本体包时，每写一个 branch 后重新读取，再用最新 `expected` 写下一个。
+- V1 单包选 H5 用 `slot:"main"`，`package.type` 用 `h5`，`package.id` 取版本 ID 字符串，不带 `h5Package`。H5 不使用 `windows` 槽或 `upload-pc-package`。
+- V1 主附槽只用于核对原有绑定。附加 H5 的快照为 `{"kind":"h5","h5_version_id":"201"}`，附加 Tap 小游戏使用 `tap_mini_app_play` 和 `mini_app_package_id`。新组合使用 V2。
+- 上传回执的 `readinessCheck.bound` 表示本次 H5 已选中。`boundMainPackage` 仅表示它作为主包展示，有 APK 时为 false。
+- Windows 使用当前协议的选包和清包命令，不写 `save-changes.pc_package_id`。同时设置启动器包和游戏本体包时，每写一个 branch 后重新读取，再用最新 `expected` 写下一个。
 - Windows 快照必须原样保留 `kind:"windows"`、正整数字符串 `package_id` 和 `source:"legacy"` / `"branch"`。`branch`、`branches` 可选；存在时 branch 为非负整数字符串，分支项必须有 branch，package_id 与 whatsnew 可选，不能把空分支列表推断成 none，也不能用上传 selector 的 id 替代 package_id。
 - APK 内部配置仍用 `save-changes`：先读 package 模块，再修改防沉迷、TapPlay 授权、更新日志、更新模式和活动关联等当前可见字段；支持语言当前不可编辑，默认 `zh_CN`。
 - 用户选择“未接入防沉迷”时写 `apk_anti_addiction_status=not-integrated`；工具会同步 `apk_sandbox_authorized=true`，回复中说明这是提审要求。

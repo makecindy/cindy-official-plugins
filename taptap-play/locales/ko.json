@@ -49,7 +49,7 @@
         },
         "/properties/openBrowser": {
           "title": "오른쪽 사이드바에서 열기",
-          "description": "Cindy 데스크톱 오른쪽 사이드바에서 Studio를 열거나 포커스할지 여부(기본값 true)."
+          "description": "평소에는 지정하지 않습니다. 작업에서 게임을 처음 미리 볼 때 오른쪽 사이드바가 자동으로 열리고, 이후에는 수정할 때마다 Studio가 자동으로 새로고침됩니다. 사용자가 다시 열거나 다른 보기를 요청할 때만 true를 전달합니다. false를 전달하면 열지 않습니다."
         }
       }
     },
@@ -170,7 +170,7 @@
         },
         "/properties/platform": {
           "title": "플랫폼",
-          "description": "모바일만 또는 데스크톱만. 생략하면 둘 다."
+          "description": "한 플랫폼의 플레이 데이터만 봅니다. web은 모든 브라우저, client는 모든 앱, mobile / desktop은 기기별, web-mobile / web-desktop은 해당 기기의 브라우저, app은 모바일 앱, ios / android / macos는 각 앱입니다. 생략하면 전체. 합계와 작품별 byPlace에서 네 플랫폼을 비교할 수 있습니다. 작품별 byClient에는 web, app, macos 각각의 플레이율, 플레이 시간, 다음 날 재플레이율이 있습니다."
         },
         "/properties/limit": {
           "title": "댓글 수",

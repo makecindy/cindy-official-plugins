@@ -8,10 +8,10 @@
 
 | 平台或游戏类型 | 包体类型 | 上传命令 | 绑定的槽位 |
 | --- | --- | --- | --- |
-| Android | APK（`.apk`） | `upload-apk` | `main`（`apk`） |
+| Android | APK（`.apk`） | `upload-apk` | V2 `apk`，V1 `main` |
 | Windows 客户端 | 单个 `.exe` 或包含启动程序的 ZIP | `upload-pc-package` | `windows`（`windows`，按分支选择） |
-| Tap 小游戏 | 含 `game.json` 的目录或 ZIP | `upload-mini-app-package` | `main`（`mini_app`），作为 APK 附加玩法时用 `apk_mini_game_play` |
-| H5（含 PC 入口） | 含 `index.html` 的目录或 ZIP | `upload-h5-package` | `main`（`h5`，使用 H5 版本 ID） |
+| Tap 小游戏 | 含 `game.json` 的目录或 ZIP | `upload-mini-app-package` | V2 `mini_app`，V1 沿用 `main` 或 `apk_mini_game_play` |
+| H5（含 PC 入口） | 含 `index.html` 的目录或 ZIP | `upload-h5-package` | V2 `mini_app`，V1 单包用 `main`。取 H5 版本 ID |
 | 普通星火、TapTap 制造 | 地图版本 | 从包体库选版本，用 `app +bind-spark-version` 绑定 | `main`（`spark`） |
 
 - 选了 PC 平台却只有 APK 时，请先确认目标。Android 用 `upload-apk`，Windows 客户端需要 Windows 构建产物。H5 开通 PC 入口仍使用同一个 H5 版本，无需上传 Windows 包。
@@ -56,7 +56,7 @@
 
 1. 开通状态只看 `package-management list-mini-app-packages`：明确报「未开启小游戏」（如 HTTP 400 `请求参数无效（未开启小游戏）`）或「小游戏功能尚未开通」= 未开通；返回列表（含空列表）就是已开通；权限、网络等其它失败只说明本次无法确认，按实际错误处理，不据此改口说未开通。`available_package_types` 不含 `mini_app` 不能当未开通的证据——它同时叠加了创建声明与附加用途，APK 主包体但 main 未绑 APK、或声明与形态冲突时都会缺 `mini_app`（缺数组时先按 A.2 的 `empty_reason` 分流）。
 2. 只有已确认原类型及附加用途允许 Tap 小游戏，且用户明确要求开通时，才展示开通影响并等待确认，之后调用 `package-management get-or-create-mini-app`。
-3. 开通成功后用 `package-management list-mini-app-packages` 能返回列表验证即可，不要再用 `get-available-package-types` 验证。APK 主包体游戏要等 main 槽位绑好 APK 后（服务端已放行该附加用途），`mini_app` 才会重新出现在类型列表里。
+3. 开通成功后用 `package-management list-mini-app-packages` 验证。绑定前另查当前游戏允许的包体类型与实际候选。国内普通非关卡游戏的三个 V2 操作均可用时，使用 `app list-packages-v2` 核对 `mini_app`，无需先选 APK。已选 H5 时停止，勿覆盖。旧网关沿用原有规则。
 4. 用户取消或未确认时，不继续查小游戏列表或二维码。
 5. H5 游戏可能为关卡游戏或非关卡游戏，不能仅凭 H5 类型推断身份。可用时查 `package-management list-h5-packages`；权限、网络或类目查询失败不能当成主体未开通。只有已可靠确认原 H5 类型、服务端明确返回小游戏主体未开通且用户要求继续上传时，才单独说明开通影响与协议要求，并按明确授权调用 `package-management get-or-create-mini-app`；不能代替用户同意协议、转换关卡或申请升级。新建 H5 正常会自动建立主体；缺失可能是创建后处理失败，不能盲目重建游戏。开通遇到白名单或权限限制时保留 appId 和版本句柄并交接核查；开通后重新查询实际能力。
 6. 小游戏分包测试不在 CLI 进行；CLI 只能查看已提交包体的状态。当前接口不返回页面路径，不要自行补全或拼接页面路径。

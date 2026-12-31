@@ -3,13 +3,13 @@
   "id": "cindy-pet",
   "name": "Cindy Pet",
   "icon": "assets/icon.png",
-  "version": "0.4.0",
+  "version": "0.6.0",
   "minCindyVersion": "0.1.184",
-  "description": "Customize and name a cat or a dog in the plugin details, then show it beside supported chat composers.",
+  "description": "Customize and name a cat, a dog, a fish or a lizard in the plugin details, then show it beside supported chat composers.",
   "entry": "main.js",
   "settingsHtml": "settings.html",
-  "whenToUse": "Use when a user wants to switch the chat pet between cat and dog, customize it or name it.",
-  "releaseNotes": "现在可以养小狗了。在装扮页切换猫和狗，各自记住名字和装扮，来回换不会丢。\n小狗由你自己搭：八种耳朵、五种尾巴、八种花纹，还能选卷毛或呆毛，毛色随便调。\n摸头会吐舌摇尾巴，长按翻肚皮，点三下尾巴会转圈追，拎起来四条腿还在跑。干活、等你确认、出错和完成，它都有自己的样子。\n聊天里的宠物加载更快，也更省显卡。小猫的样子和动作不变。",
+  "whenToUse": "Use when a user wants to switch the chat pet between cat, dog, fish (or blue whale) and lizard, customize it or name it.",
+  "releaseNotes": "现在可以养小蜥蜴了：变色龙、守宫、鬃狮蜥，也可以把它们的部件混着搭。\n头型、瞳孔、背脊、尾巴和花纹都能换，身体、肚皮、斑纹、眼睛和瞳孔的颜色随便调。\n它有自己的动作：平时趴着，抬起上半身看你，吓到会窜到一边，还会吐舌头、卷尾巴、晒太阳。瞳孔跟着情绪变大变小，变色龙会随心情变色。\n在装扮页就能换宠物，每只各自记住名字和装扮。小猫、小狗和小鱼的样子、动作不变。",
   "mcpApps": {
     "ui": {
       "resources": [
@@ -104,7 +104,7 @@
   "tools": [
     {
       "name": "pet_profile",
-      "description": "Read or save this instance’s pet (cat or dog), its appearance and name, perch position, and the date of its last morning stretch for the pet and wardrobe pages.",
+      "description": "Read or save this instance’s pet (cat, dog, fish or lizard), its appearance and name, perch position, and the date of its last morning stretch for the pet and wardrobe pages.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -113,8 +113,18 @@
               "get",
               "update",
               "land",
-              "morning"
+              "morning",
+              "release"
             ]
+          },
+          "clientId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._:-]+$"
+          },
+          "focused": {
+            "type": "boolean"
           },
           "ratio": {
             "type": "number",
@@ -150,7 +160,13 @@
               },
               "pet": {
                 "type": "string",
-                "maxLength": 24
+                "maxLength": 24,
+                "enum": [
+                  "cat",
+                  "dog",
+                  "fish",
+                  "lizard"
+                ]
               },
               "dogName": {
                 "type": "string",
@@ -207,6 +223,147 @@
                 "maxLength": 24
               },
               "dogCollar": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "fishName": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "fishBody": {
+                "enum": [
+                  "round",
+                  "oval",
+                  "tall",
+                  "slim",
+                  "whale"
+                ]
+              },
+              "fishEyes": {
+                "enum": [
+                  "big",
+                  "small",
+                  "lazy"
+                ]
+              },
+              "fishTail": {
+                "enum": [
+                  "round",
+                  "fork",
+                  "skirt",
+                  "veil",
+                  "fluke"
+                ]
+              },
+              "fishFin": {
+                "enum": [
+                  "small",
+                  "sail",
+                  "wavy",
+                  "spiky",
+                  "none"
+                ]
+              },
+              "fishExtra": {
+                "enum": [
+                  "none",
+                  "whiskers",
+                  "spines",
+                  "spout"
+                ]
+              },
+              "fishPattern": {
+                "enum": [
+                  "solid",
+                  "belly",
+                  "bands",
+                  "mask",
+                  "patches",
+                  "spots",
+                  "halves",
+                  "back"
+                ]
+              },
+              "fishColor": {
+                "type": "string",
+                "description": "Colour as #rrggbb.",
+                "maxLength": 24
+              },
+              "fishAccent": {
+                "type": "string",
+                "description": "Colour of the markings as #rrggbb.",
+                "maxLength": 24
+              },
+              "fishTrim": {
+                "type": "string",
+                "description": "Colour of the edge of the fins as #rrggbb.",
+                "maxLength": 24
+              },
+              "lizardName": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "lizardHead": {
+                "enum": [
+                  "gecko",
+                  "chameleon",
+                  "dragon"
+                ]
+              },
+              "lizardEyes": {
+                "enum": [
+                  "round",
+                  "slit"
+                ]
+              },
+              "lizardBack": {
+                "enum": [
+                  "smooth",
+                  "spikes",
+                  "crest"
+                ]
+              },
+              "lizardTail": {
+                "enum": [
+                  "curl",
+                  "fat",
+                  "long"
+                ]
+              },
+              "lizardPattern": {
+                "enum": [
+                  "plain",
+                  "spots",
+                  "bands",
+                  "leopard"
+                ]
+              },
+              "lizardSkin": {
+                "type": "string",
+                "description": "Colour as #rrggbb.",
+                "maxLength": 24
+              },
+              "lizardBelly": {
+                "type": "string",
+                "description": "Colour as #rrggbb.",
+                "maxLength": 24
+              },
+              "lizardMark": {
+                "type": "string",
+                "description": "Colour of the markings as #rrggbb.",
+                "maxLength": 24
+              },
+              "lizardIris": {
+                "type": "string",
+                "description": "Colour of the eyes as #rrggbb.",
+                "maxLength": 24
+              },
+              "lizardPupil": {
+                "type": "string",
+                "description": "Colour of the pupils as #rrggbb.",
+                "maxLength": 24
+              },
+              "lizardCollar": {
                 "type": "string",
                 "maxLength": 24
               }

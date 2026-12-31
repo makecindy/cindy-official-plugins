@@ -9,7 +9,7 @@
 - **还差什么**。先用 `app +readiness --json` 看整版阻塞、提醒、资质进度、平台和档期。只查某个字段或素材规格时直接用 `app get-module` 读目标模块。需要解释具体缺项或准备写入时再补读相关模块。
 - **能否提审**。对可编辑的目标草稿按[整版准备情况](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#查看整版准备情况)直接用 `with_precheck:true`，核对本次档期和广告。明确要求执行提审则走[提审流程](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#提审流程)，在那里统一预检。
 - **首次准备资料或想听建议**。用 `app analyze-status` 读取 `blockers`、`warnings` 和 `suggestions`。把开发者的话、首页推荐语等适用建议随首次资料草案一起给出。遇到 `QUALIFICATION_FACTS_UNCONFIRMED` / `QUALIFICATION_STATUS_UNAVAILABLE` 先核实未知项，不能用空槽数量替代实际资质缺口。
-- **查包体、历史或资质细节**。用 `app list-packages` 核对绑定，写入只用同次 `package_slots`（当前 schema 声明时）的 `available` 与 `expected`，schema 未声明时停止绑定（契约见 [fields and packages](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md)）。用 `app list-versions` 定位版本，查审核日志时将 `version` 传给 `app get-version`，读取该版本实际返回的 `logs`；列表项的 `version_id` 当前只是 `version` 的兼容别名。按 `taptap-qualification` 核对适用材料、适龄、主体认证或豁免及包体冲突。
+- **查包体、历史或资质细节**。按[包体槽位](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#包体槽位)选择 `app list-packages-v2` 或 `app list-packages` 核对绑定，写入只用同一协议、同次读取的槽位快照（当前 schema 声明 `package_slots` 时），schema 未声明时停止绑定。用 `app list-versions` 定位版本，查审核日志时将 `version` 传给 `app get-version`，读取该版本实际返回的 `logs`；列表项的 `version_id` 当前只是 `version` 的兼容别名。按 `taptap-qualification` 核对适用材料、适龄、主体认证或豁免及包体冲突。
 
 完整资料审查按[字段表](taptap-suite/references/taptap-app-edit/references/app-edit-field-map.md)覆盖适用模块。填资料和提审前按[风险清单](taptap-suite/references/taptap-app-edit/references/review-risk-checklist.md)核对官方要求、当前事实、历史审核和测试证据，保留实际风险及来源。
 

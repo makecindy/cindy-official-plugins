@@ -13,4 +13,5 @@ import './kiro-acp/resolve-kiro.test.mjs';
 import './kiro-acp/settings-locale-preview.test.mjs';
 import './kiro-acp/status-ux.test.mjs';
 import './kiro-acp/worker.test.mjs';
+import './kiro-acp/model-queries.test.mjs';
 import './kiro-acp/usage-resilience.test.mjs';

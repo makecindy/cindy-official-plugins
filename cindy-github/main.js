@@ -378,9 +378,12 @@ var MESSAGES = {
     prAutoMergeNeedsFollow: '请先开启并确认 PR 后台跟进，再开启全绿自动合并',
     prTodoDecoupleFollow: '为 {url} 新建独立跟进任务（避免与当前任务串行阻塞）：用 cindy_helper 的 send_to_session（use_worktree: true，标题「{title}」）交接给独立任务建立并核实后台跟进（按 pr 技能第 4 节），完成后再刷新当前任务卡片使其显示只读状态与跳转入口',
     prFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。PR 卡片：{cardId}。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
-    prPublishedFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。PR 卡片：{cardId}。本任务发布了该 PR，已有对该 PR 分支常规修复与推送的授权（不含强推与合并）。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
+    prPublishedFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。PR 卡片：{cardId}。本任务发布了该 PR，已有对该 PR 分支常规修复与推送、基于事实回复评审意见以及标记已处理或已过时评审线程为已解决的授权（不含强推与合并）。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
     prDedicatedFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。首次运行时用 pr_card 接管本 PR 卡片。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
-    prDedicatedPublishedFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。首次运行时用 pr_card 接管本 PR 卡片。本任务由原发布任务解耦而来，已继承对该 PR 分支常规修复与推送的授权（不含强推与合并）。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
+    prDedicatedPublishedFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。首次运行时用 pr_card 接管本 PR 卡片。本任务由原发布任务解耦而来，已继承对该 PR 分支常规修复与推送、基于事实回复评审意见以及标记已处理或已过时评审线程为已解决的授权（不含强推与合并）。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
+    // Persisted schedules use these exact pre-upgrade strings.
+    prLegacyPublishedFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。PR 卡片：{cardId}。本任务发布了该 PR，已有对该 PR 分支常规修复与推送的授权（不含强推与合并）。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
+    prLegacyDedicatedPublishedFollowPrompt: '使用 PR 技能跟进 {url}（后台轮次）。先阅读 {dir}/SKILL.md 并按第 5 节执行。首次运行时用 pr_card 接管本 PR 卡片。本任务由原发布任务解耦而来，已继承对该 PR 分支常规修复与推送的授权（不含强推与合并）。遵守本任务中的用户指示，并保持使用本任务与用户的语言回复和通知，不要因技能文档或检查器输出为英文而切换成英文。',
     prArchiveTask: '归档任务',
     prTurnOn: '开启「{name}」',
     prFollowModelTask: '跟随当前任务',
@@ -742,9 +745,12 @@ var MESSAGES = {
     prAutoMergeNeedsFollow: 'Start and verify PR background follow-up before enabling auto-merge.',
     prTodoDecoupleFollow: 'Hand off follow-up for {url} to a dedicated PR task (to avoid serial queue blocking): call cindy_helper send_to_session (use_worktree: true, title "{title}") to set up and verify background follow-up per section 4 of the pr Skill, then refresh this source card so it displays the read-only status and task link',
     prFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. PR card: {cardId}. Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
-    prPublishedFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. PR card: {cardId}. This task published this PR and holds authorization for ordinary (non-force-push) fix commits and pushes to this PR’s branch (not force-push or merge). Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
+    prPublishedFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. PR card: {cardId}. This task published this PR and holds authorization for ordinary (non-force-push) fix commits and pushes to this PR’s branch, factual review replies, and resolving handled or outdated review threads on this PR (not force-push or merge). Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
     prDedicatedFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. On the first round, call pr_card to adopt this PR card in this task. Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
-    prDedicatedPublishedFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. On the first round, call pr_card to adopt this PR card in this task. This task was decoupled from the publishing task and inherits authorization for ordinary (non-force-push) fix commits and pushes to this PR’s branch (not force-push or merge). Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
+    prDedicatedPublishedFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. On the first round, call pr_card to adopt this PR card in this task. This task was decoupled from the publishing task and inherits authorization for ordinary (non-force-push) fix commits and pushes to this PR’s branch, factual review replies, and resolving handled or outdated review threads on this PR (not force-push or merge). Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
+    // Persisted schedules use these exact pre-upgrade strings.
+    prLegacyPublishedFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. PR card: {cardId}. This task published this PR and holds authorization for ordinary (non-force-push) fix commits and pushes to this PR’s branch (not force-push or merge). Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
+    prLegacyDedicatedPublishedFollowPrompt: 'Follow {url} with the PR Skill (background round). Read {dir}/SKILL.md and follow section 5. On the first round, call pr_card to adopt this PR card in this task. This task was decoupled from the publishing task and inherits authorization for ordinary (non-force-push) fix commits and pushes to this PR’s branch (not force-push or merge). Respect the user’s instructions in this task and keep replies and notifications in this task’s language.',
     prArchiveTask: 'Archive task',
     prTurnOn: 'Turn on "{name}"',
     prFollowModelTask: 'Follow this task',
@@ -1106,9 +1112,12 @@ var MESSAGES = {
     prAutoMergeNeedsFollow: '先に PR のバックグラウンドフォローを開始・確認してから自動マージを有効にしてください',
     prTodoDecoupleFollow: '{url} のフォローを専用タスクへ引き継ぐ（現在のセッションとの直列詰まりを防ぐため）：cindy_helper の send_to_session（use_worktree: true、タイトル「{title}」）で pr スキル第 4 節に沿ってフォローを作成・確認し、完了後にこの元カードを更新して読み取り専用リンクを表示する',
     prFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。PR カード：{cardId}。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
-    prPublishedFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。PR カード：{cardId}。このタスクはこの PR を公開しており、この PR ブランチへの通常の修正コミットとプッシュの権限を持っています（強制プッシュとマージは除く）。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
+    prPublishedFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。PR カード：{cardId}。このタスクはこの PR を公開しており、この PR ブランチへの通常の修正コミットとプッシュ、レビューコメントへの事実に基づく返信、および対応済みまたは古いレビュースレッドの解決権限を持っています（強制プッシュとマージは除く）。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
     prDedicatedFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。初回実行時は pr_card でこの PR カードを引き継いでください。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
-    prDedicatedPublishedFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。初回実行時は pr_card でこの PR カードを引き継いでください。このタスクは元の公開タスクから分離されており、この PR ブランチへの通常の修正コミットとプッシュの権限を引き継いでいます（強制プッシュとマージは除く）。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
+    prDedicatedPublishedFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。初回実行時は pr_card でこの PR カードを引き継いでください。このタスクは元の公開タスクから分離されており、この PR ブランチへの通常の修正コミットとプッシュ、レビューコメントへの事実に基づく返信、および対応済みまたは古いレビュースレッドの解決権限を引き継いでいます（強制プッシュとマージは除く）。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
+    // Persisted schedules use these exact pre-upgrade strings.
+    prLegacyPublishedFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。PR カード：{cardId}。このタスクはこの PR を公開しており、この PR ブランチへの通常の修正コミットとプッシュの権限を持っています（強制プッシュとマージは除く）。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
+    prLegacyDedicatedPublishedFollowPrompt: 'PR スキルで {url} をフォローします（バックグラウンドラウンド）。{dir}/SKILL.md を読み、セクション 5 に従って実行してください。初回実行時は pr_card でこの PR カードを引き継いでください。このタスクは元の公開タスクから分離されており、この PR ブランチへの通常の修正コミットとプッシュの権限を引き継いでいます（強制プッシュとマージは除く）。このタスクのユーザー指示を尊重し、スキル文書やチェッカー出力が英語であってもこのタスクとユーザーの言語で応答・通知してください。',
     prArchiveTask: 'タスクをアーカイブ',
     prTurnOn: '「{name}」をオン',
     prFollowModelTask: 'タスクに合わせる',
@@ -1470,9 +1479,12 @@ var MESSAGES = {
     prAutoMergeNeedsFollow: 'PR 백그라운드 추적을 시작하고 확인한 후 자동 병합을 켜세요',
     prTodoDecoupleFollow: '{url} 팔로우를 전용 PR 작업으로 인계하세요(현재 작업의 직렬 대기열 차단 방지): cindy_helper send_to_session(use_worktree: true, 제목 "{title}")으로 pr 스킬 4절에 따라 팔로우를 설정·확인한 뒤 이 원본 카드를 새로 고쳐 읽기 전용 상태와 작업 링크를 표시하세요',
     prFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. PR 카드: {cardId}. 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
-    prPublishedFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. PR 카드: {cardId}. 이 작업은 이 PR을 게시했으며 이 PR 브랜치에 대한 일반 수정 커밋 및 푸시 권한을 보유합니다(강제 푸시 및 병합 제외). 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
+    prPublishedFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. PR 카드: {cardId}. 이 작업은 이 PR을 게시했으며 이 PR 브랜치에 대한 일반 수정 커밋 및 푸시, 리뷰 코멘트에 대한 사실 기반 답글 작성, 처리되었거나 오래된 리뷰 스레드 해결 권한을 보유합니다(강제 푸시 및 병합 제외). 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
     prDedicatedFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. 첫 실행 시 pr_card로 이 PR 카드를 이 작업으로 인수하세요. 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
-    prDedicatedPublishedFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. 첫 실행 시 pr_card로 이 PR 카드를 이 작업으로 인수하세요. 이 작업은 원래 게시 작업에서 분리되었으며 이 PR 브랜치에 대한 일반 수정 커밋 및 푸시 권한을 상속합니다(강제 푸시 및 병합 제외). 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
+    prDedicatedPublishedFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. 첫 실행 시 pr_card로 이 PR 카드를 이 작업으로 인수하세요. 이 작업은 원래 게시 작업에서 분리되었으며 이 PR 브랜치에 대한 일반 수정 커밋 및 푸시, 리뷰 코멘트에 대한 사실 기반 답글 작성, 처리되었거나 오래된 리뷰 스레드 해결 권한을 상속합니다(강제 푸시 및 병합 제외). 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
+    // Persisted schedules use these exact pre-upgrade strings.
+    prLegacyPublishedFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. PR 카드: {cardId}. 이 작업은 이 PR을 게시했으며 이 PR 브랜치에 대한 일반 수정 커밋 및 푸시 권한을 보유합니다(강제 푸시 및 병합 제외). 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
+    prLegacyDedicatedPublishedFollowPrompt: 'PR 스킬로 {url} 을(를) 추적합니다(백그라운드 라운드). {dir}/SKILL.md 를 읽고 섹션 5에 따라 진행하세요. 첫 실행 시 pr_card로 이 PR 카드를 이 작업으로 인수하세요. 이 작업은 원래 게시 작업에서 분리되었으며 이 PR 브랜치에 대한 일반 수정 커밋 및 푸시 권한을 상속합니다(강제 푸시 및 병합 제외). 이 작업의 사용자 지시를 존중하고, 스킬 문서나 체커 출력이 영어라도 이 작업과 사용자의 언어로 응답 및 알림을 보내세요.',
     prArchiveTask: '작업 보관',
     prTurnOn: '"{name}" 켜기',
     prFollowModelTask: '현재 작업 따르기',
@@ -8599,12 +8611,15 @@ function cardDedicatedPublishedFollowPrompt(card, dir, locale) {
 function isCardFollowPrompt(prompt, card, dir) {
   if (typeof prompt !== 'string' || !prompt) return false;
   if (prompt === legacyCardFollowPrompt(card, dir)) return true;
+  var legacyVars = { url: followUrl(card), dir: dir, cardId: card.id };
   var locales = Object.keys(MESSAGES);
   for (var i = 0; i < locales.length; i++) {
     if (prompt === cardFollowPrompt(card, dir, locales[i])) return true;
     if (prompt === cardPublishedFollowPrompt(card, dir, locales[i])) return true;
     if (prompt === cardDedicatedFollowPrompt(card, dir, locales[i])) return true;
     if (prompt === cardDedicatedPublishedFollowPrompt(card, dir, locales[i])) return true;
+    if (prompt === tForLocale(locales[i], 'prLegacyPublishedFollowPrompt', legacyVars)) return true;
+    if (prompt === tForLocale(locales[i], 'prLegacyDedicatedPublishedFollowPrompt', legacyVars)) return true;
   }
   return false;
 }

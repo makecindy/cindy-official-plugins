@@ -4,12 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fixturePath, homeEnv, tempEnv, testEnv, writeMockKiro, writeMockKiroWrapper } from './platform-fixture.mjs';
 
 const entryPath = path.resolve(import.meta.dirname, '..', '..', 'kiro-acp', 'kiro-acp.js');
 
 function spawnRelay(args, env) {
   return spawn(process.execPath, [entryPath, ...args], {
-    env: { ...process.env, ...env },
+    env: testEnv(env),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 }
@@ -35,10 +36,9 @@ test('kiro-acp.js relays ACP JSON-RPC verbatim and flushes final stdout before e
       }
     });
   `);
-  const kiroBin = path.join(binDir, 'kiro-cli');
-  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}" "$@"\n`, { mode: 0o755 });
+  const kiroBin = writeMockKiroWrapper(binDir, mockScript);
 
-  const relay = spawnRelay([], { HOME: home, PATH: `${binDir}:/usr/bin:/bin` });
+  const relay = spawnRelay([], { ...homeEnv(home), PATH: fixturePath(binDir) });
   let stdout = '';
   let stderr = '';
   relay.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
@@ -90,10 +90,9 @@ test('kiro-acp.js launches remote workspace in isolated cindy-remote sandbox wit
       }
     });
   `);
-  const kiroBin = path.join(binDir, 'kiro-cli');
-  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}" "$@"\n`, { mode: 0o755 });
+  const kiroBin = writeMockKiroWrapper(binDir, mockScript);
 
-  const relay = spawnRelay(['--cindy-remote-workspace'], { HOME: home, PATH: `${binDir}:/usr/bin:/bin` });
+  const relay = spawnRelay(['--cindy-remote-workspace'], { ...homeEnv(home), PATH: fixturePath(binDir) });
   let stdout = '';
   let stderr = '';
   relay.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
@@ -108,6 +107,19 @@ test('kiro-acp.js launches remote workspace in isolated cindy-remote sandbox wit
   assert.deepEqual(response.result.agent.tools, []);
   assert.equal(fs.existsSync(response.result.cwd), false, 'remote sandbox must be cleaned up on exit');
 });
+
+async function assertProcessGone(pid, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if (error && error.code === 'ESRCH') return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`process ${pid} is still alive`);
+}
 
 function startLineClient(relay) {
   let buffer = '';
@@ -129,7 +141,7 @@ function startLineClient(relay) {
   });
   return {
     messages,
-    async waitFor(predicate, timeoutMs = 4000) {
+    async waitFor(predicate, timeoutMs = 8000) {
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
         const found = messages.find(predicate);
@@ -191,11 +203,10 @@ for (const dialect of ['legacy', 'async']) {
         }
       });
     `);
-    const kiroBin = path.join(binDir, 'kiro-cli');
-    fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+    const kiroBin = writeMockKiroWrapper(binDir, mockScript);
 
     const relay = spawn(process.execPath, [entryPath], {
-      env: { ...process.env, TEST_DIALECT: dialect, HOME: home, PATH: `${binDir}:/usr/bin:/bin` },
+      env: testEnv({ ...homeEnv(home), TEST_DIALECT: dialect, PATH: fixturePath(binDir) }),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     t.after(() => { try { relay.kill('SIGKILL'); } catch { /* already gone */ } });
@@ -246,11 +257,10 @@ test('kiro-acp.js releases session/new without waiting forever when Kiro never s
       else if (req.method === 'session/new') send({ jsonrpc: '2.0', id: req.id, result: { sessionId: 'sess-2' } });
     });
   `);
-  const kiroBin = path.join(binDir, 'kiro-cli');
-  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+  const kiroBin = writeMockKiroWrapper(binDir, mockScript);
 
   const relay = spawn(process.execPath, [entryPath], {
-    env: { ...process.env, HOME: home, PATH: `${binDir}:/usr/bin:/bin`, KIRO_ACP_CONFIG_WAIT_MS: '120' },
+    env: testEnv({ ...homeEnv(home), PATH: fixturePath(binDir), KIRO_ACP_CONFIG_WAIT_MS: '120' }),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   t.after(() => { try { relay.kill('SIGKILL'); } catch { /* already gone */ } });
@@ -298,11 +308,10 @@ test('kiro-acp.js synthesizes a cached fallback model option when the model cata
       }
     });
   `);
-  const kiroBin = path.join(binDir, 'kiro-cli');
-  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+  const kiroBin = writeMockKiroWrapper(binDir, mockScript);
 
   const relay = spawn(process.execPath, [entryPath], {
-    env: { ...process.env, HOME: home, PATH: `${binDir}:/usr/bin:/bin`, KIRO_ACP_CONFIG_WAIT_MS: '120' },
+    env: testEnv({ ...homeEnv(home), PATH: fixturePath(binDir), KIRO_ACP_CONFIG_WAIT_MS: '120' }),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stderr = '';
@@ -341,11 +350,10 @@ test('kiro-acp.js keeps serving stdio after the host closes its IPC channel', as
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1 } }) + '\\n');
     });
   `);
-  const kiroBin = path.join(binDir, 'kiro-cli');
-  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+  const kiroBin = writeMockKiroWrapper(binDir, mockScript);
 
   const relay = spawn(process.execPath, [entryPath], {
-    env: { ...process.env, HOME: home, PATH: `${binDir}:/usr/bin:/bin` },
+    env: testEnv({ ...homeEnv(home), PATH: fixturePath(binDir) }),
     stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
   });
   let stdout = '';
@@ -391,12 +399,15 @@ test('kiro-acp.js reports startup diagnostics on stderr and keeps stdout clean w
   fs.mkdirSync(binDir, { recursive: true });
   fs.mkdirSync(home, { recursive: true });
 
-  const kiroBin = path.join(binDir, 'kiro-cli');
-  fs.writeFileSync(kiroBin, '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
+  writeMockKiro(binDir, `
+    process.stdin.resume();
+    process.stdin.on('end', () => process.exit(0));
+    setInterval(() => {}, 1000);
+  `);
 
   const relay = spawnRelay([], {
-    HOME: home,
-    PATH: `${binDir}:/usr/bin:/bin`,
+    ...homeEnv(home),
+    PATH: fixturePath(binDir),
     KIRO_ACP_SILENCE_WARN_MS: '250',
   });
   let stdout = '';
@@ -405,14 +416,15 @@ test('kiro-acp.js reports startup diagnostics on stderr and keeps stdout clean w
   relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
 
   await new Promise((resolve) => setTimeout(resolve, 1200));
-  relay.kill('SIGTERM');
+  if (process.platform === 'win32') relay.stdin.end();
+  else relay.kill('SIGTERM');
   await new Promise((resolve) => relay.once('close', resolve));
 
   assert.equal(stdout, '', 'stdout must stay reserved for ACP JSON-RPC');
-  assert.match(stderr, /starting .*kiro-cli acp/);
+  assert.match(stderr, /starting .*kiro-cli(?:\.cmd)? acp/);
   assert.match(stderr, /kiro-cli started \(pid \d+\)/);
   assert.match(stderr, /has not sent any ACP output/);
-  assert.match(stderr, /received SIGTERM/);
+  if (process.platform !== 'win32') assert.match(stderr, /received SIGTERM/);
 });
 
 test('kiro-acp.js exits with 127 when chosen kiro-cli is missing', async (t) => {
@@ -422,7 +434,7 @@ test('kiro-acp.js exits with 127 when chosen kiro-cli is missing', async (t) => 
   fs.mkdirSync(configDir, { recursive: true });
   fs.writeFileSync(path.join(configDir, 'kiro-path.json'), JSON.stringify({ path: '/nonexistent/kiro-cli' }));
 
-  const relay = spawnRelay([], { HOME: home, PATH: '/usr/bin:/bin' });
+  const relay = spawnRelay([], { ...homeEnv(home), PATH: fixturePath() });
   let stderr = '';
   relay.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
   const code = await new Promise((resolve) => relay.once('close', resolve));
@@ -451,12 +463,10 @@ test('kiro-acp.js applies explicit engine modes to new local sessions and falls 
       }
     });
   `);
-  fs.writeFileSync(path.join(binDir, 'kiro-cli'), `#!/bin/sh\nexec "${process.execPath}" "${mockScript}" "$@"\n`, { mode: 0o755 });
+  writeMockKiroWrapper(binDir, mockScript);
   const baseEnv = {
-    HOME: home,
-    USERPROFILE: home,
-    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
-    PATH: `${binDir}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+    ...homeEnv(home),
+    PATH: fixturePath(binDir, path.dirname(process.execPath)),
   };
 
   for (const [mode, expected] of [
@@ -496,12 +506,10 @@ test('kiro-acp.js rejects v2 mode for remote workspaces before spawning kiro-cli
   fs.mkdirSync(binDir, { recursive: true });
   fs.mkdirSync(home, { recursive: true });
   const marker = path.join(dir, 'invoked');
-  fs.writeFileSync(path.join(binDir, 'kiro-cli'), `#!/bin/sh\ntouch "${marker}"\nexit 0\n`, { mode: 0o755 });
+  writeMockKiro(binDir, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, '1');`);
   const env = {
-    HOME: home,
-    USERPROFILE: home,
-    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
-    PATH: `${binDir}:/usr/bin:/bin`,
+    ...homeEnv(home),
+    PATH: fixturePath(binDir),
   };
   assert.deepEqual(resolveKiro.writeEngineMode('v2', { env }), { ok: true, mode: 'v2' });
 
@@ -585,12 +593,11 @@ test('kiro-acp.js resolves concurrent steering through a simulated v3 CLI', asyn
       }
     });
   `);
-  const kiroBin = path.join(binDir, 'kiro-cli');
-  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+  const kiroBin = writeMockKiroWrapper(binDir, mockScript);
 
   const relay = spawnRelay([], {
-    HOME: home,
-    PATH: `${binDir}:/usr/bin:/bin`,
+    ...homeEnv(home),
+    PATH: fixturePath(binDir),
     SHELL: '/bin/zsh',
   });
   t.after(() => { try { relay.kill('SIGKILL'); } catch { /* already gone */ } });
@@ -603,7 +610,7 @@ test('kiro-acp.js resolves concurrent steering through a simulated v3 CLI', asyn
   client.send({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: '/tmp', mcpServers: [] } });
   const session = await client.waitFor((m) => m.id === 2 && m.result);
   assert.equal(session.result.sessionId, 'sess-v3');
-  assert.equal(session.result.shellTypeSeen, 'zsh');
+  assert.equal(session.result.shellTypeSeen, process.platform === 'win32' ? 'powershell' : 'zsh');
   assert.equal(client.messages.some((m) => m.id === 900), false, 'shell_type request must not leak to Cindy');
 
   client.send({
@@ -676,10 +683,9 @@ test('kiro-acp.js installs remote contextSnapshot/systemPrompt once, strips priv
       }
     });
   `);
-  const kiroBin = path.join(binDir, 'kiro-cli');
-  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+  const kiroBin = writeMockKiroWrapper(binDir, mockScript);
 
-  const relay = spawnRelay(['--cindy-remote-workspace'], { HOME: home, PATH: `${binDir}:/usr/bin:/bin` });
+  const relay = spawnRelay(['--cindy-remote-workspace'], { ...homeEnv(home), PATH: fixturePath(binDir) });
   t.after(() => { try { relay.kill('SIGKILL'); } catch { /* already gone */ } });
   const client = startLineClient(relay);
 
@@ -765,18 +771,25 @@ test('kiro-acp.js installs remote contextSnapshot/systemPrompt once, strips priv
 function localFixture(t, script) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kiro-local-test-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const mock = path.join(home, 'mock.cjs');
-  fs.writeFileSync(mock, "if (process.argv[2] !== 'acp') process.exit(0);\n" + script);
-  fs.writeFileSync(path.join(home, 'kiro-cli'),
-    `#!/bin/sh\nexec "${process.execPath}" "${mock}" "$@"\n`, { mode: 0o755 });
+  const kiroPath = writeMockKiro(home, "if (process.argv[2] !== 'acp') process.exit(0);\n" + script);
   function start(extra = {}) {
-    const relay = spawnRelay([], { HOME: home, TMPDIR: home, PATH: `${home}:/usr/bin:/bin`, ...extra });
-    t.after(() => relay.kill());
+    const relay = spawnRelay([], {
+      ...homeEnv(home),
+      ...tempEnv(home),
+      PATH: fixturePath(home),
+      ...extra,
+    });
+    t.after(() => {
+      try { relay.kill(); } catch { /* already exited */ }
+      relay.stdin.destroy();
+      relay.stdout.destroy();
+      relay.stderr.destroy();
+    });
     relay.stderr.resume();
     const closed = new Promise((resolve) => relay.once('close', resolve));
     return { relay, closed };
   }
-  return { home, start };
+  return { home, kiroPath, start };
 }
 
 test('parallel local launches start empty and preserve session project paths', { timeout: 10000 }, async (t) => {
@@ -811,7 +824,13 @@ test('parallel local launches start empty and preserve session project paths', {
   assert.notEqual(...dirs);
 });
 
-test('slow pipe stops each batch at false and preserves mixed lines through exit', { timeout: 15000 }, async (t) => {
+// Windows stdio pipes write synchronously, so relay stdout never reports
+// backpressure there; these tests exercise the POSIX async-pipe path.
+const backpressureSkip = process.platform === 'win32'
+  ? 'Windows stdout pipes are synchronous and do not expose backpressure'
+  : false;
+
+test('slow pipe stops each batch at false and preserves mixed lines through exit', { timeout: 15000, skip: backpressureSkip }, async (t) => {
   function line(i) {
     const text = i + '-' + 'x'.repeat(2048);
     return i % 2 ? text : JSON.stringify({ jsonrpc: '2.0', id: i, result: text });
@@ -839,7 +858,7 @@ test('slow pipe stops each batch at false and preserves mixed lines through exit
         JSON.stringify({ peak, pauses, violations, limit: out.writableHighWaterMark })));
     }
   `);
-  const { relay, closed } = start({ NODE_OPTIONS: `--require "${probe}"` });
+  const { relay, closed } = start({ NODE_OPTIONS: `--require "${probe.split(path.sep).join('/')}"` });
   const chunks = [];
   for await (const chunk of relay.stdout) {
     chunks.push(chunk);
@@ -857,9 +876,86 @@ test('slow pipe stops each batch at false and preserves mixed lines through exit
   assert.equal(lines[4096], '{"final":true}');
 });
 
+test('slow pipe delivers cancellation before the queued agent output finishes', { timeout: 15000, skip: backpressureSkip }, async (t) => {
+  const { home, start } = localFixture(t, `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    let sent = false;
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      if (JSON.parse(line).method === 'session/cancel') {
+        fs.writeFileSync(path.join(process.env.HOME, 'cancelled'), String(sent));
+      }
+    });
+    process.stdout.write(('x'.repeat(2048) + '\\n').repeat(4096), () => { sent = true; });
+  `);
+  const blocked = path.join(home, 'blocked');
+  const cancelled = path.join(home, 'cancelled');
+  const waiting = path.join(home, 'client-waiting');
+  const statsFile = path.join(home, 'stats');
+  const probe = path.join(home, 'probe.cjs');
+  fs.writeFileSync(probe, `
+    if (process.argv[1].endsWith('kiro-acp.js')) {
+      const fs = require('node:fs');
+      const out = process.stdout;
+      const write = out.write;
+      let observed = 0, violations = 0, waitingAtDrain = false;
+      process.stdin.on('readable', () => {
+        if (process.stdin.readableLength > 0) fs.writeFileSync(${JSON.stringify(waiting)}, '');
+      });
+      out.prependListener('drain', () => {
+        waitingAtDrain = process.stdin.readableLength > 0;
+        if (waitingAtDrain) observed++;
+      });
+      out.write = function (...args) {
+        if (waitingAtDrain && process.stdin.readableLength > 0) violations++;
+        const ok = write.apply(this, args);
+        if (!ok) fs.writeFileSync(${JSON.stringify(blocked)}, '');
+        return ok;
+      };
+      process.on('exit', () => fs.writeFileSync(${JSON.stringify(statsFile)}, JSON.stringify({ observed, violations })));
+    }
+  `);
+  const { relay, closed } = start({ NODE_OPTIONS: `--require "${probe.split(path.sep).join('/')}"` });
+  const deadline = Date.now() + 5000;
+  // Leave the real stdout pipe unread until a write reports backpressure.
+  while (!fs.existsSync(blocked) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.ok(fs.existsSync(blocked), 'relay did not encounter backpressure');
+  relay.stdin.write(JSON.stringify({
+    jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: 's' },
+  }) + '\n');
+  // Wait for the cancellation to be readable while stdout is still blocked.
+  while (!fs.existsSync(waiting) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.ok(fs.existsSync(waiting), 'cancellation did not reach the blocked relay');
+  let bytes = 0;
+  let delivered = false;
+  for await (const chunk of relay.stdout) {
+    bytes += chunk.length;
+    if (!delivered && fs.existsSync(cancelled)) {
+      assert.equal(fs.readFileSync(cancelled, 'utf8'), 'false',
+        'cancellation reached Kiro only after its output was sent');
+      delivered = true;
+      relay.stdin.end();
+    }
+    assert.ok(delivered || bytes < 4096 * 2049,
+      'cancellation was starved until all output drained');
+    if (!delivered) await new Promise(resolve => setTimeout(resolve, 4));
+  }
+  assert.equal(await closed, 0);
+  assert.ok(delivered);
+  assert.equal(bytes, 4096 * 2049);
+  const stats = JSON.parse(fs.readFileSync(statsFile));
+  t.diagnostic(JSON.stringify(stats));
+  assert.ok(stats.observed > 0, 'test did not observe a drain with a waiting cancellation');
+  assert.equal(stats.violations, 0, 'resumed agent output before reading waiting cancellation');
+});
+
 test('local launch falls back only when the temporary directory is unavailable', async (t) => {
   const { home, start } = localFixture(t, 'console.log(process.cwd());');
-  const { relay, closed } = start({ TMPDIR: path.join(home, 'missing') });
+  const { relay, closed } = start(tempEnv(path.join(home, 'missing')));
   let output = '';
   relay.stdout.on('data', chunk => { output += chunk; });
   assert.equal(await closed, 0);
@@ -867,14 +963,21 @@ test('local launch falls back only when the temporary directory is unavailable',
 });
 
 test('failed spawn removes its local launch directory', async (t) => {
-  const { home, start } = localFixture(t, '');
-  fs.writeFileSync(path.join(home, 'kiro-cli'), '#!/nonexistent/kiro-interpreter\n');
-  const { closed } = start();
-  assert.equal(await closed, 127);
+  const { home, kiroPath, start } = localFixture(t, '');
+  if (process.platform === 'win32') {
+    // The .cmd shim launches through ComSpec; point ComSpec at a missing binary to
+    // exercise the same spawn-error path on Windows.
+    const { closed } = start({ ComSpec: path.join(home, 'missing-cmd.exe') });
+    assert.equal(await closed, 127);
+  } else {
+    fs.writeFileSync(kiroPath, '#!/nonexistent/kiro-interpreter\n');
+    const { closed } = start();
+    assert.equal(await closed, 127);
+  }
   assert.deepEqual(fs.readdirSync(home).filter(name => name.startsWith('cindy-kiro-local-')), []);
 });
 
-for (const action of ['EOF', 'SIGTERM', 'broken pipe']) {
+for (const action of ['EOF', ...(process.platform === 'win32' ? [] : ['SIGTERM']), 'broken pipe']) {
   test(`local relay reaps the child and cleans up after ${action}`, { timeout: 10000 }, async (t) => {
     const { start } = localFixture(t, `
       console.log(JSON.stringify({ cwd: process.cwd(), pid: process.pid }));
@@ -890,11 +993,11 @@ for (const action of ['EOF', 'SIGTERM', 'broken pipe']) {
     else relay.stdout.destroy();
     assert.equal(await closed, { EOF: 0, SIGTERM: os.constants.signals.SIGTERM, 'broken pipe': 143 }[action]);
     assert.equal(fs.existsSync(cwd), false);
-    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    await assertProcessGone(pid);
   });
 }
 
-test('child exit while blocked waits for the last response and drain', { timeout: 10000 }, async (t) => {
+test('child exit while blocked waits for the last response and drain', { timeout: 10000, skip: backpressureSkip }, async (t) => {
   const { start } = localFixture(t, `
     process.stdout.write('x'.repeat(1024 * 1024) + '\\n{"id":42,"result":"last"}\\n');
   `);

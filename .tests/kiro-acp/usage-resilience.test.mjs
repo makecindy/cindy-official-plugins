@@ -4,17 +4,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fixturePath, homeEnv, testEnv, writeMockKiro } from './platform-fixture.mjs';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 const workerPath = path.join(root, 'kiro-acp', 'worker.js');
 
 function startWorker(t, env) {
   const child = spawn(process.execPath, [workerPath], {
-    env: { ...process.env, ...env },
+    env: testEnv(env),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let buf = '';
   const pending = new Map();
+  const events = [];
+  const notifications = [];
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk) => {
     buf += chunk;
@@ -24,6 +27,8 @@ function startWorker(t, env) {
       buf = buf.slice(idx + 1);
       if (!line) continue;
       const msg = JSON.parse(line);
+      events.push(msg);
+      if (msg.id === undefined && typeof msg.method === 'string') notifications.push(msg);
       const resolver = pending.get(msg.id);
       if (resolver) {
         pending.delete(msg.id);
@@ -31,13 +36,14 @@ function startWorker(t, env) {
       }
     }
   });
-  const call = (id, method, params) => new Promise((resolve, reject) => {
+  const sendRaw = (message) => child.stdin.write(JSON.stringify(message) + '\n');
+  const call = (id, method, params, extra = {}) => new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`worker timed out on ${method}`)), 15_000);
     pending.set(id, (msg) => {
       clearTimeout(timer);
       resolve(msg);
     });
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params, ...extra }) + '\n');
   });
   let closed = false;
   let closeCode = null;
@@ -54,7 +60,7 @@ function startWorker(t, env) {
     return closePromise;
   };
   t.after(close);
-  return { call, close };
+  return { call, sendRaw, events, notifications, close };
 }
 
 function mockCli() {
@@ -62,7 +68,7 @@ function mockCli() {
   const path = require('node:path');
   const args = process.argv.slice(2);
   const cmd = args[0];
-  const home = process.env.HOME || '';
+  const home = process.env.HOME || process.env.USERPROFILE || '';
   const label = path.basename(home);
   if (process.env.CALL_LOG) {
     fs.appendFileSync(process.env.CALL_LOG, JSON.stringify({ label, args }) + '\n');
@@ -110,12 +116,20 @@ function mockCli() {
       console.log('not usage output');
       return;
     }
-    const used = Number(read('used', '10'));
-    const plan = read('plan', 'KIRO PRO');
-    const total = 1000;
-    const percent = Math.round((used / total) * 1000) / 10;
-    console.log(`Estimated Usage | resets on 2027-01-01 | ${plan}`);
-    console.log(`Credits (${used} of ${total} covered in plan), ${percent}%`);
+    const printUsage = () => {
+      const used = Number(read('used', '10'));
+      const plan = read('plan', 'KIRO PRO');
+      const total = 1000;
+      const percent = Math.round((used / total) * 1000) / 10;
+      console.log(`Estimated Usage | resets on 2027-01-01 | ${plan}`);
+      console.log(`Credits (${used} of ${total} covered in plan), ${percent}%`);
+    };
+    if (mode === 'slow') {
+      fs.writeFileSync(path.join(mockDir, `started-${label}`), '1');
+      setTimeout(printUsage, Number(read('delay', '200')));
+      return;
+    }
+    printUsage();
     return;
   }
   process.exitCode = 2;
@@ -128,12 +142,7 @@ function makeFixture(t, env = {}) {
   const mockDir = path.join(rootDir, 'mock');
   const log = path.join(rootDir, 'calls.log');
   for (const dir of [bin, home, mockDir]) fs.mkdirSync(dir, { recursive: true });
-  const binPath = path.join(bin, 'kiro-cli');
-  fs.writeFileSync(
-    binPath,
-    '#!' + process.execPath + '\n(' + mockCli.toString() + ')();\n',
-    { mode: 0o755 },
-  );
+  const binPath = writeMockKiro(bin, '(' + mockCli.toString() + ')();');
   t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
   const control = (name, value) => {
     const file = path.join(mockDir, name);
@@ -152,8 +161,8 @@ function makeFixture(t, env = {}) {
   const cacheFile = path.join(cacheRoot, 'usage-cache.json');
   const retryFile = path.join(cacheRoot, 'usage-retry.json');
   const launch = (extraEnv = {}) => startWorker(t, {
-    HOME: home,
-    PATH: bin + ':/usr/bin:/bin',
+    ...homeEnv(home),
+    PATH: fixturePath(bin),
     MOCK_DIR: mockDir,
     CALL_LOG: log,
     ...env,
@@ -182,6 +191,28 @@ function readJson(file) {
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
+}
+
+function ageUsageCache(fixture, ageMs) {
+  const cached = readJson(fixture.cacheFile);
+  const timestamp = Date.now() - ageMs;
+  cached.updatedAt = timestamp;
+  cached.usage.updatedAt = timestamp;
+  writeJson(fixture.cacheFile, cached);
+  return timestamp;
+}
+
+function previewNotifications(worker) {
+  return worker.notifications.filter((message) => message.method === 'cindy/harness-usage-preview');
+}
+
+async function waitFor(predicate, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('timed out waiting for test condition');
 }
 
 test('usage failure falls back within 24h, persists backoff across worker restarts, and force clears it', async (t) => {
@@ -321,9 +352,11 @@ test('stale fallback is rejected beyond the 24h maximum stale window', async (t)
 test('usage probe timeout records backoff and returns stale data when available', async (t) => {
   const fixture = makeFixture(t);
   fixture.control('used', '100');
-  const worker = fixture.launch({ KIRO_ACP_USAGE_PROBE_TIMEOUT_MS: '150' });
-  const seed = await worker.call(1, 'usageDetail', {});
+  const seedWorker = fixture.launch();
+  const seed = await seedWorker.call(1, 'usageDetail', {});
   assert.equal(seed.result.ok, true);
+  await seedWorker.close();
+  const worker = fixture.launch({ KIRO_ACP_USAGE_PROBE_TIMEOUT_MS: '150' });
 
   fixture.control('mode', 'hang');
   const timedOut = await worker.call(2, 'usageDetail', { force: true });
@@ -546,4 +579,185 @@ test('diagnostics summarizes cache, active backoff, and protocol state without e
   const cleanUsage = cleanDiag.result.checks.find((check) => check.id === 'usage');
   assert.equal(cleanUsage.ok, true);
   assert.match(cleanUsage.summary, /backoff=none/);
+});
+
+
+test('usage preview emits a cached snapshot before a slow probe and preserves the request id', async (t) => {
+  const fixture = makeFixture(t);
+  fixture.control('used', '100');
+  const worker = fixture.launch();
+  assert.equal((await worker.call(1, 'usageDetail', {})).result.ok, true);
+  const oldAt = ageUsageCache(fixture, 2 * 60 * 60 * 1000);
+  fixture.control('mode', 'slow');
+  fixture.control('delay', '250');
+  fixture.control('used', '400');
+
+  const reply = await worker.call('preview-request', 'usage', {}, { cindy: { usagePreview: true } });
+  assert.equal(reply.result.windows[0].remainingPercent, 60);
+  const previews = previewNotifications(worker);
+  assert.equal(previews.length, 1);
+  assert.equal(previews[0].params.requestId, 'preview-request');
+  assert.equal(previews[0].params.usage.updatedAt, oldAt);
+  assert.equal(previews[0].params.usage.windows[0].remainingPercent, 90);
+  const notificationIndex = worker.events.findIndex((message) => message.method === 'cindy/harness-usage-preview');
+  const replyIndex = worker.events.findIndex((message) => message.id === 'preview-request');
+  assert.ok(notificationIndex >= 0 && replyIndex > notificationIndex, 'preview must precede the final reply');
+  assert.equal(fixture.chatCalls().length, 2);
+});
+
+test('usage preview is skipped for fresh cache, force, missing feedback/id, expired cache, and account mismatch', async (t) => {
+  const fixture = makeFixture(t);
+  fixture.control('whoami', JSON.stringify({ email: 'a@example.test' }));
+  fixture.control('used', '100');
+  const worker = fixture.launch();
+  assert.equal((await worker.call(1, 'usageDetail', {})).result.ok, true);
+
+  // Fresh cache is returned directly with no slow probe and no preview.
+  const fresh = await worker.call(2, 'usage', {}, { cindy: { usagePreview: true } });
+  assert.equal(fresh.result.windows[0].remainingPercent, 90);
+  assert.equal(previewNotifications(worker).length, 0);
+
+  // Force always bypasses preview, even with stale cache.
+  ageUsageCache(fixture, 2 * 60 * 60 * 1000);
+  fixture.control('mode', 'slow');
+  fixture.control('delay', '100');
+  fixture.control('used', '400');
+  const forced = await worker.call(3, 'usage', { force: true }, { cindy: { usagePreview: true } });
+  assert.equal(forced.result.windows[0].remainingPercent, 60);
+  assert.equal(previewNotifications(worker).length, 0);
+
+  // Without usagePreview feedback there is no preview.
+  ageUsageCache(fixture, 2 * 60 * 60 * 1000);
+  fixture.control('used', '500');
+  const noFeedback = await worker.call(4, 'usage', {});
+  assert.equal(noFeedback.result.windows[0].remainingPercent, 50);
+  assert.equal(previewNotifications(worker).length, 0);
+
+  // Without a request id there is no preview; wait for its persisted result.
+  ageUsageCache(fixture, 2 * 60 * 60 * 1000);
+  fixture.control('used', '600');
+  const callsBefore = fixture.chatCalls().length;
+  worker.sendRaw({
+    jsonrpc: '2.0',
+    method: 'usage',
+    params: {},
+    cindy: { usagePreview: true },
+  });
+  await waitFor(() => fixture.chatCalls().length > callsBefore);
+  await waitFor(() => {
+    try {
+      return readJson(fixture.cacheFile).usage.windows[0].remainingPercent === 40;
+    } catch {
+      return false;
+    }
+  });
+  assert.equal(previewNotifications(worker).length, 0);
+
+  // A snapshot older than the 24h stale window is not previewed.
+  ageUsageCache(fixture, 25 * 60 * 60 * 1000);
+  fixture.control('used', '700');
+  const expired = await worker.call(5, 'usage', {}, { cindy: { usagePreview: true } });
+  assert.equal(expired.result.windows[0].remainingPercent, 30);
+  assert.equal(previewNotifications(worker).length, 0);
+
+  // Another verified account cannot preview the previous account's cache.
+  fixture.control('whoami', JSON.stringify({ email: 'b@example.test' }));
+  fixture.control('used', '800');
+  const switched = await worker.call(6, 'usage', {}, { cindy: { usagePreview: true } });
+  assert.equal(switched.result.windows[0].remainingPercent, 20);
+  assert.equal(previewNotifications(worker).length, 0);
+});
+
+test('usage preview coalesces with an existing read and emits one preview per request', async (t) => {
+  const fixture = makeFixture(t);
+  fixture.control('used', '100');
+  const worker = fixture.launch();
+  assert.equal((await worker.call(1, 'usageDetail', {})).result.ok, true);
+  const oldAt = ageUsageCache(fixture, 2 * 60 * 60 * 1000);
+  fixture.control('mode', 'slow');
+  fixture.control('delay', '1200');
+  fixture.control('used', '400');
+  const callsBefore = fixture.chatCalls().length;
+
+  const first = worker.call(20, 'usage', {}, { cindy: { usagePreview: true } });
+  await waitFor(() => fixture.chatCalls().length > callsBefore);
+  const second = worker.call(21, 'usage', {}, { cindy: { usagePreview: true } });
+  const [firstReply, secondReply] = await Promise.all([first, second]);
+  assert.equal(firstReply.result.windows[0].remainingPercent, 60);
+  assert.equal(secondReply.result.windows[0].remainingPercent, 60);
+  assert.equal(fixture.chatCalls().length, callsBefore + 1, 'coalesced preview reads must share one probe');
+  const previews = previewNotifications(worker);
+  assert.deepEqual(previews.map((message) => message.params.requestId), [20, 21]);
+  assert.ok(previews.every((message) => message.params.usage.updatedAt === oldAt));
+});
+
+test('usage preview timeout returns -32001, respects timeout backoff, and retryTimedOutUsage bypasses it', async (t) => {
+  const fixture = makeFixture(t);
+  fixture.control('used', '100');
+  const seedWorker = fixture.launch();
+  assert.equal((await seedWorker.call(1, 'usageDetail', {})).result.ok, true);
+  await seedWorker.close();
+  const worker = fixture.launch({ KIRO_ACP_USAGE_PROBE_TIMEOUT_MS: '150' });
+  const oldAt = ageUsageCache(fixture, 2 * 60 * 60 * 1000);
+  fixture.control('mode', 'hang');
+
+  const timedOut = await worker.call(2, 'usage', {}, { cindy: { usagePreview: true } });
+  assert.equal(timedOut.error.code, -32001);
+  assert.deepEqual(timedOut.error.data, { reason: 'usage-timeout' });
+  const previews = previewNotifications(worker);
+  assert.equal(previews.length, 1);
+  assert.equal(previews[0].params.requestId, 2);
+  assert.equal(previews[0].params.usage.updatedAt, oldAt);
+  assert.equal(readJson(fixture.retryFile).failures, 1);
+
+  const callsBefore = fixture.chatCalls().length;
+  const cooledDown = await worker.call(3, 'usage', {}, { cindy: { usagePreview: true } });
+  assert.equal(cooledDown.error.code, -32001);
+  assert.deepEqual(cooledDown.error.data, { reason: 'usage-timeout' });
+  assert.equal(fixture.chatCalls().length, callsBefore, 'timeout backoff must skip another probe');
+  assert.equal(previewNotifications(worker).length, 1, 'timeout backoff must not emit another preview');
+
+  fixture.control('mode', 'ok');
+  fixture.control('used', '500');
+  const retried = await worker.call(4, 'usage', {}, {
+    cindy: { usagePreview: true, retryTimedOutUsage: true },
+  });
+  assert.equal(retried.result.windows[0].remainingPercent, 50);
+  assert.equal(fixture.chatCalls().length, callsBefore + 1);
+  assert.equal(readJson(fixture.cacheFile).usage.windows[0].remainingPercent, 50);
+  assert.equal(fs.existsSync(fixture.retryFile), false);
+  assert.equal(previewNotifications(worker).length, 1, 'forced retry must not emit a preview');
+});
+
+
+test('usage preview uses only the matching isolated account cache', async (t) => {
+  const fixture = makeFixture(t);
+  const acctA = path.join(fixture.root, 'acct-a');
+  const acctB = path.join(fixture.root, 'acct-b');
+  for (const dir of [acctA, acctB]) {
+    fs.mkdirSync(path.join(dir, 'kiro-data'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'kiro-data', 'auth.mock'), 'signed-in');
+  }
+  fixture.control('used-acct-a', '100');
+  fixture.control('mode', 'slow');
+  fixture.control('delay', '100');
+  fixture.control('used-acct-b', '500');
+  const worker = fixture.launch();
+  assert.equal((await worker.call(1, 'usageDetail', { accountDir: acctA })).result.ok, true);
+  const cacheFile = path.join(acctA, 'cindy-kiro', 'usage-cache.json');
+  const cached = readJson(cacheFile);
+  const oldAt = Date.now() - 2 * 60 * 60 * 1000;
+  cached.updatedAt = oldAt;
+  cached.usage.updatedAt = oldAt;
+  writeJson(cacheFile, cached);
+
+  const preview = await worker.call(2, 'usage', { accountDir: acctA }, { cindy: { usagePreview: true } });
+  assert.equal(preview.result.windows[0].remainingPercent, 90);
+  const previews = previewNotifications(worker);
+  assert.equal(previews.length, 1);
+  assert.equal(previews[0].params.usage.updatedAt, oldAt);
+
+  const other = await worker.call(3, 'usage', { accountDir: acctB }, { cindy: { usagePreview: true } });
+  assert.equal(other.result.windows[0].remainingPercent, 50);
+  assert.equal(previewNotifications(worker).length, 1, 'another isolated account has no preview cache');
 });

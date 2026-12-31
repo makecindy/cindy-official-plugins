@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
+import { fixturePath, homeEnv, testEnv, writeMockKiro } from './platform-fixture.mjs';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 const workerPath = path.join(root, 'kiro-acp', 'worker.js');
@@ -33,7 +34,7 @@ async function waitFor(check, message, timeoutMs = 4000) {
 
 function startWorker(t, env) {
   const child = spawn(process.execPath, [workerPath], {
-    env: { ...process.env, ...env },
+    env: testEnv(env),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let buf = '';
@@ -81,7 +82,7 @@ function mockCli() {
   const readline = require('node:readline');
   const args = process.argv.slice(2);
   const cmd = args[0];
-  const home = process.env.HOME || '';
+  const home = process.env.HOME || process.env.USERPROFILE || '';
   const label = path.basename(home);
   if (process.env.CALL_LOG) {
     fs.appendFileSync(process.env.CALL_LOG, label + ':' + args.join(' ') + '\n');
@@ -151,7 +152,7 @@ function makeFixture(t, env = {}) {
   const log = path.join(rootDir, 'calls.log');
   fs.mkdirSync(bin, { recursive: true });
   fs.mkdirSync(hostHome, { recursive: true });
-  fs.writeFileSync(path.join(bin, 'kiro-cli'), '#!' + process.execPath + '\n(' + mockCli.toString() + ')();\n', { mode: 0o755 });
+  writeMockKiro(bin, '(' + mockCli.toString() + ')();');
   t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
   const accounts = new Map();
   function account(name) {
@@ -170,8 +171,8 @@ function makeFixture(t, env = {}) {
   }
   function launch(extraEnv = {}) {
     return startWorker(t, {
-      HOME: hostHome,
-      PATH: bin + ':/usr/bin:/bin',
+      ...homeEnv(hostHome),
+      PATH: fixturePath(bin),
       CALL_LOG: log,
       ...env,
       ...extraEnv,

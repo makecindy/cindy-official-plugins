@@ -85,7 +85,7 @@
 
 - `age_grade`：按 qualification 手册的适龄流程保存、提审或撤回。
 - `apk_package_name`：来自 APK 固有元数据；需要变更时重新构建并上传 APK，再绑定新包体。
-- `mini_game_play_enabled`：由 `apk_mini_game_play` 槽位派生，只能通过 `select-package` / `clear-package` 改变。
+- `mini_game_play_enabled` 为派生值。按本轮协议选择或清除对应小游戏槽，不能直接写此字段。
 
 `category` 是资料页可编辑的游戏类型；C 端商店标签不是 App Edit 字段，当前 CLI 不支持修改，需人工处理。用户说“改标签”时先确认其指的是游戏类型还是商店标签。
 
@@ -121,15 +121,15 @@
 应用粒度的素材池，存放历史上传 / AI 生成的图片。本 skill 内只关心：素材池里挑出的图，最终通过 `save-changes` 写入字段才算落地到 draft。
 
 ### Package（包体）
-包体不是普通字段。资料页绑定统一调用 `select-package`，完整 input 必须包含 `slot`、同次读取的 `expected`，以及从 `list-packages` 候选原样取得的 `package.type` / `package.id`：
+国内普通非关卡游戏的三项 V2 操作可用时，按[独立槽位规则](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md)使用 `app list-packages-v2` 及对应 V2 写命令。APK 用 `apk`，Windows 用 `windows`，Tap 小游戏或 H5 用 `mini_app`。V1 协议由资料页用 `select-package` 绑定包体，完整 input 必须包含 `slot`、同次读取的 `expected`，以及从 `list-packages` 候选原样取得的 `package.type` / `package.id`；以下示例说明原 V1 协议，地图仍用 `+bind-spark-version`：
 
 - Android APK：`{"slot":"main","package":{"type":"apk","id":"<apk-id>"},"expected":<current-main>}`
 - Tap 小游戏主包体：`{"slot":"main","package":{"type":"mini_app","id":"<mini-app-package-id>"},"expected":<current-main>}`
 - TapTap 制造 / Spark：`{"slot":"main","package":{"type":"spark","id":"<spark-version-code>"},"expected":<current-main>}`。`<spark-version-code>` 取同次 `list-packages(["spark"])` 中 `status=ready` 候选的 `package_id`，并由 `+bind-spark-version` 在写前重查。
-- H5：`{"slot":"main","package":{"type":"h5","id":"<h5-version-id>"},"expected":<current-main>}`；即使已开启 `PC_OFFICIAL` 也不得改用 `windows` 槽。
+- H5 单包使用 `{"slot":"main","package":{"type":"h5","id":"<h5-version-id>"},"expected":<current-main>}`。即使已开启 `PC_OFFICIAL` 也不得改用 `windows` 槽。
 - Windows：`{"slot":"windows","package":{"type":"windows","id":"<package-id>","branch":<optional-branch>},"expected":<current-windows>}`
 
-主包体的 APK、Tap 小游戏、Spark 和 H5 四选一；写入任一主包体会清空其它主包体判别字段。当前 schema 声明 `package_slots` 时，按各槽位当次返回的 `available` 执行；H5 的 `package_slots.windows.available=false`，只使用 `main/h5`，如存在历史 Windows 绑定，按最新 `expected` 调 `clear-package` 清理；若因该槽位 `available=false` 被拒绝，停止并报告契约缺口，不要改写其它槽位。未声明槽位时停止绑定（契约见 [fields and packages](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md)）。Spark 额外要求同次 ready 候选、稳定 idempotency key 和写后读回。`package` 中不要使用旧的 `kind`、`apkId`、`miniAppPackageId`、`spark_version_code`、`h5VersionId` 或 `h5Package` 字段。APK 的「提供 Tap 小游戏游玩方式」使用独立 `slot:"apk_mini_game_play"`，不能混入 `slot:"main"` 的 package。
+读取 `package_slots`，按各槽位当次返回的 `available` 选择；缺少必要槽位信息时停止绑定。Spark 额外要求同次 ready 候选、稳定 idempotency key 和写后读回。V1 的 APK 附加槽为 `apk_mini_game_play`，不可通过替换或清除 `main` 实现 V2 组合。`package` 中不要使用旧的 `kind`、`apkId`、`miniAppPackageId`、`spark_version_code`、`h5VersionId` 或 `h5Package` 字段。H5 的 `package_slots.windows.available=false`，历史 Windows 绑定按最新 `expected` 调 `clear-package` 清理；若因该槽位 `available=false` 被拒绝，停止并报告契约缺口，不要改写其它槽位。
 
 Windows 包体候选可通过 `list-packages` 的 `list` 读取，类型值为 `windows`，候选项可包含 `branch`。当前 schema 声明 `package_slots.windows` 时，写入前原样回传其中的 `expected`；字段未声明时按包体槽位契约停止。不要把候选 `package_id` 当作槽位当前值，也不要自行补 branch。
 
@@ -144,7 +144,7 @@ Windows 分支包体语义：**以接口返回为准，不要自己推断、也�
 上传侧同样按模型取值：命中白名单传 `1` / `2`（只有本体包时不用传，默认 1）；未命中的 legacy 应用传 `0`（不传 `windows_branch` 时由上游 CLI 读 `get-app-module` 自动判定，判定失败要求显式传 0/1/2）。分支与模型不符会被服务端 **422** 拒绝（`failed_precondition`）。
 legacy 应用的 `DEFAULT(0)` 包会作为普通候选出现在 `list-packages` / `list-pc-packages` 里，`branch=0` 就是可绑定的正常值（不再是「历史存储位」）。
 
-**包体槽位写入用 metadata operation `select-package` / `clear-package`，不能用 `save-changes`。APK 包体内部配置仍用 `save-changes`。**
+**按读取时的协议使用 `select-package-v2` / `clear-package-v2` 或 `select-package` / `clear-package`。APK 包体内部配置仍用 `save-changes`。**
 
 APK 包体内部配置是普通字段，使用 `save-changes`，不是 `select-package`：
 - `apk_anti_addiction_status`：`integrated`（已接入防沉迷）/ `not-integrated`（未接入防沉迷，使用 TapPlay）。写 `not-integrated` 时工具会同步设置 `apk_sandbox_authorized=true`。

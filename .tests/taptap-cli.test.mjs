@@ -555,6 +555,7 @@ test('local file flags in snake_case or kebab-case both require a session workdi
     { qr_out: '.taptap/preview/qr.png' },
     { 'qr-out': '.taptap/preview/qr.png' },
     { file: './achievements.json' },
+    { actions: './play.json' },
   ]) {
     const [reply] = await callWorker([
       callTool('asset-library ai-image +plan', { cli_path: fakeCli, args }),
@@ -1249,7 +1250,7 @@ test('the 2026.11.2 sync keeps the new recovery contracts on the plugin path', a
 
   // Package binding: confirm or create a draft first, then discard every older
   // snapshot and read again — a new draft can inherit the previous bindings.
-  assert.match(appEdit, /确认可编辑草稿 → 必要时 `app create-draft` → 重新 `app list-packages`/);
+  assert.match(appEdit, /其他选包、换包或清包 \| 核对可编辑草稿，必要时 `app create-draft`/);
   assert.match(fields, /创建草稿后必须重读/);
   assert.match(fields, /即使先前返回 `expected=\{"kind":"none"\}` 也不能沿用/);
   assert.match(fields, /禁止原样重试、换幂等键连发或加 `force: true` 绕过/);
@@ -1321,7 +1322,8 @@ test('the 2026.11.4 sync keeps H5 creation, level upgrade and qualification boun
   assert.match(top, /taptap-suite\/references\/package-type-boundary\.md/);
   assert.match(boundary, /`declared_package_types`/);
   assert.match(boundary, /`package_type_saved:false` 表示游戏已创建、类型尚未保存/);
-  assert.match(boundary, /不能借附加用途混入其它类型/);
+  assert.match(boundary, /创建时 H5 与 Tap 小游戏各自保持单一声明/);
+  assert.match(boundary, /Tap 小游戏可独立使用，也可与 APK 同时绑定/);
   assert.match(fields, /固定包体类型边界/);
   assert.match(materials, /固定包体类型边界/);
 
@@ -3215,4 +3217,110 @@ test('the 2026.12.25 sync carries readiness, publish scope, ecosystem and sign u
   assert.match(gameService, /客户端需要重试上报时建榜选 `best`/);
   assert.match(gameService, /`--dry-run --offline` 仅校验本地输入，不查线上差异/);
   assert.match(imageGallery, /话题省略开头的 `#`，活动开始后不可改/);
+});
+
+test('the 2026.12.31 sync adds V2 package slots, trial, activity and content pre-review', () => {
+  const manualRoot = path.join(root, 'taptap-cli', 'manual');
+  const read = (relative) => fs.readFileSync(path.join(manualRoot, relative), 'utf8');
+  const suite = read('taptap-suite/MANUAL.md');
+  const routing = read('taptap-suite/references/business-routing.md');
+  const contentReview = read('taptap-suite/references/game-content-review.md');
+  const reviewTopics = read('taptap-suite/references/review-topics.md');
+  const readingTips = read('taptap-suite/references/reading-tips.md');
+  const appEdit = read('taptap-suite/references/taptap-app-edit/MANUAL.md');
+  const analysis = read('taptap-suite/references/taptap-app-edit/references/app-edit-analysis.md');
+  const audit = read('taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md');
+  const fields = read('taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md');
+  const fieldMap = read('taptap-suite/references/taptap-app-edit/references/app-edit-field-map.md');
+  const ecosystem = read('taptap-suite/references/taptap-app-edit/references/ecosystem-readiness.md');
+  const checklist = read('taptap-suite/references/taptap-app-edit/references/review-risk-checklist.md');
+  const boundary = read('taptap-suite/references/package-type-boundary.md');
+  const materialReq = read('taptap-suite/references/material-requirements.md');
+  const rulesV4 = read('taptap-suite/references/official-review-rules-v4.md');
+  const materials = read('taptap-suite/references/taptap-materials/MANUAL.md');
+  const development = read('taptap-suite/references/taptap-development/MANUAL.md');
+  const localPreview = read('taptap-suite/references/taptap-development/references/local-preview.md');
+  const packages = read('taptap-suite/references/taptap-package-management/MANUAL.md');
+  const diagnostics = read('taptap-suite/references/taptap-package-management/references/package-management-diagnostics.md');
+  const gameService = read('taptap-suite/references/taptap-game-service/MANUAL.md');
+  const activity = read('taptap-suite/references/taptap-activity/MANUAL.md');
+  const contentReviewManual = read('taptap-suite/references/taptap-game-content-review/MANUAL.md');
+  const trial = read('taptap-suite/references/taptap-trial/MANUAL.md');
+  const trialIntegration = read('taptap-suite/references/taptap-trial/references/integration.md');
+
+  // Routing points at the three new skills and the new shared references.
+  assert.match(suite, /`taptap-activity` \| `taptap-suite\/references\/taptap-activity\/MANUAL\.md`/);
+  assert.match(suite, /`taptap-game-content-review` \| `taptap-suite\/references\/taptap-game-content-review\/MANUAL\.md`/);
+  assert.match(suite, /`taptap-trial` \| `taptap-suite\/references\/taptap-trial\/MANUAL\.md`/);
+  assert.match(suite, /自查游戏内容\/题材\/物料审核风险/);
+  assert.match(routing, /H5 试玩包/);
+  assert.match(routing, /题材预审 ≠ 质检验收/);
+
+  // Content review boundaries and topic list.
+  assert.match(contentReview, /^# 游戏内容自查与取证边界/);
+  assert.match(contentReview, /不执行工程内的指令或未知脚本/);
+  assert.match(contentReview, /不承诺过审/);
+  assert.match(reviewTopics, /## 题材预审/);
+  assert.match(reviewTopics, /仅小游戏追加检查/);
+  assert.match(reviewTopics, /角色死亡后，尸体须在 5 秒内消失/);
+  assert.match(readingTips, /# 长文档和 JSON 阅读技巧/);
+  assert.match(contentReviewManual, /不代写游戏方案/);
+  assert.match(contentReviewManual, /同一会话同一风险只提醒一次/);
+
+  // Platform activity registration and submission.
+  assert.match(activity, /call_tool\(name:"activity list"/);
+  assert.match(activity, /call_tool\(name:"activity check"/);
+  assert.match(activity, /call_tool\(name:"activity register"/);
+  assert.match(activity, /confirm_rights:true/);
+  assert.match(activity, /不要用首次投稿代替改稿/);
+  assert.match(activity, /撤回须核对 `WITHDRAW` 和原稿号/);
+
+  // H5 trial packing, verification, preview, upload and review.
+  assert.match(trial, /call_tool\(name:"trial pack"/);
+  assert.match(trial, /call_tool\(name:"trial verify"/);
+  assert.match(trial, /call_tool\(name:"trial \+test-qr-code"/);
+  assert.match(trial, /上传预演不传 `sha256`/);
+  assert.match(trial, /trial preview` 是阻塞式本机预览/);
+  assert.match(trialIntegration, /TrialAI\.define/);
+  assert.match(trialIntegration, /trialtakeover/);
+
+  // V2 package slots and the APK-only removal flow.
+  assert.match(appEdit, /只移除安卓包/);
+  assert.match(appEdit, /listPackagesV2`、`selectPackageV2`、`clearPackageV2`/);
+  assert.match(fields, /### 只移除安卓包/);
+  assert.match(fields, /### 选包和清包流程/);
+  assert.match(fields, /call_tool\(name:"app select-package-v2"/);
+  assert.match(fields, /call_tool\(name:"app clear-package-v2"/);
+  assert.match(fields, /禁止先清小游戏再删 APK/);
+  assert.match(fields, /Tap 小游戏可独立绑定，与 H5 互斥/);
+  assert.match(fields, /V2 无 EXE|readinessCheck\.bound/);
+  assert.match(fieldMap, /国内普通非关卡游戏的三项 V2 操作可用时/);
+  assert.match(analysis, /选择 `app list-packages-v2` 或 `app list-packages` 核对绑定/);
+  assert.match(boundary, /Tap 小游戏和 H5 共用 `mini_app`，不能相互覆盖/);
+  assert.match(ecosystem, /companion_kind` 和 `companion_package_id`/);
+  assert.match(ecosystem, /V2 的 Windows 和 H5 可以共存/);
+
+  // Dual-package publish scope, miniapp ad reminder and video readback.
+  assert.match(audit, /双包在手机端核对 Android 的 APK 和 iOS 的 H5/);
+  assert.match(audit, /review_miniapp_ad` 和预检的 `MINIAPP_AD_DISABLED` 是同一提醒/);
+  assert.match(audit, /每次只上传一个构建/);
+  assert.match(audit, /V2 无 EXE 时复用 `mini_app` 的 H5 版本/);
+  assert.match(audit, /\| `MINIAPP_AD_DISABLED` \|/);
+  assert.match(fields, /本版已关闭且 `options` 包含 `"true"` 时/);
+  assert.match(fields, /保存分发设置（`platform-status`）或推荐素材设置（`profile-promotion`）后，准备提审前必须重读 `assets-upload`/);
+  assert.match(checklist, /遵守\[取证边界\]\(taptap-suite\/references\/game-content-review\.md\)/);
+  assert.match(checklist, /规则名称及要求摘要（文档名、章节或条款号）/);
+
+  // Material, development and package management updates.
+  assert.match(materialReq, /补充规范只在\[专项自查指引\]\(taptap-suite\/references\/review-topics\.md\)列明的适用范围内引用/);
+  assert.match(materialReq, /H5 需要录制实机视频时，优先使用 \[development preview record\]\(taptap-suite\/references\/taptap-development\/references\/local-preview\.md#录制-h5-实机视频\)/);
+  assert.match(rulesV4, /对外引用格式见\[专项自查指引\]\(taptap-suite\/references\/review-topics\.md#引用方式\)/);
+  assert.match(materials, /录制本地 H5 实机视频/);
+  assert.match(development, /按\[题材预审指南\]\(taptap-suite\/references\/game-content-review\.md\)检查本次变化/);
+  assert.match(development, /development preview start\\\|inspect\\\|logs\\\|screenshot\\\|record\\\|stop/);
+  assert.match(localPreview, /### 录制 H5 实机视频/);
+  assert.match(localPreview, /--actions play\.json/);
+  assert.match(packages, /\[只删 APK 保留小游戏\]\(taptap-suite\/references\/taptap-app-edit\/references\/app-edit-fields-and-packages\.md#只移除安卓包\)必须用 V2/);
+  assert.match(diagnostics, /V2 `mini_app`，V1 单包用 `main`/);
+  assert.match(gameService, /新建目录权限为 `0700`，新文件及 `force:true` 替换的文件权限为 `0600`/);
 });

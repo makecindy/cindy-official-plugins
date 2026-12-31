@@ -127,8 +127,10 @@ async function depositImage(base64, label, callId) {
   return null;
 }
 
-async function openSidebar(url, sessionId, { reload = true } = {}) {
-  if (!sessionId) {
+// 点按钮的人可能在另一台设备上（mobilePageId）：电脑打开同一个 Studio，手机打开 phoneUrl。
+// 不认识 computer 的旧版 Cindy 会忽略它，两种设备都打开 phoneUrl。
+async function openSidebar(url, sessionId, { reload = true, origins, mobilePageId, phoneUrl } = {}) {
+  if (!sessionId && !(mobilePageId && phoneUrl)) {
     return {
       ok: false,
       errorCode: 'SESSION_REQUIRED',
@@ -136,13 +138,18 @@ async function openSidebar(url, sessionId, { reload = true } = {}) {
     };
   }
   try {
-    return await cindy.preview({
+    const studio = {
       url: withUi(url),
       sessionId,
       reuseExisting: true,
       slot: 'studio',
+      // 切到别的标签后让试玩停下来，不占电脑；导出、检查都在 node 里跑，不靠这个页面。旧版 Cindy 忽略此字段
+      pauseWhenHidden: true,
+      ...(origins ? { linkedOrigins: origins } : {}),
       ...(reload ? { reload: true } : {}),
-    });
+    };
+    if (!mobilePageId) return await cindy.preview(studio);
+    return await cindy.preview({ mobilePageId, ...(phoneUrl ? { url: phoneUrl } : {}), ...(sessionId ? { computer: studio } : {}) });
   } catch (e) {
     return { ok: false, message: e?.message || String(e) };
   }
@@ -156,6 +163,18 @@ function previewFailure(result, mobile = false) {
   if (code === 'RATE_LIMITED') return L('刚打开过预览，等 5 秒再点一次。', 'A preview was just opened. Wait 5 seconds and tap again.');
   if (mobile && code === 'HOST_NOT_READY') return L('和电脑的连接断了一下，再点一次。', 'The connection to your computer dropped. Tap again.');
   return '';
+}
+
+// 只有完整 Studio 才能看的内容，在手机或旧版 Cindy 上点开时的说明
+const studioOnComputer = () => L('这个要在电脑上看。请把两台电脑上的 Cindy 都更新到最新版，或在运行游戏的电脑上打开。', 'This needs a computer. Update Cindy on both computers, or open it on the computer that runs the game.');
+
+function phonePlayUrl(preview) {
+  const url = new URL(preview.mobilePreviewUrl);
+  url.searchParams.set('cindyView', 'immersive');
+  url.searchParams.set('cindyTitle', String(preview.title || '').slice(0, 80));
+  if (preview.mobilePoster) url.searchParams.set('cindyPoster', preview.mobilePoster);
+  if (preview.mobileBytes) url.searchParams.set('cindyBytes', String(preview.mobileBytes));
+  return url.href;
 }
 
 // ── 卡片 ────────────────────────────────────────────────────────────────
@@ -1483,8 +1502,11 @@ async function handleFollowAction(callId, args, { workdir, sessionId }) {
   const checked = rec.state === 'active' && rec.sessionId === sessionId
     ? await followCheck(cur.gameId, { ack: true }) : null;
   const here = (rec.cardSessionId || rec.sessionId) === sessionId;
-  const cardId = here ? await placeGameCard(callId, st) : callId;
-  if (!here) await showGameCard(callId, st);
+  // 跟进结束后只剩上一轮的结果。可以刷新这个任务里已有的卡，但不新出卡：
+  // 换个任务更新同一款游戏时，还没发布就会先看到上一版的「已通过，推荐版已更新」。
+  const ended = rec.state === 'ended';
+  const cardId = here ? await placeGameCard(callId, st, { existingOnly: ended }) : ended ? null : callId;
+  if (!here && !ended) await showGameCard(callId, st);
   const fresh = await followGet({ gameId: cur.gameId });
   rec = fresh.follow || rec;
   const gate = fresh.gate;
@@ -1494,7 +1516,8 @@ async function handleFollowAction(callId, args, { workdir, sessionId }) {
     !gate.errors && checked.autoFix === (rec.autoFix !== false) &&
     rec.startedAt === checked.follow?.startedAt && rec.scheduleId === checked.follow?.scheduleId;
   const todo = verified ? followTodo(rec, gate) : 'wait';
-  let instructions = !activeHere ? '当前任务的跟进未开启。按卡片查看状态，等作者决定。'
+  let instructions = rec.state === 'ended' ? '上次跟进已结束，这里是 checkedAt 那时的结果，不代表现在的线上状态，也不包括之后的改动。要看最新状态用 overview。'
+    : !activeHere ? '当前任务的跟进未开启。按卡片查看状态，等作者决定。'
     : !verified ? '这次没能确认最新状态。请稍后重新查询，在确认前不要按缓存里的意见修改或发布。'
     : '没有需要做的事，跟进会继续。';
   let event, release;
@@ -1700,11 +1723,15 @@ async function handleToolCall(msg) {
       const { previewCards = [], olderCards = [], ...r } = await nodeCall('preview/start', { ...args, workdir, sessionId }, callId, 20000);
       if (r.ok === false) return replyResult(callId, false, r, previewFailure(r) || r.message);
       if (r.gameDir && sessionId) lookSessions.set(r.gameDir, sessionId);
-      // 同一任务里的同一款游戏只发一张卡。显式调用预览可以再次打开或切换右侧栏。
-      if (args.openBrowser !== false) await openSidebar(r.studioUrl, sessionId);
       const key = `${sessionId}|${r.gameDir}|preview`;
       const existing = liveCards.get(key) || previewCards.at(-1);
       const st = existing && await cardState.load(existing);
+      // 同一任务里的同一款游戏只发一张卡，右侧栏也只在第一次自动打开：开着的工作台会自己刷新，再打开只会抢走用户正在看的标签。
+      // 用户要求重新打开或换视图时，AI 传 openBrowser: true。旧版本留下的卡没有 sidebarOpened，按当时的调用参数判断。
+      const openedBefore = st?.kind === 'preview' && (st.sidebarOpened ?? st.args?.openBrowser !== false);
+      const shouldOpen = args.openBrowser ?? !openedBefore;
+      const opened = shouldOpen ? await openSidebar(r.studioUrl, sessionId, { origins: r.studioOrigins }) : null;
+      const sidebarOpened = openedBefore || !!opened?.ok;
       for (const id of olderCards) {
         const old = await cardState.load(id);
         if (old?.kind !== 'preview' || id === existing) continue;
@@ -1716,15 +1743,16 @@ async function handleToolCall(msg) {
         const refresh = !liveCards.has(key) || st.data.title !== r.title || st.data.gameId !== r.gameId || st.data.hasNewer;
         liveCards.set(key, existing);
         st.data = { ...st.data, ...r, hasNewer: false };
+        st.sidebarOpened = st.sidebarOpened || sidebarOpened;
         cardState.set(existing, st);
         if (refresh) await sendCard(existing, renderPreviewCard(st.data), { sourceCallId: callId });
-        const { qrPngBase64: _o, ...cleanAgain } = r;
-        return replyResult(callId, true, { ...cleanAgain, card: 'existing', appFlow, note: '这款游戏的预览卡已经在对话里，没有再插新卡；工作台会自动刷新，不需要再调用 preview_game。' });
+        const { qrPngBase64: _o, studioOrigins: _s, ...cleanAgain } = r;
+        return replyResult(callId, true, { ...cleanAgain, card: 'existing', appFlow, note: '这款游戏的预览卡已经在对话里，没有再插新卡；工作台会自动刷新，不需要再调用 preview_game。' + (shouldOpen ? '' : '这次没有打开右侧栏。用户要求重新打开或换视图时，再传 openBrowser: true。') });
       }
       liveCards.set(key, callId);
-      cardState.set(callId, { kind: 'preview', data: r, workdir, sessionId, args });
+      cardState.set(callId, { kind: 'preview', data: r, workdir, sessionId, args, sidebarOpened });
       await sendCard(callId, renderPreviewCard(r));
-      const { qrPngBase64: _omit, ...clean } = r;
+      const { qrPngBase64: _omit, studioOrigins: _origins, ...clean } = r;
       return replyResult(callId, true, { ...clean, appFlow });
     }
 
@@ -1740,7 +1768,7 @@ async function handleToolCall(msg) {
         return replyResult(callId, true, { ok: false, error: 'no_game' });
       }
       if (r.gameDir && sessionId) lookSessions.set(r.gameDir, sessionId);
-      const opened = await openSidebar(r.studioUrl, sessionId);
+      const opened = await openSidebar(r.studioUrl, sessionId, { origins: r.studioOrigins });
       if (!opened?.ok) {
         try { await cindy.send({ type: 'notify', text: L('没能打开右侧栏：', 'Could not open the sidebar: ') + (opened?.message || r.studioUrl), tone: 'warning' }); } catch {}
       }
@@ -2099,13 +2127,12 @@ async function showWishChoice(callId, r, base) {
   }));
 }
 
-async function showCoverChoice(callId, r, base) {
-  cardState.set(callId, { ...base, kind: 'publish-cover', data: r });
+function renderCoverChoice(r, args, note) {
   const current = r.current || L('未设置', 'None');
-  await sendCard(callId, card({
+  return card({
     fullText: true, title: L('选择本次发布的封面', 'Choose the release cover'),
     status: 'waiting', statusLabel: L('尚未发布', 'Not published'),
-    meta: base.args.submitForReview ? L('公开社区版并送审', 'Publish and submit for review') : L('公开社区版', 'Publish to the community'),
+    meta: args.submitForReview ? L('公开社区版并送审', 'Publish and submit for review') : L('公开社区版', 'Publish to the community'),
     callout: [
       r.changed && L('封面有变，请重新确认后再发布。', 'The cover changed. Confirm it again before publishing.'),
       L(`当前封面：${current}`, `Current cover: ${current}`),
@@ -2117,7 +2144,13 @@ async function showCoverChoice(callId, r, base) {
       r.current && btn('cover_keep:' + r.version, L('用当前封面发布', 'Publish current')),
       r.draft && btn('cover_use:' + r.version, L('采用草稿并发布', 'Apply and publish')),
     ],
-  }));
+    note,
+  });
+}
+
+async function showCoverChoice(callId, r, base) {
+  cardState.set(callId, { ...base, kind: 'publish-cover', data: r });
+  await sendCard(callId, renderCoverChoice(r, base.args));
 }
 
 // 授权或协议卡上点了「继续」：接着发布，卡片换成对应的下一步（协议 / 发布结果）
@@ -2323,10 +2356,6 @@ async function handleCardAction(msg) {
   if (st.kind === 'publish-cover' && st.sessionId && sessionId !== st.sessionId) {
     return ack('rejected', L('请在原会话中确认。', 'Confirm in the original session.'));
   }
-  if (mobilePageId && ['open_mocksdk', 'open_studio', 'cover_preview'].includes(actionId)) {
-    await ack('rejected', L('这个要在运行游戏的电脑上看。', 'Open this on the computer that runs the game.'));
-    return;
-  }
   ack('accepted');
 
   try {
@@ -2361,7 +2390,12 @@ async function handleCardAction(msg) {
         const preview = await nodeCall('preview/start', { workdir: st.workdir, dir: cardGameDir(st), sessionId, requireGame: true }, undefined, 20000);
         const url = new URL(preview.studioUrl);
         url.searchParams.set('tab', 'look');
-        return await openSidebar(url.href, sessionId);
+        const opened = await openSidebar(url.href, sessionId, { origins: preview.studioOrigins, mobilePageId });
+        if (!opened?.ok && cardState.get(callId) === st && st.kind === 'publish-cover') {
+          const note = previewFailure(opened) || (mobilePageId ? studioOnComputer() : L('没能打开右侧栏，再点一次。', 'Could not open the sidebar. Try again.'));
+          await sendCard(callId, renderCoverChoice(st.data, st.args, note));
+        }
+        return;
       }
       const use = st.data.draft && actionId === 'cover_use:' + st.data.version;
       const keep = st.data.current && actionId === 'cover_keep:' + st.data.version;
@@ -2402,7 +2436,7 @@ async function handleCardAction(msg) {
           u.searchParams.set('tab', 'look');
           st.data.studioUrl = u.href;
           cardState.set(callId, st);
-          opened = await openSidebar(u.href, targetSid);
+          opened = await openSidebar(u.href, targetSid, { origins: preview.studioOrigins, mobilePageId });
         } catch {
           await sendCard(callId, renderCoverCard(st.data, L('无法打开外观预览，请回到原会话重新打开游戏。', 'Could not open the Look preview. Reopen the game in the original conversation.')));
           return;
@@ -2425,34 +2459,12 @@ async function handleCardAction(msg) {
       }
     }
     if (st.kind === 'preview') {
-      if (mobilePageId && ['open_phone', 'open_single', 'open_wall'].includes(actionId)) {
-        const wall = actionId === 'open_wall';
-        let opened;
-        try {
-          const { view, preset, runtimeMode } = st.data;
-          const preview = await nodeCall('preview/start', { workdir: st.workdir, dir: cardGameDir(st), view, preset, runtimeMode }, undefined, 20000);
-          if (previewFailure(preview)) throw Object.assign(new Error(preview.error), { result: preview });
-          Object.assign(st.data, preview);
-          const url = new URL(wall ? withUi(preview.remoteWallUrl) : preview.mobilePreviewUrl);
-          if (!wall) {
-            url.searchParams.set('cindyView', 'immersive');
-            url.searchParams.set('cindyTitle', String(preview.title || '').slice(0, 80));
-            if (preview.mobilePoster) url.searchParams.set('cindyPoster', preview.mobilePoster);
-            if (preview.mobileBytes) url.searchParams.set('cindyBytes', String(preview.mobileBytes));
-          }
-          opened = await cindy.preview({ url: url.href, mobilePageId });
-        } catch (e) { opened = e?.result || { ok: false, message: e?.message }; }
-        const note = opened?.ok
-          ? L('已在你点按钮的设备上打开 · 改了代码再点一次', 'Opened on the device you clicked from · click again after code changes')
-          : previewFailure(opened, true) || L(`没能在这台设备上打开（${opened?.errorCode || opened?.message || '未知原因'}），请把两台设备上的 Cindy 都更新到最新版`, `Could not open it on this device (${opened?.errorCode || opened?.message || 'unknown reason'}). Update Cindy on both devices`);
-        if (cardState.get(callId) === st) await sendCard(callId, renderPreviewCard(st.data, null, note));
-        return;
-      }
       if (actionId === 'open_phone' || actionId === 'open_single' || actionId === 'open_wall' || actionId === 'open_mocksdk') {
         const targetSid = sessionId || st.sessionId;
         const nextView = actionId === 'open_wall' ? 'wall' : (actionId === 'open_single' ? 'single' : st.data.view);
         const nextMode = actionId === 'open_mocksdk' ? 'mock-sdk' : st.data.runtimeMode;
         let opened;
+        let onPhone = !!mobilePageId;
         let url = actionId === 'open_wall' ? st.data.wallUrl : actionId === 'open_mocksdk' ? st.data.mockSdkUrl : st.data.studioUrl;
         try {
           const preview = await nodeCall('preview/start', {
@@ -2467,11 +2479,20 @@ async function handleCardAction(msg) {
           Object.assign(st.data, preview);
           cardState.set(callId, st);
           url = actionId === 'open_wall' ? preview.wallUrl : actionId === 'open_mocksdk' ? preview.mockSdkUrl : preview.studioUrl;
-          opened = await openSidebar(url, targetSid);
+          const phoneUrl = !mobilePageId || actionId === 'open_mocksdk' ? undefined
+            : actionId === 'open_wall' ? withUi(preview.remoteWallUrl) : phonePlayUrl(preview);
+          opened = await openSidebar(url, targetSid, { origins: preview.studioOrigins, mobilePageId, phoneUrl });
+          onPhone = !!mobilePageId && opened?.openedOn !== 'computer';
+          if (opened?.ok && !onPhone) st.sidebarOpened = true;
         } catch (e) {
           opened = e?.result || { ok: false, message: e?.message };
         }
-        const note = (!opened?.ok && previewFailure(opened)) || (actionId === 'open_phone'
+        const remoteNote = () => {
+          if (opened?.ok) return L('已在你点按钮的设备上打开 · 改了代码再点一次', 'Opened on the device you clicked from · click again after code changes');
+          if (actionId === 'open_mocksdk') return studioOnComputer();
+          return L(`没能在这台设备上打开（${opened?.errorCode || opened?.message || '未知原因'}），请把两台设备上的 Cindy 都更新到最新版`, `Could not open it on this device (${opened?.errorCode || opened?.message || 'unknown reason'}). Update Cindy on both devices`);
+        };
+        const note = (!opened?.ok && previewFailure(opened, onPhone && actionId !== 'open_mocksdk')) || (onPhone ? remoteNote() : actionId === 'open_phone'
           ? (opened?.ok ? L('已在右侧栏打开 · 在手机上点会在手机上打开', 'Opened in the sidebar · tap on your phone to open it there') : L('无法打开右侧栏：', 'Could not open the sidebar: ') + (opened?.message || url))
           : actionId === 'open_single'
             ? (opened?.ok ? L('已在右侧栏打开', 'Opened in the sidebar') : L('无法聚焦右侧栏：', 'Could not focus the sidebar: ') + (opened?.message || url))

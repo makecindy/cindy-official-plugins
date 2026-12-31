@@ -49,7 +49,7 @@
         },
         "/properties/openBrowser": {
           "title": "右サイドバーで開く",
-          "description": "Cindy デスクトップの右サイドバーで Studio を開くかフォーカスするか（既定は true）。"
+          "description": "通常は指定しません。タスク内でゲームを初めてプレビューするときに右サイドバーが自動で開き、その後は編集のたびに Studio が自動で更新されます。ユーザーが開き直しや別の表示を求めたときだけ true を渡します。false を渡すと開きません。"
         }
       }
     },
@@ -170,7 +170,7 @@
         },
         "/properties/platform": {
           "title": "プラットフォーム",
-          "description": "モバイルだけ、またはデスクトップだけ。省略すると両方。"
+          "description": "特定の環境のプレイデータだけを表示。web は全ブラウザ、client は全アプリ、mobile / desktop は端末別、web-mobile / web-desktop はその端末のブラウザ、app はモバイルアプリ、ios / android / macos は各アプリ。省略するとすべて。合計と作品ごとの byPlace で 4 つの環境を比較できます。作品ごとの byClient には、web、app、macos それぞれのプレイ率、プレイ時間、翌日の再プレイ率が入ります。"
         },
         "/properties/limit": {
           "title": "コメント数",

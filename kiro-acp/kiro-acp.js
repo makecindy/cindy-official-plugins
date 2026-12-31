@@ -640,8 +640,10 @@ function run(kiroPath, account) {
     clearTimeout(outputTimer);
     if (childExited) armOutputTimeout(FLUSH_TIMEOUT_MS);
     while (!blocked && pending.length) writeLine(pending.shift());
-    readAgent();
+    // Give waiting client control messages a chance before more agent output
+    // can fill stdout again. Both readers still stop on backpressure.
     if (!childExited) readClient();
+    readAgent();
     maybeFinish();
   }
 

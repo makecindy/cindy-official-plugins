@@ -72,7 +72,10 @@ function createHarness(
   let handler;
   const catalogs = structuredClone(mediaCatalogs);
   const results = [];
+  const pending = new Map();
+  let callSeq = 0;
   const fetches = [];
+  const writes = [];
   const warnings = [];
 
   const cindy = {
@@ -85,15 +88,29 @@ function createHarness(
     async send(message) {
       if (message.type === 'tool-result') {
         results.push(message);
+        const resolve = pending.get(message.callId);
+        if (resolve) {
+          pending.delete(message.callId);
+          resolve(message);
+        }
         return { ok: true };
       }
       throw new Error(`unexpected cindy.send type: ${message.type}`);
     },
   };
 
-  async function fetch(path) {
-    fetches.push(path);
+  async function fetch(path, init = {}) {
+    fetches.push(init && init.method ? `${init.method} ${path}` : path);
     if (path === '/kv') {
+      if (init && init.method === 'PUT') {
+        const next = JSON.parse(init.body);
+        writes.push(next);
+        const response = options.writeKv ? await options.writeKv(next, writes.length) : { ok: true, status: 204 };
+        if (!response.ok) return response;
+        for (const key of Object.keys(preferences)) delete preferences[key];
+        Object.assign(preferences, next);
+        return response;
+      }
       if (options.readKv) return options.readKv();
       return {
         ok: true,
@@ -142,11 +159,13 @@ function createHarness(
 
   return {
     fetches,
+    writes,
     warnings,
     async call(tool, args) {
-      await handler({ type: 'tool-call', tool, callId: `call-${tool}`, args });
-      await new Promise((resolve) => setImmediate(resolve));
-      return results.at(-1);
+      const callId = `call-${++callSeq}-${tool}`;
+      const done = new Promise((resolve) => pending.set(callId, resolve));
+      handler({ type: 'tool-call', tool, callId, args });
+      return done;
     },
   };
 }
@@ -177,9 +196,11 @@ async function createSettingsHarness(preferences, mediaCatalogs, options = {}) {
   const status = control();
   const writes = [];
   const fetches = [];
+  const refreshBtn = control();
   const elements = new Map([
     ['capabilities', rootElement], ['status', status], ['card-icon', control()],
     ['card-title', control()], ['card-desc', control()], ['capability-card', control()],
+    ['refresh-btn', refreshBtn],
   ]);
   function attribute(attributes, name) {
     return attributes.match(new RegExp('\\b' + name + '="([^"]*)"'))?.[1];
@@ -193,6 +214,8 @@ async function createSettingsHarness(preferences, mediaCatalogs, options = {}) {
       const row = control();
       let html;
       let picker;
+      let backupPicker;
+      let syncBtn;
       Object.defineProperty(row, 'innerHTML', {
         get() { return html; },
         set(value) {
@@ -205,16 +228,56 @@ async function createSettingsHarness(preferences, mediaCatalogs, options = {}) {
             }),
             selected: attribute(attributes, 'aria-selected'),
           }));
+          row.backupChoices = [...html.matchAll(/<button class="backup-option"([^>]*)>/g)].map(([, attributes]) => ({
+            ...control({
+              modelId: attribute(attributes, 'data-model-id'),
+              providerId: attribute(attributes, 'data-provider-id'),
+              clear: attribute(attributes, 'data-clear'),
+            }),
+            selected: attribute(attributes, 'aria-selected'),
+          }));
+          const clearMatch = html.match(/<button class="model-clear-btn"([^>]*)>/);
+          row.clearBtn = clearMatch
+            ? control({ default: attribute(clearMatch[1], 'data-default') })
+            : null;
+          const syncMatch = html.match(/<button class="sync-sibling-btn"([^>]*)>/);
+          syncBtn = syncMatch
+            ? control({
+                modelId: attribute(syncMatch[1], 'data-model-id'),
+                providerId: attribute(syncMatch[1], 'data-provider-id'),
+              })
+            : null;
+          row.syncBtn = syncBtn;
           const trigger = control();
           const popover = {
-            querySelectorAll() { return row.choices; },
+            querySelectorAll(selector) {
+              if (selector === '.model-option') return row.choices;
+              return [];
+            },
+            querySelector(selector) { return selector === '.model-clear-btn' ? row.clearBtn : null; },
           };
           picker = html.includes('class="model-picker"') ? {
             querySelector(selector) { return selector === '.model-trigger' ? trigger : popover; },
           } : null;
+          const backupTrigger = control();
+          const backupPopover = {
+            querySelectorAll(selector) {
+              if (selector === '.backup-option') return row.backupChoices;
+              return [];
+            },
+            querySelector() { return null; },
+          };
+          backupPicker = html.includes('class="backup-picker"') ? {
+            querySelector(selector) { return selector === '.backup-trigger' ? backupTrigger : backupPopover; },
+          } : null;
         },
       });
-      row.querySelector = () => picker;
+      row.querySelector = (selector) => {
+        if (selector === '.sync-sibling-btn') return syncBtn;
+        if (selector === '.backup-picker') return backupPicker;
+        if (selector === '.model-picker') return picker;
+        return picker;
+      };
       return row;
     },
   };
@@ -272,6 +335,31 @@ async function createSettingsHarness(preferences, mediaCatalogs, options = {}) {
         entry.dataset.default === String(isDefault));
       assert.ok(choice, `missing ${capability} choice: ${providerId}/${modelId}`);
       choice.click();
+      await new Promise((resolve) => setImmediate(resolve));
+    },
+    async clear(capability) {
+      const btn = row(capability)?.clearBtn;
+      assert.ok(btn, `missing clear button for ${capability}`);
+      btn.click();
+      await new Promise((resolve) => setImmediate(resolve));
+    },
+    async syncSibling(capability) {
+      const btn = row(capability)?.syncBtn;
+      assert.ok(btn, `missing sibling sync button for ${capability}`);
+      btn.click();
+      await new Promise((resolve) => setImmediate(resolve));
+    },
+    async chooseBackup(capability, modelId, providerId, isClear = false) {
+      const choice = row(capability)?.backupChoices.find((entry) =>
+        isClear
+          ? entry.dataset.clear === 'true'
+          : entry.dataset.modelId === modelId && entry.dataset.providerId === providerId);
+      assert.ok(choice, `missing ${capability} backup choice: ${isClear ? 'none' : `${providerId}/${modelId}`}`);
+      choice.click();
+      await new Promise((resolve) => setImmediate(resolve));
+    },
+    async refresh() {
+      refreshBtn.click();
       await new Promise((resolve) => setImmediate(resolve));
     },
   };
@@ -557,6 +645,7 @@ test('manifest exposes only the four media preparation tools and the Art setting
   assert.equal(manifest.minCindyVersion, '0.1.68');
   assert.equal(manifest.schemaVersion, 3);
   assert.equal(manifest.settingsHtml, 'settings.html');
+  assert.equal(manifest.settingsHeight, 440);
   assert.equal(manifest.card, undefined);
   assert.equal(manifest.slots, undefined);
   assert.match(manifest.whenToUse, /未明确指定其它媒体生成渠道时,优先使用 Art/);
@@ -567,6 +656,7 @@ test('manifest exposes only the four media preparation tools and the Art setting
   for (const tool of manifest.tools) {
     assert.equal(tool.parameters.properties.model.type, 'string');
     assert.equal(tool.parameters.properties.model.enum, undefined);
+    assert.equal(tool.parameters.properties.saveAsDefault.type, 'boolean');
     assert.match(tool.description, /request\.providerId/);
     assert.match(tool.description, /provider_id/);
     assert.match(tool.description, /cindy-media:\/\//);
@@ -574,6 +664,15 @@ test('manifest exposes only the four media preparation tools and the Art setting
     assert.match(tool.description, /attachments/);
     assert.match(tool.description, /mcp__cindy__media/);
     assert.match(tool.description, /resolve_local_path/);
+  }
+  const editImageTool = manifest.tools.find(({ name }) => name === 'edit_image');
+  assert.equal(editImageTool.parameters.properties.images.maxItems, 16);
+  for (const videoToolName of ['gen_video', 'edit_video']) {
+    const tool = manifest.tools.find(({ name }) => name === videoToolName);
+    assert.equal(tool.parameters.properties.aspectRatio.type, 'string');
+    assert.equal(tool.parameters.properties.duration.type, 'string');
+    assert.equal(tool.parameters.properties.resolution.type, 'string');
+    assert.equal(tool.parameters.properties.audio.type, 'boolean');
   }
   for (const [locale, localized] of localizedManifests) {
     assert.deepEqual(Object.keys(localized.tools), manifest.tools.map(({ name }) => name), locale);
@@ -785,16 +884,22 @@ test('Art settings provider selection disambiguates duplicate model ids', async 
   assert.equal(result.result.request.providerId, 'openai');
 });
 
-test('without a saved model Art asks the user which model to use', async () => {
+test('without a saved model Art returns structured model-selection guidance instead of failing', async () => {
   const catalogs = mediaCatalogsForPreferences({ 'image.generate': 'catalog-default' });
   const harness = createHarness({}, catalogs);
 
   const result = await harness.call('gen_image', { prompt: 'a cat' });
 
-  assert.equal(result.ok, false);
-  assert.match(result.message, /没有配置模型.*询问.*哪个模型.*等待用户回答/);
-  assert.equal(result.result, undefined);
-  assert.deepEqual(harness.fetches, ['/kv']);
+  assert.equal(result.ok, true);
+  assert.equal(result.result.status, 'needs_model_selection');
+  assert.equal(result.result.capability, 'image.generate');
+  assert.equal(result.result.action, 'ask_user_to_select_model');
+  assert.match(result.result.message, /没有配置模型.*询问.*哪个模型.*等待用户回答/);
+  assert.equal(result.result.request, undefined);
+  assert.deepEqual(structuredClone(result.result.availableModels), [
+    { modelId: 'catalog-default', name: 'catalog-default', providerId: 'xd' },
+  ]);
+  assert.deepEqual(harness.fetches, ['/kv', '/media-models?type=image']);
 });
 
 test('a saved model tuple is not replaced when absent from the public catalog', async () => {
@@ -860,27 +965,49 @@ test('configuration read failures stop the call rather than silently selecting a
   }
 });
 
-test('unconfigured tools ask the user instead of choosing a catalog model', async () => {
+test('unconfigured tools return capability-filtered availableModels with personal providers first', async () => {
   const catalogs = {
     image: [
-      { id: 'image-shared', providerId: 'other-provider', modalities: { input: ['text'], output: ['image'] } },
-      { id: 'image-shared', providerId: 'xd', modalities: { input: ['text'], output: ['image'] } },
-      { id: 'image-edit', providerId: 'edit-provider', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'image-shared', name: 'Shared Cindy', providerId: 'xd', modalities: { input: ['text'], output: ['image'] } },
+      { id: 'image-shared', name: 'Shared Personal', providerId: 'other-provider', modalities: { input: ['text'], output: ['image'] } },
+      { id: 'image-edit', name: 'Image Edit', providerId: 'edit-provider', modalities: { input: ['text', 'image'], output: ['image'] } },
     ],
     video: [
-      { id: 'video-default', providerId: 'xd', modalities: { input: ['text'], output: ['video'] } },
-      { id: 'video-edit', providerId: 'video-provider', modalities: { input: ['text', 'image'], output: ['video'] } },
+      { id: 'video-default', name: 'Video Cindy', providerId: 'xd', modalities: { input: ['text'], output: ['video'] } },
+      { id: 'video-edit', name: 'Video Edit', providerId: 'video-provider', modalities: { input: ['text', 'image'], output: ['video'] } },
     ],
   };
   const harness = createHarness({}, catalogs, null, {
     defaults: { image: { modelId: 'image-shared', providerId: 'xd' } },
   });
+  const expectedModels = {
+    gen_image: ['image-shared:other-provider', 'image-edit:edit-provider', 'image-shared:xd'],
+    edit_image: ['image-edit:edit-provider'],
+    gen_video: ['video-edit:video-provider', 'video-default:xd'],
+    edit_video: ['video-edit:video-provider'],
+  };
   for (const tool of ['gen_image', 'edit_image', 'gen_video', 'edit_video']) {
     const result = await harness.call(tool, { prompt: 'check compatible default', images: [`cindy-media://blobs/${'a'.repeat(64)}.png`] });
-    assert.equal(result.ok, false, tool);
-    assert.match(result.message, /没有配置模型.*询问.*哪个模型/);
-    assert.equal(result.result, undefined);
+    assert.equal(result.ok, true, tool);
+    assert.equal(result.result.status, 'needs_model_selection', tool);
+    assert.match(result.result.message, /没有配置模型.*询问.*哪个模型/);
+    assert.equal(result.result.request, undefined, tool);
+    assert.deepEqual(
+      structuredClone(result.result.availableModels).map((entry) => `${entry.modelId}:${entry.providerId}`),
+      expectedModels[tool],
+      tool,
+    );
   }
+});
+
+test('unconfigured tools still return structured guidance when media catalog is unavailable', async () => {
+  const harness = createHarness({}, { image: [], video: [] }, 'http-503');
+  const result = await harness.call('gen_image', { prompt: 'a cat' });
+  assert.equal(result.ok, true);
+  assert.equal(result.result.status, 'needs_model_selection');
+  assert.equal(result.result.request, undefined);
+  assert.deepEqual(structuredClone(result.result.availableModels), []);
+  assert.equal(result.result.catalogUnavailable, true);
 });
 
 test('legacy model-only selections do not silently switch to an unrelated default', async () => {
@@ -954,13 +1081,18 @@ test('Art logs media catalog HTTP failures and returns one user-facing state', a
 });
 
 for (const tool of ['gen_image', 'edit_image']) {
-  test(tool + ' rejects malformed explicit aspect ratios but preserves omission and trimmed values', async () => {
+  test(tool + ' ignores empty or null optional aspect ratios while rejecting non-string values', async () => {
     const harness = createHarness(
       { imageModelId: 'image-model', imageModelProviderId: 'xd' },
       imageCatalogForTests(),
     );
     const args = { prompt: 'wallpaper', images: ['cindy-media://blobs/' + 'a'.repeat(64) + '.png'] };
-    for (const aspectRatio of ['', '   ', '\t\n', null, 169, {}, []]) {
+    for (const aspectRatio of ['', '   ', '\t\n', null]) {
+      const result = await harness.call(tool, { ...args, aspectRatio });
+      assert.equal(result.ok, true);
+      assert.equal(result.result.request.aspectRatioIntent, undefined);
+    }
+    for (const aspectRatio of [169, {}, [], true]) {
       const result = await harness.call(tool, { ...args, aspectRatio });
       assert.equal(result.ok, false);
       assert.equal(result.message, 'aspectRatio 必须是非空字符串');
@@ -1006,9 +1138,625 @@ test('omitted native parameters remain unspecified; malformed explicit values fa
     { imageModelId: 'image-model', imageModelProviderId: 'xd' },
     imageCatalogForTests(),
   );
-  const result = await harness.call('gen_image', { prompt: 'cat' });
+  const result = await harness.call('gen_image', { prompt: 'cat', size: '', resolution: null, quality: '   ' });
+  assert.equal(result.ok, true);
   for (const key of ['size', 'resolution', 'quality', 'aspectRatioIntent']) {
     assert.equal(result.result.request[key], undefined);
   }
   assert.equal((await harness.call('gen_image', { prompt: 'cat', size: 2048 })).ok, false);
+});
+
+test('explicit model matching supports case-insensitive id, provider/id, unique name and short id suffix', async () => {
+  const catalogs = {
+    image: [
+      { id: 'openai/gpt-image-2', name: 'GPT Image 2', providerId: 'xd', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'openai/gpt-image-2', name: 'GPT Image 2', providerId: 'openai', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'google/nano-banana-pro', name: 'Nano Banana Pro', providerId: 'xd', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'vendor-a/shared-tail', name: 'Ambiguous Name', providerId: 'a', modalities: { input: ['text'], output: ['image'] } },
+      { id: 'vendor-b/shared-tail', name: 'Ambiguous Name', providerId: 'b', modalities: { input: ['text'], output: ['image'] } },
+    ],
+    video: [],
+  };
+  const harness = createHarness({}, catalogs);
+
+  const exactPrefersPersonal = await harness.call('gen_image', { prompt: 'cat', model: 'openai/gpt-image-2' });
+  assert.equal(exactPrefersPersonal.ok, true);
+  assert.equal(exactPrefersPersonal.result.request.modelId, 'openai/gpt-image-2');
+  assert.equal(exactPrefersPersonal.result.request.providerId, 'openai');
+
+  const byCase = await harness.call('gen_image', { prompt: 'cat', model: 'GOOGLE/NANO-BANANA-PRO' });
+  assert.equal(byCase.ok, true);
+  assert.equal(byCase.result.request.modelId, 'google/nano-banana-pro');
+  assert.equal(byCase.result.request.providerId, 'xd');
+
+  const byProviderPrefix = await harness.call('gen_image', { prompt: 'cat', model: 'xd/openai/gpt-image-2' });
+  assert.equal(byProviderPrefix.ok, true);
+  assert.equal(byProviderPrefix.result.request.modelId, 'openai/gpt-image-2');
+  assert.equal(byProviderPrefix.result.request.providerId, 'xd');
+
+  const byName = await harness.call('gen_image', { prompt: 'cat', model: 'nano banana pro' });
+  assert.equal(byName.ok, true);
+  assert.equal(byName.result.request.modelId, 'google/nano-banana-pro');
+
+  const byShortId = await harness.call('gen_image', { prompt: 'cat', model: 'gpt-image-2' });
+  assert.equal(byShortId.ok, true);
+  assert.equal(byShortId.result.request.modelId, 'openai/gpt-image-2');
+  assert.equal(byShortId.result.request.providerId, 'openai');
+
+  const ambiguousName = await harness.call('gen_image', { prompt: 'cat', model: 'Ambiguous Name' });
+  assert.equal(ambiguousName.ok, false);
+  assert.match(ambiguousName.message, /匹配到多个候选模型.*vendor-a\/shared-tail.*vendor-b\/shared-tail/);
+
+  const ambiguousSuffix = await harness.call('gen_image', { prompt: 'cat', model: 'shared-tail' });
+  assert.equal(ambiguousSuffix.ok, false);
+  assert.match(ambiguousSuffix.message, /匹配到多个候选模型.*vendor-a\/shared-tail.*vendor-b\/shared-tail/);
+
+  const missing = await harness.call('gen_image', { prompt: 'cat', model: 'does-not-exist' });
+  assert.equal(missing.ok, false);
+  assert.match(missing.message, /当前不可用.*当前可用于出图的模型.*openai\/gpt-image-2/);
+});
+
+test('edit tools accept legacy xdt-image:// URLs and reject traversal or non-managed URLs', async () => {
+  const harness = createHarness(
+    { imageModelId: 'image-model', imageModelProviderId: 'xd' },
+    imageCatalogForTests(),
+  );
+  const valid = await harness.call('edit_image', {
+    prompt: 'restyle',
+    images: [' xdt-image://session-123/photo_1.png ', 'xdt-image://feishu-media-images/abc.webp'],
+  });
+  assert.equal(valid.ok, true);
+  assert.deepEqual(structuredClone(valid.result.request.referenceMedia.managedMediaUrls), [
+    'xdt-image://session-123/photo_1.png',
+    'xdt-image://feishu-media-images/abc.webp',
+  ]);
+
+  for (const invalidUrl of [
+    'xdt-image://session..1/photo.png',
+    'xdt-image://session-1/a..b.png',
+    'xdt-image://session-1/sub/photo.png',
+    'xdt-image://session-1/photo.png?x=1',
+    'xdt-video://session-1/clip.mp4',
+    'https://example.com/a.png',
+    '/tmp/local.png',
+  ]) {
+    const rejected = await harness.call('edit_image', {
+      prompt: 'restyle',
+      images: [invalidUrl],
+    });
+    assert.equal(rejected.ok, false, invalidUrl);
+    assert.match(rejected.message, /源图地址不合法/);
+  }
+});
+
+test('saveAsDefault persists an explicitly named model while preserving unrelated and legacy keys', async () => {
+  const preferences = {
+    unrelated: 'keep-me',
+    imageModelId: 'legacy-image',
+    imageModelProviderId: 'xd',
+    fallbackModels: {
+      'image.generate': [{ modelId: 'backup-img', providerId: 'xd' }],
+    },
+  };
+  const catalogs = {
+    image: [
+      { id: 'openai/gpt-image-2', name: 'GPT Image 2', providerId: 'openai', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'legacy-image', name: 'Legacy Image', providerId: 'xd', modalities: { input: ['text', 'image'], output: ['image'] } },
+    ],
+    video: [],
+  };
+  const harness = createHarness(preferences, catalogs);
+
+  const saved = await harness.call('gen_image', {
+    prompt: 'a cat',
+    model: 'openai/gpt-image-2',
+    saveAsDefault: true,
+  });
+  assert.equal(saved.ok, true);
+  assert.equal(saved.result.defaultSaved, true);
+  assert.equal(saved.result.request.modelId, 'openai/gpt-image-2');
+  assert.equal(saved.result.request.providerId, 'openai');
+  assert.match(saved.result.note, /保存为 Art 当前能力的默认模型/);
+  assert.deepEqual(preferences.modelOverrides, {
+    'image.generate': { modelId: 'openai/gpt-image-2', providerId: 'openai' },
+  });
+  assert.equal(preferences.unrelated, 'keep-me');
+  assert.equal(preferences.imageModelId, 'legacy-image');
+  assert.deepEqual(preferences.fallbackModels, {
+    'image.generate': [{ modelId: 'backup-img', providerId: 'xd' }],
+  });
+
+  // Subsequent call without explicit model uses the newly saved default + backup model.
+  const followUp = await harness.call('gen_image', { prompt: 'another cat' });
+  assert.equal(followUp.ok, true);
+  assert.equal(followUp.result.request.modelId, 'openai/gpt-image-2');
+  assert.equal(followUp.result.request.providerId, 'openai');
+  assert.deepEqual(structuredClone(followUp.result.fallbackModels), [
+    { modelId: 'backup-img', providerId: 'xd' },
+  ]);
+
+  // Sibling edit_image still inherits legacy key because saveAsDefault did not delete legacy keys.
+  const editFollowUp = await harness.call('edit_image', {
+    prompt: 'add hat',
+    images: [`cindy-media://blobs/${'b'.repeat(64)}.png`],
+  });
+  assert.equal(editFollowUp.ok, true);
+  assert.equal(editFollowUp.result.request.modelId, 'legacy-image');
+});
+
+test('saveAsDefault rejects non-boolean values and degrades gracefully when kv write fails', async () => {
+  const catalogs = imageCatalogForTests();
+  const harness = createHarness({}, catalogs, null, {
+    writeKv: async () => ({ ok: false, status: 500 }),
+  });
+
+  for (const invalid of ['yes', 1, {}, []]) {
+    const rejected = await harness.call('gen_image', {
+      prompt: 'a cat',
+      model: 'image-model',
+      saveAsDefault: invalid,
+    });
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.message, 'saveAsDefault 必须是布尔值');
+  }
+
+  const noSave = await harness.call('gen_image', {
+    prompt: 'a cat',
+    model: 'image-model',
+    saveAsDefault: false,
+  });
+  assert.equal(noSave.ok, true);
+  assert.equal(noSave.result.defaultSaved, undefined);
+  assert.equal(harness.writes.length, 0);
+
+  const failedWrite = await harness.call('gen_image', {
+    prompt: 'a cat',
+    model: 'image-model',
+    saveAsDefault: true,
+  });
+  assert.equal(failedWrite.ok, true);
+  assert.equal(failedWrite.result.request.modelId, 'image-model');
+  assert.equal(failedWrite.result.defaultSaved, false);
+  assert.match(failedWrite.result.defaultSaveError, /未能保存为默认模型/);
+  assert.equal(harness.warnings.length, 1);
+});
+
+test('unconfigured edit tools prioritize a compatible sibling generation model with recommendedFromSibling', async () => {
+  const catalogs = {
+    image: [
+      { id: 'other-edit', name: 'Other Edit', providerId: 'custom', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'gen-and-edit', name: 'Gen And Edit', providerId: 'xd', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'gen-only', name: 'Gen Only', providerId: 'xd', modalities: { input: ['text'], output: ['image'] } },
+    ],
+    video: [
+      { id: 'other-i2v', name: 'Other I2V', providerId: 'custom', modalities: { input: ['text', 'image'], output: ['video'] } },
+      { id: 'vid-both', name: 'Vid Both', providerId: 'xd', modalities: { input: ['text', 'image'], output: ['video'] } },
+    ],
+  };
+
+  const imgHarness = createHarness({
+    modelOverrides: { 'image.generate': { modelId: 'gen-and-edit', providerId: 'xd' } },
+  }, catalogs);
+  const imgRes = await imgHarness.call('edit_image', {
+    prompt: 'restyle',
+    images: [`cindy-media://blobs/${'c'.repeat(64)}.png`],
+  });
+  assert.equal(imgRes.ok, true);
+  assert.equal(imgRes.result.status, 'needs_model_selection');
+  assert.deepEqual(structuredClone(imgRes.result.siblingRecommendation), {
+    fromCapability: 'image.generate',
+    modelId: 'gen-and-edit',
+    providerId: 'xd',
+  });
+  assert.equal(imgRes.result.availableModels[0].modelId, 'gen-and-edit');
+  assert.equal(imgRes.result.availableModels[0].recommendedFromSibling, true);
+  assert.equal(imgRes.result.availableModels[1].modelId, 'other-edit');
+
+  const vidHarness = createHarness({
+    modelOverrides: { 'video.generate': { modelId: 'vid-both', providerId: 'xd' } },
+  }, catalogs);
+  const vidRes = await vidHarness.call('edit_video', {
+    prompt: 'animate',
+    images: [`cindy-media://blobs/${'c'.repeat(64)}.png`],
+  });
+  assert.equal(vidRes.ok, true);
+  assert.equal(vidRes.result.status, 'needs_model_selection');
+  assert.equal(vidRes.result.availableModels[0].modelId, 'vid-both');
+  assert.equal(vidRes.result.availableModels[0].recommendedFromSibling, true);
+
+  // Text-only sibling model is not recommended for image.edit.
+  const textOnlyHarness = createHarness({
+    modelOverrides: { 'image.generate': { modelId: 'gen-only', providerId: 'xd' } },
+  }, catalogs);
+  const noRec = await textOnlyHarness.call('edit_image', {
+    prompt: 'restyle',
+    images: [`cindy-media://blobs/${'c'.repeat(64)}.png`],
+  });
+  assert.equal(noRec.ok, true);
+  assert.equal(noRec.result.siblingRecommendation, undefined);
+  assert.equal(noRec.result.availableModels[0].modelId, 'other-edit');
+});
+
+test('fallbackModels are returned deduplicated against primary and omitted on explicit model override', async () => {
+  const preferences = {
+    modelOverrides: {
+      'image.generate': { modelId: 'primary-model', providerId: 'openai' },
+    },
+    fallbackModels: {
+      'image.generate': [
+        { modelId: 'primary-model', providerId: 'openai' },
+        { modelId: 'backup-1', providerId: 'xd' },
+        { modelId: 'backup-1', providerId: 'xd' },
+        { modelId: 'backup-2', providerId: 'shared:team' },
+        { modelId: 'backup-3', providerId: 'custom' },
+        { modelId: 'backup-4-capped', providerId: 'custom' },
+      ],
+    },
+  };
+  const catalogs = {
+    image: [
+      { id: 'explicit-model', name: 'Explicit', providerId: 'xd', modalities: { input: ['text'], output: ['image'] } },
+    ],
+    video: [],
+  };
+  const harness = createHarness(preferences, catalogs);
+
+  const res = await harness.call('gen_image', { prompt: 'sunset' });
+  assert.equal(res.ok, true);
+  assert.deepEqual(structuredClone(res.result.fallbackModels), [
+    { modelId: 'backup-1', providerId: 'xd' },
+    { modelId: 'backup-2', providerId: 'shared:team' },
+    { modelId: 'backup-3', providerId: 'custom' },
+  ]);
+  assert.match(res.result.note, /fallbackModels.*invocation_id/);
+
+  const explicit = await harness.call('gen_image', { prompt: 'sunset', model: 'explicit-model' });
+  assert.equal(explicit.ok, true);
+  assert.equal(explicit.result.fallbackModels, undefined);
+});
+
+for (const tool of ['gen_video', 'edit_video']) {
+  test(tool + ' preserves aspectRatio, duration, resolution, audio and returns video parameterGuidance', async () => {
+    const harness = createHarness(
+      { videoModelId: 'video-model', videoModelProviderId: 'xd' },
+      mediaCatalogsForPreferences({
+        'video.generate': 'video-model',
+        'video.image_to_video': 'video-model',
+      }),
+    );
+    const baseArgs = {
+      prompt: 'waves crashing on rocks',
+      images: [`cindy-media://blobs/${'d'.repeat(64)}.png`],
+    };
+
+    const full = await harness.call(tool, {
+      ...baseArgs,
+      aspectRatio: ' 9:16 ',
+      duration: ' 10s ',
+      resolution: ' 1080p ',
+      audio: true,
+      tier: 'best',
+    });
+    assert.equal(full.ok, true);
+    assert.equal(full.result.request.aspectRatioIntent, '9:16');
+    assert.equal(full.result.request.duration, '10s');
+    assert.equal(full.result.request.resolution, '1080p');
+    assert.equal(full.result.request.audio, true);
+    assert.equal(full.result.request.qualityIntent, 'best');
+    assert.match(full.result.parameterGuidance, /aspectRatioIntent.*duration.*resolution.*audio.*invocation_id/);
+
+    const muted = await harness.call(tool, { ...baseArgs, audio: false });
+    assert.equal(muted.ok, true);
+    assert.equal(muted.result.request.audio, false);
+
+    const blanks = await harness.call(tool, {
+      ...baseArgs,
+      aspectRatio: '  ',
+      duration: null,
+      resolution: '',
+      audio: null,
+    });
+    assert.equal(blanks.ok, true);
+    for (const key of ['aspectRatioIntent', 'duration', 'resolution', 'audio']) {
+      assert.equal(blanks.result.request[key], undefined);
+    }
+
+    for (const [key, invalid] of [
+      ['aspectRatio', 169],
+      ['duration', 5],
+      ['resolution', 1080],
+    ]) {
+      const bad = await harness.call(tool, { ...baseArgs, [key]: invalid });
+      assert.equal(bad.ok, false);
+      assert.equal(bad.message, `${key} 必须是非空字符串`);
+    }
+
+    for (const badAudio of ['true', 1, {}]) {
+      const bad = await harness.call(tool, { ...baseArgs, audio: badAudio });
+      assert.equal(bad.ok, false);
+      assert.equal(bad.message, 'audio 必须是布尔值');
+    }
+  });
+}
+
+test('edit_image accepts up to 16 reference images and rejects 17 while edit_video stays capped at 2', async () => {
+  const harness = createHarness(
+    {
+      imageModelId: 'image-model',
+      imageModelProviderId: 'xd',
+      videoModelId: 'video-model',
+      videoModelProviderId: 'xd',
+    },
+    mediaCatalogsForPreferences({
+      'image.edit': 'image-model',
+      'video.image_to_video': 'video-model',
+    }),
+  );
+  const makeImages = (count) => Array.from({ length: count }, (_, idx) =>
+    `cindy-media://blobs/${idx.toString(16).padStart(64, '0')}.png`);
+
+  const ok16 = await harness.call('edit_image', { prompt: 'combine all', images: makeImages(16) });
+  assert.equal(ok16.ok, true);
+  assert.equal(ok16.result.request.referenceMedia.managedMediaUrls.length, 16);
+
+  const tooManyImg = await harness.call('edit_image', { prompt: 'combine all', images: makeImages(17) });
+  assert.equal(tooManyImg.ok, false);
+  assert.equal(tooManyImg.message, '参考图数量超过上限(16 张)');
+
+  const tooManyVid = await harness.call('edit_video', { prompt: 'animate', images: makeImages(3) });
+  assert.equal(tooManyVid.ok, false);
+  assert.equal(tooManyVid.message, '参考图数量超过上限(2 张)');
+});
+
+test('settings group personal, shared and Cindy AI channels with source labels and support clear, stale badge, sibling sync, backup and refresh', async () => {
+  const catalogs = {
+    image: [
+      { id: 'cindy-img', name: 'Cindy Img', providerId: 'xd', providerName: 'Cindy AI', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'shared-img', name: 'Shared Img', providerId: 'shared:team', providerName: 'Team Pool', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'personal-img', name: 'Personal Img', providerId: 'openai', providerName: 'OpenAI', modalities: { input: ['text', 'image'], output: ['image'] } },
+    ],
+    video: [],
+  };
+  const preferences = {
+    modelOverrides: {
+      'image.generate': { modelId: 'removed-pin', providerId: 'custom' },
+    },
+  };
+  const settings = await createSettingsHarness(preferences, catalogs);
+
+  // Stale pin shows unavailable badge without overwriting KV.
+  const genRow = settings.row('image.generate');
+  assert.match(genRow.innerHTML, /class="model-name">removed-pin<\/span><span class="stale-badge">不可用<\/span>/);
+  assert.equal(settings.writes.length, 0);
+
+  // Group headers and source labels appear in Personal -> Shared -> Cindy AI order.
+  assert.match(genRow.innerHTML, /个人渠道[\s\S]*共享渠道[\s\S]*Cindy AI/);
+  assert.match(genRow.innerHTML, /class="option-source">OpenAI<\/span>/);
+  assert.match(genRow.innerHTML, /class="option-source">Team Pool<\/span>/);
+  const nonStaleChoices = genRow.choices.filter((c) => c.dataset.modelId !== 'removed-pin');
+  assert.deepEqual(
+    nonStaleChoices.map((c) => c.dataset.modelId),
+    ['personal-img', 'shared-img', 'cindy-img'],
+  );
+
+  // Pick personal-img as primary for image.generate -> image.edit offers one-click sibling sync.
+  await settings.choose('image.generate', 'personal-img', 'openai');
+  assert.deepEqual(preferences.modelOverrides['image.generate'], { modelId: 'personal-img', providerId: 'openai' });
+  assert.ok(settings.row('image.edit').syncBtn);
+  await settings.syncSibling('image.edit');
+  assert.deepEqual(preferences.modelOverrides['image.edit'], { modelId: 'personal-img', providerId: 'openai' });
+  assert.equal(settings.row('image.edit').syncBtn, null);
+
+  // Configure backup model for image.generate and verify round-trip + dedup when primary switches to backup.
+  await settings.chooseBackup('image.generate', 'shared-img', 'shared:team');
+  assert.deepEqual(preferences.fallbackModels['image.generate'], [
+    { modelId: 'shared-img', providerId: 'shared:team' },
+  ]);
+  await settings.choose('image.generate', 'shared-img', 'shared:team');
+  assert.equal(preferences.fallbackModels, undefined);
+
+  // Re-add backup then clear primary -> resets to unconfigured and clears its backup too.
+  await settings.chooseBackup('image.generate', 'cindy-img', 'xd');
+  assert.deepEqual(preferences.fallbackModels['image.generate'], [{ modelId: 'cindy-img', providerId: 'xd' }]);
+  await settings.clear('image.generate');
+  assert.equal(preferences.modelOverrides['image.generate'], undefined);
+  assert.equal(preferences.fallbackModels, undefined);
+  assert.match(settings.row('image.generate').innerHTML, /class="model-name">未配置模型<\/span>/);
+
+  // Refresh reloads catalogs and surfaces newly added models.
+  catalogs.video.push({ id: 'fresh-vid', name: 'Fresh Video', providerId: 'xd', modalities: { input: ['text'], output: ['video'] } });
+  await settings.refresh();
+  assert.ok(settings.row('video.generate').choices.some((c) => c.dataset.modelId === 'fresh-vid'));
+
+  // Responsive mobile media query exists in settings.html.
+  assert.match(settingsSource, /@media\s*\(max-width:\s*420px\)/);
+});
+
+test('multi-source catalogs render Cindy-style unified rail, search, and per-model source aggregation in settings and modelGroups in runtime', async () => {
+  const catalogs = {
+    image: [
+      { id: 'openai/gpt-image-2', name: 'GPT Image 2', providerId: 'openai', providerName: 'OpenAI', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'openai/gpt-image-2', name: 'GPT Image 2', providerId: 'shared:team', providerName: 'Team Pool', shared: true, modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'openai/gpt-image-2', name: 'GPT Image 2', providerId: 'xd', providerName: 'Cindy AI', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'volc/seedream-4.5', name: 'Seedream 4.5', providerId: 'volc', providerName: 'Volc', modalities: { input: ['text'], output: ['image'] } },
+    ],
+    video: [],
+  };
+  const settings = await createSettingsHarness({}, catalogs);
+  const html = settings.row('image.generate').innerHTML;
+
+  // Unified popover includes search box, left provider rail, and aggregated multi-source model card.
+  assert.match(html, /class="model-popover is-unified"/);
+  assert.match(html, /class="model-search-input"/);
+  assert.match(html, /class="picker-rail"/);
+  assert.match(html, /data-rail="all"/);
+  assert.match(html, /data-rail="openai"/);
+  assert.match(html, /data-rail="volc"/);
+  assert.match(html, /data-rail="shared:team"/);
+  assert.match(html, /data-rail="xd"/);
+  assert.match(html, /class="model-agg-card"[^>]*data-model-key="gpt image 2"/);
+  assert.match(html, /class="agg-meta">3 个来源<\/span>/);
+  assert.match(html, /class="option-flat-label">GPT Image 2<\/span>/);
+
+  // Runtime needs_model_selection also returns grouped modelGroups for multi-source catalogs.
+  const runtime = createHarness({}, catalogs);
+  const res = await runtime.call('gen_image', { prompt: 'a cat' });
+  assert.equal(res.ok, true);
+  assert.equal(res.result.status, 'needs_model_selection');
+  assert.match(res.result.note, /modelGroups/);
+  const groups = structuredClone(res.result.modelGroups);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].name, 'GPT Image 2');
+  assert.deepEqual(
+    groups[0].sources.map((s) => s.providerId),
+    ['openai', 'shared:team', 'xd'],
+  );
+  assert.equal(groups[1].name, 'Seedream 4.5');
+  assert.deepEqual(groups[1].sources.map((s) => s.providerId), ['volc']);
+});
+
+test('concurrent saveAsDefault calls serialize KV writes without clobbering and prune promoted fallbacks', async () => {
+  const preferences = {
+    fallbackModels: {
+      'image.generate': [{ modelId: 'img-a', providerId: 'openai' }],
+    },
+  };
+  const catalogs = {
+    image: [
+      { id: 'img-a', name: 'Img A', providerId: 'openai', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'img-b', name: 'Img B', providerId: 'xd', modalities: { input: ['text', 'image'], output: ['image'] } },
+    ],
+    video: [],
+  };
+  let releaseFirstWrite;
+  const harness = createHarness(preferences, catalogs, null, {
+    writeKv: async (_next, attempt) => attempt === 1
+      ? new Promise((resolve) => { releaseFirstWrite = resolve; })
+      : { ok: true, status: 204 },
+  });
+
+  const p1 = harness.call('gen_image', { prompt: 'one', model: 'img-a', saveAsDefault: true });
+  const p2 = harness.call('edit_image', {
+    prompt: 'two',
+    images: [`cindy-media://blobs/${'e'.repeat(64)}.png`],
+    model: 'img-b',
+    saveAsDefault: true,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(harness.writes.length, 1);
+  releaseFirstWrite({ ok: true, status: 204 });
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  assert.equal(r1.result.defaultSaved, true);
+  assert.equal(r2.result.defaultSaved, true);
+  assert.deepEqual(preferences.modelOverrides, {
+    'image.generate': { modelId: 'img-a', providerId: 'openai' },
+    'image.edit': { modelId: 'img-b', providerId: 'xd' },
+  });
+  assert.equal(preferences.fallbackModels, undefined);
+});
+
+test('positionPopover includes search and footer chrome so unified popovers flip upward and never clip', () => {
+  const match = settingsScriptSource.match(/  function positionPopover\(trigger, popover\) \{[\s\S]*?\n  \}/);
+  assert.ok(match);
+  const position = vm.runInNewContext('(' + match[0] + ')', { window: { innerHeight: 440 } });
+  const list = { scrollHeight: 110, style: {} };
+  const rail = { style: {} };
+  const search = { offsetHeight: 42 };
+  const footer = { offsetHeight: 42 };
+  const popover = {
+    style: {},
+    dataset: {},
+    querySelector(selector) {
+      if (selector === '.model-list') return list;
+      if (selector === '.picker-search') return search;
+      if (selector === '.model-popover-footer') return footer;
+      if (selector === '.picker-rail') return rail;
+      return null;
+    },
+  };
+  // Row 3 with below=140, above=256: list(110) + padding(10) + chrome(84) = 204 > 140 -> flips to top!
+  position({ getBoundingClientRect: () => ({ top: 262, bottom: 294 }) }, popover);
+  assert.equal(popover.dataset.side, 'top');
+  assert.equal(list.style.maxHeight, '162px');
+  assert.equal(rail.style.maxHeight, '162px');
+});
+
+test('settings refresh waits on in-flight writes and never reverts newer selections', async () => {
+  let finishWrite;
+  const preferences = {};
+  const catalogs = {
+    image: [
+      { id: 'img-1', name: 'Img 1', providerId: 'openai', modalities: { input: ['text'], output: ['image'] } },
+      { id: 'img-2', name: 'Img 2', providerId: 'xd', modalities: { input: ['text'], output: ['image'] } },
+    ],
+    video: [],
+  };
+  const settings = await createSettingsHarness(preferences, catalogs, {
+    writeKv: async () => new Promise((resolve) => { finishWrite = resolve; }),
+  });
+  // Trigger save (pending) then immediately click Refresh before save finishes.
+  const choosePromise = settings.choose('image.generate', 'img-1', 'openai');
+  await new Promise((resolve) => setImmediate(resolve));
+  const refreshPromise = settings.refresh();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(typeof finishWrite, 'function');
+  finishWrite({ ok: true, status: 204 });
+  await Promise.all([choosePromise, refreshPromise]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(preferences.modelOverrides['image.generate'], { modelId: 'img-1', providerId: 'openai' });
+  assert.equal(
+    settings.row('image.generate').choices.find((c) => c.dataset.modelId === 'img-1').selected,
+    'true',
+  );
+});
+
+test('settings save merges only modified capabilities and preserves defaults/fallbacks saved concurrently in chat', async () => {
+  const catalogs = {
+    image: [
+      { id: 'img-1', name: 'Img 1', providerId: 'openai', modalities: { input: ['text', 'image'], output: ['image'] } },
+      { id: 'img-2', name: 'Img 2', providerId: 'xd', modalities: { input: ['text', 'image'], output: ['image'] } },
+    ],
+    video: [
+      { id: 'vid-1', name: 'Vid 1', providerId: 'openai', modalities: { input: ['text', 'image'], output: ['video'] } },
+      { id: 'vid-2', name: 'Vid 2', providerId: 'xd', modalities: { input: ['text', 'image'], output: ['video'] } },
+    ],
+  };
+  const preferences = { unrelated: 'keep' };
+  const settings = await createSettingsHarness(preferences, catalogs);
+  const runtime = createHarness(preferences, catalogs);
+
+  // While settings page is already open, user saves video.generate via saveAsDefault in chat
+  // and another capability also has a fallback model in KV.
+  const chatRes = await runtime.call('gen_video', {
+    prompt: 'ocean waves',
+    model: 'vid-1',
+    saveAsDefault: true,
+  });
+  assert.equal(chatRes.ok, true);
+  assert.equal(chatRes.result.defaultSaved, true);
+  preferences.fallbackModels = {
+    'video.generate': [{ modelId: 'vid-2', providerId: 'xd' }],
+  };
+
+  // User returns to the already-open settings page and sets image.generate (and its backup).
+  await settings.choose('image.generate', 'img-1', 'openai');
+  await settings.chooseBackup('image.generate', 'img-2', 'xd');
+
+  // Both the externally saved video.generate (primary + fallback) and the settings edit are preserved.
+  assert.deepEqual(preferences.modelOverrides, {
+    'video.generate': { modelId: 'vid-1', providerId: 'openai' },
+    'image.generate': { modelId: 'img-1', providerId: 'openai' },
+  });
+  assert.deepEqual(preferences.fallbackModels, {
+    'video.generate': [{ modelId: 'vid-2', providerId: 'xd' }],
+    'image.generate': [{ modelId: 'img-2', providerId: 'xd' }],
+  });
+  assert.equal(preferences.unrelated, 'keep');
+  // Open settings UI also reflects the merged video.generate selection after saving.
+  assert.equal(
+    settings.row('video.generate').choices.find((c) => c.dataset.modelId === 'vid-1').selected,
+    'true',
+  );
 });

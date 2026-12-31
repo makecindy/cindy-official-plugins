@@ -7,6 +7,7 @@
   "version": "1.15.7",
   "minCindyVersion": "0.1.68",
   "settingsHtml": "settings.html",
+  "settingsHeight": 440,
   "locales": {
     "en": "locales/en.json",
     "zh-CN": "locales/zh-CN.json",
@@ -50,7 +51,11 @@
           },
           "model": {
             "type": "string",
-            "description": "可选。仅当用户在本次对话明确点名模型时传模型目录里的 id；否则不传，由 Art 使用插件设置页中为图片配置的模型。"
+            "description": "可选。仅当用户在本次对话明确点名模型时传模型目录里的 id（同一模型跨渠道时可传 providerId/modelId）；否则不传，由 Art 使用插件设置页中为出图配置的模型。"
+          },
+          "saveAsDefault": {
+            "type": "boolean",
+            "description": "可选。仅当用户明确要求将本次点名的 model 保存为出图默认模型（如“以后默认用这个”）时传 true；未明确要求时不传或传 false。"
           },
           "aspectRatio": {
             "type": "string",
@@ -85,7 +90,7 @@
     },
     {
       "name": "edit_image",
-      "description": "未配置模型时，先告知用户当前没有配置模型，并询问这次使用哪个，等待用户回答后再继续，不得自行选择。整理改图需求并返回普通创作参数，最多 4 张参考图。本工具不生成媒体；调用后由当前 Agent 直接调用 Cindy Core media（完整工具名 mcp__cindy__media），不要查本地 API 或另行选型。未点名模型时以 Art 设置页配置的 request.modelId/request.providerId 为准，即使订阅专属模型未出现在公共目录也不要改选；Core prepare 必须原样传为 model_id/provider_id。已有的 cindy-media:// 地址填 images；用户随消息发来的图放 ghost_call 顶层 attachments，调用 Core 时使用对话中的原始媒体地址。Core 返回的 cindy-media:// 或 xdt-*:// 受管地址可直接展示、复用或作为 attachments 交接；图片只展示一次。仅当用户询问本地路径时，调用 mcp__cindy__media 的 resolve_local_path；不要猜测路径或扫描磁盘。",
+      "description": "未配置模型时，先告知用户当前没有配置模型，并询问这次使用哪个，等待用户回答后再继续，不得自行选择。整理改图需求并返回普通创作参数，最多 16 张参考图（具体上限以所选模型 Guide 为准）。本工具不生成媒体；调用后由当前 Agent 直接调用 Cindy Core media（完整工具名 mcp__cindy__media），不要查本地 API 或另行选型。未点名模型时以 Art 设置页配置的 request.modelId/request.providerId 为准，即使订阅专属模型未出现在公共目录也不要改选；Core prepare 必须原样传为 model_id/provider_id。已有的 cindy-media:// 地址填 images；用户随消息发来的图放 ghost_call 顶层 attachments，调用 Core 时使用对话中的原始媒体地址。Core 返回的 cindy-media:// 或 xdt-*:// 受管地址可直接展示、复用或作为 attachments 交接；图片只展示一次。仅当用户询问本地路径时，调用 mcp__cindy__media 的 resolve_local_path；不要猜测路径或扫描磁盘。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -99,12 +104,16 @@
               "type": "string"
             },
             "minItems": 1,
-            "maxItems": 4,
-            "description": "可选：完整的 cindy-media://blobs/<指纹>.<后缀> 源图地址。只改用户发来的图时不填，把用户图放 ghost_call 顶层 attachments；调用 Core 时继续使用对话里的原始媒体地址(images 与 attachments 至少有一路)。"
+            "maxItems": 16,
+            "description": "可选：完整的 cindy-media://blobs/<指纹>.<后缀> 源图地址，最多 16 张（具体上限以所选模型 Guide 为准）。只改用户发来的图时不填，把用户图放 ghost_call 顶层 attachments；调用 Core 时继续使用对话里的原始媒体地址(images 与 attachments 至少有一路)。"
           },
           "model": {
             "type": "string",
-            "description": "可选。仅当用户在本次对话明确点名模型时传模型目录里的 id；否则不传，由 Art 使用插件设置页中为图片配置的模型。"
+            "description": "可选。仅当用户在本次对话明确点名模型时传模型目录里的 id（同一模型跨渠道时可传 providerId/modelId）；否则不传，由 Art 使用插件设置页中为改图配置的模型。"
+          },
+          "saveAsDefault": {
+            "type": "boolean",
+            "description": "可选。仅当用户明确要求将本次点名的 model 保存为改图默认模型（如“以后默认用这个”）时传 true；未明确要求时不传或传 false。"
           },
           "aspectRatio": {
             "type": "string",
@@ -139,7 +148,7 @@
     },
     {
       "name": "gen_video",
-      "description": "未配置模型时，先告知用户当前没有配置模型，并询问这次使用哪个，等待用户回答后再继续，不得自行选择。整理文生视频需求并返回普通创作参数。本工具不生成媒体；调用后由当前 Agent 直接调用 Cindy Core media（完整工具名 mcp__cindy__media），不要查本地 API 或另行选型。未点名模型时以 Art 设置页配置的 request.modelId/request.providerId 为准，即使订阅专属模型未出现在公共目录也不要改选；Core prepare 必须原样传为 model_id/provider_id。视频生成可能需要轮询数分钟。Core 返回的 cindy-media:// 或 xdt-*:// 受管地址可直接展示、复用或作为 attachments 交接；图片只展示一次。仅当用户询问本地路径时，调用 mcp__cindy__media 的 resolve_local_path；不要猜测路径或扫描磁盘。",
+      "description": "未配置模型时，先告知用户当前没有配置模型，并询问这次使用哪个，等待用户回答后再继续，不得自行选择。整理文生视频需求并返回普通创作参数。本工具不生成媒体；调用后由当前 Agent 直接调用 Cindy Core media（完整工具名 mcp__cindy__media），不要查本地 API 或另行选型。未点名模型时以 Art 设置页配置的 request.modelId/request.providerId 为准，即使订阅专属模型未出现在公共目录也不要改选；Core prepare 必须原样传为 model_id/provider_id。视频生成可能需要轮询数分钟。保留用户明确指定的画幅比例、时长、分辨率、音频开关与质量意图，按所选模型 Guide 映射，不得静默降级。Core 返回的 cindy-media:// 或 xdt-*:// 受管地址可直接展示、复用或作为 attachments 交接；图片只展示一次。仅当用户询问本地路径时，调用 mcp__cindy__media 的 resolve_local_path；不要猜测路径或扫描磁盘。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -149,7 +158,27 @@
           },
           "model": {
             "type": "string",
-            "description": "可选。仅当用户在本次对话明确点名模型时传模型目录里的 id；否则不传，由 Art 使用插件设置页中为视频配置的模型。"
+            "description": "可选。仅当用户在本次对话明确点名模型时传模型目录里的 id（同一模型跨渠道时可传 providerId/modelId）；否则不传，由 Art 使用插件设置页中为视频配置的模型。"
+          },
+          "saveAsDefault": {
+            "type": "boolean",
+            "description": "可选。仅当用户明确要求将本次点名的 model 保存为生成视频默认模型（如“以后默认用这个”）时传 true；未明确要求时不传或传 false。"
+          },
+          "aspectRatio": {
+            "type": "string",
+            "description": "可选画幅比例，如 16:9、9:16、1:1。保留用户要求，由当前 Agent 按所选模型 Guide 映射。"
+          },
+          "duration": {
+            "type": "string",
+            "description": "可选视频时长，如 5s、10s、5。保留用户要求，由当前 Agent 按所选模型 Guide 校验与映射；不支持时向用户说明限制。"
+          },
+          "resolution": {
+            "type": "string",
+            "description": "可选视频分辨率，如 720p、1080p、4K。由当前 Agent 按所选模型 Guide 映射，不能静默降级。"
+          },
+          "audio": {
+            "type": "boolean",
+            "description": "可选。用户明确要求带声/配音/音效传 true，明确要求静音/无声传 false；未提及则不传，按所选模型 Guide 校验。"
           },
           "tier": {
             "type": "string",
@@ -168,7 +197,7 @@
     },
     {
       "name": "edit_video",
-      "description": "未配置模型时，先告知用户当前没有配置模型，并询问这次使用哪个，等待用户回答后再继续，不得自行选择。整理图生视频需求并返回普通创作参数：1 张参考图作为首帧，2 张参考图表示首尾帧。本工具不生成媒体；调用后由当前 Agent 直接调用 Cindy Core media（完整工具名 mcp__cindy__media），不要查本地 API 或另行选型。未点名模型时以 Art 设置页配置的 request.modelId/request.providerId 为准，即使订阅专属模型未出现在公共目录也不要改选；Core prepare 必须原样传为 model_id/provider_id。已有的 cindy-media:// 地址填 images；用户随消息发来的图放 ghost_call 顶层 attachments，调用 Core 时使用对话中的原始媒体地址。Core 返回的 cindy-media:// 或 xdt-*:// 受管地址可直接展示、复用或作为 attachments 交接；图片只展示一次。仅当用户询问本地路径时，调用 mcp__cindy__media 的 resolve_local_path；不要猜测路径或扫描磁盘。",
+      "description": "未配置模型时，先告知用户当前没有配置模型，并询问这次使用哪个，等待用户回答后再继续，不得自行选择。整理图生视频需求并返回普通创作参数：1 张参考图作为首帧，2 张参考图表示首尾帧。本工具不生成媒体；调用后由当前 Agent 直接调用 Cindy Core media（完整工具名 mcp__cindy__media），不要查本地 API 或另行选型。未点名模型时以 Art 设置页配置的 request.modelId/request.providerId 为准，即使订阅专属模型未出现在公共目录也不要改选；Core prepare 必须原样传为 model_id/provider_id。保留用户明确指定的画幅比例、时长、分辨率、音频开关与质量意图，按所选模型 Guide 映射，不得静默降级。已有的 cindy-media:// 地址填 images；用户随消息发来的图放 ghost_call 顶层 attachments，调用 Core 时使用对话中的原始媒体地址。Core 返回的 cindy-media:// 或 xdt-*:// 受管地址可直接展示、复用或作为 attachments 交接；图片只展示一次。仅当用户询问本地路径时，调用 mcp__cindy__media 的 resolve_local_path；不要猜测路径或扫描磁盘。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -187,7 +216,27 @@
           },
           "model": {
             "type": "string",
-            "description": "可选。仅当用户在本次对话明确点名模型时传模型目录里的 id；否则不传，由 Art 使用插件设置页中为视频配置的模型。"
+            "description": "可选。仅当用户在本次对话明确点名模型时传模型目录里的 id（同一模型跨渠道时可传 providerId/modelId）；否则不传，由 Art 使用插件设置页中为图生视频配置的模型。"
+          },
+          "saveAsDefault": {
+            "type": "boolean",
+            "description": "可选。仅当用户明确要求将本次点名的 model 保存为图生视频默认模型（如“以后默认用这个”）时传 true；未明确要求时不传或传 false。"
+          },
+          "aspectRatio": {
+            "type": "string",
+            "description": "可选画幅比例，如 16:9、9:16、1:1。保留用户要求，由当前 Agent 按所选模型 Guide 映射。"
+          },
+          "duration": {
+            "type": "string",
+            "description": "可选视频时长，如 5s、10s、5。保留用户要求，由当前 Agent 按所选模型 Guide 校验与映射；不支持时向用户说明限制。"
+          },
+          "resolution": {
+            "type": "string",
+            "description": "可选视频分辨率，如 720p、1080p、4K。由当前 Agent 按所选模型 Guide 映射，不能静默降级。"
+          },
+          "audio": {
+            "type": "boolean",
+            "description": "可选。用户明确要求带声/配音/音效传 true，明确要求静音/无声传 false；未提及则不传，按所选模型 Guide 校验。"
           },
           "tier": {
             "type": "string",
@@ -205,5 +254,5 @@
       }
     }
   ],
-  "releaseNotes": "未配置模型时先提示并询问用户使用哪个模型；已配置用户保持原有流程，保留全部配置。 模型列表优先展示用户自己的渠道，Cindy 渠道置于末尾。"
+  "releaseNotes": "支持对话内按用户明确要求保存默认模型（saveAsDefault）、按能力配置主/备用模型与同类型一键复用；设置页新增渠道分组来源标识、不可用模型提示、恢复未配置、刷新按钮及窄屏自适应；视频工具补齐画幅/时长/分辨率/音频参数，改图参考图上限提升至 16 张。"
 }

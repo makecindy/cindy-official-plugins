@@ -117,9 +117,9 @@ test('封面草稿只读写游戏目录里的普通文件', async () => {
   }
 });
 
-// Tests never download the App interface. A closed port leaves the simplified one unless a test serves its own.
+// Tests never download the App interface or published covers. A closed port leaves the fallbacks unless a test serves its own.
 function startWorker(tmp, stub, overrides = {}) {
-  const env = { ...process.env, TAPTAP_PLAY_APP_SHELL_URL: 'http://127.0.0.1:9/', TAPTAP_PLAY_CLI_BIN: stub, TAPTAP_PLAY_STATE_FILE: path.join(tmp, 'state.json'), ...overrides };
+  const env = { ...process.env, TAPTAP_PLAY_APP_SHELL_URL: 'http://127.0.0.1:9/', TAPTAP_PLAY_CONTENT_URL: 'http://127.0.0.1:9/', TAPTAP_PLAY_CLI_BIN: stub, TAPTAP_PLAY_STATE_FILE: path.join(tmp, 'state.json'), ...overrides };
   const worker = spawn(process.execPath, [path.join(here, '../taptap-play/node/worker.cjs')], { env, stdio: ['pipe', 'pipe', 'ignore'] });
   const messages = [];
   const stdout = readline.createInterface({ input: worker.stdout });
@@ -527,6 +527,30 @@ test('前置检查脚本作为命令运行：exit code 和输出符合 Cindy 自
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
+test('跟进命令：Electron 优先用随包 Node，不能把桌面程序当作 Node', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp runtime '));
+  const resources = path.join(tmp, 'Cindy Resources');
+  const bin = path.join(resources, 'remote-daemon', 'release', 'native', process.platform === 'win32' ? 'node.exe' : 'node');
+  const preload = path.join(tmp, 'electron.cjs');
+  fs.writeFileSync(preload, `
+    process.versions.electron = '42.0.0';
+    process.resourcesPath = ${JSON.stringify(resources)};
+    process.execPath = ${JSON.stringify(path.join(tmp, 'Cindy'))};
+  `);
+  const worker = startWorker(tmp, path.join(tmp, 'stub.mjs'), { NODE_OPTIONS: `--require="${preload}"` });
+  const hook = async () => (await worker.request('follow/hook', { gameId: GID })).command;
+  try {
+    const args = `"${path.join(PLUGIN, 'node', 'play-gate.cjs')}" ${GID}`;
+    assert.equal(await hook(), `node ${args}`, '没有内置 Node 时保留 PATH 查找');
+    fs.mkdirSync(path.dirname(bin), { recursive: true });
+    fs.writeFileSync(bin, '', { mode: 0o755 });
+    assert.equal(await hook(), `"${bin}" ${args}`);
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('worker：跟进记录、自动化前置检查命令、立刻看一眼，前置检查写了新状态就告诉 main.js', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-follow-'));
   const game = path.join(tmp, 'demo');
@@ -545,13 +569,16 @@ test('worker：跟进记录、自动化前置检查命令、立刻看一眼，�
     const put = await worker.request('follow/put', { gameId: GID, patch: { gameDir: fs.realpathSync(game), title: '跟进测试', state: 'active' } });
     assert.equal(put.follow.state, 'active');
     const { command } = await worker.request('follow/hook', { gameId: GID });
-    assert.match(command, /^node ".+play-gate\.cjs" u-abcdefghjk$/);
+    assert.equal(command, `"${process.execPath}" "${path.join(PLUGIN, 'node', 'play-gate.cjs')}" ${GID}`);
     const checked = await worker.request('follow/check', { gameId: GID, ack: true });
     assert.equal(checked.gate.obs.phase, 'live');
     // 自动化真的会这样跑这条命令：用同一个跟进目录和桩 CLI
-    let code = 0;
-    try { execFileSync('/bin/sh', ['-c', command], { env: { ...process.env, TAPTAP_PLAY_FOLLOW_DIR: path.join(tmp, 'follow'), TAPTAP_PLAY_CLI_BIN: stub }, stdio: 'ignore' }); } catch (e) { code = e.status; }
-    assert.equal(code, 2, 'AI 刚在 follow_status 里看过已上线，自动化这一轮不再叫醒');
+    const run = spawnSync(command, {
+      shell: true, encoding: 'utf8',
+      env: { ...process.env, PATH: tmp, TAPTAP_PLAY_FOLLOW_DIR: path.join(tmp, 'follow'), TAPTAP_PLAY_CLI_BIN: stub },
+    });
+    assert.equal(run.status, 2, run.stderr);
+    assert.match(run.stdout, /^CINDY_PRECHECK_OK$/m);
     F.createStore(path.join(tmp, 'follow')).putGate(GID, { checkedAt: new Date().toISOString(), obs: { phase: 'approved', final: true } });
     const approved = () => worker.messages.find(m => m.method === 'follow/update' && m.params.gate?.obs?.phase === 'approved');
     for (let i = 0; i < 50 && !approved(); i++) await new Promise(r => setTimeout(r, 100));
@@ -915,16 +942,21 @@ test('game_stats：随包 CLI 读作者自己作品的数据和最新评论；�
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-stats-'));
   const cli = path.join(PLUGIN, 'node', 'taptap-play.mjs');
   const bodies = [];
-  let oldServer = false;
+  let oldServer = false, onlyDevices = false;
+  const byPlace = { 'web-mobile': { impressions: 6, players: 2 }, app: { impressions: 3, players: 1 } };
+  const byClient = { web: { d1Base: 40, d1Returned: 1, rates: { nextDayRate: 0.025 } }, app: { d1Base: 10, d1Returned: 1, rates: { nextDayRate: 0.1 } } };
+  let nextDay = { d1Base: 50, d1Returned: 2, rates: { nextDayRate: 0.04 }, byClient };
   const server = http.createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
     bodies.push(body);
-    res.writeHead(oldServer ? 400 : 200, { 'Content-Type': 'application/json' });
+    const refused = onlyDevices && body.platform && !['mobile', 'desktop'].includes(body.platform);
+    res.writeHead(oldServer || refused ? 400 : 200, { 'Content-Type': 'application/json' });
+    if (refused) return res.end(JSON.stringify({ error: 'bad_platform' }));
     if (oldServer) return res.end(JSON.stringify({ error: 'unknown_op' }));
-    res.end(JSON.stringify({ days: body.days, platform: 'all', totals: { impressions: 9, takeovers: 4, players: 3, play: 300, likes: 1, comments: 2 },
-      games: { 'u-abcdefghjk': { title: '海风打砖块', status: 'live', impressions: 9, takeovers: 4, players: 3, playSec: 300, likes: 1, comments: 2 } },
+    res.end(JSON.stringify({ days: body.days, platform: body.platform || 'all', totals: { impressions: 9, takeovers: 4, players: 3, play: 300, likes: 1, comments: 2, byPlace },
+      games: { 'u-abcdefghjk': { title: '海风打砖块', status: 'live', impressions: 9, takeovers: 4, players: 3, playSec: 300, likes: 1, comments: 2, byPlace, ...nextDay } },
       comments: [{ id: '12', game: 'u-abcdefghjk', body: '第二关太难了', createdAt: '2026-12-17T01:00:00.000Z', likes: 0, user: { nickname: '小明' } }],
       commentsBefore: '12' }));
   });
@@ -940,6 +972,29 @@ test('game_stats：随包 CLI 读作者自己作品的数据和最新评论；�
     assert.equal(r.games[0].takeovers, 4);
     assert.deepEqual(r.comments.map(c => [c.nickname, c.body, c.title]), [['小明', '第二关太难了', '海风打砖块']]);
     assert.equal(r.before, '12');
+    // 参数表里的每个端，插件和随包命令行都认，并原样传给平台。
+    const scopes = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'ghost.json'), 'utf8')).tools.find(t => t.name === 'game_stats').parameters.properties.platform.enum;
+    assert.equal(scopes.length, 11);
+    for (const platform of scopes) {
+      const one = await worker.request('game/stats', { workdir: tmp, server: api, game: 'u-abcdefghjk', platform });
+      assert.equal(one.ok, true, JSON.stringify(one));
+      assert.equal(bodies.at(-1).platform, platform === 'all' ? undefined : platform);
+      assert.equal(one.platform, platform);
+      assert.deepEqual([one.totals.byPlace, one.games[0].byPlace], [byPlace, byPlace]);
+    }
+    await assert.rejects(worker.request('game/stats', { workdir: tmp, server: api, platform: 'tablet' }), /platform 只能是.*web-mobile/);
+    // 首玩次日的合计和各端数字原样给出。平台服务还没更新时人数是 0、没有比例，不当成 0%。
+    assert.deepEqual([r.games[0].rates.nextDayRate, r.games[0].byClient], [0.04, byClient]);
+    nextDay = {};
+    const before = await worker.request('game/stats', { workdir: tmp, server: api, game: 'u-abcdefghjk' });
+    const { d1Base, rates, byClient: sides } = before.games[0];
+    assert.deepEqual([before.ok, d1Base, rates?.nextDayRate ?? null, sides ?? null], [true, 0, null, null]);
+    // 平台服务还没更新时说清楚，不把全部玩家的数据当成某个端的。
+    onlyDevices = true;
+    const early = await worker.request('game/stats', { workdir: tmp, server: api, game: 'u-abcdefghjk', platform: 'web' });
+    assert.equal(early.ok, false);
+    assert.match(early.message, /还不支持单看这个端.*mobile 或 desktop/);
+    assert.equal((await worker.request('game/stats', { workdir: tmp, server: api, game: 'u-abcdefghjk', platform: 'mobile' })).ok, true);
     await assert.rejects(worker.request('game/stats', { workdir: tmp, server: api, days: 3 }), /days/);
     await assert.rejects(worker.request('game/stats', { workdir: tmp, server: api, game: '../x' }), /作品 ID/);
     oldServer = true;
@@ -1619,37 +1674,196 @@ test('封面可在对话或卡片上采用、丢弃，旧确认不能处理替�
   }
 });
 
-test('重复预览默认重新打开指定视图，并复用同一张预览卡', async () => {
+test('同一任务里每款游戏只在第一次自动打开右侧栏，明确要求时才再次打开，并复用同一张预览卡', async () => {
   const plugin = fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8');
-  const opened = [];
-  const cards = [];
-  const previewParams = [];
-  let dispatch;
-  const cindy = {
-    request: strictHostRequest,
-    preview: async req => { opened.push({ ...req }); return { ok: true }; },
-    send: async msg => { if (msg.type === 'card-update') cards.push(msg.callId); return { ok: true }; },
-    onHostMessage: fn => { dispatch = fn; },
-    node: { request: async ({ method, params }) => {
-      if (method === 'preview/start') {
-        previewParams.push(params);
-        return { ok: true, result: { ok: true, gameDir: '/workspace', studioUrl: `http://localhost:8792/_studio/?view=${params.view}` } };
-      }
-      return { ok: true, result: {} };
-    } },
+  const cards = {};
+  const setup = () => {
+    const h = { opened: [], sent: [], results: {}, params: [], previewOk: true };
+    const cindy = {
+      request: strictHostRequest,
+      preview: async req => { h.opened.push({ ...req }); return { ok: h.previewOk }; },
+      send: async msg => {
+        if (msg.type === 'card-update') h.sent.push(msg.callId);
+        if (msg.type === 'tool-result') h.results[msg.callId] = msg;
+        return { ok: true };
+      },
+      onHostMessage: fn => { h.dispatch = fn; },
+      node: { request: async ({ method, params }) => {
+        if (method === 'preview/start') {
+          h.params.push(params);
+          const gameDir = path.posix.resolve('/workspace', params.dir || '.');
+          const previewCards = Object.entries(cards).filter(([, st]) => st.sessionId === params.sessionId && st.data.gameDir === gameDir).map(([id]) => id);
+          return { ok: true, result: { ok: true, gameDir, previewCards, studioUrl: `http://localhost:8792/_studio/?view=${params.view || 'single'}` } };
+        }
+        if (method === 'card/save') cards[params.callId] = JSON.parse(JSON.stringify(params.state));
+        if (method === 'card/get') return { ok: true, result: { state: cards[params.callId] || null } };
+        return { ok: true, result: {} };
+      } },
+    };
+    vm.runInNewContext(plugin, { cindy });
+    h.call = (callId, args = {}, session_id = 'sess-origin') => h.dispatch({ type: 'tool-call', tool: 'preview_game', callId, args: { ...args, session_context: localSessionContext({ session_id }) } });
+    h.click = (callId, actionId) => h.dispatch({ type: 'event', name: 'card-action', callId, actionId });
+    return h;
   };
-  vm.runInNewContext(plugin, { cindy });
-  const sc = localSessionContext({ session_id: 'sess-origin' });
-  await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'first', args: { view: 'single', session_context: sc } });
-  await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'second', args: { view: 'wall', session_context: sc } });
-  await dispatch({ type: 'tool-call', tool: 'preview_game', callId: 'third', args: { view: 'single', openBrowser: false, session_context: sc } });
-  assert.deepEqual(opened, [
-    { url: 'http://localhost:8792/_studio/?view=single', sessionId: 'sess-origin', reuseExisting: true, slot: 'studio', reload: true },
-    { url: 'http://localhost:8792/_studio/?view=wall', sessionId: 'sess-origin', reuseExisting: true, slot: 'studio', reload: true },
-  ]);
-  assert.equal(previewParams[0].workdir, '/workspace');
-  assert.equal('session_context' in previewParams[0], false);
-  assert.deepEqual(cards, ['first']);
+  const h = setup();
+  const url = view => `http://localhost:8792/_studio/?view=${view}`;
+  const open = (view, sessionId = 'sess-origin') => ({ url: url(view), sessionId, reuseExisting: true, slot: 'studio', pauseWhenHidden: true, reload: true });
+
+  await h.call('first', { view: 'single' });
+  await h.call('second', { view: 'wall' });
+  assert.deepEqual(h.opened, [open('single')]);
+  assert.match(JSON.stringify(h.results.second), /这次没有打开右侧栏.*openBrowser: true/);
+  await h.call('asked', { view: 'wall', openBrowser: true });
+  assert.deepEqual(h.opened, [open('single'), open('wall')]);
+  assert.doesNotMatch(JSON.stringify(h.results.asked), /这次没有打开右侧栏/);
+  assert.equal(h.params[0].workdir, '/workspace');
+  assert.equal('session_context' in h.params[0], false);
+  assert.deepEqual(h.sent, ['first']);
+
+  h.opened.length = 0;
+  await h.call('other-task', {}, 'sess-other');
+  await h.call('other-game', { dir: 'b' });
+  assert.deepEqual(h.opened, [open('single', 'sess-other'), open('single')]);
+
+  h.opened.length = 0;
+  await h.call('quiet', { dir: 'c', openBrowser: false });
+  assert.deepEqual(h.opened, []);
+  h.previewOk = false;
+  await h.call('failed', { dir: 'c' });
+  h.previewOk = true;
+  await h.call('retry', { dir: 'c' });
+  await h.call('done', { dir: 'c' });
+  assert.equal(h.opened.length, 2);
+
+  const restarted = setup();
+  await restarted.call('after-restart');
+  await restarted.call('after-restart-c', { dir: 'c' });
+  assert.deepEqual(restarted.opened, []);
+
+  h.opened.length = 0;
+  await h.call('button-first', { dir: 'd', openBrowser: false });
+  await h.click('button-first', 'open_single');
+  await h.call('after-button', { dir: 'd' });
+  assert.deepEqual(h.opened, [open('single')]);
+
+  h.opened.length = 0;
+  h.previewOk = false;
+  await h.call('button-retry', { dir: 'e' });
+  await h.click('button-retry', 'open_single');
+  assert.equal(cards['button-retry'].sidebarOpened, false);
+  h.previewOk = true;
+  await h.click('button-retry', 'open_single');
+  assert.equal(cards['button-retry'].sidebarOpened, true);
+  const afterButton = setup();
+  await afterButton.call('after-button-restart', { dir: 'e' });
+  assert.deepEqual(afterButton.opened, []);
+
+  for (const st of Object.values(cards)) delete st.sidebarOpened;
+  const upgraded = setup();
+  await upgraded.call('old-card');
+  assert.deepEqual(upgraded.opened, []);
+  await upgraded.call('old-card-c', { dir: 'c' });
+  assert.deepEqual(upgraded.opened, [open('single')]);
+});
+
+test('在另一台电脑上打开 Studio 时，页面和安全策略都改用那台电脑的地址，伪造的地址不认', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-remote-studio-'));
+  fs.writeFileSync(path.join(tmp, 'game.json'), '{"title":"Remote game"}');
+  fs.writeFileSync(path.join(tmp, 'index.html'), '<title>Remote game</title>');
+  const worker = startWorker(tmp);
+  try {
+    const preview = await worker.request('preview/start', { workdir: tmp });
+    const studio = new URL(preview.studioUrl).origin;
+    const [feed, content] = preview.studioOrigins;
+    assert.deepEqual([feed, new URL(preview.mobilePreviewUrl).origin], [studio.replace('localhost', '127.0.0.1'), feed]);
+    const remote = { [studio]: 'http://cindy-0000000000000001.localhost:50001', [feed]: 'http://cindy-0000000000000002.localhost:50002', [content]: 'http://cindy-0000000000000003.localhost:50003' };
+    const load = async (url, linked) => {
+      const response = await fetch(url, { headers: linked ? { 'X-Cindy-Linked-Origins': typeof linked === 'string' ? linked : JSON.stringify(linked) } : {} });
+      return { status: response.status, csp: response.headers.get('content-security-policy') || '', body: await response.text() };
+    };
+    const pages = linked => Promise.all([
+      load(preview.studioUrl, linked),
+      load(`${feed}/_studio/feed?game=${preview.gameKey}`, linked),
+      load(`${content}/${preview.gameKey}/dev/index.html`, linked),
+    ]);
+    const check = ([page, app, game], at) => {
+      assert.ok([page, app, game].every(r => r.status === 200));
+      assert.ok(page.body.includes(`const FEED_ORIGIN = "${at[feed]}"`) && page.body.includes(`const MOCK_ORIGIN = "${at[content]}"`));
+      assert.ok(app.body.includes(`${at[content]}/${preview.gameKey}/dev/index.html`));
+      assert.match(game.csp, new RegExp(`frame-ancestors ${at[studio]} ${at[feed]}(;|$)`));
+      assert.ok(game.csp.includes(`${at[content]}/${preview.gameKey}/dev/`));
+    };
+    const local = Object.fromEntries(Object.keys(remote).map(origin => [origin, origin]));
+    const opened = await pages(remote);
+    check(opened, remote);
+    for (const { body, csp } of opened) for (const origin of Object.keys(remote)) assert.equal((body + csp).includes(origin), false, origin);
+    check(await pages(), local);
+    for (const forged of [
+      { ...remote, [content]: 'https://attacker.example' },
+      { ...remote, [feed]: 'http://cindy-0000000000000002.localhost:50002/ https://attacker.example' },
+      { [studio]: remote[studio] },
+      'not json', 'null',
+    ]) check(await pages(forged), local);
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('每个打开 Studio 的按钮在远程电脑上打开的页面和本地一样，手机和旧版 Cindy 保持原来的方式', async () => {
+  const origins = ['http://127.0.0.1:8792', 'http://127.0.0.1:8793'];
+  const states = {
+    preview: { kind: 'preview', workdir: '/w', sessionId: 'task', data: { gameDir: '/w/game', title: 'Game', view: 'single', preset: 'iphone', runtimeMode: 'sandbox' } },
+    cover: { kind: 'cover', workdir: '/w', sessionId: 'task', data: { gameDir: '/w/game', title: 'Game', studioUrl: 'http://localhost:8792/_studio/', draft: { id: 'd1' } } },
+    publish: { kind: 'publish-cover', workdir: '/w', sessionId: 'task', args: {}, data: { gameDir: '/w/game', version: 'v1', current: 'cover.webp' } },
+  };
+  // 新版电脑、手机、旧版 Cindy 对同一个请求的答复
+  const devices = {
+    local: request => request.computer || request.mobilePageId ? { ok: false } : { ok: true },
+    computer: request => request.computer ? { ok: true, openedOn: 'computer' } : { ok: true },
+    phone: request => request.url ? { ok: true } : { ok: false, errorCode: 'HOST_NOT_READY' },
+    older: request => request.url ? { ok: true } : { ok: false, errorCode: 'INVALID_REQUEST' },
+  };
+  const click = async (kind, actionId, device) => {
+    const requests = [], cards = [], saved = {};
+    let dispatch;
+    const cindy = {
+      request: async () => ({ ok: true, context: { uiLocale: 'zh-CN' } }),
+      preview: async request => { requests.push(JSON.parse(JSON.stringify(request))); return devices[device](request); },
+      send: async msg => { if (msg.type === 'card-update') cards.push(msg.html); return { ok: true }; },
+      onHostMessage: fn => { dispatch = fn; },
+      node: { request: async ({ method, params }) => {
+        if (method === 'card/get') return { ok: true, result: { state: structuredClone(states[kind]) } };
+        if (method === 'card/save') saved.state = JSON.parse(JSON.stringify(params.state));
+        const at = (view, mode = 'sandbox') => `http://localhost:8792/_studio/?view=${view}&mode=${mode}`;
+        return { ok: true, result: method !== 'preview/start' ? {} : {
+          ok: true, gameDir: '/w/game', title: 'Game', view: params.view || 'single', preset: 'iphone', runtimeMode: params.runtimeMode || 'sandbox',
+          studioUrl: at(params.view || 'single'), wallUrl: at('wall'), mockSdkUrl: at('single', 'mock-sdk'), studioOrigins: origins,
+          mobilePreviewUrl: 'http://127.0.0.1:8792/_m/index.html', remoteWallUrl: 'http://127.0.0.1:8792/_mv/wall.html',
+        } };
+      } },
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy, URL });
+    await dispatch({ type: 'event', name: 'card-action', callId: 'card', sessionId: 'task', actionId, ...(device === 'local' ? {} : { mobilePageId: 'page' }) });
+    assert.equal(requests.length, 1, `${actionId} ${device}`);
+    return { request: requests[0], card: cards.at(-1), saved: saved.state };
+  };
+  const phonePage = { open_phone: '/_m/index.html', open_single: '/_m/index.html', open_wall: '/_mv/wall.html' };
+  for (const [kind, actionId] of [
+    ['preview', 'open_phone'], ['preview', 'open_single'], ['preview', 'open_wall'], ['preview', 'open_mocksdk'], ['cover', 'open_look'], ['publish', 'cover_preview'],
+  ]) {
+    const local = await click(kind, actionId, 'local');
+    assert.deepEqual(local.request.linkedOrigins, origins);
+    const computer = await click(kind, actionId, 'computer');
+    assert.deepEqual(computer.request.computer, local.request, actionId);
+    assert.equal(computer.card, local.card, actionId);
+    assert.deepEqual(computer.saved, local.saved, actionId);
+    for (const device of ['phone', 'older']) {
+      const { request, card } = await click(kind, actionId, device);
+      assert.equal(request.url && new URL(request.url).pathname, phonePage[actionId]);
+      assert.match(card, phonePage[actionId] ? /已在你点按钮的设备上打开/ : /电脑/);
+    }
+  }
 });
 
 test('旧预览卡从绑定的游戏恢复评审墙，并在点击设备打开', async () => {
@@ -2332,7 +2546,7 @@ test('尺寸与安全区和 dev/check-game.cjs 一致', { skip: NEEDS_REPO || (!
 const cardText = html => html.replace(/<style>.*?<\/style>/gs, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
 const cardProgress = html => /data-ghost-progress="([^"]*)"/.exec(html)?.[1];
 
-function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, failUpdate = false, overview, managed = [], gid = GID, applied: applyResult } = {}) {
+function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, failUpdate = false, overview, managed = [], gid = GID, applied: applyResult, env } = {}) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tp-follow-main-')));
   const gameDir = path.join(tmp, 'game');
   fs.mkdirSync(gameDir);
@@ -2346,7 +2560,7 @@ function followHarness({ scheduler = true, legacy, loseCreateReceipt = false, fa
   };
   setStatus(st('running'));
   if (legacy) fs.writeFileSync(path.join(tmp, 'state.json'), JSON.stringify({ follows: legacy(gameDir) }));
-  const worker = startWorker(tmp, stub);
+  const worker = startWorker(tmp, stub, env);
   const messages = [];
   const sched = [];
   const agentRuns = [];
@@ -2489,7 +2703,7 @@ test('发布后检查还在进行：建一条绑定本任务的跟进自动化�
     assert.equal(input.device, 'local');
     assert.equal(input.targetSessionId, 'sess');
     assert.equal(input.recurring, true);
-    assert.match(input.preRunHook.command, /^node ".+play-gate\.cjs" u-abcdefghjk$/);
+    assert.equal(input.preRunHook.command, `"${process.execPath}" "${path.join(PLUGIN, 'node', 'play-gate.cjs')}" ${GID}`);
     assert.match(input.name, /弹射球星/);
     assert.match(input.prompt, /follow_status/);
     assert.ok(input.prompt.includes(h.gameDir));
@@ -2706,6 +2920,117 @@ test('作品卡的海报固定在卡片所说的那一版，同一张封面只�
       assert.equal(again.poster.data, undefined);
     } finally { await worker.close(); }
   } finally { await h.close(); }
+});
+
+test('本地已经改过时，作品卡的海报从线上那一版读取', async t => {
+  const snapshot = 'a'.repeat(20);
+  const live = Buffer.from(TEST_COVER);
+  live.writeUInt16LE(3, 26);
+  const config = JSON.stringify({ title: '弹射球星', cover: 'art/cover.webp', poster: '#24476b', mark: '⚽' });
+  const files = new Map();
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push(req.url);
+    const [type, body] = files.get(req.url) || [];
+    if (!type) return res.writeHead(404, { 'Content-Type': 'text/plain' }).end('not found');
+    res.writeHead(200, { 'Content-Type': type }).end(body);
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const env = { TAPTAP_PLAY_CONTENT_URL: `http://127.0.0.1:${server.address().port}/` };
+  const serve = (id, file, type, body) => files.set(`/${GID}/${id}/${file}`, [type, body]);
+  serve(snapshot, 'game.json', 'application/json; charset=utf-8', config);
+  serve(snapshot, 'art/cover.webp', 'image/webp', live);
+
+  const h = followHarness({ env });
+  try {
+    h.store.putSettings({ autoFollow: false });
+    // 本地正在改下一版：换了封面草稿、底色和表情，都还没发布
+    fs.writeFileSync(path.join(h.gameDir, 'game.json'), JSON.stringify({ title: '弹射球星', cover: 'cover.webp', poster: '#ffffff', mark: '🚧' }));
+    fs.writeFileSync(path.join(h.gameDir, 'cover.webp'), TEST_COVER);
+    const poster = () => /<div data-ghost-poster.*?<\/div>/.exec(h.card('pub').html)[0];
+    const key = createHash('sha256').update(live).digest('hex');
+    await h.publish('pub', { snapshot, check: 'passed', live: true });
+    assert.ok(poster().includes(`<img src="cindy-media://blobs/${key}.webp"`), poster());
+    assert.match(poster(), /background:#24476b/);
+    assert.equal(h.store.poster(GID).snapshot, snapshot);
+    await h.click('pub', 'gc:settings');
+    assert.ok(poster().includes(key));
+    assert.deepEqual(requests, [`/${GID}/${snapshot}/game.json`, `/${GID}/${snapshot}/art/cover.webp`], '存好后不再联网');
+
+    const worker = startWorker(h.tmp, path.join(h.tmp, 'stub-cli.mjs'), env);
+    try {
+      // 游戏目录不在这台电脑上也能取
+      const load = id => worker.request('game/poster', { gameId: GID, gameDir: null, snapshot: id }).then(r => r.poster);
+      const counted = async (id, times) => {
+        requests.length = 0;
+        const [one, two] = await Promise.all([load(id), load(id)]);
+        assert.deepEqual(one, two);
+        assert.deepEqual(await load(id), one);
+        assert.equal(requests.length, times, `${id} 一段时间内只读一次`);
+        return one;
+      };
+      // 封面取不到、类型不对或超过上限：用这一版的底色和表情，不存盘
+      const look = id => ({ snapshot: id, color: '#24476b', mark: '⚽', key: null });
+      for (const [i, cover] of [null, ['text/html', live], ['image/webp', Buffer.alloc(301 * 1024)]].entries()) {
+        const id = String(i + 1).repeat(20);
+        serve(id, 'game.json', 'application/json', config);
+        if (cover) serve(id, 'art/cover.webp', ...cover);
+        assert.deepEqual(await counted(id, 2), look(id));
+      }
+      // 封面路径不能指到这一版之外
+      for (const [i, cover] of ['../cover.webp', '//example.test/a.png', 'https://example.test/a.png', 'a\\..\\b.png'].entries()) {
+        const id = 'bcde'[i].repeat(20);
+        serve(id, 'game.json', 'application/json', JSON.stringify({ cover }));
+        assert.equal((await load(id)).key, null);
+        assert.equal(requests.at(-1), `/${GID}/${id}/game.json`);
+      }
+      // 这一版不公开：留空底
+      assert.equal(await counted('f'.repeat(20), 1), null);
+    } finally { await worker.close(); }
+  } finally { await h.close(); }
+});
+
+test('线上海报在无长度的配置或封面超限时立即停止读取', { timeout: 3500 }, async t => {
+  const configSnapshot = '1'.repeat(20);
+  const coverSnapshot = '2'.repeat(20);
+  const config = JSON.stringify({ cover: 'cover.webp', poster: '#24476b', mark: '⚽' });
+  const closedResponses = [];
+  const server = http.createServer((req, res) => {
+    if (req.url === `/${GID}/${configSnapshot}/game.json`) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.write(Buffer.alloc(256 * 1024 + 1));
+    } else if (req.url === `/${GID}/${coverSnapshot}/game.json`) {
+      return res.writeHead(200, { 'Content-Type': 'application/json' }).end(config);
+    } else if (req.url === `/${GID}/${coverSnapshot}/cover.webp`) {
+      res.writeHead(200, { 'Content-Type': 'image/webp' });
+      res.write(Buffer.alloc(300 * 1024 + 1));
+    } else {
+      return res.writeHead(404).end();
+    }
+    // 超限响应不主动结束，确认插件在 4 秒的总超时前关闭连接。
+    closedResponses.push(once(res, 'close'));
+  }).listen(0, '127.0.0.1');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  await once(server, 'listening');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-poster-limit-'));
+  const worker = startWorker(tmp, path.join(tmp, 'stub-cli.mjs'), {
+    TAPTAP_PLAY_CONTENT_URL: `http://127.0.0.1:${server.address().port}/`,
+  });
+  try {
+    const load = snapshot => worker.request('game/poster', { gameId: GID, snapshot }).then(r => r.poster);
+    const [oversizedConfig, oversizedCover] = await Promise.all([load(configSnapshot), load(coverSnapshot)]);
+    assert.equal(closedResponses.length, 2);
+    await Promise.all(closedResponses);
+    assert.equal(oversizedConfig, null);
+    assert.deepEqual(oversizedCover, { snapshot: coverSnapshot, color: '#24476b', mark: '⚽', key: null });
+  } finally {
+    await worker.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('同时刷新作品卡只入库一次相同封面，暂时失败后可以重试', async () => {
@@ -3193,6 +3518,55 @@ test('暂停、停止或查询失败后，follow_status 只展示缓存，不按
       assert.equal(result.event, undefined, mode);
       assert.doesNotMatch(result.instructions, /直接用 publish_game/, mode);
     } finally { release?.(); await h.close(); }
+  }
+});
+
+test('跟进结束后换个任务更新同一款游戏：发布前不拿上一版的结果出卡，发布后只出新版本的卡', async () => {
+  const h = followHarness();
+  try {
+    await h.publish('pub');
+    const approved = discuss('approved', 'done', 2, { state: 'approved' });
+    approved.application.kind = 'update';
+    h.setStatus(st('passed', { live: true, recommended: true }), approved);
+    await h.call('manage_game', 'wake', { action: 'follow_status' });
+    assert.equal(h.store.get(GID).state, 'ended');
+    assert.match(cardText(h.card('pub').html), /更新评审 已通过，推荐版已更新/);
+    const before = h.card('pub');
+
+    // 新任务动手前先查跟进：结果照样给 AI，但说明是上次的，不出卡，也不动原任务的卡
+    const { result } = await h.call('manage_game', 'look', { action: 'follow_status' }, 'next-task');
+    assert.equal(result.phase, 'approved');
+    assert.equal(result.follow.state, 'ended');
+    assert.equal(result.todo, 'wait');
+    assert.match(result.instructions, /上次跟进已结束.*overview/);
+    assert.doesNotMatch(result.instructions, /按卡片/);
+    assert.equal(h.card('look'), undefined);
+    assert.equal(h.card('pub'), before);
+
+    // 原任务里再查，只刷新原来那张
+    await h.call('manage_game', 'again', { action: 'follow_status' });
+    assert.equal(h.card('again'), undefined);
+    assert.equal(h.card('pub').sourceCallId, 'again');
+
+    // 真正发布后，卡片出在发布那一步，画的是新版本
+    h.setStatus({ ...st('running', { recommended: true }), latest: { id: 's3', check: 'running' } });
+    await h.publish('pub3', { snapshot: 's3', sessionId: 'next-task', game: { recommended: true, live: 's2' } });
+    assert.match(cardText(h.card('pub3').html), /快照 s3.*检查中/);
+    assert.doesNotMatch(h.card('pub3').html, /已通过，推荐版已更新|跟进已结束/);
+    assert.equal(h.card('look'), undefined);
+  } finally { await h.close(); }
+});
+
+test('别的任务还在跟进或已暂停时，follow_status 照常出卡，可以从卡上接手', async () => {
+  for (const mode of ['active', 'paused']) {
+    const h = followHarness();
+    try {
+      await h.publish('pub');
+      if (mode === 'paused') await h.click('pub', 'gc:pause');
+      const { result } = await h.call('manage_game', 'look', { action: 'follow_status' }, 'next-task');
+      assert.equal(result.todo, 'wait', mode);
+      assert.match(h.card('look').html, mode === 'paused' ? /已暂停跟进/ : /跟进中/, mode);
+    } finally { await h.close(); }
   }
 });
 
@@ -4037,7 +4411,7 @@ test('保留 /play，按需提供独立的创作和审核运维手册，不注�
   assert.doesNotMatch(studio, /private test build|Safe to use during development|safe during development/i);
   assert.match(studio, /manage_game.*action: "guide"/);
   assert.match(studio, /set_cover/);
-  assert.match(studio, /required `devModel`.*get_session_runtime.*human-only.*undisclosed.*14 platform languages.*modelCredits/);
+  assert.match(studio, /required `devModel`.*get_session_runtime.*human-only.*undisclosed.*no longer accepted.*14 platform languages.*modelCredits/);
   assert.doesNotMatch(studio, /play_required|replace it with final art/i);
   const manage = ghost.tools.find(t => t.name === 'manage_game').parameters.properties;
   for (const action of ['guide', 'brief', 'wishes_list', 'wishes_show', 'wishes_save']) {
@@ -4086,20 +4460,22 @@ test('开发期实测引导：preview/check/verify 返回 devPlayHint，指向�
     assert.equal(missingModelRes.ok, false);
     assert.deepEqual(missingModelRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.devModel']);
     assert.equal(missingModelRes.devPlayHint, undefined);
-    assert.match(missingModelRes.issues.find(issue => issue.id === 'config.devModel').fix, /human-only.*undisclosed/);
+    const { fix } = missingModelRes.issues.find(issue => issue.id === 'config.devModel');
+    assert.match(fix, /human-only/);
+    assert.doesNotMatch(fix, /undisclosed/);
 
-    setTestDevModel(path.join(tmp, 'game'), '不愿意告知');
-    const gentleRes = await worker.request('game/check', params);
-    assert.equal(gentleRes.ok, false);
-    assert.deepEqual(gentleRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.devModel']);
-    assert.match(gentleRes.issues.find(issue => issue.id === 'config.devModel').message, /undisclosed/);
-
-    for (const special of ['undisclosed', 'human-only']) {
-      setTestDevModel(path.join(tmp, 'game'), special);
-      const specialRes = await worker.request('game/check', params);
-      assert.equal(specialRes.ok, true);
-      assert.equal(specialRes.devPlayHint, preview.devPlayHint);
+    for (const refused of ['不愿意告知', 'undisclosed']) {
+      setTestDevModel(path.join(tmp, 'game'), refused);
+      const refusedRes = await worker.request('game/check', params);
+      assert.equal(refusedRes.ok, false);
+      assert.deepEqual(refusedRes.issues.filter(issue => issue.level === 'block').map(issue => issue.id), ['config.devModel']);
+      assert.match(refusedRes.issues.find(issue => issue.id === 'config.devModel').message, /undisclosed/);
     }
+
+    setTestDevModel(path.join(tmp, 'game'), 'human-only');
+    const handmadeRes = await worker.request('game/check', params);
+    assert.equal(handmadeRes.ok, true);
+    assert.equal(handmadeRes.devPlayHint, preview.devPlayHint);
 
     setTestDevModel(path.join(tmp, 'game'));
     const okRes = await worker.request('game/check', params);

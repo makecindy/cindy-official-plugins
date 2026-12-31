@@ -6,9 +6,9 @@
   "description": "The graphical interface to the official taptap-play CLI. Preview games, inspect reports, publish and follow reviews inside Cindy.",
   "icon": "assets/icon.png",
   "whenToUse": "Create TapTap Play games from wishes, verify original posts, link live games, reply to players, preview covers, playtest, check, publish, manage versions and reviews, read comments and stats, or administer review servers.",
-  "version": "0.15.2",
+  "version": "0.16.0",
   "author": "zqchris",
-  "releaseNotes": "Synced the bundled taptap-play CLI with the latest open-publishing guide and self-check.\nSelf-checks now prefer your hardware GPU when available and fall back to software rendering only when needed.",
+  "releaseNotes": "Ready for an upcoming Cindy update: when you work from another computer, the preview card and cover cards open the same Studio there, with every tool and live reload, instead of a simplified page. Both computers need that update.\nIf the connection drops, Studio reconnects by itself. Tapping Play on your phone works as before.",
   "entry": "main.js",
   "launch": "resident",
   "command": "play",
@@ -145,7 +145,7 @@
           "openBrowser": {
             "type": "boolean",
             "title": "Open Right Sidebar",
-            "description": "Whether to open or focus the Studio workbench in Cindy's right sidebar (default true)."
+            "description": "Leave this out in normal use: the right sidebar opens by itself the first time a game is previewed in a task, and Studio reloads after edits. Pass true only when the user asks to open it again or see another view. Pass false to keep it closed."
           }
         }
       }
@@ -330,11 +330,20 @@
           "platform": {
             "type": "string",
             "enum": [
+              "all",
+              "client",
+              "app",
+              "ios",
+              "android",
+              "macos",
+              "web",
+              "web-mobile",
+              "web-desktop",
               "mobile",
               "desktop"
             ],
             "title": "Platform",
-            "description": "Only mobile or only desktop players. Omit for both."
+            "description": "Narrow the play data to one platform. web = browsers, client = all apps, mobile / desktop = by device, web-mobile / web-desktop = browsers on that device, app = mobile apps, ios / android / macos = that app. Omit for everyone. Totals and games always include byPlace, comparing web-mobile, web-desktop, app and macos. Each game's byClient has take rate, play time and next-day replay for web, app and macos."
           },
           "limit": {
             "type": "integer",

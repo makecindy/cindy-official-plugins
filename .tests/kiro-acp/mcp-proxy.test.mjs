@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
+import { fixturePath, homeEnv, testEnv, writeMockKiro } from './platform-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, '..', '..');
@@ -564,7 +565,7 @@ test('bridge restores alias titles, reports built-in tools, and releases closed 
 
 function spawnRelay(args, env) {
   return spawn(process.execPath, [entryPath, ...args], {
-    env: { ...process.env, ...env },
+    env: testEnv(env),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 }
@@ -612,8 +613,7 @@ function makeRemoteMockKiro(dir) {
   const home = path.join(dir, 'home');
   fs.mkdirSync(binDir, { recursive: true });
   fs.mkdirSync(home, { recursive: true });
-  const mockScript = path.join(dir, 'mock-kiro.cjs');
-  fs.writeFileSync(mockScript, `
+  writeMockKiro(binDir, `
     const fs = require('node:fs');
     const readline = require('node:readline');
     const recordPath = process.env.MOCK_RECORD;
@@ -680,8 +680,6 @@ function makeRemoteMockKiro(dir) {
     });
     rl.on('close', () => process.exit(0));
   `);
-  const kiroBin = path.join(binDir, 'kiro-cli');
-  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}" "$@"\n`, { mode: 0o755 });
   return { binDir, home };
 }
 
@@ -698,8 +696,8 @@ test('remote workspace entry rewrites MCP servers, warms them, restores titles, 
   const alpha = await startMockMcpServer(['list_tools', 'call_tool'], { token: 'secret-alpha-e2e' });
   const beta = await startMockMcpServer(['list_tools', 'call_tool']);
   const relay = spawnRelay(['--cindy-remote-workspace'], {
-    HOME: home,
-    PATH: `${binDir}:/usr/bin:/bin`,
+    ...homeEnv(home),
+    PATH: fixturePath(binDir),
     MOCK_RECORD: recordPath,
   });
   let stderr = '';
@@ -805,8 +803,7 @@ test('local workspace leaves MCP servers direct and uninspected', async (t) => {
   fs.mkdirSync(binDir, { recursive: true });
   fs.mkdirSync(home, { recursive: true });
   const recordPath = path.join(dir, 'record.jsonl');
-  const mockScript = path.join(dir, 'mock-kiro.cjs');
-  fs.writeFileSync(mockScript, `
+  writeMockKiro(binDir, `
     const fs = require('node:fs');
     const readline = require('node:readline');
     const recordPath = process.env.MOCK_RECORD;
@@ -833,13 +830,11 @@ test('local workspace leaves MCP servers direct and uninspected', async (t) => {
     });
     rl.on('close', () => process.exit(0));
   `);
-  const kiroBin = path.join(binDir, 'kiro-cli');
-  fs.writeFileSync(kiroBin, `#!/bin/sh\nexec "${process.execPath}" "${mockScript}" "$@"\n`, { mode: 0o755 });
   const alpha = await startMockMcpServer(['list_tools']);
   const beta = await startMockMcpServer(['list_tools']);
   const relay = spawnRelay([], {
-    HOME: home,
-    PATH: `${binDir}:/usr/bin:/bin`,
+    ...homeEnv(home),
+    PATH: fixturePath(binDir),
     MOCK_RECORD: recordPath,
   });
   let stderr = '';
@@ -878,8 +873,8 @@ test('host-tools-only workspace keeps its single authorized MCP server direct', 
   const recordPath = path.join(dir, 'record.jsonl');
   const upstream = await startMockMcpServer(['list_tools']);
   const relay = spawnRelay(['--cindy-remote-workspace', '--cindy-host-tools-only'], {
-    HOME: home,
-    PATH: `${binDir}:/usr/bin:/bin`,
+    ...homeEnv(home),
+    PATH: fixturePath(binDir),
     MOCK_RECORD: recordPath,
   });
   let stderr = '';
@@ -921,8 +916,8 @@ test('remote session/cancel bypasses a slow MCP discovery wait', async (t) => {
   const recordPath = path.join(dir, 'record.jsonl');
   const slow = await startMockMcpServer(['slow_tool'], { holdInitializeMs: 900 });
   const relay = spawnRelay(['--cindy-remote-workspace'], {
-    HOME: home,
-    PATH: `${binDir}:/usr/bin:/bin`,
+    ...homeEnv(home),
+    PATH: fixturePath(binDir),
     MOCK_RECORD: recordPath,
   });
   let stderr = '';
@@ -968,8 +963,8 @@ test('KIRO_ACP_MCP_ALIAS=0 keeps remote workspace MCP servers direct', async (t)
   const alpha = await startMockMcpServer(['list_tools']);
   const beta = await startMockMcpServer(['list_tools']);
   const relay = spawnRelay(['--cindy-remote-workspace'], {
-    HOME: home,
-    PATH: `${binDir}:/usr/bin:/bin`,
+    ...homeEnv(home),
+    PATH: fixturePath(binDir),
     MOCK_RECORD: recordPath,
     KIRO_ACP_MCP_ALIAS: '0',
   });
@@ -1171,8 +1166,8 @@ test('session/cancel does not overtake an earlier prompt in the same stdin chunk
   const { binDir, home } = makeRemoteMockKiro(dir);
   const recordPath = path.join(dir, 'record.jsonl');
   const relay = spawnRelay(['--cindy-remote-workspace'], {
-    HOME: home,
-    PATH: `${binDir}:/usr/bin:/bin`,
+    ...homeEnv(home),
+    PATH: fixturePath(binDir),
     MOCK_RECORD: recordPath,
   });
   t.after(() => {

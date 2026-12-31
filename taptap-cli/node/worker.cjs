@@ -1104,7 +1104,7 @@ async function riskPathTokens(runOpts, tokens, args) {
 // both to the same --flag. Normalize here too so neither spelling can bypass
 // the workdir confinement check.
 const LOCAL_FILE_FLAGS = new Set([
-  'output', 'output-dir', 'out', 'file', 'icon-file', 'qr-out', 'manifest',
+  'output', 'output-dir', 'out', 'file', 'icon-file', 'qr-out', 'manifest', 'actions',
 ]);
 
 const LOCAL_FILE_DATA_KEYS = new Set(['image', 'images', 'file', 'icon-file']);

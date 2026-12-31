@@ -49,7 +49,7 @@
         },
         "/properties/openBrowser": {
           "title": "打开右侧栏预览",
-          "description": "是否在 Cindy 桌面右侧栏打开或聚焦工作台（默认 true）。"
+          "description": "平时不用传：同一任务里每款游戏第一次预览时会自动打开右侧栏，之后改了文件工作台会自己刷新。用户要求重新打开或换视图时才传 true。传 false 则不打开。"
         }
       }
     },
@@ -170,7 +170,7 @@
         },
         "/properties/platform": {
           "title": "平台",
-          "description": "只看手机或只看电脑玩家；省略为全部。"
+          "description": "只看某个端的游玩数据。web 为全部网页，client 为全部客户端，mobile / desktop 按手机或电脑，web-mobile / web-desktop 为手机或电脑网页，app 为手机 App，ios / android / macos 为单个客户端。省略为全部。合计和逐款都带 byPlace，并排列出手机网页、电脑网页、手机 App 和 Mac App。逐款的 byClient 按网页、手机 App 和 Mac App 分别给出开玩率、时长和首玩次日。"
         },
         "/properties/limit": {
           "title": "评论条数",
