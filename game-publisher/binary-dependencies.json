@@ -13,43 +13,43 @@
           "files": [
             {
               "source": "package/index.js",
-              "target": "worker/play/vendor/playwright-core/index.js"
+              "target": "vendor/playwright-core/index.js"
             },
             {
               "source": "package/package.json",
-              "target": "worker/play/vendor/playwright-core/package.json"
+              "target": "vendor/playwright-core/package.json"
             },
             {
               "source": "package/browsers.json",
-              "target": "worker/play/vendor/playwright-core/browsers.json"
+              "target": "vendor/playwright-core/browsers.json"
             },
             {
               "source": "package/LICENSE",
-              "target": "worker/play/vendor/playwright-core/LICENSE"
+              "target": "vendor/playwright-core/LICENSE"
             },
             {
               "source": "package/NOTICE",
-              "target": "worker/play/vendor/playwright-core/NOTICE"
+              "target": "vendor/playwright-core/NOTICE"
             },
             {
               "source": "package/ThirdPartyNotices.txt",
-              "target": "worker/play/vendor/playwright-core/ThirdPartyNotices.txt"
+              "target": "vendor/playwright-core/ThirdPartyNotices.txt"
             },
             {
               "source": "package/lib/bootstrap.js",
-              "target": "worker/play/vendor/playwright-core/lib/bootstrap.js"
+              "target": "vendor/playwright-core/lib/bootstrap.js"
             },
             {
               "source": "package/lib/coreBundle.js",
-              "target": "worker/play/vendor/playwright-core/lib/coreBundle.js"
+              "target": "vendor/playwright-core/lib/coreBundle.js"
             },
             {
               "source": "package/lib/utilsBundle.js",
-              "target": "worker/play/vendor/playwright-core/lib/utilsBundle.js"
+              "target": "vendor/playwright-core/lib/utilsBundle.js"
             },
             {
               "source": "package/lib/utilsBundle.js.LICENSE",
-              "target": "worker/play/vendor/playwright-core/lib/utilsBundle.js.LICENSE"
+              "target": "vendor/playwright-core/lib/utilsBundle.js.LICENSE"
             }
           ]
         }

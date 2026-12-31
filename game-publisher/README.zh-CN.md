@@ -5,10 +5,11 @@
 ## 主要能力
 
 - **五端隔离适配与自动合并**：通过 `start_platform_edit` / `save_platform_edit` 为 B 站、TapTap Play、小红书、抖音小站、itch.io 分别维护独立平台版本；原版更新时自动合并，冲突时停下提示。
-- **贴近真实 App 的多端试玩**：支持 B 站（普通 / 沉浸 / 边看边玩）、TapTap Play（真实 App 外壳与演示接手遥测）、小红书（胶囊 / 独立按钮 / 创作预览 / 半屏）、抖音小站（Feed 推荐流 / 详情页双场景与 `dy.*` SDK 模拟）的窗口与安全区模拟、四端并排对比以及局域网手机试玩。
-- **从对话发起发布**：小红书会打开工作台核对账号和资料。可在对话调用 `check_game`、`build_platform_package`、`export_platform_package` 与 `publish_game`（逐次原生授权确认），完整记录回执、预览链接与作品/任务编号。
+- **贴近真实 App 的多端试玩与运行时冒烟检查**：支持 B 站（普通 / 沉浸 / 边看边玩）、TapTap Play（真实 App 外壳与演示接手遥测）、小红书（胶囊 / 独立按钮 / 创作预览 / 半屏）、抖音小站（Feed 推荐流 / 详情页双场景与 `dy.*` SDK 模拟）及 itch.io HTML5 的窗口与安全区模拟、并排对比、多设备五屏对比与局域网手机试玩；同时提供 `verify_runtime` 在带平台 CSP、安全区与 SDK 模拟的内置预览服务上自动排查白屏、报错、资源 404、CSP 拦截与安全区遮挡。
+- **对话内端到端发布与素材管理**：可在当前对话直接调用 `check_game`、`verify_runtime`、`set_platform_material`、`build_platform_package`、`export_platform_package` 与 `publish_game`（逐次原生授权确认；小红书与 itch.io 直接在对话卡片完成授权、核对与发布），完整记录回执、预览链接、公开链接与作品/任务编号。
+- **外观与多语言**：工作台默认采用明亮浅色外观，并随所选平台切换对应主题色；顶栏与 `•••` 菜单支持一键切换「浅色 / 深色 / 跟随宿主」以及「简体中文 / English / 日本語 / 한국어」四套界面语言（默认跟随 Cindy 宿主语言）。
 - **官方 CLI 衔接**：
-  - **TapTap Play**：内置 `taptap-play` CLI 并通过 `binary-dependencies.json` 在打包期按 SHA-256 收集 `playwright-core`，支持官方检查、多屏实测报告、发布、版本历史与玩家数据。
+  - **TapTap Play**：内置 `taptap-play` CLI 并通过 `binary-dependencies.json` 在打包期按 SHA-256 收集 `playwright-core`（至 `vendor/playwright-core/`），支持官方检查、多屏实测报告、公开发布（`--public`）与推荐评审提交（`submitForReview` / `--submit-review`）、版本历史与玩家数据。
   - **B 站 Toy**：衔接官方 `toy` CLI 完成预览链接生成、提交审核、白名单权限识别（`TOY_AUTH_DENIED`）与每日数据查询，同时支持本地 ZIP 导出。
   - **小红书小工具**：自动外置内联脚本、校验离线/CSP/经典脚本与包体预算，支持合规 ZIP 导出及官方 `redminitool` CLI 直传（按游戏目录传 `cwd` 识别 Agent 托管状态，并在命中 Windows `fchmod` 已知兼容问题时清晰降级导出 ZIP）。
   - **抖音小站**：校验离线零外链、文本输入、安全区适配与包体上限（ZIP < 50 MB / 解压 ≤ 256 MiB / 文件 ≤ 10,000），支持 9:16 竖屏封面素材、合规 ZIP 导出及官方 `douyin-interact-bridge-cli` 直传与打开投稿页（自动保留 `.douyin-interact-bridge-cli/state.json`，准确识别 `40380` 未开通白名单并降级导出）。

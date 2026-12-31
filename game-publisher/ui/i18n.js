@@ -1,0 +1,442 @@
+'use strict';
+(() => {
+  const SUPPORTED = ['zh-CN', 'en', 'ja', 'ko'];
+  const normalizeLocale = (raw) => {
+    const loc = String(raw || '').trim();
+    if (!loc) return null;
+    if (/^zh\b/i.test(loc)) return 'zh-CN';
+    if (/^ja\b/i.test(loc)) return 'ja';
+    if (/^ko\b/i.test(loc)) return 'ko';
+    return 'en';
+  };
+
+  const EXACT = {
+    '游戏发行台': ['Game Publishing Studio', 'ゲーム配信スタジオ', '게임 퍼블리싱 스튜디오'],
+    '正在打开…': ['Opening…', '開いています…', '여는 중…'],
+    '试玩': ['Play', 'プレイ', '플레이'],
+    '总览': ['Overview', '概要', '개요'],
+    '检查': ['Check', 'チェック', '검사'],
+    '发布': ['Publish', '公開', '배포'],
+    '数据': ['Data', 'データ', '데이터'],
+    '版本': ['Versions', 'バージョン', '버전'],
+    '项目': ['Project', 'プロジェクト', '프로젝트'],
+    '发布到': ['Publish', '公開先', '배포'],
+    '打包发布': ['Package & Publish', 'パッケージして公開', '패키징 및 배포'],
+    '查看发布': ['View Release', '公開状況を見る', '배포 보기'],
+    '立即发布': ['Publish Now', '今すぐ公開', '지금 배포'],
+    '开始发布': ['Start Publish', '公開を開始', '배포 시작'],
+    '打包并检查': ['Package & Check', 'パッケージと検査', '패키징 및 검사'],
+    '项目总览、检查、发布、数据和版本': ['Overview, Check, Publish, Data & Versions', '概要・検査・公開・データ・バージョン', '개요, 검사, 배포, 데이터 및 버전'],
+    '返回试玩': ['Back to Play', 'プレイに戻る', '플레이로 돌아가기'],
+    '项目菜单': ['Project Menu', 'プロジェクトメニュー', '프로젝트 메뉴'],
+    '工作区视图': ['Workspace Views', 'ワークスペースビュー', '워크스페이스 보기'],
+    '项目视图': ['Project Views', 'プロジェクトビュー', '프로젝트 보기'],
+    '外观': ['Theme', '外観', '테마'],
+    '语言': ['Language', '言語', '언어'],
+    '浅色': ['Light', 'ライト', '라이트'],
+    '深色': ['Dark', 'ダーク', '다크'],
+    '跟随': ['Auto', '自動', '자동'],
+    '自动': ['Auto', '自動', '자동'],
+    '主题：浅色': ['Theme: Light', 'テーマ：ライト', '테마: 라이트'],
+    '主题：深色': ['Theme: Dark', 'テーマ：ダーク', '테마: 다크'],
+    '主题：跟随宿主': ['Theme: Follow Cindy', 'テーマ：Cindyに合わせる', '테마: Cindy 따름'],
+    '切换明暗主题': ['Switch Light/Dark Theme', 'ライト/ダーク切替', '라이트/다크 테마 전환'],
+    'B 站': ['Bilibili', 'Bilibili', 'Bilibili'],
+    '小红书': ['Xiaohongshu', 'Xiaohongshu', '샤오홍슈'],
+    '抖音小站': ['Douyin', 'Douyin', '더우인'],
+    '抖音': ['Douyin', 'Douyin', '더우인'],
+    '原版游戏': ['Original Game', 'オリジナル版', '원본 게임'],
+    '原版': ['Original', 'オリジナル', '원본'],
+    '四端对比': ['4-Platform Compare', '4プラットフォーム比較', '4개 플랫폼 비교'],
+    '四平台对比': ['4-Platform Compare', '4プラットフォーム比較', '4개 플랫폼 비교'],
+    '五端对比': ['5-Platform Compare', '5プラットフォーム比較', '5개 플랫폼 비교'],
+    '五平台对比': ['5-Platform Compare', '5プラットフォーム比較', '5개 플랫폼 비교'],
+    '已上传': ['Uploaded', 'アップロード済', '업로드됨'],
+    '待连接': ['Connect', '未接続', '연결 필요'],
+    '在对话中发布': ['Publish in Chat', 'チャットで公開', '채팅에서 배포'],
+    '查看审核进度': ['Review Status', '審査状況を見る', '심사 상태 보기'],
+    'HTML5 网页试玩 · butler 上传': ['HTML5 Browser Play · butler Upload', 'HTML5 ブラウザ試遊 · butler 送信', 'HTML5 브라우저 플레이 · butler 업로드'],
+    '在 itch.io 创作后台查看访问与下载数据': ['View visits and downloads in the itch.io creator dashboard', 'itch.io クリエイターダッシュボードでアクセスとDL数を確認', 'itch.io 크리에이터 대시보드에서 방문 및 다운로드 지표 확인'],
+    '打开创作后台 ↗': ['Open Dashboard ↗', 'ダッシュボードを開く ↗', '대시보드 열기 ↗'],
+    '四端同屏对比': ['Side-by-Side 4 Platforms', '4プラットフォーム同時比較', '4개 플랫폼 나란히 비교'],
+    '同屏查看四个平台': ['Compare all 4 platforms side by side', '4プラットフォームを同時表示', '4개 플랫폼을 한 화면에서 비교'],
+    '五屏对比': ['5-Device Wall', '5画面比較', '5화면 기기 비교'],
+    '评审五屏': ['5 Review Sizes', '審査5サイズ', '심사 5화면'],
+    '手机、平板与电脑': ['Phone, Tablet & Desktop', 'スマホ・タブレット・PC', '폰·태블릿·데스크톱'],
+    '对比设备': ['Compare Devices', '比較デバイス', '비교 기기'],
+    '仅运行项目原件': ['Run original project files only', '元ファイルのみを実行', '원본 프로젝트 파일만 실행'],
+    'TapTap Play · App 预览与 SDK': ['TapTap Play · App preview & SDK', 'TapTap Play · アプリプレビューとSDK', 'TapTap Play · 앱 미리보기 및 SDK'],
+    '互动容器 · 沉浸与普通模式': ['Toy Container · Immersive & Normal', 'Toyコンテナ · 没入/通常モード', 'Toy 컨테이너 · 몰입 및 일반 모드'],
+    '小工具 · 笔记预览与窗口适配': ['MiniTool · Note & Window Fit', 'ミニツール · ノート表示と画面適応', '미니툴 · 노트 미리보기 및 창 대응'],
+    '互动内容 · Feed 与详情双场景': ['Interactive · Feed & Detail Scenes', 'インタラクティブ · Feedと詳細の2画面', '인터랙티브 · 피드 및 상세 2장면'],
+    '选择游戏文件夹': ['Choose Game Folder', 'ゲームフォルダを選択', '게임 폴더 선택'],
+    '打开内置示例': ['Open Built-in Sample', 'サンプルゲームを開く', '내장 샘플 열기'],
+    '换一个游戏': ['Switch Game', '別のゲームに切替', '다른 게임으로 전환'],
+    '最近打开': ['Recent Games', '最近開いたゲーム', '최근 게임'],
+    '打开文件夹': ['Open Folder', 'フォルダを開く', '폴더 열기'],
+    '刷新': ['Refresh', '更新', '새로고침'],
+    '运行': ['Runtime', '実行', '실행'],
+    '视口': ['Viewport', 'ビューポート', '뷰포트'],
+    '视频': ['Video', '動画', '비디오'],
+    '自检': ['Audit', '診断', '자가진단'],
+    '存储': ['Storage', 'ストレージ', '저장소'],
+    '关卡': ['Levels', 'ステージ', '스테이지'],
+    '指南': ['Guide', 'ガイド', '가이드'],
+    '素材': ['Assets', '素材', '에셋'],
+    '查看自检': ['View Audit', '診断を見る', '진단 보기'],
+    '复制诊断': ['Copy Report', '診断をコピー', '진단 복사'],
+    '多屏实测': ['Multi-Screen Check', 'マルチ画面検証', '멀티 화면 검증'],
+    '手机试玩': ['Play on Phone', 'スマホで試遊', '폰에서 테스트'],
+    '停止手机试玩': ['Stop Phone Preview', 'スマホ試遊を停止', '폰 미리보기 중지'],
+    '单独试玩': ['Solo View', '単体表示', '단독 보기'],
+    '适配': ['Adapt', '適応', '적응'],
+    '打包': ['Package', 'パッケージ', '패키징'],
+    '登录': ['Sign in', 'ログイン', '로그인'],
+    '公开': ['Publish', '公開', '공개'],
+    '送审': ['Submit', '審査提出', '심사 제출'],
+    '导出': ['Export', '書き出し', '내보내기'],
+    '打包并检查': ['Package & Verify', 'パッケージと検証', '패키징 및 검증'],
+    '公开发布': ['Publish Publicly', '公開リリース', '공개 배포'],
+    '公开并送审': ['Publish & Submit Review', '公開して審査提出', '공개 및 심사 제출'],
+    '上传并生成预览链接': ['Upload Preview', 'プレビューをアップロード', '미리보기 업로드'],
+    '提交审核': ['Submit for Review', '審査に提出', '심사 제출'],
+    '直接上传': ['Upload via CLI', 'CLIで直接アップロード', 'CLI 직접 업로드'],
+    '导出 ZIP': ['Export ZIP', 'ZIPを書き出し', 'ZIP 내보내기'],
+    '打开目录': ['Reveal File', 'フォルダを開く', '폴더 열기'],
+    '作品设置': ['Release Settings', '作品設定', '작품 설정'],
+    '发布后操作': ['After Publishing', '公開後のアクション', '배포 후 동작'],
+    '仅公开发布到社区': ['Community release only', 'コミュニティ公開のみ', '커뮤니티 공개만'],
+    '公开并提交推荐评审': ['Publish & submit for recommendation', '公開しておすすめ審査に提出', '공개 및 추천 심사 제출'],
+    '作品名称': ['Title', '作品名', '작품명'],
+    '谁能看到': ['Visibility', '公開範囲', '공개 범위'],
+    '仅拿到链接的人可见': ['Link only', 'リンクを知っている人のみ', '링크 보유자만'],
+    '所有人可见': ['Public', '全員に公開', '전체 공개'],
+    '已有作品编号（更新旧作品时填）': ['Existing Work ID (for updates)', '既存作品ID（更新時）', '기존 작품 ID (업데이트 시)'],
+    '已有任务编号（更新未投稿作品时填）': ['Existing Task ID (unsubmitted)', '既存タスクID（未投稿の更新時）', '기존 작업 ID (미투고 업데이트 시)'],
+    '可以打包了': ['Ready to package', 'パッケージ可能', '패키징 준비됨'],
+    '安装包已准备好': ['Package ready', 'パッケージ準備完了', '패키지 준비 완료'],
+    '有新改动，需要重新打包': ['Updated — rebuild required', '変更あり・再パッケージが必要', '변경됨 — 재패키징 필요'],
+    '官方工具已就绪，可重新打包直传': ['Official CLI ready — rebuild to upload', '公式CLI準備完了・再ビルドで直接送信可', '공식 CLI 준비됨 — 재빌드 후 업로드 가능'],
+    '还没有登录': ['Not signed in', '未ログイン', '로그인되지 않음'],
+    '需要安装官方工具': ['Official CLI required', '公式CLIのインストールが必要', '공식 CLI 설치 필요'],
+    '正在查看登录状态': ['Checking sign-in…', 'ログイン状態を確認中…', '로그인 상태 확인 중…'],
+    '正在打包并检查': ['Packaging & verifying…', 'パッケージと検証を実行中…', '패키징 및 검증 중…'],
+    '上次没有成功': ['Last attempt failed', '前回の実行に失敗しました', '이전 시도 실패'],
+    '上次上传结果未知': ['Last upload result unknown', '前回の結果が不明です', '이전 업로드 결과 알 수 없음'],
+    '平台上有更新的版本': ['Newer version on platform', 'プラットフォームに新しい版があります', '플랫폼에 더 새로운 버전이 있음'],
+    '新改动和平台版本有冲突': ['Merge conflicts detected', 'マージ競合があります', '병합 충돌이 감지됨'],
+    'Cindy 的修改还没保存': ['Unsaved platform edits', '未保存の変更があります', '저장되지 않은 플랫폼 수정 사항'],
+    '没有通过发布前检查': ['Pre-publish check failed', '公開前チェックに失敗', '배포 전 검사 실패'],
+    '账号还没开通': ['Account access not enabled', 'アカウント権限が未有効', '계정 권한 미활성화'],
+    '查不到登录状态': ['Could not check sign-in', 'ログイン状態を取得できません', '로그인 상태를 확인할 수 없음'],
+    '平台正在检查': ['Platform checks running', 'プラットフォーム審査中', '플랫폼 검사 중'],
+    '已公开发布': ['Published', '公開済み', '공개 완료'],
+    '已提交审核': ['Submitted for review', '審査提出済み', '심사 제출 완료'],
+    '预览已生成': ['Preview ready', 'プレビュー生成済み', '미리보기 생성됨'],
+    '让 Cindy 修复': ['Ask Cindy to Fix', 'Cindyに修正を依頼', 'Cindy에게 수정 요청'],
+    '让 Cindy 合并': ['Ask Cindy to Merge', 'Cindyにマージを依頼', 'Cindy에게 병합 요청'],
+    '让 Cindy 继续': ['Ask Cindy to Continue', 'Cindyに続行を依頼', 'Cindy에게 계속 요청'],
+    '让 Cindy 安装': ['Ask Cindy to Install', 'Cindyに導入を依頼', 'Cindy에게 설치 요청'],
+    '让 Cindy 打开登录页': ['Ask Cindy to Sign In', 'Cindyでログインを開く', 'Cindy로 로그인 열기'],
+    '让 Cindy 同步合并': ['Ask Cindy to Sync', 'Cindyに同期を依頼', 'Cindy에게 동기화 요청'],
+    '再查一次': ['Check Again', '再確認', '다시 확인'],
+    '看看是否已公开': ['Check Live Status', '公開状況を確認', '공개 여부 확인'],
+    '成功': ['Done', '完了', '완료'],
+    '失败': ['Failed', '失敗', '실패'],
+    '结果未知': ['Unknown', '不明', '알 수 없음'],
+    '进行中': ['Running', '実行中', '진행 중'],
+    '等待游戏发送 Ready 消息。': ['Waiting for game Ready signal.', 'ゲームのReady信号を待機中。', '게임 Ready 신호 대기 중.'],
+    '等待窗口信息…': ['Waiting for viewport info…', 'ビューポート情報を待機中…', '뷰포트 정보 대기 중…'],
+    '等待当前画面采样…': ['Waiting for frame sample…', 'フレーム取得を待機中…', '화면 샘플 대기 중…'],
+    '实时数据': ['Live Telemetry', 'リアルタイム計測', '실시간 텔레메트리'],
+    '安全边距 · 上 / 右 / 下 / 左': ['Safe Insets · Top / Right / Bottom / Left', 'セーフエリア · 上/右/下/左', '안전 여백 · 상 / 우 / 하 / 좌'],
+    '帧间隔 P95': ['Frame Time P95', 'フレーム間隔 P95', '프레임 간격 P95'],
+    '超过 33.5 ms': ['Over 33.5 ms', '33.5 ms 超', '33.5 ms 초과'],
+    '本机模拟': ['Local Simulation', 'ローカル模擬', '로컬 시뮬레이션'],
+    '触感': ['Haptics', '触覚', '햅틱'],
+    '关卡分析': ['Level Analytics', 'ステージ分析', '스테이지 분석'],
+    '版本历史': ['Version History', 'バージョン履歴', '버전 기록'],
+    '保存快照': ['Save Snapshot', 'スナップショット保存', '스냅샷 저장'],
+    '恢复': ['Restore', '復元', '복원'],
+    '发布记录': ['Release History', '配信履歴', '배포 기록'],
+    '最近 7 天': ['Last 7 days', '過去7日間', '최근 7일'],
+    '最近 30 天': ['Last 30 days', '過去30日間', '최근 30일'],
+    '昨天': ['Yesterday', '昨日', '어제'],
+    '今天': ['Today', '今日', '오늘'],
+    '7 天': ['7d', '7日', '7일'],
+    '30 天': ['30d', '30日', '30일'],
+    '试玩这一版': ['Play This Build', 'このビルドを試遊', '이 빌드 플레이'],
+    '继续试玩': ['Continue Play', '試遊を続ける', '계속 플레이'],
+    '作品设置与记录': ['Settings & History', '作品設定と履歴', '작품 설정 및 기록'],
+    '试玩主题': ['Preview', '試遊テーマ', '미리보기'],
+    '上传预览': ['Upload Preview', 'プレビュー送信', '미리보기 업로드'],
+    '上传到抖音小站': ['Upload to Douyin', 'Douyinへ送信', '더우인 업로드'],
+    '编辑发布素材': ['Edit Assets', '素材を編集', '에셋 편집'],
+    '投稿': ['Submit', '投稿', '투고'],
+    '去发布': ['Go to Publish', '公開へ進む', '배포로 이동'],
+    '查看全部': ['View All', 'すべて見る', '전체 보기'],
+    '包体构成': ['Bundle Breakdown', 'パッケージ構成', '번들 구성'],
+    '最近动态': ['Recent Activity', '最近のアクティビティ', '최근 활동'],
+    '还没有发布过。每次上传都会记在这里。': ['No releases yet. Every upload will appear here.', 'まだ公開履歴はありません。アップロードごとに記録されます。', '아직 배포 기록이 없습니다. 업로드할 때마다 여기에 기록됩니다.'],
+    '存档': ['Saves', 'セーブ', '저장'],
+    '日志': ['Logs', 'ログ', '로그'],
+    '动态': ['Feed', 'フィード', '피드'],
+    '容器': ['Container', 'コンテナ', '컨테이너'],
+    '云端': ['Cloud', 'クラウド', '클라우드'],
+    '场景': ['Scene', 'シーン', '장면'],
+    '窗口': ['Window', 'ウィンドウ', '창'],
+    '环境': ['Env', '環境', '환경'],
+    '能力': ['APIs', '機能', '기능'],
+    '榜单': ['Ranks', 'ランキング', '랭킹'],
+    '云档': ['Cloud', 'クラウド', '클라우드'],
+    '小站': ['Site', 'サイト', '사이트'],
+    '性能': ['Perf', '性能', '성능'],
+    '开玩': ['Play', 'プレイ', '시작'],
+    '看演示': ['Demo', 'デモ', '데모'],
+    '重开': ['Restart', 'やり直す', '재시작'],
+    '重载': ['Reload', '再読込', '새로고침'],
+    '有声': ['Sound On', '音声あり', '소리 켜짐'],
+    '静音': ['Muted', 'ミュート', '음소거'],
+    '帧率': ['FPS', 'FPS', 'FPS'],
+    '等待采样': ['Waiting for samples', 'サンプリング待機中', '샘플 대기 중'],
+    '等待上报': ['Waiting', '報告待ち', '보고 대기'],
+    '等待就绪': ['Waiting', '待機中', '대기 중'],
+    '暂无': ['N/A', 'なし', '없음'],
+    '游戏就绪': ['Game Ready', 'ゲーム準備', '게임 준비'],
+    '首次绘制': ['First Paint', '初回描画', '첫 렌더링'],
+    '最长帧间隔': ['Max Frame Gap', '最大フレーム間隔', '최대 프레임 간격'],
+    '最大心跳间隔': ['Max Heartbeat', '最大心拍間隔', '최대 하트비트'],
+    '当前模式': ['Mode', '現在のモード', '현재 모드'],
+    '得分': ['Score', 'スコア', '점수'],
+    'JS 堆内存': ['JS Heap', 'JSヒープ', 'JS 힙 메모리'],
+    '异常': ['Errors', 'エラー', '오류'],
+    '演示': ['Demo', 'デモ', '데모'],
+    '查看日志': ['View Logs', 'ログを見る', '로그 보기'],
+    '加载和触感': ['Loading & Haptics', '読込と触覚', '로딩 및 햅틱'],
+    '本机版本': ['Local Snapshots', 'ローカル版', '로컬 버전'],
+    '保存当前版本': ['Save Snapshot', '現在の版を保存', '현재 버전 저장'],
+    '现在': ['Current', '現在', '현재'],
+    '刚刚': ['Just now', 'たった今', '방금'],
+    '开放发布': ['Open Release', 'オープン公開', '오픈 배포'],
+    '第一方 SDK': ['First-Party SDK', '公式 SDK', '공식 SDK'],
+    '账号': ['Account', 'アカウント', '계정'],
+    '测试账号': ['Test Account', 'テストアカウント', '테스트 계정'],
+    '平台版本': ['Platform Build', 'プラットフォーム版', '플랫폼 버전'],
+    '安装包': ['Package', 'パッケージ', '패키지'],
+    '还没打包': ['Not built yet', '未パッケージ', '아직 빌드 안 됨'],
+    '必须改': ['Required', '必須', '필수'],
+    '建议': ['Tip', '推奨', '권장'],
+    '刷新登录和作品状态': ['Refresh Sign-in & Release Status', 'ログインと作品状態を更新', '로그인 및 작품 상태 새로고침'],
+    '云端进度与真机预览': ['Cloud Status & Device Preview', 'クラウド進捗と実機プレビュー', '클라우드 진행 및 실기기 미리보기'],
+    '生成抖音 App 真机预览码': ['Generate Douyin QR Preview', 'Douyin実機プレビューQRを作成', '더우인 실기기 미리보기 QR 생성'],
+    '重新生成预览码': ['Regenerate QR', 'QRを再生成', 'QR 다시 생성'],
+    '打开作品页 ↗': ['Open Work Page ↗', '作品ページを開く ↗', '작품 페이지 열기 ↗'],
+    '当前任务': ['Current Task', '現在のタスク', '현재 작업'],
+    '已投稿': ['Submitted', '投稿済み', '투고 완료'],
+    '查看 ↗': ['View ↗', '開く ↗', '보기 ↗'],
+    '绑定续传': ['Bind & Resume', '紐付けて続行', '연결 후 이어서 업로드'],
+    '看示例数据': ['View Sample Data', 'サンプルを見る', '샘플 데이터 보기'],
+    '退出示例': ['Exit Sample', 'サンプル終了', '샘플 종료'],
+    '开始检查': ['Run Check', '検査を開始', '검사 시작'],
+    '重新检查': ['Re-run Check', '再検査', '다시 검사'],
+    '在四种屏幕上跑一遍': ['Test Across 4 Screen Sizes', '4種類の画面サイズで検証', '4가지 화면 크기에서 테스트'],
+    '各平台规则': ['Platform Rules', '各プラットフォーム規則', '플랫폼별 규칙'],
+    '快速自检': ['Quick Check', 'クイック診断', '빠른 자가진단'],
+    '完整自检': ['Full Check', 'フル診断', '전체 자가진단'],
+    '看表格': ['View Table', '表を見る', '표 보기'],
+    '展示': ['Impressions', '表示回数', '노출'],
+    '玩家': ['Players', 'プレイヤー', '플레이어'],
+    '开始玩': ['Plays', 'プレイ開始', '플레이 시작'],
+    '网页和样式': ['HTML & CSS', 'HTML・CSS', 'HTML/CSS'],
+    '脚本': ['Scripts', 'スクリプト', '스크립트'],
+    '图片': ['Images', '画像', '이미지'],
+    '音频': ['Audio', '音声', '오디오'],
+    '其他': ['Other', 'その他', '기타'],
+  };
+
+  const PATTERNS = [
+    [/^有 (\d+) 个问题要先解决$/, ([, n], i) => [
+      `${n} issue${n === '1' ? '' : 's'} to fix first`,
+      `先に解決すべき問題が ${n} 件あります`,
+      `먼저 해결해야 할 문제 ${n}건`,
+    ][i]],
+    [/^(\d+) 项待修$/, ([, n], i) => [
+      `${n} to fix`,
+      `${n} 件要修正`,
+      `${n}건 수정 필요`,
+    ][i]],
+    [/^(\d+) 项需修复$/, ([, n], i) => [
+      `Fix ${n} issue${n === '1' ? '' : 's'}`,
+      `${n} 件の修正が必要`,
+      `${n}건 수정 필요`,
+    ][i]],
+    [/^(\d+) 个文件$/, ([, n], i) => [
+      `${n} file${n === '1' ? '' : 's'}`,
+      `${n} ファイル`,
+      `파일 ${n}개`,
+    ][i]],
+    [/^原版 (.+)$/, ([, s], i) => [
+      `Original ${s}`,
+      `オリジナル ${s}`,
+      `원본 ${s}`,
+    ][i]],
+    [/^压缩后 (.+)$/, ([, s], i) => [
+      `Zipped ${s}`,
+      `圧縮後 ${s}`,
+      `압축 후 ${s}`,
+    ][i]],
+    [/^玩家数据，(.+)$/, ([, p], i) => {
+      const tp = translateString(p, SUPPORTED[i + 1]);
+      return [`Player Data · ${tp}`, `プレイヤーデータ・${tp}`, `플레이어 데이터 · ${tp}`][i];
+    }],
+    [/^发布到 (.+) 后，这里会显示玩家数据$/, ([, p], i) => {
+      const tp = translateString(p, SUPPORTED[i + 1]);
+      return [
+        `Publish to ${tp} to see player data here.`,
+        `${tp} に公開すると、ここにプレイヤーデータが表示されます。`,
+        `${tp}에 배포하면 이곳에 플레이어 데이터가 표시됩니다.`,
+      ][i];
+    }],
+    [/^发布到 (.+)$/, ([, p], i) => {
+      const tp = translateString(p, SUPPORTED[i + 1]);
+      return [`Publish to ${tp}`, `${tp}へ公開`, `${tp}에 배포`][i];
+    }],
+    [/^正在(.+)$/, ([, act], i) => {
+      const ta = translateString(act, SUPPORTED[i + 1]);
+      return [`${ta}…`, `${ta}中…`, `${ta} 중…`][i];
+    }],
+    [/^已自动合并 (\d+) 个文件的新改动。$/, ([, n], i) => [
+      `Auto-merged upstream changes in ${n} file${n === '1' ? '' : 's'}.`,
+      `${n} 件のファイルの更新を自動マージしました。`,
+      `${n}개 파일의 변경 사항을 자동 병합했습니다.`,
+    ][i]],
+    [/^(TapTap Play|B 站|小红书|抖音小站|抖音|itch\.io)版$/, ([, p], i) => {
+      const tp = translateString(p, SUPPORTED[i + 1]);
+      return [`${tp} Build`, `${tp}版`, `${tp} 빌드`][i];
+    }],
+  ];
+
+  let pref = 'auto';
+  try {
+    const query = new URLSearchParams(location.search).get('lang');
+    const saved = localStorage.getItem('gp-locale');
+    if (query && normalizeLocale(query)) pref = normalizeLocale(query);
+    else if (saved === 'auto' || SUPPORTED.includes(saved)) pref = saved;
+  } catch {}
+  let hostLocale = 'zh-CN';
+
+  function getLocale() {
+    if (pref !== 'auto' && SUPPORTED.includes(pref)) return pref;
+    return SUPPORTED.includes(hostLocale) ? hostLocale : 'zh-CN';
+  }
+
+  function translateString(text, locale = getLocale()) {
+    if (!text || locale === 'zh-CN') return text;
+    const idx = SUPPORTED.indexOf(locale) - 1;
+    if (idx < 0) return text;
+    const trimmed = String(text).trim();
+    if (!trimmed) return text;
+    const direct = EXACT[trimmed];
+    if (direct) return text.replace(trimmed, direct[idx]);
+    for (const [re, fn] of PATTERNS) {
+      const m = re.exec(trimmed);
+      if (m) return text.replace(trimmed, fn(m, idx));
+    }
+    return text;
+  }
+
+  const origText = new WeakMap();
+  const lastText = new WeakMap();
+  const origAttrs = new WeakMap();
+  const lastAttrs = new WeakMap();
+  const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'CODE', 'PRE', 'IFRAME', 'TEXTAREA']);
+
+  function translateDom(root = document?.body) {
+    const locale = getLocale();
+    if (typeof document !== 'undefined' && document?.documentElement) {
+      document.documentElement.lang = locale;
+      document.title = translateString('游戏发行台', locale);
+    }
+    if (!root || typeof document === 'undefined' || !document?.createTreeWalker) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent || SKIP_TAGS.has(parent.tagName) || parent.closest('[data-no-i18n]')) continue;
+      const cur = node.nodeValue;
+      if (!cur || !cur.trim()) continue;
+      let src = origText.get(node);
+      const prevOut = lastText.get(node);
+      if (src === undefined || (cur !== prevOut && cur !== src)) {
+        src = cur;
+        origText.set(node, src);
+      }
+      const next = translateString(src, locale);
+      lastText.set(node, next);
+      if (next !== cur) node.nodeValue = next;
+    }
+    for (const el of root.querySelectorAll('[title],[aria-label],[placeholder]')) {
+      if (el.closest('[data-no-i18n]')) continue;
+      let map = origAttrs.get(el);
+      if (!map) { map = {}; origAttrs.set(el, map); }
+      let prev = lastAttrs.get(el);
+      if (!prev) { prev = {}; lastAttrs.set(el, prev); }
+      for (const attr of ['title', 'aria-label', 'placeholder']) {
+        if (!el.hasAttribute(attr)) continue;
+        const cur = el.getAttribute(attr);
+        if (!cur) continue;
+        if (map[attr] === undefined || (cur !== prev[attr] && cur !== map[attr])) {
+          map[attr] = cur;
+        }
+        const next = translateString(map[attr], locale);
+        prev[attr] = next;
+        if (next !== cur) el.setAttribute(attr, next);
+      }
+    }
+  }
+
+  let scheduled = false;
+  function scheduleTranslate() {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(() => {
+      scheduled = false;
+      if (getLocale() !== 'zh-CN') translateDom(document.body);
+    });
+  }
+
+  if (typeof MutationObserver === 'function') {
+    const startObserver = () => {
+      if (!document.body) return;
+      const obs = new MutationObserver(() => {
+        if (getLocale() !== 'zh-CN') scheduleTranslate();
+      });
+      obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startObserver, { once: true });
+    else startObserver();
+  }
+
+  window.GP_I18N = {
+    SUPPORTED,
+    normalizeLocale,
+    getLocale,
+    getPref: () => pref,
+    setHostLocale(loc) {
+      const next = normalizeLocale(loc);
+      if (!next || next === hostLocale) return false;
+      hostLocale = next;
+      translateDom(document.body);
+      return true;
+    },
+    setPref(next) {
+      const val = next === 'auto' ? 'auto' : normalizeLocale(next);
+      if (!val) return;
+      pref = val;
+      try { localStorage.setItem('gp-locale', pref); } catch {}
+      translateDom(document.body);
+    },
+    t: translateString,
+    translateDom,
+  };
+})();

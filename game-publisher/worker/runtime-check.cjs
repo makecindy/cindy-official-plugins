@@ -349,5 +349,5 @@ async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, de
 
 module.exports = {
   DEVICES, DEFAULT_LAYOUT, ALLOWED_LAYOUTS, resolveLayout,
-  resolvePlaywrightPath, resolvePlaywright, runRuntimeCheck,
+  resolvePlaywrightPath, resolvePlaywright, resolveBrowserExecutable, runRuntimeCheck,
 };

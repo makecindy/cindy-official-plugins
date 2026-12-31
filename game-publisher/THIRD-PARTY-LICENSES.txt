@@ -2,7 +2,7 @@ playwright-core v1.64.0 (unmodified files from the official npm package)
 Source: https://github.com/microsoft/playwright/tree/v1.64.0
 Build-time download URL and archive SHA-256: binary-dependencies.json
 The repository packager collects the files; the source checkout does not contain them.
-Third-party notices for code inside lib/utilsBundle.js ship with the package as worker/play/vendor/playwright-core/ThirdPartyNotices.txt and worker/play/vendor/playwright-core/lib/utilsBundle.js.LICENSE.
+Third-party notices for code inside lib/utilsBundle.js ship with the package as vendor/playwright-core/ThirdPartyNotices.txt and vendor/playwright-core/lib/utilsBundle.js.LICENSE.
 
 NOTICE:
 

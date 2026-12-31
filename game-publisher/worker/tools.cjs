@@ -66,14 +66,18 @@ function killTree(child) {
   child.kill('SIGKILL');
 }
 
-function run(tool, args, { cwd, timeoutMs = 25_000, playwright } = {}) {
+function run(tool, args, { cwd, timeoutMs = 25_000, playwright, browser } = {}) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
     let settled = false;
+    const extraEnv = {
+      ...(playwright ? { XD_QUALITY_PLAYWRIGHT: playwright } : {}),
+      ...(browser ? { XD_QUALITY_BROWSER: browser } : {}),
+    };
     const child = spawn(tool.command, [...tool.prefix, ...args], {
-      cwd, ...(playwright ? { env: { ...process.env, XD_QUALITY_PLAYWRIGHT: playwright } } : {}), windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd, ...(Object.keys(extraEnv).length ? { env: { ...process.env, ...extraEnv } } : {}), windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
     });
     const finish = (extra) => {
       if (settled) return;

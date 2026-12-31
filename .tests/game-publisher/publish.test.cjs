@@ -820,7 +820,7 @@ test('未安装独立 Play 命令时可离线阅读内置指南', async()=>{
   const guide=await T.run(cli,['guide'],{timeoutMs:30000});
   assert.equal(guide.code,0);
   assert.match(guide.stdout,/TapTap Play/i);
-  const vendor=path.join(__dirname,'../../game-publisher/worker/play/vendor/playwright-core');if(fs.existsSync(vendor))assert.equal(typeof require(vendor).chromium.launch,'function');else{const deps=JSON.parse(fs.readFileSync(path.join(__dirname,'../../game-publisher/binary-dependencies.json'),'utf8'));assert.ok(deps.dependencies.some(d=>d.name==='playwright-core'&&d.assets.some(a=>a.files.some(f=>f.target==='worker/play/vendor/playwright-core/index.js'))));}
+  const vendor=path.join(__dirname,'../../game-publisher/vendor/playwright-core');if(fs.existsSync(vendor))assert.equal(typeof require(vendor).chromium.launch,'function');else{const deps=JSON.parse(fs.readFileSync(path.join(__dirname,'../../game-publisher/binary-dependencies.json'),'utf8'));assert.ok(deps.dependencies.some(d=>d.name==='playwright-core'&&d.assets.some(a=>a.files.some(f=>f.target==='vendor/playwright-core/index.js'))));}
 });
 
 test('Play 封面写入平台版本，拒绝错误图片和过期请求且不覆盖原件',()=>{
@@ -2701,4 +2701,133 @@ test('itch.io 拒绝项目不明确的回执和确认期间被替换的频道',a
   value.channels[0].uploadId=2;
   await assert.rejects(app.start({...p,ticket}),code('STALE'));
   assert.equal(fake.writes.length,0);
+});
+
+test('平台级 game.json 标题在 check/build 中生效且 TapTap 状态透出 liveUrl 与 application',async()=>{
+  makePlay();
+  const {dir:work}=service.startEdit(S,'taptap');
+  const meta=JSON.parse(fs.readFileSync(path.join(work,'game.json'),'utf8'));
+  meta.title='平台定制版名';
+  fs.writeFileSync(path.join(work,'game.json'),JSON.stringify(meta));
+  service.saveEdit(S,'taptap');
+
+  const checked=service.check(S,'taptap');
+  assert.equal(checked.gameTitle,'平台定制版名');
+  const origChecked=service.check(S);
+  assert.equal(origChecked.gameTitle,'小测试');
+
+  const built=await service.build(S,'taptap');
+  assert.equal(built.ok,true);
+  assert.equal(built.gameTitle,'平台定制版名');
+
+  const pub=await service.publishSession(S,{platform:'taptap',step:'publish',submitForReview:true});
+  assert.equal(pub.ok,true);
+  const st=await service.state(S);
+  const tap=st.platforms.find(p=>p.id==='taptap');
+  assert.equal(tap.liveUrl,'https://example.test/g/g1');
+  assert.equal(tap.application?.status,'queued');
+  assert.equal(tap.application?.position,12);
+});
+
+test('工作台默认浅色外观并支持浅色/深色/跟随宿主切换与平台暗色主题',async()=>{
+  const root=path.join(__dirname,'../../game-publisher');
+  const html=fs.readFileSync(path.join(root,'ui/task.html'),'utf8');
+  const css=fs.readFileSync(path.join(root,'ui/theme.css'),'utf8');
+  const js=fs.readFileSync(path.join(root,'ui/task.js'),'utf8');
+  assert.match(html,/id="theme-toggle"/);
+  assert.match(html,/src="\/ui\/i18n\.js"/);
+  assert.match(css,/:root\[data-dark\]/);
+  assert.match(css,/:root\[data-dark\]\s+#work\[data-platform=bilibili\]/);
+  assert.match(css,/:root\[data-dark\]\s+#work\[data-platform=xiaohongshu\]/);
+  assert.match(css,/:root\[data-dark\]\s+#work\[data-platform=taptap\]/);
+  assert.match(js,/themePref\s*=\s*['"]light['"]/);
+  assert.match(js,/function\s+setThemePref\(/);
+  assert.match(js,/function\s+syncThemeToggle\(/);
+});
+
+test('四语本地化（zh-CN/en/ja/ko）：宿主驱动卡片翻译与工作台可逆切语且无 navigator.language',async()=>{
+  const root=path.join(__dirname,'../../game-publisher');
+  const i18nSrc=fs.readFileSync(path.join(root,'ui/i18n.js'),'utf8');
+  const mainSrc=fs.readFileSync(path.join(root,'main.js'),'utf8');
+  const taskSrc=fs.readFileSync(path.join(root,'ui/task.js'),'utf8');
+  assert.doesNotMatch(i18nSrc,/navigator\.language/);
+  assert.doesNotMatch(mainSrc,/navigator\.language/);
+  assert.doesNotMatch(taskSrc,/navigator\.language/);
+
+  const textNode={nodeValue:'原版游戏',parentElement:{tagName:'SPAN',closest:()=>null}};
+  const mockDoc={
+    documentElement:{lang:''},title:'',readyState:'complete',
+    body:{querySelectorAll:()=>[]},
+    createTreeWalker:()=>{let done=false;return {nextNode:()=>done?null:(done=true,textNode)};},
+  };
+  const ctx={window:{},document:mockDoc,NodeFilter:{SHOW_TEXT:4},localStorage:{getItem:()=>null,setItem(){}},location:{search:''}};
+  ctx.window=ctx;
+  require('node:vm').runInNewContext(i18nSrc,ctx);
+  const api=ctx.GP_I18N;
+  assert.equal(api.normalizeLocale('en-US'),'en');
+  assert.equal(api.normalizeLocale('ja-JP'),'ja');
+  assert.equal(api.normalizeLocale('ko-KR'),'ko');
+  assert.equal(api.normalizeLocale('zh-Hans'),'zh-CN');
+  api.setHostLocale('en-US');
+  assert.equal(api.getLocale(),'en');
+  assert.equal(api.t('原版游戏'),'Original Game');
+  assert.equal(textNode.nodeValue,'Original Game');
+  assert.equal(api.t('外观'),'Theme');
+  api.setPref('ja');
+  assert.equal(textNode.nodeValue,'オリジナル版');
+  assert.equal(api.t('外观'),'外観');
+  api.setPref('ko');
+  assert.equal(textNode.nodeValue,'원본 게임');
+  assert.equal(api.t('外观'),'테마');
+  api.setPref('zh-CN');
+  assert.equal(textNode.nodeValue,'原版游戏');
+
+  for(const [hostLocale,expectedPlay,expectedWall] of [
+    ['en-US','Play','5-Wall'],
+    ['ja-JP','プレイ','5画面'],
+    ['ko-KR','플레이','5화면'],
+    ['zh-CN','试玩','五屏'],
+  ]){
+    const sent=[];
+    const cindyStub={
+      onHostMessage(){},
+      send:m=>sent.push(m),
+      request:async({kind})=>kind==='app-context'?{ok:true,context:{uiLocale:hostLocale,theme:'dark'}}:{ok:false},
+      taskView:async()=>({ok:true}),
+      node:{request:async({method})=>method==='state'
+        ?{ok:true,result:{ok:true,value:{game:{key:'0123456789abcdef',title:'Demo',dir},platforms:[]}}}
+        :{ok:true,result:{ok:true,value:{}}}
+      },
+    };
+    const {tool,handle}=require('node:vm').runInNewContext(mainSrc+'\n;({tool,handle})',{
+      cindy:cindyStub,crypto:require('node:crypto'),BroadcastChannel:class{postMessage(){}},setTimeout(){},
+    });
+    const appCtx=await handle('appContext',{});
+    assert.equal(appCtx.locale,api.normalizeLocale(hostLocale));
+    assert.equal(appCtx.theme,'dark');
+    await tool({tool:'open_workbench',callId:`loc-${hostLocale}`,args:{session_context:{session_id:S,workdir_is_local:true}}});
+    const card=sent.find(m=>m.type==='card-update'&&m.callId===`loc-${hostLocale}`);
+    assert.ok(card&&card.html.includes(expectedPlay),`${hostLocale} card should include ${expectedPlay}`);
+    assert.ok(card&&card.html.includes(expectedWall),`${hostLocale} card should include ${expectedWall}`);
+  }
+});
+
+test('binary-dependencies 使用合规 vendor/playwright-core 路径且内置 taptap-play CLI 与 XD_QUALITY_BROWSER 透传正常',async()=>{
+  const root=path.join(__dirname,'../../game-publisher');
+  const deps=JSON.parse(fs.readFileSync(path.join(root,'binary-dependencies.json'),'utf8'));
+  const targets=deps.dependencies.flatMap(d=>d.assets.flatMap(a=>a.files.map(f=>f.target)));
+  assert.ok(targets.length>=10);
+  for(const target of targets){
+    assert.match(target,/^vendor\/playwright-core\//);
+  }
+  const cliSrc=fs.readFileSync(path.join(root,'worker/play/taptap-play.mjs'),'utf8');
+  assert.match(cliSrc,/SDK_VERSION\s*=\s*['"]1\.9\.0['"]/);
+  const toolsMod=require('../../game-publisher/worker/tools.cjs');
+  const res=await toolsMod.run(
+    {command:process.execPath,prefix:[]},
+    ['-e','process.stdout.write(process.env.XD_QUALITY_BROWSER||"")'],
+    {browser:'/mock/chromium'}
+  );
+  assert.equal(res.code,0);
+  assert.equal(res.stdout,'/mock/chromium');
 });

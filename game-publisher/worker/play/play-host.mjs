@@ -401,7 +401,7 @@ function feedPerf(raw, fallback){
 // 改到线上维护的游戏排序要用的几项，和仓库游戏在站点数据里的写法一致。title 和各语言标题给热门搜索词用。
 function siteOnline(g, i18n = {}){
   const perf = feedPerf(g.perf), titles = Object.entries(i18n).filter(([, packs]) => packs[g.id]?.title).map(([lang, packs]) => [lang, { title: packs[g.id].title }]);
-  return Object.fromEntries(Object.entries({ id: g.id, open: true, snapshot: g.snapshot, title: g.title, category: g.category, added: g.added, creatorId: g.creator,
+  return Object.fromEntries(Object.entries({ id: g.id, open: true, snapshot: g.snapshot, contentVersion: g.contentVersion, title: g.title, category: g.category, added: g.added, creatorId: g.creator,
     tags: [...new Set([...(g.tags || []), ...(g.autoTags || [])])].slice(0, 16), platforms: g.platforms, inputs: g.inputs, orientation: g.orientation, i18n: g.i18n,
     qt: g.qt, recommended: g.recommended, majorUpdate: g.updateTier === 'major' || undefined, ai: g.ai === false ? false : undefined, starter: g.starter, mechanics: g.mechanics,
     deferRenderer: g.bundle?.deferRenderer, initialBytes: g.bundle?.initial, fit: g.fit, perf: perf || undefined, i18nMeta: titles.length ? Object.fromEntries(titles) : undefined })
@@ -856,6 +856,8 @@ function watchGamepad(target, change, connection = () => {}, previewPad = null, 
     (androidChrome && p.mapping === '' && p.buttons?.length >= 16 && p.axes?.length >= 4));
   let nativePad = null, subscribed = false;
   let raf = 0, slot = null, owner = null, previous = null, blocked = false;
+  // iOS 独立游戏层拿走焦点时，外壳文档失焦但玩家仍在玩。
+  const focused = () => document.hasFocus() || !!globalThis.xdStage?.foreground?.();
   const buttons = ['a', 'b', 'x', 'y', 'lb', 'rb', 'lt', 'rt', 'select', 'start', 'ls', 'rs', 'up', 'down', 'left', 'right'];
   const round = n => Math.round(n * 100) / 100;
   function stick(axes, i) {
@@ -894,7 +896,7 @@ function watchGamepad(target, change, connection = () => {}, previewPad = null, 
   }
   function poll() {
     raf = 0;
-    if (document.hidden || !document.hasFocus()) return stop();
+    if (document.hidden || !focused()) return stop();
     let gp = nativePad;
     if (!subscribed) {
       let pads;
@@ -932,7 +934,7 @@ function watchGamepad(target, change, connection = () => {}, previewPad = null, 
     change(owner, pad, last);
   }
   function wake() {
-    if (!raf && !document.hidden && document.hasFocus()) raf = requestAnimationFrame(poll);
+    if (!raf && !document.hidden && focused()) raf = requestAnimationFrame(poll);
   }
   function subscribe() {
     if (subscribed || typeof window.__xdNativeGamepad !== 'function') return;
@@ -963,8 +965,9 @@ function watchGamepad(target, change, connection = () => {}, previewPad = null, 
     if (e.gamepad.index === slot) { stop(); connection(false); slot = null; }
     wake();
   });
-  window.addEventListener('blur', () => { if (!document.hasFocus()) stop(); });
+  window.addEventListener('blur', () => { if (!focused()) stop(); });
   window.addEventListener('focus', wake);
+  window.addEventListener('xd-stage-foreground', wake);
   window.addEventListener('pagehide', stop);
   window.addEventListener('pageshow', wake);
   document.addEventListener('visibilitychange', () => document.hidden ? stop() : wake());
@@ -1376,7 +1379,7 @@ return { devPlayHostScript };
 const __mod8_brief_mjs = (() => {
 const fs = __node_fs.default;
 const path = __node_path.default;
-/* 设计简报：写代码之前先回答的几个问题。init 把它放进游戏目录的 DESIGN.md，taptap-play brief 给老项目补上并列出还没回答的。
+/* 可选设计简报。init 把它放进游戏目录的 DESIGN.md，taptap-play brief 给老项目补上并列出还没回答的。
  * 它是作者和 AI 自己用的工作文件：留在本机，不发布，内容不检查，发布和推荐都不看它。 */
 
 
@@ -1385,13 +1388,34 @@ const BRIEF_FILE = 'DESIGN.md';
 // 各家编程 AI 默认读的项目说明文件名不一样，都指向同一份 AGENTS.md，规则只写一处。
 const POINTER = `# TapTap Play game
 
-Start with the design goals in AGENTS.md and answer ${BRIEF_FILE}. Refer to the relevant SDK, testing and publishing sections as you work.
-
 @AGENTS.md
 `;
 const GUIDE_POINTERS = Object.freeze({ 'CLAUDE.md': POINTER, 'GEMINI.md': POINTER });
 // 游戏目录最外层这些说明文件只留在本机，从不发布。
 const LOCAL_ONLY_FILES = new Set(['AGENTS.md', BRIEF_FILE, ...Object.keys(GUIDE_POINTERS)]);
+
+/* 早期 init 把整份创作指南连同当时的数字抄进 AGENTS.md，平台改规则后它不会跟着变。现在的模板只写要点，数字用 guide 现查。
+ * 旧指南按标题认，作者自己写的 AGENTS.md 不碰。换新时原文留在以点开头的备份里，不会发布。 */
+const OLD_GUIDE = /^# TapTap Play · Open games\s*$/;
+const GUIDE_FILE = 'AGENTS.md';
+const GUIDE_BACKUP = '.AGENTS.old.md';
+const readGuide = dir => { try { return fs.readFileSync(path.join(path.resolve(dir), GUIDE_FILE), 'utf8'); } catch (e) { return null; } };
+const isOldGuide = text => text !== null && OLD_GUIDE.test(text.replace(/^\uFEFF/, '').split('\n', 1)[0]);
+const hasOldGuide = dir => isOldGuide(readGuide(dir));
+
+function refreshGuide(dir, current){
+  const root = path.resolve(dir), file = path.join(root, GUIDE_FILE), text = readGuide(root);
+  if (text !== null && !isOldGuide(text)) return { file, action: text === String(current) ? 'unchanged' : 'kept' };
+  if (text !== null) {
+    try { fs.writeFileSync(path.join(root, GUIDE_BACKUP), text, { flag: 'wx' }); }
+    catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      return { file, action: 'blocked', backup: GUIDE_BACKUP };
+    }
+  }
+  fs.writeFileSync(file, current);
+  return text === null ? { file, action: 'added' } : { file, action: 'updated', backup: GUIDE_BACKUP };
+}
 
 const BRIEF_QUESTIONS = Object.freeze([
   { id: 'demo', title: 'The demo',
@@ -1413,7 +1437,7 @@ const BRIEF_QUESTIONS = Object.freeze([
 function briefTemplate(){
   return `# Design brief
 
-Answer briefly in the creator's language before coding. Update the answers as the game evolves. This file stays local.
+Use these questions to explore the creator’s idea. This file stays local.
 
 ${BRIEF_QUESTIONS.map((q, i) => `## ${i + 1}. ${q.title}
 
@@ -1446,7 +1470,7 @@ function ensureBrief(dir){
   return { created, ...briefStatus(root) };
 }
 
-return { BRIEF_FILE, GUIDE_POINTERS, LOCAL_ONLY_FILES, BRIEF_QUESTIONS, briefTemplate, briefStatus, ensureBrief };
+return { BRIEF_FILE, GUIDE_POINTERS, LOCAL_ONLY_FILES, GUIDE_FILE, GUIDE_BACKUP, hasOldGuide, refreshGuide, BRIEF_QUESTIONS, briefTemplate, briefStatus, ensureBrief };
 })();
 
 // ---- tools/cli/lib/files.mjs

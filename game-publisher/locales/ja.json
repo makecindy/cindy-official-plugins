@@ -37,7 +37,7 @@
       "description": "Bilibili・Xiaohongshu・Douyin Xiaozhan 向けのローカル ZIP パッケージをチャット内で直接書き出します（アップロードなし）。 itch.io の HTML5 にも対応します。"
     },
     "publish_game": {
-      "description": "Bilibili、TapTap Play、小紅書、Douyin に配信します。小紅書ではチャットのカードでプロジェクトの許可、QR ログイン、プレビュー、審査申請を行います。awaiting_user は未申請です。upload はファイルの送信のみです。 itch.io はチャットで作品とチャンネルを確認し、butler でアップロードします。status は照会専用です。公開設定は別途確認してください。"
+      "description": "Bilibili、TapTap Play（任意で submitForReview 対応）、小紅書、Douyin、itch.io に配信します。小紅書ではチャットのカードでプロジェクトの許可、QR ログイン、プレビュー、審査申請を行います。awaiting_user は未申請です。upload はファイルの送信のみです。itch.io はチャットで作品とチャンネルを確認し、butler でアップロードします。status は照会専用です。公開設定は別途確認してください。"
     },
     "red_session_read": {
       "description": "配信カードでこのプロジェクトの小紅書ログイン状況、作品、素材、審査状況を確認します。"

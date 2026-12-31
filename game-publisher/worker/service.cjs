@@ -10,7 +10,7 @@ const diagnostics = require('./diagnostics.cjs');
 const T = require('./tools.cjs');
 const { createZip } = require('./zip.cjs');
 const { Preview } = require('./preview.cjs');
-const { runRuntimeCheck, DEVICES, resolveLayout, resolvePlaywrightPath } = require('./runtime-check.cjs');
+const { runRuntimeCheck, DEVICES, resolveLayout, resolvePlaywrightPath, resolveBrowserExecutable } = require('./runtime-check.cjs');
 const { cindyPrompt } = require('./prompts.cjs');
 const { analyseFiles, Versions } = require('./library.cjs');
 const { normalizeStats, sampleStats, normalizeToyStats, sampleToyStats, normalizeQuality } = require('./insight.cjs');
@@ -191,16 +191,24 @@ class Service {
     return value;
   }
 
-  title(game) {
-    const files = this.previewOriginal(game);
+  titleFromFiles(files) {
     try {
-      const title = JSON.parse(files.get('game.json').toString('utf8')).title;
+      const title = JSON.parse(files.get('game.json').toString('utf8').replace(/^\uFEFF/, '')).title;
       if (typeof title === 'string' && title.trim()) return title.trim().slice(0, 40);
-    } catch {
-      const match = /<title[^>]*>([^<]+)<\/title>/i.exec(files.get('index.html')?.toString('utf8') || '');
-      if (match?.[1].trim()) return match[1].trim().replace(/\s+/g, ' ').slice(0, 40);
+    } catch {}
+    const match = /<title[^>]*>([^<]+)<\/title>/i.exec(files.get('index.html')?.toString('utf8') || '');
+    if (match?.[1].trim()) return match[1].trim().replace(/\s+/g, ' ').slice(0, 40);
+    return null;
+  }
+
+  title(game, platformId) {
+    if (platformId && platformId !== 'original') {
+      try {
+        const variantTitle = this.titleFromFiles(this.variantFiles(game, platformId));
+        if (variantTitle) return variantTitle;
+      } catch {}
     }
-    return path.basename(game.dir).slice(0, 40);
+    return this.titleFromFiles(this.previewOriginal(game)) || path.basename(game.dir).slice(0, 40);
   }
 
   previewOriginal(game) {
@@ -249,7 +257,7 @@ class Service {
 
   settings(game, platform) {
     const config = V.readConfig(game).platforms?.[platform.id] || {};
-    const title = this.title(game);
+    const title = this.title(game, platform.id);
     const fields = platform.fields(config, title);
     const shown = config.title || title;
     const key = F.sha(JSON.stringify([shown, config.visibility || '', config.workId || '', config.submitReview || '']));
@@ -336,6 +344,7 @@ class Service {
       if (stale) F.removeOwned(this.buildDir(game, id, stale.id), path.join(this.home, 'builds'));
       return {
         ok: errorsIn(issues).length === 0,
+        gameTitle: title,
         issues,
         bytes: build.bytes,
         unpackedBytes: build.unpackedBytes,
@@ -757,15 +766,17 @@ class Service {
     const game = this.requireGame(session);
     this.forget(game, id || 'original');
     if (!id || id === 'original') {
-      return { issues: C.commonChecks(this.previewOriginal(game)), bytes: C.totalBytes(this.previewOriginal(game)), files: this.previewOriginal(game).size };
+      const files = this.previewOriginal(game);
+      return { gameTitle: this.title(game), issues: C.commonChecks(files), bytes: C.totalBytes(files), files: files.size };
     }
     const platform = this.platform(id);
     const plan = this.analyse(game, id);
     const build=this.freshBuild(game,platform,plan);
     const issues=[...(build?.issues||[]),...plan.issues];
-    if(plan.working)return {issues,notes:plan.notes,bytes:C.totalBytes(plan.files),files:plan.files.size,unsaved:true};
+    const gameTitle = this.title(game, id);
+    if(plan.working)return {gameTitle,issues,notes:plan.notes,bytes:C.totalBytes(plan.files),files:plan.files.size,unsaved:true};
     if (plan.conflicts.length) issues.unshift(C.issue('error', 'conflict', '游戏更新和平台改动有冲突', plan.conflicts.join('、')));
-    return { issues, notes: plan.notes, bytes: C.totalBytes(plan.files), files: plan.files.size };
+    return { gameTitle, issues, notes: plan.notes, bytes: C.totalBytes(plan.files), files: plan.files.size };
   }
 
   prompt(session, id, task, issues) {
@@ -803,10 +814,14 @@ class Service {
     ];
     const playWork = platform.id === 'taptap' ? this.workState(game) : null;
     const playCover=platform.id==='taptap'?this.ownCover(game,plan.files):null;
+    const lastDoneReceipt = attempts.filter((a) => a.state === 'done' && a.receipt).at(-1)?.receipt || null;
+    const platformUrl = (platform.id === 'taptap' ? (lastDoneReceipt?.url || playWork?.url) : null) || undefined;
+    const liveUrl = platform.id === 'taptap' ? (lastDoneReceipt?.liveUrl || (playWork?.url && playWork.url !== platformUrl ? playWork.url : null)) : null;
+    const application = platform.id === 'taptap' ? (lastDoneReceipt?.application || null) : null;
     const base = {
       ...(platform.id==='taptap'?{coverThumb:playCover?`${game.key}/play-cover/${F.sha(playCover).slice(0,12)}`:null}:{}),
       metrics:plan.metrics, digest:plan.packageHash, audit:[...(plan.conflicts.length?[C.issue('error','conflict','平台版本存在合并冲突',plan.conflicts.slice(0,6).join('、'))]:[]),...(build?.issues||[]),...plan.issues],
-      stages, size: C.totalBytes(plan.files), files: plan.files.size, workId: config.workId || playWork?.id || null, ...(playWork?.url ? { url: playWork.url } : {}), needsTool: Boolean(status && !status.installed),
+      stages, size: C.totalBytes(plan.files), files: plan.files.size, workId: config.workId || playWork?.id || null, ...(platformUrl ? { url: platformUrl } : {}), ...(liveUrl ? { liveUrl } : {}), ...(application ? { application } : {}), needsTool: Boolean(status && !status.installed),
       ...(status?.agentManagement ? { agentManagement: status.agentManagement } : {}),
       ...(platform.toolOptional && status?.blocked ? { applyLink: { url: status.blocked.url, label: status.blocked.label } } : {}),
       id: platform.id, name: platform.name, account: status?.account || null, fields: [...fields, ...extra], consoleUrl: platform.consoleUrl || null,
@@ -1397,10 +1412,11 @@ class Service {
     const target = path.join(home, 'game');
     F.removeOwned(target, home);
     F.writeTree(target, plan.files);
-    const playwright = resolvePlaywrightPath(this.home, this.playwrightOverride, game.dir) || path.join(__dirname, 'play', 'vendor', 'playwright-core');
+    const playwright = resolvePlaywrightPath(this.home, this.playwrightOverride, game.dir) || path.join(__dirname, '..', 'vendor', 'playwright-core');
+    const browser = process.platform === 'win32' ? resolveBrowserExecutable(null) : null;
     const job = { running: true, since: this.now() };
     this.quality.set(game.key, job);
-    job.promise = T.run(status.tool, ['quality', target, '--out', path.join(home, 'report'), '--json', ...(quick?['--quick']:[])], { timeoutMs: 900_000, playwright }).then((result) => {
+    job.promise = T.run(status.tool, ['quality', target, '--out', path.join(home, 'report'), '--json', ...(quick?['--quick']:[])], { timeoutMs: 900_000, playwright, browser }).then((result) => {
       const done = Boolean(result.json?.observations);
       if (done) F.writeJson(path.join(home, 'source.json'), { hash: plan.packageHash, quick });
       Object.assign(job, { running: false, error: done ? null : T.messageOf(result) || '官方实测没有完成。' });
