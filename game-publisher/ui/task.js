@@ -186,7 +186,7 @@ async function installPlatformTool(id, { upgrade = false } = {}) {
 }
 
 const THEME_KEY = 'gp-theme';
-let themePref = 'light';
+let themePref = 'auto';
 try {
   const savedTheme = localStorage.getItem(THEME_KEY);
   if (['light', 'dark', 'auto'].includes(savedTheme)) themePref = savedTheme;
@@ -256,7 +256,16 @@ function syncLocaleButtons() {
   }
 }
 
-$('tabs').append(...TABS.map(([id, name, image],i) => el('button', { 'data-tab': id, onclick: () => go(id) }, icon(image), name, el('kbd',{},i+1))));
+const menuGameSwitch = el('button', {
+  id: 'menu-game-switch',
+  type: 'button',
+  onclick: () => {
+    if ($('tabs').matches(':popover-open')) $('tabs').hidePopover();
+    view.gamesOpen = true;
+    renderGames();
+  },
+}, icon('folder'), el('span', { id: 'menu-game-title' }, '切换游戏'), el('i', { class: 'caret' }));
+$('tabs').append(menuGameSwitch, ...TABS.map(([id, name, image], i) => el('button', { 'data-tab': id, onclick: () => go(id) }, icon(image), name, el('kbd', {}, i + 1))));
 $('tabs').append(
   el('div', { class: 'menu-prefs' },
     el('div', { class: 'menu-pref-row' },
@@ -304,13 +313,20 @@ $('drawer-tabs').append(...TABS.slice(1).map(([id,name])=>el('button',{'data-vie
 $('back-to-play').onclick = () => go('play');
 $('projects').replaceChildren(studioIcon('stack'),el('span',{},'项目'),el('i',{class:'caret'}));
 $('send-now').replaceChildren(icon('send'), el('span', {}, '发布到'));
+function currentTabPlatform() {
+  if (view.tab === 'home') return null;
+  if (view.tab === 'publish') return view.platform || (view.variant !== 'original' ? view.variant : null);
+  if (view.tab === 'check') return view.checkVariant && view.checkVariant !== 'original' ? view.checkVariant : null;
+  if (view.tab === 'data') return dataSource();
+  if (view.tab === 'versions') return view.versionPlatform && view.versionPlatform !== 'original' ? view.versionPlatform : null;
+  return trialPrefs.compare || view.variant === 'original' ? null : view.variant;
+}
 $('send-now').onclick = () => attempt(null, () => {
-  const target = trialPrefs.compare || view.variant === 'original' ? null
-    : view.tab === 'publish' ? (view.platform || view.variant)
-    : view.tab === 'check' && view.checkVariant !== 'original' ? view.checkVariant
-    : view.variant;
-  if(target==='xiaohongshu' && platformOf(target)?.next?.kind==='red')return openRedPublish(state.game.key);
-  const host = $('trial')?.openRelease ? $('trial') : $('overview-release')?.openRelease ? $('overview-release') : null;
+  const target = currentTabPlatform();
+  if (target === 'xiaohongshu' && platformOf(target)?.next?.kind === 'red') return openRedPublish(state.game.key);
+  const host = view.tab === 'home' && $('overview-release')?.openRelease
+    ? $('overview-release')
+    : $('trial')?.openRelease ? $('trial') : $('overview-release')?.openRelease ? $('overview-release') : null;
   if (host) return host.openRelease(target, false);
   go('publish', { platform: target || 'taptap' });
 });
@@ -441,6 +457,7 @@ function render(enter = false) {
   $('work').hidden = !state.game;
   if (!state.game) return renderEmpty();
   $('title').textContent = state.game.title;
+  if ($('menu-game-title')) $('menu-game-title').textContent = state.game.title;
   if ($('top-art').dataset.key !== String(state.game.thumb)) {
     const next = art(state.game.thumb, state.game.title, 'tiny');
     next.id = 'top-art';
@@ -487,7 +504,7 @@ function render(enter = false) {
     drawer.dataset.side = side;
     $('work').dataset.platform = side;
     syncPlatformPicker?.(side);
-    syncTopPublish(side);
+    syncTopPublish(currentTabPlatform());
   }
   requestAnimationFrame(syncViewSlider);
   entering = false;

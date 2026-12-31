@@ -2733,7 +2733,7 @@ test('平台级 game.json 标题在 check/build 中生效且 TapTap 状态透出
   assert.equal(tap.application?.position,12);
 });
 
-test('工作台默认浅色外观并支持浅色/深色/跟随宿主切换与平台暗色主题',async()=>{
+test('工作台默认跟随宿主外观并支持浅色/深色/跟随宿主切换与平台暗色主题',async()=>{
   const root=path.join(__dirname,'../../game-publisher');
   const html=fs.readFileSync(path.join(root,'ui/task.html'),'utf8');
   const css=fs.readFileSync(path.join(root,'ui/theme.css'),'utf8');
@@ -2744,7 +2744,7 @@ test('工作台默认浅色外观并支持浅色/深色/跟随宿主切换与平
   assert.match(css,/:root\[data-dark\]\s+#work\[data-platform=bilibili\]/);
   assert.match(css,/:root\[data-dark\]\s+#work\[data-platform=xiaohongshu\]/);
   assert.match(css,/:root\[data-dark\]\s+#work\[data-platform=taptap\]/);
-  assert.match(js,/themePref\s*=\s*['"]light['"]/);
+  assert.match(js,/themePref\s*=\s*['"]auto['"]/);
   assert.match(js,/function\s+setThemePref\(/);
   assert.match(js,/function\s+syncThemeToggle\(/);
 });
@@ -5066,4 +5066,96 @@ test('手机五屏按需启动 TapTap Play 真人模式，沿用设备安全区�
     assert.ok(wall.includes(label));
     assert.ok(project(wall).every(d=>d.messages===null));
   }
+});
+
+test('工作台 UX 回归：非试玩页发布弹窗挂载在 #work 且顶栏目标与平台切换器回调保持最新',()=>{
+  const vm=require('node:vm');
+  const root=path.join(__dirname,'../../game-publisher');
+  const taskSrc=fs.readFileSync(path.join(root,'ui/task.js'),'utf8');
+  const trialSrc=fs.readFileSync(path.join(root,'ui/trial.js'),'utf8');
+  new vm.Script(taskSrc);
+  new vm.Script(trialSrc);
+
+  // 1. release-sheet 必须挂在 #work（而非隐藏的 #page / #trial 内），并在 dispose 时移除
+  assert.match(trialSrc,/const sheetHost=\$\('work'\)\|\|document\.body;/);
+  assert.match(trialSrc,/sheetHost\.append\(sheet\);/);
+  assert.match(trialSrc,/return \(\)=>\{if\(sheet\.open\)sheet\.close\(\);sheet\.remove\(\);\};/);
+  assert.match(trialSrc,/close\.textContent=view\.tab==='play'\?'继续试玩':'关闭';/);
+
+  // 2. currentTabPlatform() 统一覆盖全部 6 个视图（含 data / versions / publish 在 compare 后切入）
+  const fnMatch=taskSrc.match(/function currentTabPlatform\(\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(fnMatch);
+  const evalTab=(view,trialPrefs,dataSourceVal)=>vm.runInNewContext(
+    `${fnMatch[0]}; currentTabPlatform();`,
+    {view,trialPrefs,dataSource:()=>dataSourceVal},
+  );
+  assert.equal(evalTab({tab:'home',variant:'taptap'},{compare:false},'taptap'),null);
+  assert.equal(evalTab({tab:'publish',platform:'bilibili',variant:'original'},{compare:true},'taptap'),'bilibili');
+  assert.equal(evalTab({tab:'check',checkVariant:'douyin',variant:'taptap'},{compare:false},'taptap'),'douyin');
+  assert.equal(evalTab({tab:'check',checkVariant:'original',variant:'taptap'},{compare:false},'taptap'),null);
+  assert.equal(evalTab({tab:'data',variant:'taptap'},{compare:false},'bilibili'),'bilibili');
+  assert.equal(evalTab({tab:'versions',versionPlatform:'douyin',variant:'taptap'},{compare:false},'taptap'),'douyin');
+  assert.equal(evalTab({tab:'play',variant:'taptap'},{compare:true},'taptap'),null);
+  assert.equal(evalTab({tab:'play',variant:'itch'},{compare:false},'taptap'),'itch');
+  assert.match(taskSrc,/syncTopPublish\(currentTabPlatform\(\)\);/);
+
+  // 3. syncPlatformPicker 在 selection 未变时也必须更新 host._onPick，防止非试玩页残留 playPage 回调
+  const pickerIdx=trialSrc.indexOf('function syncPlatformPicker(');
+  const pickerBody=trialSrc.slice(pickerIdx,trialSrc.indexOf('function playPage(',pickerIdx));
+  const assignPos=pickerBody.indexOf('host._onPick = pick;');
+  const earlyReturnPos=pickerBody.indexOf('if(host.dataset.selected===selection');
+  assert.ok(assignPos>0 && earlyReturnPos>assignPos);
+  assert.match(pickerBody,/host\._onPick\?\.\(id\)/);
+});
+
+test('工作台 UX 回归：窄栏可切游戏与进出五屏、中宽五端对比可滚动、无硬编码中文选择器且高分封面不先压糊',()=>{
+  const vm=require('node:vm');
+  const root=path.join(__dirname,'../../game-publisher');
+  const taskHtml=fs.readFileSync(path.join(root,'ui/task.html'),'utf8');
+  const taskSrc=fs.readFileSync(path.join(root,'ui/task.js'),'utf8');
+  const trialSrc=fs.readFileSync(path.join(root,'ui/trial.js'),'utf8');
+  const themeCss=fs.readFileSync(path.join(root,'ui/theme.css'),'utf8');
+  const i18nSrc=fs.readFileSync(path.join(root,'ui/i18n.js'),'utf8');
+
+  // 3. 窄栏菜单提供切游戏入口；设备/五屏下拉均可双向进出五屏
+  assert.match(taskSrc,/id:\s*'menu-game-switch'/);
+  assert.match(themeCss,/@media \(max-width: 660px\)[\s\S]*#work #tabs > #menu-game-switch\s*\{\s*display:\s*flex;\s*\}/);
+  assert.match(trialSrc,/\['all','五屏对比'\]/);
+  assert.match(trialSrc,/\['single','返回单屏'\]/);
+
+  // 4. 中宽桌面（761–1319px）五端对比可纵向滚动且保持最小卡片高度
+  assert.match(themeCss,/@media \(min-width: 761px\) and \(max-width: 1319px\)[\s\S]*overflow-y:\s*auto;[\s\S]*grid-auto-rows:\s*minmax\(/);
+
+  // 5. 窄屏 CSS 隐藏与 JS 扫码/视频滑块选择器全部改为与语言无关的 data-tool / data-role
+  assert.doesNotMatch(themeCss,/\[aria-label="安全区"\]|\[aria-label="平台按钮"\]|\[title="切换游戏语言"\]/);
+  assert.match(themeCss,/#maker-tools \[data-tool="safe"\],[\s\S]*#maker-tools \[data-tool="rail"\],[\s\S]*#maker-tools \[data-tool="lang"\]/);
+  assert.doesNotMatch(trialSrc,/querySelector\('\[aria-label="扫码试玩"\]'\)|querySelector\('\[aria-label="截取封面"\]'\)|querySelector\('\[aria-label="视频播放位置"\]'\)/);
+  assert.match(trialSrc,/dock\.querySelector\('\[data-tool="qr"\]'\)\?\.click\(\)/);
+  assert.match(trialSrc,/content\.querySelector\('\[data-role="video-seek"\]'\)/);
+
+  // 5b. i18n 覆盖设备尺寸、顶部控制与试玩态文案
+  const ctx={window:{},document:{documentElement:{lang:''},title:'',readyState:'complete',body:{querySelectorAll:()=>[]},createTreeWalker:()=>({nextNode:()=>null})},NodeFilter:{SHOW_TEXT:4},localStorage:{getItem:()=>null,setItem(){}},location:{search:''}};
+  ctx.window=ctx;
+  vm.runInNewContext(i18nSrc,ctx);
+  const api=ctx.GP_I18N;
+  api.setPref('en');
+  assert.equal(api.t('小屏手机 · 320×568'),'Small Phone · 320×568');
+  assert.equal(api.t('单屏'),'Single Screen');
+  assert.equal(api.t('返回单屏'),'Back to Single Screen');
+  assert.equal(api.t('调试台'),'Inspector');
+  assert.equal(api.t('局域网扫码试玩'),'LAN QR Play');
+  assert.equal(api.t('同屏查看五个平台'),'Compare all 5 platforms side by side');
+  assert.equal(api.t('外观'),'Theme');
+  api.setPref('ja');
+  assert.equal(api.t('小屏手机 · 320×568'),'小型スマホ · 320×568');
+  api.setPref('ko');
+  assert.equal(api.t('返回单屏'),'단일 화면으로 돌아가기');
+
+  // 6. TapTap Play 封面导入保留最高 1600px 分辨率（不先压到 480px JPEG），缩略图单独缩放
+  assert.match(trialSrc,/Math\.min\(1,1600\/Math\.max\(src\.width,src\.height\)\)/);
+  assert.match(trialSrc,/async function thumbFromDraft\(/);
+
+  // 7. 默认主题为跟随宿主（auto）
+  assert.match(taskHtml,/id="theme-toggle"[^>]*title="主题：跟随宿主"/);
+  assert.match(taskSrc,/let themePref = 'auto';/);
 });

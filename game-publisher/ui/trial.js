@@ -31,7 +31,7 @@ function fitDeviceLabel(entries){
 }
 function devicePicker(prefs,device){
   deviceSizer ??= new ResizeObserver(fitDeviceLabel);
-  const picker=pickOne('设备',trialDevices.map(d=>[d.id,d.w?(d.id==='phone'?'iPhone':d.name)+' · '+d.w+'×'+d.h:d.name]),view.device,v=>{prefs.last=v;device(v);});
+  const picker=pickOne('设备',[...trialDevices.map(d=>[d.id,d.w?(d.id==='phone'?'iPhone':d.name)+' · '+d.w+'×'+d.h:d.name]),['all','五屏对比']],view.device,v=>{if(v!=='all')prefs.last=v;device(v);});
   if(CSS.supports('appearance:base-select')&&CSS.supports('selector(::picker(select))')){
     picker.prepend(el('button',{class:'device-caption',type:'button'},picker.selectedOptions[0]?.textContent||'自适应'));
   }
@@ -87,7 +87,7 @@ function platformMark(id){
   return brandLogo(id,18);
 }
 function toolIcon(name,title,action,on) {
-  return el('button',{class:'studio-icon',title,'aria-label':title,'aria-pressed':on==null?null:String(on),onclick:e=>attempt(e.currentTarget,action)},studioIcon(name));
+  return el('button',{class:'studio-icon','data-tool':name,title,'aria-label':title,'aria-pressed':on==null?null:String(on),onclick:e=>attempt(e.currentTarget,action)},studioIcon(name));
 }
 function writeText(node,value) {
   const text=String(value??'—');
@@ -109,7 +109,7 @@ function selectTrialPlatform(id) {
 
 function syncPlatformPicker(selection,onPick) {
   const host=$('platforms');
-  if(!host || host.dataset.selected===selection)return;
+  if(!host)return;
   const pick = onPick || (id => {
     if(id==='compare'){
       if(!trialPrefs.compare)lastPaneByPlatform.set(view.variant,trialPrefs.pane);
@@ -125,6 +125,8 @@ function syncPlatformPicker(selection,onPick) {
     selectTrialPlatform(id);
     go('play');
   });
+  host._onPick = pick;
+  if(host.dataset.selected===selection && host.childElementCount)return;
   const choices = [
     ['taptap','Play Studio','TapTap Play · App 预览与 SDK'],
     ['bilibili','B 站','互动容器 · 沉浸与普通模式'],
@@ -137,7 +139,7 @@ function syncPlatformPicker(selection,onPick) {
   const mark=platformMark;
   const menu=el('div',{id:'platform-list',popover:'auto','aria-label':'选择试玩平台'},...choices.map(([id,label,note])=>
     el('button',{'data-target':id,'aria-pressed':String(id===selection),onclick:()=>{
-      menu.hidePopover();pick(id);$('platform-trigger')?.focus({preventScroll:true});
+      menu.hidePopover();host._onPick?.(id);$('platform-trigger')?.focus({preventScroll:true});
     }},mark(id),el('span',{},el('b',{},label),miniText(note)),id===selection?studioIcon('tick'):'')));
   const selected=choices.find(x=>x[0]===selection)||choices[0];
   const trigger=el('button',{id:'platform-trigger',popovertarget:menu.id,title:'切换平台','aria-label':'切换平台，当前为'+selected[1]},
@@ -191,12 +193,14 @@ function playPage() {
   };
   const controls = () => {
     deviceSizer?.disconnect();
+    const langBtn = studio && !prefs.compare ? trialBtn(prefs.lang === 'en' ? 'EN' : '中', () => update({ lang: prefs.lang === 'en' ? 'zh-CN' : 'en' }), '切换游戏语言') : '';
+    if (langBtn) langBtn.dataset.tool = 'lang';
     return [
       row(el('div',{class:'layout-toggle'},toolIcon('phone','单屏',()=>{prefs.compare=false;device(wall?prefs.last||'phone':view.device);},!wall&&!prefs.compare),
         toolIcon('wall','五屏对比',()=>device('all'),wall)),
-        wall ? pickOne('对比设备',[['review','评审五屏'],['wide','手机、平板与电脑']],prefs.wall,v=>update({wall:v}))
+        wall ? pickOne('对比设备',[['review','评审五屏'],['wide','手机、平板与电脑'],['single','返回单屏']],prefs.wall,v=>{if(v==='single')device(prefs.last||'phone');else update({wall:v});})
           : devicePicker(prefs,device)),
-      row(studio&&!prefs.compare?trialBtn(prefs.lang==='en'?'EN':'中',()=>update({lang:prefs.lang==='en'?'zh-CN':'en'}),'切换游戏语言'):'',
+      row(langBtn,
         ...[['safe','安全区'],['rail','平台按钮'],['drawer','调试台']].filter(([k])=>(variant.id!=='itch'||prefs.compare||k==='drawer')&&(variant.id!=='original'||prefs.compare||k!=='rail')&&(!prefs.compare||k!=='drawer')).map(([k,title])=>
           toolIcon(k,title,()=>toggle(k),prefs[k])))
     ];
@@ -858,7 +862,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     if (r.video) {
       if(bili&&r.layout==='video')updateMovie(r);
       const v=r.video;
-      const slider=content.querySelector('[aria-label="视频播放位置"]');
+      const slider=content.querySelector('[data-role="video-seek"]');
       const elapsed=Math.max(0,Math.min(120,Math.floor((v.position+(Date.now()-v.timestamp)*v.rate)/1000)));
       const playing=v.playing&&elapsed<120;
       if(slider&&!slider.matches(':active'))slider.value=elapsed;
@@ -1138,7 +1142,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
           row(fields.transport=toolIcon('play','播放',toggle),toolIcon('rewind','回到开头',()=>video({position:0})),
             fields.timecode=el('output',{},'0:00 / 2:00'),el('span',{class:'grow'}),
             fields.volume=toolIcon('sound','静音',()=>video({muted:!r.video?.muted}))),
-          el('input',{type:'range',min:0,max:120,value:Math.floor((r.video?.position||0)/1000),'aria-label':'视频播放位置',oninput:e=>video({position:Number(e.target.value)*1000})}))),
+          el('input',{type:'range',min:0,max:120,value:Math.floor((r.video?.position||0)/1000),'data-role':'video-seek','aria-label':'视频播放位置',oninput:e=>video({position:Number(e.target.value)*1000})}))),
       !r.profile&&trialViewport.type(r.d.id)==='phone'?trialBtn(r.layout==='video'?'返回全屏试玩':'预览边看边玩',()=>root.layout(r.layout==='video'?'immersive':'video')):'',
       miniText('拖动进度条调试 toy.onPlayerChange。这里不播放真实视频，也不会绑定视频。')),
       inspectorGroup(groupTitle('离开页面'),miniText('触发页面关闭通知，检查作品能否保存进度并释放资源。'),trialBtn('模拟页面关闭',()=>sendCmd('close'))),
@@ -1383,12 +1387,21 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     if(!/^image\/(png|jpeg|webp)$/.test(file.type)||file.size>16000000)throw new Error('请选择 16 MB 内的 PNG、JPEG 或 WebP 图片。');
     const src=await createImageBitmap(file);
     try {
-      const canvas=document.createElement('canvas'),scale=Math.min(1,480/Math.max(src.width,src.height));
+      const canvas=document.createElement('canvas'),scale=Math.min(1,1600/Math.max(src.width,src.height));
       canvas.width=Math.max(1,Math.round(src.width*scale));canvas.height=Math.max(1,Math.round(src.height*scale));
       canvas.getContext('2d').drawImage(src,0,0,canvas.width,canvas.height);
-      draft=canvas.toDataURL('image/jpeg',.82);showDraft=true;
+      const webp=canvas.toDataURL('image/webp',.95);
+      draft=webp.startsWith('data:image/webp')?webp:canvas.toDataURL('image/png');
+      showDraft=true;
       if(root.isConnected&&p.pane==='外观')showPane();
     } finally {src.close();}
+  }
+  async function thumbFromDraft(source) {
+    const picture=new Image();picture.src=source;await picture.decode();
+    const canvas=document.createElement('canvas'),scale=Math.min(1,480/Math.max(picture.width,picture.height));
+    canvas.width=Math.max(1,Math.round(picture.width*scale));canvas.height=Math.max(1,Math.round(picture.height*scale));
+    canvas.getContext('2d').drawImage(picture,0,0,canvas.width,canvas.height);
+    return canvas.toDataURL('image/jpeg',.82);
   }
   function appearance() {
     const g=state.game;
@@ -1424,7 +1437,9 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
       },{kind:'primary'}):'',
       draft?row(!g.ownCover?trialBtn('用作工作台封面',async()=>{
         if(!root.isConnected||state.game.key!==game.key)return;
-        await call('thumb',{image:draft});draft=null;showDraft=false;await load();if(root.isConnected)showPane();toast('工作台封面已更新');
+        const image=await thumbFromDraft(draft);
+        if(!root.isConnected||state.game.key!==game.key)return;
+        await call('thumb',{image});draft=null;showDraft=false;await load();if(root.isConnected)showPane();toast('工作台封面已更新');
       }):'',trialBtn('放弃草稿',()=>{draft=null;showDraft=false;showPane();})): '',
       trialBtn('让 Cindy 制作封面草稿',()=>askCindy(id,'cover'))];
   }
@@ -1498,7 +1513,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
       red?trialBtn(target?.next?.kind==='red'?target.next.label:'查看发布进度',()=>target?.next?.kind==='red'?openRedPublish(state.game.key):go('publish',{platform:id})):url?el('a',{class:'button',href:url},bili?'打开 Toy 链接':dy?'打开抖音小站作品页':link?.public?'打开公开版本':'打开试玩链接'):miniText(bili?'当前包暂无预览链接。旧包链接不会用于本次验收。':dy?'当前版本还没有上传到抖音小站。上传后可在此打开作品页并生成真机预览码。':'暂无可用的平台试玩链接。'),
       bili?el('a',{href:channelArt[id].url,rel:'noopener noreferrer'},'前往 Toy 发布后台 ↗'):dy?el('a',{href:channelArt[id].url,rel:'noopener noreferrer'},'前往抖音小站门户 ↗'):'',
       nativeChannel?miniText('局域网扫码仅打开本机游戏文件。平台真机体验请使用官方预览。'):'',
-      row(trialBtn('局域网扫码试玩',()=>dock.querySelector('[aria-label="扫码试玩"]').click()),url?trialBtn('复制链接',async()=>{await navigator.clipboard.writeText(url);toast('链接已复制');}):''),
+      row(trialBtn('局域网扫码试玩',()=>dock.querySelector('[data-tool="qr"]')?.click()),url?trialBtn('复制链接',async()=>{await navigator.clipboard.writeText(url);toast('链接已复制');}):''),
       link?.code?el('div',{class:'test-link'},qrCode(link.code),miniText('版本 '+link.snapshot.slice(0,10)+(link.expiresAt?' · 有效至 '+new Date(link.expiresAt).toLocaleString():''))):'',
       ),
       ...(tap?[inspectorGroup(el('h3',{},'TapTap Play 线上版本'),...(liveVersions?.items?.length?liveVersions.items.map(v=>
@@ -1620,20 +1635,21 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
   },{image:'phone'}));
   {
     const qr=dock.lastElementChild;
+    qr.dataset.tool='qr';
     qr.title='扫码试玩';qr.setAttribute('aria-label','扫码试玩');qr.replaceChildren(icon('phone'));
     root.updateCheck=()=>{if(p.pane==='自检')showPane();};
   }
-  if(!tap&&!nativeChannel)dock.querySelector('[aria-label="截取封面"]')?.remove();
+  if(!tap&&!nativeChannel)dock.querySelector('[data-tool="camera"]')?.remove();
   if(!peer){
     const extras=el('div',{id:'play-extras',popover:'auto','aria-label':'更多试玩工具'});
     const trigger=el('button',{popovertarget:extras.id,title:'更多试玩工具','aria-label':'更多试玩工具'},'•••');
     for(const btn of [...dock.querySelectorAll('.studio-icon')]){
       const title=btn.getAttribute('aria-label');
-      if(['有声','静音','打开声音','Play Hub'].includes(title)||btn===focusBtn)continue;
+      if(btn===audio||btn.dataset.tool==='hub'||btn===focusBtn)continue;
       btn.append(el('span',{},title));
       extras.append(btn);
     }
-    const qr=dock.querySelector('[aria-label="扫码试玩"]');
+    const qr=dock.querySelector('[data-tool="qr"]');
     qr.append(el('span',{},'扫码试玩'));
     extras.prepend(qr);
     extras.addEventListener('click',e=>{if(e.target.closest('button'))extras.hidePopover();});
@@ -1682,8 +1698,13 @@ function attachRelease(root,dock,variant,gameKey) {
     sheet.close();
     go('publish',{platform:target});
   },{kind:'link'});
+  sheet.dataset.owner=root.id||'release';
+  const sheetHost=$('work')||document.body;
+  for(const old of sheetHost.querySelectorAll(':scope > dialog.release-sheet')){
+    if(old.dataset.owner===sheet.dataset.owner||!document.getElementById(old.dataset.owner)){if(old.open)old.close();old.remove();}
+  }
   sheet.append(body,el('footer',{},more,close));
-  root.append(sheet);
+  sheetHost.append(sheet);
   sheet.addEventListener('click',e=>{if(e.target===sheet)sheet.close();});
   const platform=variant==='original'?null:variant;
   let target=platform,busy=false,stamp='',message='';
@@ -1701,6 +1722,7 @@ function attachRelease(root,dock,variant,gameKey) {
       if(shortcut.title!==hint)shortcut.title=hint;
     }
     if(!sheet.open)return;
+    close.textContent=view.tab==='play'?'继续试玩':'关闭';
     const p=target&&platformOf(target);
     if(p)sheet.dataset.side=p.id; else delete sheet.dataset.side;
     const loginFlow=p&&typeof loginFlows!=='undefined'?loginFlows.get(p.id)||null:null;
@@ -1771,5 +1793,5 @@ function attachRelease(root,dock,variant,gameKey) {
   }
   root.openRelease=choose;
   root.syncRelease=sync;
-  return ()=>{if(sheet.open)sheet.close();};
+  return ()=>{if(sheet.open)sheet.close();sheet.remove();};
 }
