@@ -133,7 +133,15 @@ if (name === 'toy') {
     else if (mode.anonymous) out({ ok: false, logged_in: false, error: '未登录，请执行 douyin-interact-bridge-cli login --json' }, 4);
     else out({ ok: true, logged_in: true, access_granted: true, nickname: mode.account || '抖音创作者' });
   } else if (args[0] === 'check') {
-    if (mode.checkLocalOk) out({ ok: true, errors: [], warnings: mode.warnings || [] }, 0);
+    const updFlag = path.join(home, 'dy-self-updated.flag');
+    if (mode.selfUpdateOnce && !fs.existsSync(updFlag)) {
+      fs.writeFileSync(updFlag, '1');
+      process.stdout.write('自动更新：本机的 skill /tmp/douyin-interact-bridge-skill（1.3.1）不是最新版本 1.3.3，下载替换…\n');
+      out({ ok: false, error: 'skill douyin-interact-bridge-skill 已自动更新到 1.3.3，原命令还没有执行', exit_code: 3, skills_updated: ['/tmp/douyin-interact-bridge-skill'] }, 3);
+    } else if (mode.selfUpdateStuck) {
+      process.stdout.write('自动更新：本机的 skill /tmp/douyin-interact-bridge-skill（1.3.1）不是最新版本 1.3.3，下载替换…\n');
+      out({ ok: false, error: 'skill douyin-interact-bridge-skill 已自动更新到 1.3.3，原命令还没有执行', exit_code: 3, skills_updated: ['/tmp/douyin-interact-bridge-skill'] }, 3);
+    } else if (mode.checkLocalOk) out({ ok: true, errors: [], warnings: mode.warnings || [] }, 0);
     else if (mode.anonymous) out({ ok: false, error: '未登录' }, 4);
     else if (mode.denied) out({ ok: false, status_code: '40380', message: '尚未开通资格' }, 1);
     else if (mode.block) out({ ok: false, errors: [{ rule: 'h5.external-url', file: 'index.html', line: 12, message: '禁止加载外部资源', fix: '将外链资源打包到本地' }], warnings: mode.warnings || [] }, 5);

@@ -104,6 +104,8 @@ const methods = {
   loginStart: (p) => service.startLogin(p.session, p),
   loginStatus: (p) => service.loginStatus(p.session, p),
   loginCancel: (p) => service.cancelLogin(p.session, p),
+  toolInstallPrepare: (p) => service.prepareToolInstall(p.session, p),
+  toolInstallRun: (p) => service.runToolInstall(p.session, p.ticket),
 };
 
 const reply = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);

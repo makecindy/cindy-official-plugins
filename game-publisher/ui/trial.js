@@ -1064,7 +1064,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
       calibration,
       el('details',{class:'calibrate'},el('summary',{},'查看布局依据'),
         miniText(red?'创作预览和半屏按发布后台模拟器。全屏右侧是分享和更多，更多仅作示意。半屏默认 75%，拖杆浮在内容上方。独立按钮参考开源预览器。新版胶囊尺寸为估算，实际位置请用 getWindowInfo 回放。':dy?'按抖音小站竖屏 9∶16（390×761 / 720×1560）估算。Feed 场景避让顶部栏、底部文案与右侧赞藏评转热区；详情页右侧预留 ≥ 44pt 防止触发左滑进主页。请以抖音小站 CLI 模拟器与真机扫码为准。':'竖屏参照 Toy 发布页手机预览。普通模式互动栏估算 44 px，沉浸模式默认隐藏，保留底部安全区。边看边玩按 375 px 宽、210 px 高的视频等比缩放。其它机型为适配值，实际以 SDK 为准。'),
-        channelLinks(id),red?el('a',{href:'https://github.com/tankxu/xhs-minitool-preview/blob/main/assets/shell.html',target:'_blank',rel:'noopener noreferrer'},'独立按钮参考 ↗'):'')),
+        channelLinks(id),red?el('a',{href:'https://github.com/tankxu/xhs-minitool-preview/blob/main/assets/shell.html',rel:'noopener noreferrer'},'独立按钮参考 ↗'):'')),
       ...(red?[inspectorGroup(groupTitle('陀螺仪',miniText('rad/s'),trialBtn('归零',()=>{r.motion={x:0,y:0,z:0};sendCmd('motion',{value:r.motion});showPane();})),
           ...['x','y','z'].map(k=>{
             const out=el('output',{},Number(r.motion?.[k]||0).toFixed(1));
@@ -1453,7 +1453,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     return [
       inspectorGroup(groupTitle(red?'小工具版本':bili?'Toy 链接':dy?'抖音小站链接':'试玩链接',trialBtn('刷新',()=>{if(tap)loadLive();if(dy)loadDouyinCloud({notify:true,refresh:true});return load(true);})),
       red?trialBtn(target?.next?.kind==='red'?target.next.label:'查看发布进度',()=>target?.next?.kind==='red'?openRedPublish(state.game.key):go('publish',{platform:id})):url?el('a',{class:'button',href:url},bili?'打开 Toy 链接':dy?'打开抖音小站作品页':link?.public?'打开公开版本':'打开试玩链接'):miniText(bili?'当前包暂无预览链接。旧包链接不会用于本次验收。':dy?'当前版本还没有上传到抖音小站。上传后可在此打开作品页并生成真机预览码。':'暂无可用的平台试玩链接。'),
-      bili?el('a',{href:channelArt[id].url,target:'_blank',rel:'noopener noreferrer'},'前往 Toy 发布后台 ↗'):dy?el('a',{href:channelArt[id].url,target:'_blank',rel:'noopener noreferrer'},'前往抖音小站门户 ↗'):'',
+      bili?el('a',{href:channelArt[id].url,rel:'noopener noreferrer'},'前往 Toy 发布后台 ↗'):dy?el('a',{href:channelArt[id].url,rel:'noopener noreferrer'},'前往抖音小站门户 ↗'):'',
       nativeChannel?miniText('局域网扫码仅打开本机游戏文件。平台真机体验请使用官方预览。'):'',
       row(trialBtn('局域网扫码试玩',()=>dock.querySelector('[aria-label="扫码试玩"]').click()),url?trialBtn('复制链接',async()=>{await navigator.clipboard.writeText(url);toast('链接已复制');}):''),
       link?.code?el('div',{class:'test-link'},qrCode(link.code),miniText('版本 '+link.snapshot.slice(0,10)+(link.expiresAt?' · 有效至 '+new Date(link.expiresAt).toLocaleString():''))):'',
@@ -1693,7 +1693,8 @@ function attachRelease(root,dock,variant,gameKey) {
   async function run(work) {
     if(busy||!valid())return;
     busy=true;
-    message=platformOf(target)?.next?.kind==='build'?'正在打包并检查…':'正在处理…';
+    const kind=platformOf(target)?.next?.kind;
+    message=kind==='build'?'正在打包并检查…':kind==='install'?'正在安装官方工具…':kind==='upgrade'?'正在升级官方工具…':'正在处理…';
     sync();
     try {
       await work();

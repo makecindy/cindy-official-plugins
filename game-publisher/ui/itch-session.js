@@ -32,7 +32,7 @@ function render(m){
   $('connection').dataset.ok=String(!!connected);
   $('hint').textContent=!installed?'安装官方工具后可直传，也可先导出 ZIP。':authorizing?'在本机浏览器同意后，这里会自动继续。':connected?'查询频道时核对权限。上传前会再次请你确认。':config.status?'请在发布卡片完成授权后刷新。':'仅首次或授权过期时需要在官网登录。';
   $('connect').hidden=config.status||connected;
-  $('connect').textContent=!installed?'请 Cindy 安装':authorizing?'重新打开 ↗':'授权登录 ↗';
+  $('connect').textContent=!installed?'一键安装 butler':authorizing?'重新打开 ↗':'授权登录 ↗';
   $('cancel').hidden=!authorizing;
   $('form').hidden=!(connected||config.status)||(!config.status && (unknown||m.busy));
   $('export').hidden=config.status||unknown||m.busy;
@@ -92,8 +92,11 @@ async function perform(fn){
 function click(id,fn){$(id).onclick=()=>perform(async()=>{notify('');await fn();});}
 click('connect',async()=>{
   if(!model.installed){
-    await app.sendMessage({role:'user',content:[{type:'text',text:'请从 itch.io 官方渠道为本机安装 butler，完成后回到当前发布卡片。不要登录或上传。'}]});
-    notify('安装完成后点“刷新状态”。');return;
+    notify('正在确认并安装 butler 官方工具…');
+    await call('install');
+    notify('butler 已安装，可以授权登录。');
+    await refresh(true);
+    return;
   }
   const r=await call('login');
   try { if(r.url)await link(r.url); }

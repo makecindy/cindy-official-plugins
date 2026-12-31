@@ -367,13 +367,42 @@ class RedPublish {
     if(!preview)need(!item?.attempts?.some(a=>a.step==='redSubmit'&&a.fingerprint===fingerprint&&a.state==='done'),'这份内容已提审，请勿重复提交。','DUPLICATE');
     const ticket=token();
     f.pending={ticket,fields,buildId:build.id,art,fingerprint,preview,expires:Date.now()+150000};
-    if(preview)return {ticket,confirm:{body:'小红书账号：'+f.account+'\n《'+fields.appName+'》 v'+fields.version+'\n仅上传游戏包'+(art.icon?'和图标':'')+'，生成手机试玩码。不会提交审核或公开。',confirmText:'生成试玩码'}};
-    const mode=fields.appId?'更新《'+f.apps.find(a=>a.appId===fields.appId).appName+'》('+fields.appId+')，沿用原收费和赞赏设置':
-      '新建，'+(fields.paySetting.payMode?'付费 ¥'+fields.paySetting.price:'免费')+'，'+(fields.rewardAbility?.rewardEnabled?'开启':'不开启')+'赞赏。发布后不可切换免费和付费';
+    const acct=/^[a-zA-Z0-9_-]{20,}$/.test(String(f.account||''))?`${f.account.slice(0,6)}…${f.account.slice(-5)}`:f.account;
+    if(preview){
+      return {
+        ticket,
+        confirm:{
+          body:[
+            `作品：《${fields.appName}》 v${fields.version}`,
+            `账号：${acct}`,
+            '',
+            `仅上传游戏包${art.icon?'和图标':''}以生成手机试玩码，不会提交审核或公开。`,
+          ].join('\n'),
+          confirmText:'生成试玩码',
+        },
+      };
+    }
+    const targetApp=fields.appId?f.apps.find(a=>a.appId===fields.appId):null;
+    const modeLine=targetApp
+      ?`方式：更新《${targetApp.appName}》（${fields.appId}），沿用原收费和赞赏设置`
+      :`方式：新建 · ${fields.paySetting.payMode?`付费 ¥${fields.paySetting.price}`:'免费'} · ${fields.rewardAbility?.rewardEnabled?'开启赞赏':'不开启赞赏'}`;
     const labels=(options,values)=>options.filter(o=>values?.includes(o.code)).map(o=>o.name).join('、');
     const perms=[labels(f.permissions,fields.authorizations),labels(f.abilities,fields.advancedAbilities)].filter(Boolean).join('、')||(fields.appId&&!p.fields.changePermissions?'沿用原配置':'无');
-    const details=mode+'。\n类目：'+labels(f.categories,fields.categories)+'。权限和能力：'+perms+'。\n上传安装包、图标和封面，提交审核。审核通过后可能自动公开。';
-    return {ticket,confirm:{body:'小红书账号：'+f.account+'\n《'+fields.appName+'》 v'+fields.version+' · '+fields.slogan+'\n'+details,confirmText:'确认提审'}};
+    const noteLine=fields.appId
+      ?'注意：审核通过后可能自动公开。'
+      :'注意：发布后不可切换免费/付费，审核通过后可能自动公开。';
+    const body=[
+      `作品：《${fields.appName}》 v${fields.version}`,
+      `简介：${fields.slogan}`,
+      `账号：${acct}`,
+      modeLine,
+      `类目：${labels(f.categories,fields.categories)}`,
+      `权限：${perms}`,
+      '',
+      '本次将上传安装包、图标和封面并提交审核。',
+      noteLine,
+    ].join('\n');
+    return {ticket,confirm:{body,confirmText:'确认提审'}};
   }
   // Only an explicitly requested, previously confirmed and definitively rejected submission can be retried.
   async retry(p) {

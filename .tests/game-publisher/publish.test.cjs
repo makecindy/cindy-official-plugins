@@ -3339,16 +3339,14 @@ test('抖音未装 CLI 引导安装并保留导出备选，导出后卡片主推
     const game=s.current(S);
     await s.status('douyin',true,game.dir);
     const vNoCli=s.view(game,s.platform('douyin'));
-    assert.equal(vNoCli.next.kind,'cindy');
-    assert.equal(vNoCli.next.task,'install');
+    assert.equal(vNoCli.next.kind,'install');
     assert.equal(vNoCli.alternate?.kind,'export');
     assert.equal(vNoCli.consoleUrl,'https://creator.douyin.com/doubridge');
 
     await s.build(S,'douyin',game.key);
     const vBuilt=s.view(game,s.platform('douyin'));
     assert.equal(vBuilt.next.kind,'export');
-    assert.equal(vBuilt.alternate?.kind,'cindy');
-    assert.equal(vBuilt.alternate?.task,'install');
+    assert.equal(vBuilt.alternate?.kind,'install');
 
     await s.exportPackage(S,'douyin',game.key);
     const vDone=s.view(game,s.platform('douyin'));
@@ -3402,4 +3400,141 @@ test('抖音未装 CLI 引导安装并保留导出备选，导出后卡片主推
   }finally{
     await s.close();
   }
+});
+
+test('工作台与弹窗外链禁止 target=_blank（适配 Cindy Desktop will-navigate）且 kit.js 对 cindy-ghost 协议兜底剥离',()=>{
+  const uiDir=path.join(__dirname,'../../game-publisher/ui');
+  for(const name of fs.readdirSync(uiDir)){
+    if(!name.endsWith('.js'))continue;
+    const src=fs.readFileSync(path.join(uiDir,name),'utf8');
+    assert.equal(/_blank/.test(src),false,`${name} should not use target="_blank"`);
+  }
+  const attrs=new Map();
+  const fakeNode={
+    className:'',style:{cssText:''},
+    addEventListener(){},
+    setAttribute(k,v){attrs.set(k,v);},
+    append(){},
+  };
+  const kitSrc=fs.readFileSync(path.join(uiDir,'kit.js'),'utf8');
+  const {el}=require('node:vm').runInNewContext(kitSrc+'\n;({el})',{
+    URLSearchParams,
+    location:{search:'',protocol:'cindy-ghost:'},
+    BroadcastChannel:class{postMessage(){}},
+    document:{createElement:()=>fakeNode,getElementById:()=>({addEventListener(){}}),addEventListener(){}},
+    matchMedia:()=>({matches:true}),
+  });
+  el('a',{href:'https://creator.douyin.com/doubridge',target:'_blank',rel:'noopener noreferrer'},'打开');
+  assert.equal(attrs.get('href'),'https://creator.douyin.com/doubridge');
+  assert.equal(attrs.has('target'),false);
+});
+
+test('抖音 CLI 退出码 3 自动更新静默重试通过；持续退出码 3 仅引导插件内升级，绝不误报游戏代码错误',async()=>{
+  install(['douyin-interact-bridge-cli']);
+  const game=service.current(S);
+  setMode({'douyin-interact-bridge-cli':{account:'抖音创作者',selfUpdateOnce:true}});
+  await service.status('douyin',true,game.dir);
+  const b1=await service.build(S,'douyin',game.key);
+  assert.equal(b1.ok,true);
+  assert.equal(b1.direct,true);
+  assert.equal(b1.verification,'passed');
+  const checkCalls=calls().filter(c=>c.name==='douyin-interact-bridge-cli'&&c.args[0]==='check');
+  assert.ok(checkCalls.length>=2,'expected automatic retry after exit code 3 self-update');
+
+  setMode({'douyin-interact-bridge-cli':{account:'抖音创作者',selfUpdateStuck:true}});
+  const b2=await service.build(S,'douyin',game.key);
+  assert.equal(b2.ok,true);
+  assert.equal(b2.direct,false);
+  assert.equal(b2.issues.some(i=>i.level==='error'),false);
+  const v2=service.view(game,service.platform('douyin'));
+  assert.equal(v2.next.kind,'upgrade');
+  assert.equal(v2.alternate?.kind,'export');
+});
+
+test('插件内一站式安装与升级官方工具：一次性 ticket + 原生确认 + 自动刷新，不发消息回 session',async()=>{
+  const {describeToolInstall}=require('../../game-publisher/worker/tool-installer.cjs');
+  for(const pid of ['itch','xiaohongshu','bilibili','douyin']){
+    const spec=describeToolInstall(pid);
+    assert.match(spec.confirm.body,/工具：/);
+    assert.match(spec.confirm.body,/来源：/);
+  }
+  const installedCalls=[];
+  const s=new Service({
+    open:()=>{},
+    installTool:async(platform,{upgrade})=>{
+      installedCalls.push({platform,upgrade});
+      install([platform==='itch'?'butler':platform==='xiaohongshu'?'redminitool':platform==='bilibili'?'toy':'douyin-interact-bridge-cli']);
+      return {ok:true,platform,mode:upgrade?'upgrade':'install',toolName:platform,path:'/mock/'+platform,version:'1.0.0'};
+    },
+  });
+  try{
+    install([]);
+    s.bind(S,dir);
+    const game=s.current(S);
+    const prep=s.prepareToolInstall(S,{platform:'douyin',upgrade:false});
+    assert.ok(prep.ticket&&prep.confirm.body.includes('douyin-interact-bridge-cli'));
+    const res=await s.runToolInstall(S,prep.ticket);
+    assert.equal(res.ok,true);
+    assert.equal(res.installed,true);
+    await assert.rejects(s.runToolInstall(S,prep.ticket),code('EXPIRED'));
+
+    // 验证 main.js handle('installTool')、releaseCard install、redInstall 与 itch install 全部不触发 cindy.targets.send
+    let targetSendCount=0;
+    let confirmCount=0;
+    install([]);
+    s.statuses.clear();
+    const mainSrc=fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8');
+    const ctx=require('node:vm').runInNewContext(mainSrc+'\n;({handle,releaseCard,sessionAction,itchAction})',{
+      cindy:{
+        onHostMessage(){},
+        send(){},
+        confirm:async()=>{ confirmCount++; return {ok:true,confirmed:true}; },
+        request:async()=>({ok:true,context:{uiLocale:'zh-CN',theme:'light'}}),
+        taskView:async()=>({ok:true}),
+        targets:{send:async()=>{ targetSendCount++; return {accepted:true}; }},
+        node:{request:async({method,params})=>{
+          if(method==='state') return {ok:true,result:{ok:true,value:await s.state(params.session,{refresh:Boolean(params.refresh),wait:Boolean(params.wait)})}};
+          if(method==='toolInstallPrepare') return {ok:true,result:{ok:true,value:s.prepareToolInstall(params.session,params)}};
+          if(method==='toolInstallRun') return {ok:true,result:{ok:true,value:await s.runToolInstall(params.session,params.ticket)}};
+          return {ok:true,result:{ok:true,value:{}}};
+        }},
+      },
+      crypto:require('node:crypto'),
+      BroadcastChannel:class{postMessage(){}},
+      setTimeout(){},
+    });
+    await ctx.handle('installTool',{session:S,platform:'bilibili'},'req-1');
+    await ctx.releaseCard({sessionId:S,callId:'card-dy-inst'},'douyin',game.key,'install');
+    await ctx.sessionAction({tool:'red_session_action',callId:'red-1',args:{action:'redInstall',gameKey:game.key,flow:'11111111-1111-4111-8111-111111111111'}},S,{workdir_is_read_only:false});
+    await ctx.itchAction({tool:'itch_session_action',callId:'itch-1',args:{action:'install',gameKey:game.key,flow:'22222222-2222-4222-8222-222222222222'}},S,{workdir_is_read_only:false});
+    assert.equal(confirmCount,4);
+    assert.equal(targetSendCount,0);
+    assert.deepEqual(installedCalls.map(c=>c.platform),['douyin','bilibili','douyin','xiaohongshu','itch']);
+  }finally{
+    await s.close();
+  }
+});
+
+test('小红书提审确认弹窗结构化分行排版（长账号 ID 缩写）与 9003 实名认证清晰指引',async()=>{
+  install(['redminitool']);
+  setMode({redminitool:{flow:true,loggedIn:true,creator:'o0753b6e34f34dbea598a373e4e1a'}});
+  const game=service.current(S);
+  const flow='red-fmt-'+Math.random().toString(36).slice(2);
+  const form=await service.red.form({session:S,gameKey:game.key,flow});
+  const jpg='data:image/jpeg;base64,'+Buffer.from([0xff,0xd8,0xff,0xe0,0,16,74,70,73,70,0,1,1,0,0,1,0,1,0,0,0xff,0xd9]).toString('base64');
+  service.materials(S,{gameKey:game.key,platform:'xiaohongshu',kind:'cover',image:jpg});
+  service.materials(S,{gameKey:game.key,platform:'xiaohongshu',kind:'icon',image:jpg});
+  form.account='o0753b6e34f34dbea598a373e4e1a';
+  service.red.forms.get(form.formId).account='o0753b6e34f34dbea598a373e4e1a';
+  const prep=await service.red.prepare({
+    session:S,gameKey:game.key,flow,formId:form.formId,preview:false,
+    fields:{appName:'街区甩尾',slogan:'引到楼角，黄线锁定后横划掉头',version:'1.0.0',category:'game',priceMode:'free',reward:true,authorizations:[],advancedAbilities:[]},
+  });
+  assert.match(prep.confirm.body,/^作品：《街区甩尾》 v1\.0\.0\n简介：引到楼角，黄线锁定后横划掉头\n账号：o0753b…e4e1a\n方式：新建 · 免费 · 开启赞赏\n类目：休闲玩法\n权限：无\n\n/);
+
+  const {explain}=require('../../game-publisher/worker/red-submit.cjs');
+  const msg9003=explain('RED_SUBMIT_REASON:realname:9003\n');
+  assert.match(msg9003,/9003/);
+  assert.match(msg9003,/实名认证/);
+  assert.match(msg9003,/切换已实名账号/);
 });

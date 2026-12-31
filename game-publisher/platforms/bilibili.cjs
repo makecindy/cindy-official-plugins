@@ -98,7 +98,13 @@ module.exports = {
       label: '上传并生成预览链接',
       done: '预览已生成',
       confirm: ({ account, config, title }) => ({
-        body: `把《${title}》上传到 B 站账号“${account}”，生成预览链接。${config.workId ? `将用于更新作品 ${config.workId}。` : ''}这一步不会提交审核。`,
+        body: [
+          `作品：《${title}》`,
+          `账号：${account}`,
+          `操作：${config.workId ? `更新作品 ${config.workId} 的预览版` : '上传并生成预览链接'}`,
+          '',
+          '这一步不会提交审核或公开发布。',
+        ].join('\n'),
         confirmText: '上传预览',
       }),
       command: (ctx) => ({ args: [...publishArgs(ctx), '--json'], timeoutMs: 720_000 }),
@@ -113,7 +119,14 @@ module.exports = {
       done: '已提交审核',
       needs: 'preview',
       confirm: ({ account, config, title }) => ({
-        body: `用账号“${account}”把《${title}》提交给 B 站审核，${config.workId ? `更新作品 ${config.workId}` : '新建一个作品，页面地址以后不能改'}。通过后${(config.visibility || 'link-only') === 'public' ? '所有人都能看到' : '拿到链接的人能看到'}。你已经看过预览了吗？`,
+        body: [
+          `作品：《${title}》`,
+          `账号：${account}`,
+          `方式：${config.workId ? `更新作品 ${config.workId}` : '新建作品（页面地址创建后不可改）'}`,
+          `可见：${(config.visibility || 'link-only') === 'public' ? '所有人可见' : '仅拿到链接的人可见'}`,
+          '',
+          '请确认已完成预览体验后再提交 B 站审核。',
+        ].join('\n'),
         confirmText: '提交审核',
         danger: true,
       }),

@@ -42,10 +42,10 @@ function button(label,fn,opts={}){
   };
   return node;
 }
-async function askCindy(){
-  const r=await app.sendMessage({role:'user',content:[{type:'text',text:'请安装小红书官方工具 redminitool，完成后回到当前对话的发布卡片，不要上传或提审。'}]});
-  if(r?.isError)throw new Error('请在对话中说“安装小红书官方工具”。');
-  document.querySelector('.red-notice')?.replaceChildren(button('已安装，重新连接',()=>embedded.retry()));
+async function installRedTool(){
+  const r=await call('redInstall',{});
+  if(r?.ok)return r;
+  throw new Error('安装未完成，请重试。');
 }
 async function call(method,args){
   if(method==='materials'&&args.image){
@@ -53,7 +53,7 @@ async function call(method,args){
     return {saved:false};
   }
   const action=method==='redPoll'&&args.cancel?'redCancel':method;
-  const write=['redConnect','redCancel','redPublish','redSave','workbench'].includes(action);
+  const write=['redConnect','redCancel','redPublish','redSave','redInstall','workbench'].includes(action);
   const payload={gameKey:state.game.key,flow:state.flow,action};
   for(const k of ['formId','appId','loginId','attemptId','switchAccount','fields','preview','resumeJob']){
     if(args[k]!==undefined)payload[k]=args[k];

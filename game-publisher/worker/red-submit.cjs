@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {createRequire}=require('node:module');
 const reasons={
-  realname:'请用小红书 App 完成当前创作者账号的实名认证。',
+  realname:'当前创作者账号未完成实名认证，请在小红书 App（设置 → 账号与安全 → 实名认证）完成后重试，或直接在下方切换已实名账号。',
   reward:'平台提示赞赏设置异常，请核对赞赏资格和设置。',
   leaderboard:'平台提示排行榜或头像昵称权限异常，请核对勾选项。',
   title:'平台提示作品名称有问题，请核对名称及是否重名。',

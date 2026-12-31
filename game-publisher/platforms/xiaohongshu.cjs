@@ -157,7 +157,15 @@ module.exports = {
       id: 'upload',
       label: '直接上传',
       done: '已上传',
-      confirm: ({ account, title }) => ({ body: `把《${title}》的安装包上传到小红书账号“${account}”。上传后还要去后台填写资料并提交。`, confirmText: '上传' }),
+      confirm: ({ account, title }) => ({
+        body: [
+          `作品：《${title}》`,
+          `账号：${account}`,
+          '',
+          '仅上传安装包到小红书，后续需在后台填写资料并提交审核。',
+        ].join('\n'),
+        confirmText: '上传',
+      }),
       command: ({ pkg, cwd }) => ({ args: ['upload', '--file', pkg.path, '--type', 'pkg', '--yes', '--json'], cwd, timeoutMs: 720_000 }),
       receipt: (json) => {
         const id = json?.fileId || json?.data?.fileId;

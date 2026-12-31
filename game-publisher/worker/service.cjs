@@ -16,6 +16,7 @@ const { analyseFiles, Versions } = require('./library.cjs');
 const { normalizeStats, sampleStats, normalizeToyStats, sampleToyStats, normalizeQuality } = require('./insight.cjs');
 const { qr } = require('./qr.cjs');
 const { startPlatformLogin, openUrlInSystem, validateOAuthUrl } = require('./oauth-login.cjs');
+const { describeToolInstall, installPlatformTool } = require('./tool-installer.cjs');
 
 const PLATFORMS = ['bilibili', 'taptap', 'xiaohongshu', 'douyin', 'itch'].map((id) => require(`../platforms/${id}.cjs`));
 const byId = new Map(PLATFORMS.map((p) => [p.id, p]));
@@ -41,16 +42,19 @@ function validPlayCover(data) {
 }
 
 class Service {
-  constructor({ now = Date.now, open = openInSystem, openUrl = openUrlInSystem, playwright } = {}) {
+  constructor({ now = Date.now, open = openInSystem, openUrl = openUrlInSystem, installTool = installPlatformTool, playwright } = {}) {
     this.now = now;
     this.open = open;
     this.openUrl = openUrl;
+    this.installTool = installTool;
     this.playwrightOverride = playwright;
     this.home = T.dataHome();
     this.games = new Map();
     this.red = new (require('./red-publish.cjs').RedPublish)(this);
     this.statuses = new Map();
     this.logins = new Map();
+    this.installTickets = new Map();
+    this.installing = new Set();
     this.analyses = new Map();
     this.signatures = new Map();
     this.tickets = new Map();
@@ -338,6 +342,7 @@ class Service {
         const verifiedDirect = platform.toolOptional ? Boolean(verified.direct) : verified.direct !== false;
         build.direct = Boolean(verifiedDirect && errorsIn(issues).length === 0 && status.installed && status.loggedIn === true && !status.blocked);
         build.verification = verified.verification || 'unconfirmed';
+        if (verified.needsUpgrade) build.needsUpgrade = true;
       } else if (!errorsIn(issues).length && !platform.toolOptional) {
         build.direct = Boolean(status.installed && status.loggedIn === true && !status.blocked);
       }
@@ -465,7 +470,10 @@ class Service {
   async execute({ game, platform, step, build, attemptId, command, tool, openBrowser = false }) {
     let outcome;
     try {
-      const result = await T.run(tool, command.args, { cwd: command.cwd, timeoutMs: command.timeoutMs });
+      let result = await T.run(tool, command.args, { cwd: command.cwd, timeoutMs: command.timeoutMs });
+      if (platform.id === 'douyin' && platform.isSelfUpdated?.(result)) {
+        result = await T.run(tool, command.args, { cwd: command.cwd, timeoutMs: command.timeoutMs });
+      }
       outcome = this.judge(platform, step, result);
     } catch (error) {
       outcome = { state: 'unknown', message: `上传过程出错，不确定平台有没有收到。${T.redact(error.message).slice(0, 160)}` };
@@ -847,11 +855,12 @@ class Service {
     };
     const result = (tone, headline, next, more = {}) => ({ ...base, tone, headline, next, issues: [], ...more });
     const cindy = (task, label) => ({ kind: 'cindy', task, label });
+    if (this.installing.has(platform.id)) return result('busy', `正在安装${platform.toolName}`, null, { detail: '正在从官方渠道下载并安装，完成后会自动刷新状态。' });
     if (running) return result('busy', `正在${running.label}`, null, { detail: '大一点的游戏可能要几分钟，可以先去做别的。' });
     if (this.building.has(lock)) return result('busy', '正在打包并检查', null);
     if (last?.state === 'unknown') return result('warn', '上次上传结果未知', { kind: 'unknown' }, { detail: `${last.message} 请先到平台后台查看，再告诉我结果，避免重复上传。` });
     const needTool = status && !status.installed && !platform.toolOptional;
-    const install = () => result('todo', '需要安装官方工具', cindy('install', '让 Cindy 安装'), { detail: `${platform.toolName}还没装在这台电脑上。Cindy 会先征得你同意再安装。` });
+    const install = () => result('todo', '需要安装官方工具', { kind: 'install', label: '一键安装官方工具' }, { detail: `${platform.toolName}还没装在这台电脑上。点击即可在插件内确认并安装，无需离开当前界面。` });
     if (plan.working) return result('todo', 'Cindy 的修改还没保存', cindy('resume', '让 Cindy 继续'), { issues: plan.issues });
     if (plan.conflicts.length) return result('todo', '新改动和平台版本有冲突', cindy('merge', '让 Cindy 合并'), { detail: plan.conflicts.slice(0, 6).join('、') });
     const errors = errorsIn(plan.issues);
@@ -896,6 +905,13 @@ class Service {
         alternate: { kind: 'export', step: 'export', label: '导出 ZIP' },
       };
     }
+    if (status.needsUpgrade || build?.needsUpgrade) {
+      return result('warn', '官方工具需要升级', { kind: 'upgrade', label: '一键升级官方工具' }, {
+        detail: status.detail || '官方工具版本过低或组件未同步，点击即可在插件内升级后重试。',
+        issues: [...(build?.issues || []), ...plan.issues],
+        alternate: platform.supportsExport ? { kind: 'export', step: 'export', label: '导出 ZIP' } : null,
+      });
+    }
     if (status.blocked && !platform.toolOptional) return result('warn', '账号还没开通', { kind: 'link', url: status.blocked.url, label: status.blocked.label }, { detail: status.blocked.text, issues: plan.issues });
     const loginNeeded = !platform.toolOptional || status.loggedIn;
     const canDirectLogin = ['bilibili', 'taptap', 'douyin'].includes(platform.id) && status.installed && status.loggedIn === false && !status.blocked;
@@ -923,7 +939,7 @@ class Service {
         : step.local && canDirectLogin
           ? { kind: 'login', label: `登录${platform.name}` }
           : step.local && platform.id === 'douyin' && !status.installed
-            ? cindy('install', '安装抖音官方工具')
+            ? { kind: 'install', label: '安装抖音官方工具' }
             : null;
       return result(failed ? 'warn' : 'ready', failed ? '上次没有成功' : previous ? previous.step.done : '安装包已准备好',
         { kind: step.local ? 'export' : 'action', step: step.id, label: step.label },
@@ -1412,6 +1428,7 @@ class Service {
     const platform = this.platform('douyin');
     const status = await this.status('douyin', refresh, game.dir);
     if (!status.installed) return { state: 'no-tool', consoleUrl: platform.consoleUrl, applyUrl: platform.applyUrl };
+    if (status.needsUpgrade) return { state: 'upgrade', message: status.detail || '抖音小站官方工具需要升级。', consoleUrl: platform.consoleUrl };
     if (status.blocked) return { state: 'blocked', message: status.blocked.text, consoleUrl: platform.consoleUrl, applyUrl: status.blocked.url || platform.applyUrl };
     if (status.loggedIn === false) return { state: 'login', message: status.detail || '还没有登录抖音小站工具。', consoleUrl: platform.consoleUrl };
     if (status.loggedIn !== true) return { state: 'error', message: status.detail || '暂时查不到抖音小站登录状态。', consoleUrl: platform.consoleUrl };
@@ -1431,10 +1448,11 @@ class Service {
     const taskId = validId(config.workId) || validId(String(savedState.task_id ?? savedState.taskId ?? ''));
     const buildPath = this.record(game).platforms?.douyin?.build?.path;
     const buildDir = buildPath && fs.existsSync(buildPath) && fs.statSync(buildPath).isDirectory() ? buildPath : null;
+    const execDy = platform.runCli || T.run;
     const [listRes, statusRes, qrRes] = await Promise.all([
-      T.run(status.tool, ['list', '--json'], { timeoutMs: 30_000 }),
-      taskId ? T.run(status.tool, ['status', ...(buildDir ? [buildDir] : []), '--task', taskId, '--json'], { timeoutMs: 30_000 }) : Promise.resolve(null),
-      wantQr && taskId ? T.run(status.tool, ['real-device-preview', taskId, '--mode', 'preview', '--json'], { timeoutMs: 45_000 }) : Promise.resolve(null),
+      execDy(status.tool, ['list', '--json'], { timeoutMs: 90_000 }),
+      taskId ? execDy(status.tool, ['status', ...(buildDir ? [buildDir] : []), '--task', taskId, '--json'], { timeoutMs: 90_000 }) : Promise.resolve(null),
+      wantQr && taskId ? execDy(status.tool, ['real-device-preview', taskId, '--mode', 'preview', '--json'], { timeoutMs: 90_000 }) : Promise.resolve(null),
     ]);
     const expired = [listRes, statusRes, qrRes].some((r) => r && (r.code === 4 || platform.loginPattern.test(T.messageOf(r))));
     if (expired) {
@@ -1682,6 +1700,48 @@ class Service {
       this.logins.delete(platform);
     }
     return { ok: true, state: 'idle', platform };
+  }
+
+  prepareToolInstall(session, { platform, upgrade = false } = {}) {
+    this.platform(platform);
+    if (this.installing.has(platform)) throw new UserError('正在安装官方工具，请稍候。', 'BUSY');
+    const spec = describeToolInstall(platform, { upgrade: Boolean(upgrade) });
+    const ticket = crypto.randomBytes(16).toString('hex');
+    const now = this.now();
+    for (const [k, v] of this.installTickets) if (v.expires < now) this.installTickets.delete(k);
+    this.installTickets.set(ticket, { session: session || '', platform, upgrade: Boolean(upgrade), expires: now + TICKET_TTL });
+    return { ticket, confirm: spec.confirm, toolName: spec.toolName, sourceUrl: spec.sourceUrl, mode: spec.mode };
+  }
+
+  async runToolInstall(session, ticketId) {
+    const ticket = this.installTickets.get(ticketId);
+    this.installTickets.delete(ticketId);
+    if (!ticket || ticket.expires < this.now() || (ticket.session && session && ticket.session !== session)) {
+      throw new UserError('安装确认已过期，请重新点击。', 'EXPIRED');
+    }
+    const { platform, upgrade } = ticket;
+    if (this.installing.has(platform)) throw new UserError('正在安装官方工具，请稍候。', 'BUSY');
+    const plat = this.platform(platform);
+    this.installing.add(platform);
+    try {
+      const installed = await this.installTool(platform, { upgrade, find: () => plat.find() });
+      for (const key of [...this.statuses.keys()]) {
+        if (key === platform || key.startsWith(`${platform}:`)) this.statuses.delete(key);
+      }
+      for (const key of [...this.stats.keys()]) {
+        if (key.includes(`/${platform}/`)) this.stats.delete(key);
+      }
+      const game = session ? this.current(session) : null;
+      if (game && platform === 'douyin') {
+        this.updateRecord(game, 'douyin', (item) => {
+          if (item.build?.needsUpgrade) delete item.build.needsUpgrade;
+        });
+      }
+      const status = await this.status(platform, true, game?.dir);
+      return { ...installed, installed: Boolean(status.installed), loggedIn: status.loggedIn, account: status.account || null };
+    } finally {
+      this.installing.delete(platform);
+    }
   }
 
   close() {

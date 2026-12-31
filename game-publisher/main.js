@@ -2,7 +2,7 @@
 const channel = new BroadcastChannel('game-publisher');
 const seen = new Map();
 const DIRECT = new Set(['redDraft','redReviewStatus','redPoll', 'redForm', 'redResult', 'xhsCapabilities', 'materials', 'guide', 'state', 'sample', 'check', 'build', 'follow', 'export', 'reveal', 'settings', 'resolve', 'switch', 'thumb', 'data', 'history', 'douyinCloud', 'quality', 'shot', 'image', 'saveVersion', 'stopShare', 'loginStart', 'loginStatus', 'loginCancel']);
-const LONG = new Set(['itchPrepare','itchStart','redLoginReceipt','redRetry','redPrepare','redConnect','redForm','redStart','build', 'follow', 'prepare', 'run', 'publishSession', 'data', 'history', 'douyinCloud', 'quality', 'loginStart', 'loginStatus']);
+const LONG = new Set(['itchPrepare','itchStart','redLoginReceipt','redRetry','redPrepare','redConnect','redForm','redStart','build', 'follow', 'prepare', 'run', 'publishSession', 'data', 'history', 'douyinCloud', 'quality', 'loginStart', 'loginStatus', 'toolInstallRun']);
 const EDIT_TOOLS = { start_platform_edit: 'startEdit', save_platform_edit: 'saveEdit' };
 
 const fail = (message, code = 'FAILED') => Object.assign(new Error(message), { code });
@@ -100,12 +100,22 @@ const platLabel = (id, short = false) => {
 };
 
 async function worker(method, params, callId) {
-  const timeoutMs = LONG.has(method) ? 120_000 : 45_000;
+  const timeoutMs = method === 'toolInstallRun' ? 240_000 : LONG.has(method) ? 120_000 : 45_000;
   const response = await cindy.node.request({ method, params, timeoutMs, ...(callId ? { callId } : {}) });
   if (!response?.ok) throw fail(response?.message || '插件后台没有回应，请重试。', response?.errorCode || 'WORKER');
   const result = response.result;
   if (!result?.ok) throw fail(result?.message || '没有完成。', result?.code);
   return result.value;
+}
+
+async function installTool({ session, platform, upgrade = false }, mobilePageId, callId) {
+  const prepared = await worker('toolInstallPrepare', { session, platform, upgrade: Boolean(upgrade) }, callId);
+  const answer = await cindy.confirm({ ...prepared.confirm, ...(mobilePageId && { mobilePageId }) });
+  if (!answer?.ok) throw fail(answer?.message || '没能打开确认窗口，已取消安装。', answer?.errorCode);
+  if (!answer.confirmed) throw fail('已取消安装。', 'CANCELLED');
+  const installed = await worker('toolInstallRun', { session, ticket: prepared.ticket }, callId);
+  channel.postMessage({ type: 'changed', session });
+  return installed;
 }
 
 async function publish({ session, platform, step, gameKey, openBrowser = false }, mobilePageId) {
@@ -182,6 +192,7 @@ async function handle(method, params, reqId, sessionCard=false) {
   }
   if (method === 'pick') return pick(params);
   if (method === 'publish') return publish(params);
+  if (method === 'installTool') return installTool(params);
   if (method === 'restore') return restore(params);
   if (method === 'applyPlayCover') {
     const answer=await cindy.confirm({body:'将这张图设为当前 TapTap Play 平台版本的封面？只更新本地平台文件，不修改游戏原件，也不会上传。',confirmText:'设置封面'});
@@ -468,6 +479,9 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
           text:'请用游戏发行台 publish_game 在当前对话打开小红书'+(p.workId?'进度卡片（step=status）':'发布卡片')+'，核对游戏编号 '+expectedKey+'，不要打开工作台或自动提交。'});
         if(!sent?.accepted)throw fail('请直接在当前对话说“发布到小红书”。');
         note='请在对话里的小红书发布卡片继续。';
+      }else if(step.kind==='install'||step.kind==='upgrade'){
+        await installTool({session,platform:variant,upgrade:step.kind==='upgrade'},mobilePageId);
+        note=p.name+(step.kind==='upgrade'?' 官方工具已升级，状态已刷新。':' 官方工具已安装，请继续下一步。');
       }else if(step.kind==='build')await worker('build',params);
       else if(step.kind==='export'){
         await worker('export',params);
@@ -481,7 +495,7 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
         note='已请 Cindy 处理，完成后点刷新。';
       }else throw fail('请先刷新发布状态。');
       channel.postMessage({type:'changed',session});
-      state=await read(step.kind==='login'&&activeLogin===null);
+      state=await read((step.kind==='login'&&activeLogin===null)||step.kind==='install'||step.kind==='upgrade');
       p=state.platforms.find(item=>item.id===variant);
     }
   }
@@ -505,7 +519,7 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
       }
       continue;
     }
-    if(!['build','action','follow','cindy','export','red','login'].includes(step.kind))continue;
+    if(!['build','action','follow','cindy','export','red','login','install','upgrade'].includes(step.kind))continue;
     const label=step.kind==='red'?(p.workId?cl('viewReview'):cl('publishInChat')):step.kind==='build'?cl('packageRelease'):step.kind==='export'?cl('exportZipPc'):step.label;
     actions.push(button(variant,releaseCode(step),label,step===p.next&&!activeLogin));
   }
@@ -909,6 +923,9 @@ async function sessionAction(msg,session,context){
         if(action==='redPublish')data=await handle(action,{...p,formId,fields,preview});
         channel.postMessage({type:'changed',session});
         break;
+      case 'redInstall':
+        data=await installTool({session,platform:'xiaohongshu'},null,msg.callId);
+        break;
       case 'workbench':{
         const current=await run('state');
         if(current.game?.key!==gameKey)throw fail('游戏已切换。');
@@ -951,7 +968,8 @@ async function itchAction(msg,session,context) {
     }else throw fail('请使用有效的查询。');
   }else{
     if(context.workdir_is_read_only)throw fail('当前任务是只读的。');
-    if(action==='login') data=await run('itchConnect');
+    if(action==='install') data=await installTool({session,platform:'itch'},null,msg.callId);
+    else if(action==='login') data=await run('itchConnect');
     else if(action==='cancel') data=await run('itchCancel');
     else if(action==='export') data=await run('itchExport');
     else if(action==='upload'){

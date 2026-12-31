@@ -35,7 +35,7 @@ function guideText(parent,text,query){
     let pos=0;
     for(const token of s.matchAll(tokens)){
       plain(node,s.slice(pos,token.index));
-      const child=token[1]?el('strong'):token[2]?el('code'):el('a',{href:token[4],target:'_blank',rel:'noopener noreferrer'});
+      const child=token[1]?el('strong'):token[2]?el('code'):el('a',{href:token[4],rel:'noopener noreferrer'});
       plain(child,token[1]||token[2]||token[3]);node.append(child);
       pos=token.index+token[0].length;
     }

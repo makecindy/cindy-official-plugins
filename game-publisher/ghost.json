@@ -502,6 +502,7 @@
               "redCancel",
               "redSave",
               "redPublish",
+              "redInstall",
               "workbench"
             ]
           },
@@ -645,6 +646,7 @@
           "action": {
             "type": "string",
             "enum": [
+              "install",
               "login",
               "cancel",
               "upload",

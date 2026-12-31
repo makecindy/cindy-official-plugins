@@ -6,8 +6,10 @@ const pending = new Map();
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
+  const inGhostPanel = typeof location !== 'undefined' && location.protocol === 'cindy-ghost:';
   for (const [key, value] of Object.entries(attrs)) {
     if (value === null || value === undefined || value === false) continue;
+    if (tag === 'a' && key === 'target' && inGhostPanel) continue;
     if (key === 'class') node.className = value;
     else if (key === 'style') node.style.cssText = value;
     else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);

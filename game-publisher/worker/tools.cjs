@@ -146,4 +146,4 @@ function accountName(json) {
   return null;
 }
 
-module.exports = { WINDOWS, dataHome, resolveTool, nodeTool, run, messageOf, failureKind, accountName, redact, parseJson };
+module.exports = { WINDOWS, dataHome, which, resolveTool, nodeTool, run, messageOf, failureKind, accountName, redact, parseJson };

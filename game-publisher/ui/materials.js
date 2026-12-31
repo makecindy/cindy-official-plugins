@@ -154,7 +154,7 @@ function channelMaterials(id,game,screen,refresh){
     }
     if(saved.cover||saved.icon)panel.append(button('打开素材文件夹',()=>request({reveal:true}),{image:'folder'}));
     panel.append(miniText(dy?'本机保存后，使用 CLI 上传新作品时会自动通过 --cover 附带；手动上传时也可直接从文件夹选用。':'素材只保存在本机，需到平台后台上传。'),
-      row(el('a',{href:spec.url,target:'_blank',rel:'noopener noreferrer'},bili?'Toy 发布平台 ↗':dy?'抖音小站门户 ↗':'小红书创作服务平台 ↗'),el('span',{class:'grow'}),trialBtn('让 Cindy 制作素材草稿',()=>askCindy(id,'cover'))));
+      row(el('a',{href:spec.url,rel:'noopener noreferrer'},bili?'Toy 发布平台 ↗':dy?'抖音小站门户 ↗':'小红书创作服务平台 ↗'),el('span',{class:'grow'}),trialBtn('让 Cindy 制作素材草稿',()=>askCindy(id,'cover'))));
     return [panel];
   }
   let previewLoading=null;
@@ -172,7 +172,7 @@ function channelLinks(id){
   const links=id==='bilibili'?[['Toy 发布平台',channelArt[id].url],['开发者 FAQ','https://www.bilibili.com/opus/1241171666570051585'],['SDK 和 CLI','https://www.bilibili.com/toy/publish/sdk']]:
     id==='douyin'?[['抖音小站门户',channelArt[id].url],['CLI 安装指南','https://creator.douyin.com/doubridge/interact_bridge_cli/install.md'],['使用手册','https://creator.douyin.com/doubridge/portal/guide'],['资格申请问卷','https://wj.toutiao.com/q/v2/7714997696545046591/tq44Q4V1/414b/#/']]:
     [['创作服务平台',channelArt[id].url],['窗口规范','https://miniapp-sandbox.xiaohongshu.com/minitool/guide/docs/platform-api-window-info'],['权限公告','https://miniapp-sandbox.xiaohongshu.com/minitool/guide/docs/notice-permission-check']];
-  return el('nav',{class:'channel-links','aria-label':'平台资料'},...links.map(([name,href])=>el('a',{href,target:'_blank',rel:'noopener noreferrer'},name+' ↗')));
+  return el('nav',{class:'channel-links','aria-label':'平台资料'},...links.map(([name,href])=>el('a',{href,rel:'noopener noreferrer'},name+' ↗')));
 }
 function channelGuide(id){
   const docs='https://miniapp-sandbox.xiaohongshu.com/minitool/guide/docs/';

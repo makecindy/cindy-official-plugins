@@ -10,6 +10,7 @@ const CONSOLE = 'https://creator.douyin.com/doubridge';
 const APPLY_URL = 'https://wj.toutiao.com/q/v2/7714997696545046591/tq44Q4V1/414b/#/';
 const LOGIN = /还没登录|未登录|登录已失效|重新登录|请先登录|AUTH_REQUIRED|NOT_LOGGED_IN|login\s+--json/i;
 const DENIED = /40380|尚未开通|未开通|邀请码|使用资格|access_granted.*false/i;
+const SELF_UPDATED = /已自动更新|原命令还没有执行|自动更新：/;
 const MAX_ZIP = 50_000_000;
 const MAX_UNPACKED = 256 * MB;
 const MAX_FILES = 10_000;
@@ -17,6 +18,27 @@ const MAX_FILES = 10_000;
 const link = (value) => (typeof value === 'string' && /^https:\/\//.test(value) ? value : null);
 const statusCodeOf = (json) => String(json?.status_code ?? json?.code ?? json?.error?.code ?? '');
 const isDenied = (res) => statusCodeOf(res.json) === '40380' || res.json?.access_granted === false || DENIED.test(`${messageOf(res)}\n${res.stdout || ''}\n${res.stderr || ''}`);
+const isSelfUpdated = (res) => Boolean(
+  res && res.code === 3 && (
+    Array.isArray(res.json?.skills_updated)
+    || res.json?.exit_code === 3
+    || SELF_UPDATED.test(`${messageOf(res)}\n${res.stdout || ''}\n${res.stderr || ''}`)
+  ),
+);
+const isUpdateStalled = (res) => Boolean(
+  res && (res.timedOut || res.code === 3) && (
+    isSelfUpdated(res)
+    || SELF_UPDATED.test(`${res.stdout || ''}\n${res.stderr || ''}\n${messageOf(res)}`)
+  ),
+);
+
+async function runDouyin(tool, args, opts = {}) {
+  const first = await run(tool, args, { timeoutMs: 90_000, ...opts });
+  if (isSelfUpdated(first)) {
+    return run(tool, args, { timeoutMs: 90_000, ...opts });
+  }
+  return first;
+}
 
 function uploadArgs({ config, pkg, title, coverPath }) {
   const args = ['upload', pkg.path, '--json'];
@@ -81,8 +103,12 @@ module.exports = {
     return resolveTool('douyin-interact-bridge-cli', extra);
   },
 
+  runCli: runDouyin,
+  isSelfUpdated,
+  isUpdateStalled,
+
   async status(tool) {
-    const res = await run(tool, ['auth', 'status', '--require-access', '--json']);
+    const res = await runDouyin(tool, ['auth', 'status', '--require-access', '--json'], { timeoutMs: 90_000 });
     const data = res.json?.data || res.json;
     if (data?.logged_in === true) {
       if (isDenied(res)) {
@@ -111,6 +137,13 @@ module.exports = {
           url: APPLY_URL,
           label: '申请抖音小站资格',
         },
+      };
+    }
+    if (isUpdateStalled(res) || res.code === 3) {
+      return {
+        loggedIn: null,
+        needsUpgrade: true,
+        detail: '抖音小站官方工具正在同步组件或版本过低（退出码 3），可直接在插件内点击「升级官方工具」后重试。',
       };
     }
     const msg = messageOf(res);
@@ -202,7 +235,7 @@ module.exports = {
         verification: 'unconfirmed',
       };
     }
-    const result = await run(tool, ['check', pkg.path, '--json'], { timeoutMs: 60_000 });
+    const result = await runDouyin(tool, ['check', pkg.path, '--json'], { timeoutMs: 120_000 });
     const data = result.json?.data || result.json;
     if (isDenied(result)) {
       return {
@@ -218,6 +251,14 @@ module.exports = {
         verification: 'unconfirmed',
       };
     }
+    if (isUpdateStalled(result) || result.code === 3) {
+      return {
+        issues: [issue('warn', 'official-skipped', '抖音官方 CLI 需要更新或环境未就绪', '抖音小站 CLI 正在同步更新组件或版本过低（退出码 3），本次仅完成本地检查；这不是游戏代码错误，可在插件内一键升级官方工具后重试。')],
+        direct: false,
+        verification: 'unconfirmed',
+        needsUpgrade: true,
+      };
+    }
     if (result.code === 0 && data?.ok !== false && result.json?.ok !== false) {
       return { issues: parseOfficialWarnings(result), direct: true, verification: 'passed' };
     }
@@ -230,7 +271,13 @@ module.exports = {
       label: '上传到抖音小站',
       done: '已上传调试包',
       confirm: ({ account, config, title }) => ({
-        body: `将用抖音账号“${account}”把《${title}》上传到抖音小站用于真机预览。${config.workId ? `会更新草稿任务 ${config.workId}。` : ''}这一步不会正式投稿。`,
+        body: [
+          `作品：《${title}》`,
+          `账号：${account}`,
+          `操作：${config.workId ? `更新草稿任务 ${config.workId}` : '上传调试包用于抖音 App 真机预览'}`,
+          '',
+          '这一步不会正式投稿。',
+        ].join('\n'),
         confirmText: '上传调试包',
       }),
       command: (ctx) => ({ args: uploadArgs(ctx), timeoutMs: 720_000 }),
@@ -265,7 +312,13 @@ module.exports = {
       needs: 'upload',
       acceptCodes: [0, 7],
       confirm: ({ account, config, title }) => ({
-        body: `将用抖音账号“${account}”为《${title}》${config.workId ? `（任务 ${config.workId}）` : ''}打开抖音小站投稿页。注意：每个作品仅可投稿一次，投稿后不可覆盖更新。你已经完成真机预览了吗？`,
+        body: [
+          `作品：《${title}》${config.workId ? `（任务 ${config.workId}）` : ''}`,
+          `账号：${account}`,
+          '操作：打开抖音小站官方投稿页',
+          '',
+          '注意：每个作品仅可投稿一次，投稿后不可覆盖更新。请确认已完成真机预览。',
+        ].join('\n'),
         confirmText: '打开投稿页',
         danger: true,
       }),

@@ -45,9 +45,22 @@ function openRedPublish(gameKey,embedded=null) {
     if(!live())return;
     const portalNode=embedded
       ?button('打开小红书创作后台 ↗',()=>embedded.portal())
-      :el('a',{class:'button',href:channelArt.xiaohongshu.url,target:'_blank',rel:'noopener noreferrer'},'打开小红书创作后台 ↗');
-    show(el('h3',{},'暂未连接'),text(e.message),e.code==='NO_TOOL'?primary('让 Cindy 安装',()=>askCindy('xiaohongshu','install')):primary('重新连接',()=>connect(false,false,true)),
-      portalNode,button('返回',()=>dialog.close()));
+      :el('a',{class:'button',href:channelArt.xiaohongshu.url,rel:'noopener noreferrer'},'打开小红书创作后台 ↗');
+    const actionNode=e.code==='NO_TOOL'
+      ?primary('一键安装官方工具',async()=>{
+        show(el('h3',{},'正在安装小红书官方工具…'),text('正在从 npm 官方源安装 @skillbuilder/minitool-cli，完成后会自动继续连接。'));
+        try{
+          if(embedded) await request('redInstall',{},240000);
+          else await call('installTool',{platform:'xiaohongshu'},{timeout:240000});
+          return connect(false,false,true);
+        }catch(err){
+          if(!live())return;
+          if(err?.code==='CANCELLED')return retry(e);
+          retry(err);
+        }
+      })
+      :primary('重新连接',()=>connect(false,false,true));
+    show(el('h3',{},'暂未连接'),text(e.message),actionNode,portalNode,button('返回',()=>dialog.close()));
   }
   async function connect(switchAccount=false,editVersion=false,explicit=false){
     const seq=++generation;
@@ -84,7 +97,7 @@ function openRedPublish(gameKey,embedded=null) {
             const authBtn=r.authUrl
               ?(embedded
                 ?primary('无法扫码？打开小红书授权页 ↗',()=>embedded.openAuth(r.authUrl))
-                :el('a',{class:'button primary',href:r.authUrl,target:'_blank',rel:'noopener noreferrer'},'直接打开小红书授权页 ↗'))
+                :el('a',{class:'button primary',href:r.authUrl,rel:'noopener noreferrer'},'直接打开小红书授权页 ↗'))
               :'';
             const copyBtn=r.userCode&&navigator.clipboard?.writeText
               ?button('复制授权码',async()=>{await navigator.clipboard.writeText(r.userCode);notice.textContent='已复制终端授权码：'+r.userCode;})
@@ -336,7 +349,22 @@ function openRedPublish(gameKey,embedded=null) {
       }catch(e){
         if(!live())return;
         if(['ACCOUNT_CHANGED','EXPIRED','NO_LOGIN'].includes(e.code))return retry(e);
-        edit();if(e.code!=='CANCELLED')notice.textContent=e.message;
+        edit();
+        if(e.code!=='CANCELLED'){
+          const msg=String(e.message||'提交未完成，请重试。');
+          if(/9003|实名认证/.test(msg)){
+            const portalBtn=embedded
+              ?button('打开小红书创作后台 ↗',()=>embedded.portal(),{kind:'link'})
+              :el('a',{class:'button link',href:channelArt.xiaohongshu.url,rel:'noopener noreferrer'},'打开小红书创作后台 ↗');
+            notice.replaceChildren(
+              el('span',{},msg),
+              el('div',{class:'red-row',style:'margin-top:6px;gap:8px;flex-wrap:wrap'},
+                button('切换已实名账号',()=>connect(true,false,true)),
+                portalBtn));
+          }else{
+            notice.textContent=msg;
+          }
+        }
       }
       finally{busy=false;}
     }

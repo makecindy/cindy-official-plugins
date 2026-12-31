@@ -158,7 +158,13 @@ module.exports = {
     confirm: ({ account, title, bound, config }) => {
       const review = config?.submitReview === 'review';
       return {
-        body: `用账号“${account}”把《${title}》${bound ? '的新版本发布到原作品' : '作为新作品发布'}到 TapTap Play${review ? '，并在基础检查通过后自动提交推荐评审' : ''}。没有草稿：通过基础检查后会立即公开，所有人都能玩到。`,
+        body: [
+          `作品：《${title}》`,
+          `账号：${account}`,
+          `方式：${bound ? '更新原作品' : '作为新作品发布'}到 TapTap Play${review ? ' · 自动提交推荐评审' : ''}`,
+          '',
+          '注意：TapTap Play 没有草稿，通过基础检查后会立即公开，所有人都能玩到。',
+        ].join('\n'),
         confirmText: review ? '公开并送审' : '公开发布',
         danger: true,
       };
