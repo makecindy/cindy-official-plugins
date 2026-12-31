@@ -21,6 +21,7 @@ function openRedPublish(gameKey,embedded=null) {
   const request=(name,args={},timeout=135000)=>call(name,{...args,gameKey,flow},{timeout});
   const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const text=s=>el('p',{class:'red-muted'},s);
+  const shortAccount=s=>/^[a-zA-Z0-9_-]{20,}$/.test(String(s||''))?`${s.slice(0,6)}…${s.slice(-5)}`:String(s||'');
   const primary=(label,fn)=>button(label,fn,{kind:'primary'});
   const show=(...nodes)=>{if(live()){notice.textContent='';body.replaceChildren(...nodes);body.scrollTop=0;footer.replaceChildren();}};
   let loginId=null, generation=0, flushDraft=async()=>{}, expiry=null;
@@ -60,7 +61,8 @@ function openRedPublish(gameKey,embedded=null) {
         }
       })
       :primary('重新连接',()=>connect(false,false,true));
-    show(el('h3',{},'暂未连接'),text(e.message),actionNode,portalNode,button('返回',()=>dialog.close()));
+    show(el('h3',{},'暂未连接'),text(e.message));
+    footer.append(button('返回',()=>dialog.close()),portalNode,actionNode);
   }
   async function connect(switchAccount=false,editVersion=false,explicit=false){
     const seq=++generation;
@@ -105,9 +107,9 @@ function openRedPublish(gameKey,embedded=null) {
             show(el('div',{class:'red-qr'},el('h3',{},'用小红书 App 扫码或直接打开授权页'),
               el('img',{src:r.image,alt:'本次登录二维码'}),text('手机提示输入终端授权码时，输入下面的代码。'),
               el('strong',{},r.userCode),expiry.node,
-              authBtn,copyBtn,
-              embedded?text('登录后会自动核对作品并在这条对话里跟进，无需回复。'):'',
-              button('重新获取二维码',()=>connect(false,editVersion,true))));
+              authBtn,
+              el('div',{class:'red-qr-actions'},copyBtn,button('重新获取二维码',()=>connect(false,editVersion,true),{kind:'link'})),
+              embedded?text('登录后会自动核对作品并在这条对话里跟进，无需回复。'):''));
           }
           await pause(1100);
         }
@@ -152,7 +154,7 @@ function openRedPublish(gameKey,embedded=null) {
       if(!live())return;
       const names={reviewing:'审核中',live:'已上线',approved:'审核通过，等待上线',rejected:'审核未通过',withdrawn:'已撤回',offline:'已下架',pending:'等待平台更新',different:'平台版本与提审版本不同'};
       load(true);
-      const box=el('div',{class:'red-result'},el('small',{},f.account+' · '+r.appName),el('h3',{},names[r.phase]||names.pending),
+      const box=el('div',{class:'red-result'},el('small',{title:f.account},shortAccount(f.account)+' · '+r.appName),el('h3',{},names[r.phase]||names.pending),
         text('提审版本 '+r.version+' · 平台版本 '+(r.currentVersion||'暂未返回')),text('作品编号 '+appId));
       show(box);
       if(embedded){
@@ -177,7 +179,7 @@ function openRedPublish(gameKey,embedded=null) {
       if(opts.some(([v])=>v===value))node.value=value;
       return node;
     };
-    const account=el('div',{class:'red-row red-account'},el('b',{},f.account),saved,
+    const account=el('div',{class:'red-row red-account'},el('b',{title:f.account},shortAccount(f.account)),saved,
       d.appId?button('上次提审',async()=>{await flushDraft();return reviewStatus(f,art,d.appId);},{kind:'link'}):'',button('切换账号',()=>connect(true),{kind:'link'}));
     const apps=f.apps, existing=apps.find(a=>a.appId===(draft?.appId??d.appId));
     const sameName=apps.filter(a=>a.appName===game.title);

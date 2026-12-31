@@ -426,8 +426,9 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
       +(['xiaohongshu','itch'].includes(id)?'':'data-ghost-restore-workspace ')+'data-ghost-pending-label="处理中" aria-label="'+cardText(label)+'" style="'+CARD_BTN+(isPri?CARD_PRI:CARD_SEC)+'">'
       +refreshIcon+cardText(label)+'</button>';
   };
+  let loginCheck=null;
   if(command==='refresh' && ['bilibili','douyin','taptap'].includes(variant)){
-    try{ await worker('loginStatus',{session,platform:variant,checkNow:true}); }catch{}
+    try{ loginCheck=await worker('loginStatus',{session,platform:variant,checkNow:true}); }catch{}
   }
   let state=await read(command==='refresh');
   if(variant==='original'){
@@ -455,6 +456,10 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
   const params={session,platform:variant,gameKey:expectedKey};
   let note='';
   let activeLogin=null;
+  let blockedLogin=loginCheck?.state==='blocked'?loginCheck:null;
+  if(command==='refresh' && loginCheck?.state==='failed' && loginCheck.error){
+    note=loginCheck.error;
+  }
   if(command!=='show'&&command!=='refresh'){
     const step=[p.next,p.alternate].find(item=>item&&releaseCode(item)===command);
     if(!step)note='发布状态有变化，请查看最新一步。';
@@ -463,6 +468,9 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
         const loginRes=await worker('loginStart',{session,platform:variant,openBrowser:false});
         if(loginRes?.state==='done'){
           note=p.name+' 登录成功，已刷新状态。';
+        }else if(loginRes?.state==='blocked'){
+          blockedLogin=loginRes;
+          note=loginRes.error||'当前账号未开通官方 CLI 权限。';
         }else if(loginRes?.url){
           activeLogin=loginRes;
           note='请点下方按钮直接打开 '+p.name+' 官方授权页完成登录'+(loginRes.userCode?'（核对码：'+loginRes.userCode+'）':'')+'，完成后点「我已登录，刷新」。';
@@ -484,8 +492,8 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
         note=p.name+(step.kind==='upgrade'?' 官方工具已升级，状态已刷新。':' 官方工具已安装，请继续下一步。');
       }else if(step.kind==='build')await worker('build',params);
       else if(step.kind==='export'){
-        await worker('export',params);
-        note=variant==='itch'?'已导出 itch.io HTML5 ZIP，尚未上传。':variant==='douyin'?'ZIP 已导出到电脑，请前往抖音小站门户手动上传。':'ZIP 已导出到电脑，请在小红书后台导入。';
+        await worker('export',{...params,digest:p.digest});
+        note=variant==='itch'?'已导出 itch.io HTML5 ZIP，尚未上传。':variant==='douyin'?'ZIP 已导出到电脑，请前往抖音小站门户手动上传。':variant==='bilibili'?'Toy ZIP 已导出到电脑，可前往 B 站 Toy 发布后台手动上传。':'ZIP 已导出到电脑，请在小红书后台导入。';
       }else if(step.kind==='action'){
         await publish({...params,step:step.step},mobilePageId);
         note='已开始处理，稍后点刷新查看结果。';
@@ -502,18 +510,26 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
   const t=CARD_THEMES[variant]||CARD_THEMES.taptap;
   const actions=[];
   const linkedUrls=new Set();
-  if(activeLogin?.url&&/^https:\/\//i.test(activeLogin.url)){
+  const hasLoginBanner=Boolean(activeLogin?.url||blockedLogin);
+  if(blockedLogin){
+    if(!note)note=blockedLogin.error||'当前账号未开通官方 CLI 权限。';
+    if(typeof blockedLogin.applyUrl==='string'&&/^https:\/\//i.test(blockedLogin.applyUrl)){
+      linkedUrls.add(blockedLogin.applyUrl);
+      actions.push('<a data-ghost-link="'+cardText(blockedLogin.applyUrl)+'" data-ghost-primary style="'+CARD_BTN+CARD_PRI+'">'+cardText(blockedLogin.applyLabel||cl('applyAccess'))+'<span data-ghost-icon="external-link" style="display:inline-flex;width:12px;height:12px;color:currentColor">↗</span></a>');
+    }
+    actions.push(button(variant,'login','切换账号重登',false));
+  }else if(activeLogin?.url&&/^https:\/\//i.test(activeLogin.url)){
     linkedUrls.add(activeLogin.url);
     actions.push('<a data-ghost-link="'+cardText(activeLogin.url)+'" data-ghost-primary style="'+CARD_BTN+CARD_PRI+'">'+cardText(cl('openLoginPage'))+'<span data-ghost-icon="external-link" style="display:inline-flex;width:12px;height:12px;color:currentColor">↗</span></a>');
     actions.push(button(variant,'refresh',cl('checkLogin'),false));
   }
   for(const step of [p.next,p.alternate]){
     if(!step)continue;
-    if(activeLogin?.url && step.kind==='login')continue;
+    if(hasLoginBanner && step.kind==='login')continue;
     if(step.kind==='link'){
       if(typeof step.url==='string'&&/^https:\/\//i.test(step.url)&&!linkedUrls.has(step.url)){
         linkedUrls.add(step.url);
-        const isPri=step===p.next&&!activeLogin;
+        const isPri=step===p.next&&!hasLoginBanner;
         const lbl=step.label||cl('applyAccess');
         actions.push('<a data-ghost-link="'+cardText(step.url)+'"'+(isPri?' data-ghost-primary':'')+' style="'+CARD_BTN+(isPri?CARD_PRI:CARD_SEC)+'">'+cardText(lbl)+'<span data-ghost-icon="external-link" style="display:inline-flex;width:12px;height:12px;color:'+(isPri?'currentColor':'var(--text-tertiary)')+'">↗</span></a>');
       }
@@ -521,7 +537,7 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
     }
     if(!['build','action','follow','cindy','export','red','login','install','upgrade'].includes(step.kind))continue;
     const label=step.kind==='red'?(p.workId?cl('viewReview'):cl('publishInChat')):step.kind==='build'?cl('packageRelease'):step.kind==='export'?cl('exportZipPc'):step.label;
-    actions.push(button(variant,releaseCode(step),label,step===p.next&&!activeLogin));
+    actions.push(button(variant,releaseCode(step),label,step===p.next&&!hasLoginBanner));
   }
   if(p.url&&/^https:\/\//i.test(p.url)&&!linkedUrls.has(p.url)){
     linkedUrls.add(p.url);

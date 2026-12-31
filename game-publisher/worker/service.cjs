@@ -902,7 +902,7 @@ class Service {
       if(!status.loggedIn)return result('todo','登录小红书',next,{...extra,detail:'扫码后继续，不需要打开浏览器。'});
       return result('ready','可以发布到小红书',next,{...extra,detail:'确认资料后自动打包、上传并提交审核。'});
     }
-    if (needTool) return { ...install(), issues: plan.issues };
+    if (needTool) return { ...install(), issues: plan.issues, ...(platform.supportsExport ? { alternate: { kind: 'export', step: 'export', label: '导出 ZIP' } } : {}) };
     if (platform.id === 'douyin' && !status.installed && !build) {
       return {
         ...install(),
@@ -918,11 +918,23 @@ class Service {
         alternate: platform.supportsExport ? { kind: 'export', step: 'export', label: '导出 ZIP' } : null,
       });
     }
-    if (status.blocked && !platform.toolOptional) return result('warn', '账号还没开通', { kind: 'link', url: status.blocked.url, label: status.blocked.label }, { detail: status.blocked.text, issues: plan.issues });
+    if (status.blocked && !platform.toolOptional) {
+      return result('warn', '账号还没开通', { kind: 'link', url: status.blocked.url, label: status.blocked.label }, {
+        detail: status.blocked.text,
+        issues: plan.issues,
+        ...(platform.supportsExport ? { alternate: { kind: 'export', step: 'export', label: '导出 ZIP' } } : {}),
+      });
+    }
     const loginNeeded = !platform.toolOptional || status.loggedIn;
     const canDirectLogin = ['bilibili', 'taptap', 'douyin'].includes(platform.id) && status.installed && status.loggedIn === false && !status.blocked;
     if (loginNeeded && status.loggedIn === false) {
-      return result('todo', '还没有登录', canDirectLogin ? { kind: 'login', label: `登录 ${platform.name}` } : cindy('login', '让 Cindy 打开登录页'), { detail: '点击直接打开官方授权页（支持浏览器直登或手机扫码），密码不会经过这个插件。', issues: plan.issues });
+      return result('todo', '还没有登录', canDirectLogin ? { kind: 'login', label: `登录 ${platform.name}` } : cindy('login', '让 Cindy 打开登录页'), {
+        detail: platform.supportsExport
+          ? '点击直接打开官方授权页（支持浏览器直登或手机扫码），密码不会经过这个插件；也可以先导出 ZIP 到平台后台手动上传。'
+          : '点击直接打开官方授权页（支持浏览器直登或手机扫码），密码不会经过这个插件。',
+        issues: plan.issues,
+        ...(platform.supportsExport ? { alternate: { kind: 'export', step: 'export', label: '导出 ZIP' } } : {}),
+      });
     }
     if (canDirectLogin && !build) {
       return result('todo', '还没有登录', { kind: 'login', label: `登录${platform.name}` }, { detail: '点击直接打开官方授权页（支持浏览器直登或手机扫码），登录后可一键直传与生成真机预览码；也可先导出 ZIP 到后台手动上传。', issues: plan.issues, alternate: platform.supportsExport ? { kind: 'export', step: 'export', label: '导出 ZIP' } : null });
@@ -1465,6 +1477,9 @@ class Service {
       taskId ? execDy(status.tool, ['status', ...(buildDir ? [buildDir] : []), '--task', taskId, '--json'], { timeoutMs: 90_000 }) : Promise.resolve(null),
       wantQr && taskId ? execDy(status.tool, ['real-device-preview', taskId, '--mode', 'preview', '--json'], { timeoutMs: 90_000 }) : Promise.resolve(null),
     ]);
+    if ([listRes, statusRes, qrRes].some((r) => r && platform.isUpdateStalled?.(r))) {
+      return { state: 'upgrade', message: '抖音小站官方工具刚触发自更新或版本未同步，请点击「一键升级官方工具」后刷新。', consoleUrl: platform.consoleUrl };
+    }
     const expired = [listRes, statusRes, qrRes].some((r) => r && (r.code === 4 || platform.loginPattern.test(T.messageOf(r))));
     if (expired) {
       this.statuses.delete(this.statusKey('douyin', game.dir));
@@ -1683,6 +1698,10 @@ class Service {
     this.platform(platform);
     const game = this.current(session);
     const job = this.logins.get(platform);
+    if (job?.state === 'blocked') {
+      this.logins.delete(platform);
+      return this.loginView(platform, job);
+    }
     if (checkNow || job?.state === 'done') {
       const st = await this.status(platform, true, game?.dir);
       if (st.loggedIn === true || st.blocked) {
@@ -1747,7 +1766,7 @@ class Service {
       const game = session ? this.current(session) : null;
       if (game && platform === 'douyin') {
         this.updateRecord(game, 'douyin', (item) => {
-          if (item.build?.needsUpgrade) delete item.build.needsUpgrade;
+          if (item.build?.needsUpgrade) delete item.build;
         });
       }
       const status = await this.status(platform, true, game?.dir);

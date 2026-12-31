@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const T = require('./tools.cjs');
 const { UserError } = require('./files.cjs');
+const douyin = require('../platforms/douyin.cjs');
 
 const LOGIN_TIMEOUT_MS = 300_000;
 const START_URL_TIMEOUT_MS = 12_000;
@@ -287,8 +288,8 @@ function startDouyinLogin(tool, { force = false, onStateChange } = {}) {
         onStateChange?.('done');
         return;
       }
-      if (r.code === 7 || r.json?.status === 'pending') continue;
-      const check = await T.run(tool, ['auth', 'status', '--require-access', '--json'], { timeoutMs: 15_000 });
+      if (r.code === 7 || r.json?.status === 'pending' || douyin.isSelfUpdated({ code: r.code, stdout: r.out, stderr: r.err, json: r.json })) continue;
+      const check = await douyin.runCli(tool, ['auth', 'status', '--require-access', '--json'], { timeoutMs: 90_000 });
       const data = check.json?.data || check.json;
       if (data?.logged_in === true || String(check.json?.status_code ?? check.json?.code ?? '') === '40380') {
         clearTimeout(overallTimer);
@@ -299,7 +300,9 @@ function startDouyinLogin(tool, { force = false, onStateChange } = {}) {
       }
       clearTimeout(overallTimer);
       job.state = 'failed';
-      job.error = T.messageOf(r) || '抖音小站授权未完成或已过期，请重新登录。';
+      job.error = douyin.isUpdateStalled(check)
+        ? '抖音小站官方工具刚触发自更新，请点击「一键升级官方工具」或重新登录。'
+        : (T.messageOf(r) || '抖音小站授权未完成或已过期，请重新登录。');
       onStateChange?.('failed');
       return;
     }
@@ -312,8 +315,13 @@ function startDouyinLogin(tool, { force = false, onStateChange } = {}) {
 
   job.started = (async () => {
     const args = ['login', '--no-open', '--json', ...(force ? ['--force'] : [])];
-    const res = await T.run(tool, args, { timeoutMs: 30_000 });
+    const res = await douyin.runCli(tool, args, { timeoutMs: 90_000 });
     if (cancelled) throw new UserError('已取消抖音小站登录。', 'CANCELLED');
+    if (douyin.isUpdateStalled(res)) {
+      job.state = 'failed';
+      job.error = '抖音小站官方工具刚触发自更新或版本未同步，请点击「一键升级官方工具」或稍后重试。';
+      throw new UserError(job.error, 'NEEDS_UPGRADE');
+    }
     const data = res.json?.data || res.json;
     if (res.code === 0 && (data?.ok === true || data?.logged_in === true) && data?.status !== 'pending') {
       job.state = 'done';

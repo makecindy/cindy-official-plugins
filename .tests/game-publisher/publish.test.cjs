@@ -3592,3 +3592,141 @@ test('B 站 OAuth 登录遇到 TOY_AUTH_DENIED 时准确识别白名单未开通
     fs.rmSync(binDir,{recursive:true,force:true});
   }
 });
+
+test('B 站未装/未登/白名单受阻均支持离线导出 ZIP，且手机卡片刷新保留 TOY_AUTH_DENIED 权限入口并修正导出文案',async()=>{
+  install([]);
+  const game=service.current(S);
+  await service.status('bilibili',true,game.dir);
+  const vNoTool=service.view(game,service.platform('bilibili'));
+  assert.equal(vNoTool.next.kind,'install');
+  assert.equal(vNoTool.alternate?.kind,'export');
+
+  install(['toy']);
+  setMode({toy:{anonymous:true}});
+  await service.status('bilibili',true,game.dir);
+  const vUnlogged=service.view(game,service.platform('bilibili'));
+  assert.equal(vUnlogged.next.kind,'login');
+  assert.equal(vUnlogged.alternate?.kind,'export');
+
+  setMode({toy:{denied:true}});
+  await service.status('bilibili',true,game.dir);
+  const vBlocked=service.view(game,service.platform('bilibili'));
+  assert.equal(vBlocked.next.kind,'link');
+  assert.equal(vBlocked.alternate?.kind,'export');
+
+  const mainSrc=fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8');
+  const sent=[];
+  const exportCalls=[];
+  const unloggedState=await service.state(S);
+  const biliState={
+    ...unloggedState,
+    platforms:unloggedState.platforms.map(p=>p.id==='bilibili'?vUnlogged:p),
+  };
+  let loginStatusReply={
+    state:'blocked',
+    platform:'bilibili',
+    code:'TOY_AUTH_DENIED',
+    applyUrl:'https://www.bilibili.com/toy/intro',
+    applyLabel:'申请 B 站 Toy 权限',
+    error:'当前 B 站账号未在 Toy CLI 白名单内（TOY_AUTH_DENIED）',
+  };
+  const {releaseCard}=require('node:vm').runInNewContext(mainSrc+'\n;({releaseCard})',{
+    cindy:{
+      onHostMessage(){},
+      send:m=>sent.push(m),
+      request:async()=>({ok:true,context:{uiLocale:'zh-CN',theme:'light'}}),
+      taskView:async()=>({ok:true}),
+      node:{request:async({method,params})=>{
+        if(method==='state')return {ok:true,result:{ok:true,value:biliState}};
+        if(method==='loginStatus')return {ok:true,result:{ok:true,value:loginStatusReply}};
+        if(method==='export'){
+          exportCalls.push(params);
+          return {ok:true,result:{ok:true,value:{file:'/tmp/Toy-game.zip',bytes:1024}}};
+        }
+        return {ok:true,result:{ok:true,value:{}}};
+      }},
+    },
+    crypto:require('node:crypto'),
+    BroadcastChannel:class{postMessage(){}},
+    setTimeout(){},
+  });
+
+  await releaseCard({sessionId:S,callId:'bili-refresh-blocked'},'bilibili',game.key,'refresh');
+  const blockedCard=sent.filter(m=>m.type==='card-update').at(-1);
+  assert.ok(blockedCard.html.includes('TOY_AUTH_DENIED'));
+  assert.ok(blockedCard.html.includes('data-ghost-link="https://www.bilibili.com/toy/intro" data-ghost-primary'));
+  assert.ok(blockedCard.html.includes('切换账号重登'));
+  assert.ok(!blockedCard.html.includes('登录 B 站'));
+
+  await releaseCard({sessionId:S,callId:'bili-export-card'},'bilibili',game.key,'export');
+  assert.equal(exportCalls.length,1);
+  assert.equal(exportCalls[0].digest,vUnlogged.digest);
+  const exportedCard=sent.filter(m=>m.type==='card-update').at(-1);
+  assert.ok(exportedCard.html.includes('B 站 Toy'));
+  assert.ok(!exportedCard.html.includes('小红书后台导入'));
+});
+
+test('抖音 OAuth 登录遇退出码 3 自动更新静默重试拿链接；持续自更新阻断则返回升级指引并清理升级后脏构建',async()=>{
+  const binDir=fs.mkdtempSync(path.join(os.tmpdir(),'gp-dy-login-retry-'));
+  const flagFile=path.join(binDir,'once.flag');
+  const dyBin=path.join(binDir,'douyin-interact-bridge-cli');
+  const script=`#!${process.execPath}
+const fs=require('node:fs');
+const a=process.argv.slice(2);
+if(a[0]==='login'){
+  if(!fs.existsSync(${JSON.stringify(flagFile)})){
+    fs.writeFileSync(${JSON.stringify(flagFile)},'1');
+    console.log(JSON.stringify({ok:false,exit_code:3,skills_updated:['douyin-interact-bridge-skill'],message:'自动更新：本机的 skill 不是最新版本，下载替换中'}));
+    process.exit(3);
+  }
+  console.log(JSON.stringify({ok:true,status:'pending',url:'https://creator.douyin.com/doubridge/login?code=retry-ok',expires_at:Date.now()+180000}));
+  process.exit(0);
+}
+if(a[0]==='auth'&&a[1]==='wait'){process.exit(7);}
+if(a[0]==='auth'&&a[1]==='status'){console.log(JSON.stringify({ok:true,logged_in:false}));process.exit(0);}
+if(a[0]==='list'){console.log(JSON.stringify({ok:false,exit_code:3,message:'自动更新：原命令还没有执行'}));process.exit(3);}
+process.exit(0);
+`;
+  fs.writeFileSync(dyBin,script,{mode:0o755});
+  const prevPath=process.env.PATH;
+  process.env.PATH=`${binDir}${path.delimiter}${prevPath}`;
+  const s=new Service({open:()=>{},openUrl:()=>true,installTool:async()=>({ok:true,platform:'douyin',mode:'upgrade',toolName:'抖音小站官方工具',path:dyBin})});
+  try{
+    s.bind(S,dir);
+    const r=await s.startLogin(S,{platform:'douyin',openBrowser:false});
+    assert.equal(r.state,'pending');
+    assert.equal(r.url,'https://creator.douyin.com/doubridge/login?code=retry-ok');
+    s.cancelLogin(S,{platform:'douyin'});
+
+    // 升级后旧 needsUpgrade 脏构建必须整体清掉，不再残留 failed build
+    const g=s.current(S);
+    s.updateRecord(g,'douyin',(item)=>{
+      item.build={id:'old-up',needsUpgrade:true,verification:'failed',issues:[{level:'error',id:'official',title:'x',detail:'y'}]};
+    });
+    const prep=s.prepareToolInstall(S,{platform:'douyin',upgrade:true});
+    await s.runToolInstall(S,prep.ticket);
+    assert.equal(s.record(g).platforms.douyin.build,undefined);
+  }finally{
+    await s.close();
+    process.env.PATH=prevPath;
+    fs.rmSync(binDir,{recursive:true,force:true});
+  }
+});
+
+test('工作台与弹窗交互去重与样式契约：抖音详情不双渲染登录框、数据门禁去重、小红书弹窗按钮与长 ID 规范',()=>{
+  const taskSrc=fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/task.js'),'utf8');
+  const trialSrc=fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/trial.js'),'utf8');
+  const redJs=fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/red-publish.js'),'utf8');
+  const redCss=fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/red-publish.css'),'utf8');
+
+  assert.match(taskSrc,/douyinCloudPanel\(\{\s*inDetail:\s*true\s*\}\)/);
+  assert.match(taskSrc,/if\s*\(inDetail\s*&&\s*c\.loaded\s*&&\s*\['no-tool',\s*'upgrade',\s*'blocked',\s*'login'\]\.includes\(c\.state\)\)\s*return\s*''/);
+  assert.match(taskSrc,/const\s+hideAction\s*=\s*show\[1\]\?\.\[1\]\s*===\s*'direct-login'\s*&&\s*gateLoginActive/);
+  assert.match(taskSrc,/if\(id==='xiaohongshu'\)await call\('build'/);
+  assert.match(taskSrc,/const\s+digest\s*=\s*p\.digest\s*\|\|\s*plat\?\.digest/);
+  assert.match(trialSrc,/const\s+kind=actionKind\|\|platformOf\(target\)\?\.next\?\.kind/);
+  assert.match(trialSrc,/kind==='export'\?'正在导出 ZIP…'/);
+  assert.match(redCss,/\.red-publish\s+button\.primary,\.red-publish\s+a\.button\.primary/);
+  assert.match(redJs,/shortAccount\(f\.account\)/);
+  assert.match(redJs,/footer\.append\(button\('返回',\(\)=>dialog\.close\(\)\),portalNode,actionNode\)/);
+});

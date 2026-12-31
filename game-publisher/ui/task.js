@@ -123,7 +123,9 @@ function oauthLoginBox(p) {
       ? button('导出 ZIP', async () => {
         try {
           const gameKey = state?.game?.key;
-          await call('export', { platform: p.id, gameKey });
+          const plat = typeof platformOf === 'function' ? platformOf(p.id) : null;
+          const digest = p.digest || plat?.digest;
+          await call('export', { platform: p.id, gameKey, ...(digest ? { digest } : {}) });
           loginFlows.delete(p.id);
           toast('ZIP 已导出到电脑');
           await load(true);
@@ -551,9 +553,10 @@ function loadDouyinCloud({ qr = false, notify = false, refresh = false } = {}) {
     });
 }
 
-function douyinCloudPanel({ compact = false } = {}) {
+function douyinCloudPanel({ compact = false, inDetail = false } = {}) {
   if (!douyinCloud) loadDouyinCloud();
   const c = douyinCloud || { loading: true };
+  if (inDetail && c.loaded && ['no-tool', 'upgrade', 'blocked', 'login'].includes(c.state)) return '';
   const wrap = (body) => compact
     ? el('section', { class: 'inspect-group dy-cloud' },
       el('div', { class: 'trial-row' }, el('h3', {}, '云端进度与真机预览'), el('span', { class: 'grow' }), button(c.loading && !c.loadingQr ? '刷新中…' : '刷新', () => loadDouyinCloud({ notify: true, refresh: true }))),
@@ -587,11 +590,13 @@ function douyinCloudPanel({ compact = false } = {}) {
     ]);
   }
   if (c.state === 'login') {
+    const dyFlow = loginFlows.get('douyin');
+    const dyLoginActive = Boolean(dyFlow && ['starting', 'pending', 'failed', 'blocked'].includes(dyFlow.state));
     return wrap([
       el('p', { class: 'soft' }, '登录抖音小站工具后，可以直接查看云端处理进度、生成抖音 App 真机预览码，或绑定已上传的草稿。'),
       oauthLoginBox({ id: 'douyin', name: '抖音小站' }),
       el('div', { class: 'actions' },
-        button('登录抖音小站', () => beginDirectLogin('douyin'), { kind: 'primary' }),
+        !dyLoginActive ? button('登录抖音小站', () => beginDirectLogin('douyin'), { kind: 'primary' }) : '',
         c.consoleUrl ? el('a', { class: 'button', href: c.consoleUrl, rel: 'noopener noreferrer' }, '打开抖音小站门户 ↗') : ''),
     ]);
   }
@@ -911,7 +916,7 @@ async function runCheck() {
 }
 
 function platformActions(p, run = async work=>{await work();await load();}, gameKey=state.game.key) {
-  const act = (label, work, kind = 'primary') => button(label, () => run(work), { kind });
+  const act = (label, work, kind = 'primary', hint = '') => button(label, () => run(work, hint), { kind });
   const n = p.next;
   const id = p.id;
   const upload = (step) => () => call('publish', { platform: id, step, gameKey, openBrowser: true }, { timeout: 180_000 });
@@ -924,21 +929,22 @@ function platformActions(p, run = async work=>{await work();await load();}, game
   };
   const loginFlow = loginFlows.get(id);
   const loginActive = Boolean(loginFlow && ['starting', 'pending', 'failed', 'blocked'].includes(loginFlow.state));
+  const loginBlockedExport = loginFlow?.state === 'blocked' && (id === 'bilibili' || id === 'douyin');
   if (loginFlow?.state === 'blocked' && loginFlow.applyUrl) linked.add(loginFlow.applyUrl);
   if (n?.kind === 'red') out.push(button(n.label,()=>openRedPublish(gameKey),{kind:'primary'}));
   if (id==='xiaohongshu' && p.agentManagement==='on' && p.tone!=='busy') out.push(act('关闭项目管理',()=>call('redDisable',{gameKey}),''));
-  if (n?.kind === 'install') out.push(act(n.label, () => installPlatformTool(id)));
-  if (n?.kind === 'upgrade') out.push(act(n.label, () => installPlatformTool(id, { upgrade: true })));
+  if (n?.kind === 'install') out.push(act(n.label, () => installPlatformTool(id), 'primary', 'install'));
+  if (n?.kind === 'upgrade') out.push(act(n.label, () => installPlatformTool(id, { upgrade: true }), 'primary', 'upgrade'));
   if (n?.kind === 'login' && !loginActive) out.push(button(n.label, () => beginDirectLogin(id), { kind: 'primary' }));
   if (n?.kind === 'cindy') out.push(button(n.label, () => askCindy(id, n.task, n.task === 'fix' ? p.issues : undefined), { kind: 'primary' }));
-  if (n?.kind === 'build') out.push(act(n.label, () => call('build', { platform: id, gameKey }, { timeout: 150_000 })));
-  if (n?.kind === 'export') out.push(act(n.label, () => call('export', { platform: id, gameKey })));
+  if (n?.kind === 'build') out.push(act(n.label, () => call('build', { platform: id, gameKey }, { timeout: 150_000 }), 'primary', 'build'));
+  if (n?.kind === 'export') out.push(act(n.label, () => call('export', { platform: id, gameKey, ...(p.digest ? { digest: p.digest } : {}) }), 'primary', 'export'));
   if (n?.kind === 'reveal') {
     if (p.url) addLink(p.url, '打开平台后台上传 ↗', true);
     out.push(act(n.label, () => call('reveal', { platform: id }), ''));
   }
-  if (n?.kind === 'action') out.push(act(n.label, upload(n.step)));
-  if (n?.kind === 'follow') out.push(act(n.label, () => call('follow', { platform: id }, { timeout: 90_000 })));
+  if (n?.kind === 'action') out.push(act(n.label, upload(n.step), 'primary', 'action'));
+  if (n?.kind === 'follow') out.push(act(n.label, () => call('follow', { platform: id }, { timeout: 90_000 }), 'primary', 'follow'));
   if (n?.kind === 'refresh') out.push(button(n.label, () => load(true), { kind: 'primary' }));
   if (n?.kind === 'link') addLink(n.url, `${n.label} ↗`, true);
   if (n?.kind === 'unknown') {
@@ -946,12 +952,12 @@ function platformActions(p, run = async work=>{await work();await load();}, game
     out.push(act('后台有，已成功', () => call('resolve', { platform: id, succeeded: true }), ''), act('后台没有', () => call('resolve', { platform: id, succeeded: false }), ''));
   }
   if (p.alternate?.kind === 'login' && !loginActive) out.push(button(p.alternate.label, () => beginDirectLogin(id), ''));
-  else if (p.alternate?.kind === 'install') out.push(button(p.alternate.label, () => installPlatformTool(id), ''));
-  else if (p.alternate?.kind === 'upgrade') out.push(button(p.alternate.label, () => installPlatformTool(id, { upgrade: true }), ''));
-  else if (p.alternate?.kind === 'build') out.push(act(p.alternate.label, () => call('build', { platform: id, gameKey }, { timeout: 150_000 }), ''));
+  else if (p.alternate?.kind === 'install') out.push(act(p.alternate.label, () => installPlatformTool(id), '', 'install'));
+  else if (p.alternate?.kind === 'upgrade') out.push(act(p.alternate.label, () => installPlatformTool(id, { upgrade: true }), '', 'upgrade'));
+  else if (p.alternate?.kind === 'build') out.push(act(p.alternate.label, () => call('build', { platform: id, gameKey }, { timeout: 150_000 }), '', 'build'));
   else if (p.alternate?.kind === 'cindy') out.push(button(p.alternate.label, () => askCindy(id, p.alternate.task, p.alternate.task === 'fix' ? p.issues : undefined), ''));
-  else if (p.alternate?.kind==='export') out.push(act('导出 ZIP',async()=>{await call('build',{platform:id,gameKey},{timeout:150000});return call('export',{platform:id,gameKey});},''));
-  else if (p.alternate) out.push(act(p.alternate.label, upload(p.alternate.step), ''));
+  else if (p.alternate?.kind==='export' && !loginBlockedExport) out.push(act('导出 ZIP',async()=>{if(id==='xiaohongshu')await call('build',{platform:id,gameKey},{timeout:150000});return call('export',{platform:id,gameKey,...(p.digest?{digest:p.digest}:{})});},'','export'));
+  else if (p.alternate && p.alternate.kind !== 'export' && p.alternate.kind !== 'login') out.push(act(p.alternate.label, upload(p.alternate.step), '', 'action'));
   if (p.applyLink?.url) addLink(p.applyLink.url, `${p.applyLink.label || '申请资格'} ↗`, false);
   if (p.url && !linked.has(p.url)) {
     linked.add(p.url);
@@ -972,10 +978,13 @@ function platformDetail(p) {
     return el('label', {}, f.label, input, f.key === 'workId' ? el('small', {}, p.id === 'douyin' ? '填上未投稿任务的编号后，上传会直接更新该草稿；已投稿的作品不能覆盖更新。' : '填上以后，发布会更新那个作品，也能在这里看它的数据。') : '');
   };
   const hint = p.next?.kind !== 'action' ? '' : p.id === 'taptap' ? 'TapTap Play 没有草稿，发布后所有人都能玩到。' : p.id === 'douyin' && p.next?.step === 'publish' ? '抖音小站每个作品只能投稿一次，投稿后不能再覆盖更新。' : '';
-  const accountText = p.account || (p.applyLink ? '已登录（未开通资格）' : (p.id === 'xiaohongshu' || p.id === 'douyin' || p.id === 'itch') ? (p.needsTool ? '未安装工具（可导出压缩包）' : '未登录（可导出压缩包）') : '未登录');
+  const loginFlow = loginFlows.get(p.id);
+  const accountText = p.account || (p.applyLink || loginFlow?.state === 'blocked' ? '已登录（未开通资格）' : (p.id === 'xiaohongshu' || p.id === 'douyin' || p.id === 'itch' || p.id === 'bilibili') ? (p.needsTool ? '未安装工具（可导出压缩包）' : '未登录（可导出压缩包）') : '未登录');
   const facts = [['账号', accountText], ['平台版本', p.files ? sizeText(p.size) : '还没有'], ['安装包', p.build ? `${sizeText(p.build.bytes)}，${ago(p.build.createdAt)}` : '还没打包'], [p.id === 'douyin' ? '任务编号' : '作品编号', p.workId || '首次上传后生成']].slice(0, p.id === 'bilibili' || p.id === 'douyin' || (p.id === 'taptap' && p.workId) ? 4 : 3);
+  const headline = loginFlow?.state === 'blocked' ? '账号还没开通' : p.headline;
+  const detailText = loginFlow?.state === 'blocked' || loginFlow?.state === 'pending' ? '' : p.detail;
   return el('article', { class: 'detail' },
-    el('header', {}, channelArt[p.id]?channelCover(p.id,state.game):overviewCover(state.game,'medium'), el('div', {}, el('span', { class: 'detail-name' }, glyph(p.id), p.name), el('h1', {}, p.headline), p.detail ? el('p', { class: 'soft' }, p.detail) : '')),
+    el('header', {}, channelArt[p.id]?channelCover(p.id,state.game):overviewCover(state.game,'medium'), el('div', {}, el('span', { class: 'detail-name' }, glyph(p.id), p.name), el('h1', {}, headline), detailText ? el('p', { class: 'soft' }, detailText) : '')),
     lane(p),
     oauthLoginBox(p),
     el('div', { class: 'actions' }, ...platformActions(p),
@@ -992,7 +1001,7 @@ function platformDetail(p) {
     el('dl', { class: 'facts' }, ...facts.map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, v)))),
     ...p.notes.map((n) => el('p', { class: 'soft' }, n)),
     p.issues.length ? (p.issues.some((i) => i.level === 'error') ? issueList(p.issues) : fold('issues', `${p.issues.length} 个建议`, issueList(p.issues))) : '',
-    p.id === 'douyin' ? douyinCloudPanel() : '',
+    p.id === 'douyin' ? douyinCloudPanel({ inDetail: true }) : '',
     p.fields.length ? fold('fields', '作品设置', el('div', { class: 'fields' }, ...p.fields.map(field))) : '',
     p.history.length ? fold('history', '发布记录', timeline(p.history.map((h) => ({ ...h, platform: p.id, name: p.name })), '')) : '');
 }
@@ -1004,9 +1013,12 @@ function insightGate(compact) {
   if(source==='itch')return el('section',{class:'gate'},el('b',{},'在 itch.io 创作后台查看访问与下载数据'),el('a',{class:'button primary',href:'https://itch.io/dashboard',rel:'noopener noreferrer'},'打开创作后台 ↗'));
   if(source==='xiaohongshu')return el('section',{class:'gate'},el('div',{},el('b',{},'小红书小工具暂不提供接口化玩家数据'),el('p',{class:'soft'},'小红书通过官方工具上传和提审，作品访问和互动数据需前往创作服务平台查看。')),el('div',{class:'actions'},el('a',{class:'button primary',href:channelArt[source].url,rel:'noopener noreferrer'},'打开创作服务平台 ↗'),button('查看发布进度',()=>go('publish',{platform:'xiaohongshu'}))));
   if(source==='douyin')return el('section',{class:'gate'},el('div',{},el('b',{},'抖音小站暂不提供接口化玩家数据'),el('p',{class:'soft'},'抖音小站官方工具目前不提供播放与留存统计，请前往抖音小站门户查看；但你可以直接在本工作台查看云端处理进度和真机预览码。')),el('div',{class:'actions'},button('查看云端进度与真机码',()=>go('versions',{versionPlatform:'douyin'}),{kind:'primary'}),el('a',{class:'button',href:channelArt[source].url,rel:'noopener noreferrer'},'打开抖音小站门户 ↗')));
+  const gateLoginFlow = s === 'login' ? loginFlows.get(source) : null;
+  const gateLoginActive = Boolean(gateLoginFlow && ['starting', 'pending', 'failed', 'blocked'].includes(gateLoginFlow.state));
   const show = { loading: ['正在读取数据…', ''], install: [`装好 ${name} 官方工具后就能看数据`, ['一键安装官方工具', 'direct-install']], login: [`登录 ${name} 后就能看数据`, [`登录 ${name}`, 'direct-login']], unpublished: [`发布到 ${name} 后，这里会显示玩家数据`, null], error: [insight?.message || '没有取到数据', null] }[s] || ['正在读取数据…', ''];
+  const hideAction = show[1]?.[1] === 'direct-login' && gateLoginActive;
   return el('section', { class: `gate ${compact ? 'compact' : ''}` }, el('div', {}, el('b', {}, show[0]), compact ? '' : el('p', { class: 'soft' }, source === 'bilibili' ? '包括每天的访问次数、访问人数、次日留存，以及点赞、收藏、评论和分享。' : '包括展示和游玩漏斗、时长、回访、加载速度、真机帧率、来源、语言、报错和玩家评论。'), s === 'login' ? oauthLoginBox({ id: source, name }) : ''),
-    el('div', { class: 'actions' }, show[1] ? button(show[1][0], () => (show[1][1] === 'direct-login' ? beginDirectLogin(source) : show[1][1] === 'direct-install' ? installPlatformTool(source) : askCindy(source, show[1][1])), { kind: ['direct-login', 'direct-install'].includes(show[1][1]) ? 'primary' : '' }) : s === 'unpublished' ? button('去发布', async () => go('publish', { platform: source })) : '', compact ? '' : el('button', { onclick: () => { view.demo = true; loadInsight();  render(); } }, '看示例数据')));
+    el('div', { class: 'actions' }, show[1] && !hideAction ? button(show[1][0], () => (show[1][1] === 'direct-login' ? beginDirectLogin(source) : show[1][1] === 'direct-install' ? installPlatformTool(source) : askCindy(source, show[1][1])), { kind: ['direct-login', 'direct-install'].includes(show[1][1]) ? 'primary' : '' }) : s === 'unpublished' ? button('去发布', async () => go('publish', { platform: source })) : '', compact ? '' : el('button', { onclick: () => { view.demo = true; loadInsight();  render(); } }, '看示例数据')));
 }
 
 const languageNames = new Intl.DisplayNames(['zh-CN'], { type: 'language', fallback: 'code' });
