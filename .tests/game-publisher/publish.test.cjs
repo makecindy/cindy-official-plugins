@@ -2831,3 +2831,48 @@ test('binary-dependencies 使用合规 vendor/playwright-core 路径且内置 ta
   assert.equal(res.code,0);
   assert.equal(res.stdout,'/mock/chromium');
 });
+
+test('B 站白名单未开通时对话发布卡片渲染 kind=link 权限申请外链，并拒绝非 https 链接',async()=>{
+  setMode({toy:{denied:true}});
+  await service.state(S,{refresh:true});
+  await Promise.all([...service.statuses.values()].map(entry=>entry.promise));
+  const realState=await service.state(S);
+  const bili=realState.platforms.find(p=>p.id==='bilibili');
+  assert.equal(bili.next?.kind,'link');
+  assert.equal(bili.next?.url,'https://www.bilibili.com/toy/intro');
+
+  const mainSrc=fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8');
+  const sent=[];
+  let activeState=realState;
+  const {releaseCard}=require('node:vm').runInNewContext(mainSrc+'\n;({releaseCard})',{
+    cindy:{
+      onHostMessage(){},
+      send:m=>sent.push(m),
+      request:async()=>({ok:true,context:{uiLocale:'zh-CN',theme:'light'}}),
+      taskView:async()=>({ok:true}),
+      node:{request:async({method})=>method==='state'
+        ?{ok:true,result:{ok:true,value:activeState}}
+        :{ok:true,result:{ok:true,value:{}}}
+      },
+    },
+    crypto:require('node:crypto'),
+    BroadcastChannel:class{postMessage(){}},
+    setTimeout(){},
+  });
+
+  await releaseCard({sessionId:S,callId:'bili-denied-card'},'bilibili',realState.game.key,'show');
+  const card=sent.filter(m=>m.type==='card-update').at(-1);
+  assert.ok(card&&card.html.includes('data-ghost-link="https://www.bilibili.com/toy/intro"'));
+  assert.ok(card.html.includes('data-ghost-primary'));
+  assert.ok(card.html.includes('申请 B 站 Toy 权限'));
+
+  activeState={
+    ...realState,
+    platforms:realState.platforms.map(p=>p.id==='bilibili'
+      ?{...p,next:{kind:'link',url:'javascript:alert(1)',label:'Bad Link'}}
+      :p),
+  };
+  await releaseCard({sessionId:S,callId:'bili-bad-link-card'},'bilibili',realState.game.key,'show');
+  const badCard=sent.filter(m=>m.type==='card-update').at(-1);
+  assert.ok(!badCard.html.includes('javascript:alert(1)'));
+});

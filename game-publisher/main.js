@@ -469,16 +469,29 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
   }
   const t=CARD_THEMES[variant]||CARD_THEMES.taptap;
   const actions=[];
+  const linkedUrls=new Set();
   for(const step of [p.next,p.alternate]){
-    if(!step||!['build','action','follow','cindy','export','red'].includes(step.kind))continue;
+    if(!step)continue;
+    if(step.kind==='link'){
+      if(typeof step.url==='string'&&/^https:\/\//i.test(step.url)&&!linkedUrls.has(step.url)){
+        linkedUrls.add(step.url);
+        const isPri=step===p.next;
+        const lbl=step.label||cl('applyAccess');
+        actions.push('<a data-ghost-link="'+cardText(step.url)+'"'+(isPri?' data-ghost-primary':'')+' style="'+CARD_BTN+(isPri?CARD_PRI:CARD_SEC)+'">'+cardText(lbl)+'<span data-ghost-icon="external-link" style="display:inline-flex;width:12px;height:12px;color:'+(isPri?'currentColor':'var(--text-tertiary)')+'">↗</span></a>');
+      }
+      continue;
+    }
+    if(!['build','action','follow','cindy','export','red'].includes(step.kind))continue;
     const label=step.kind==='red'?(p.workId?cl('viewReview'):cl('publishInChat')):step.kind==='build'?cl('packageRelease'):step.kind==='export'?cl('exportZipPc'):step.label;
     actions.push(button(variant,releaseCode(step),label,step===p.next));
   }
-  if(p.url&&/^https:\/\//i.test(p.url)){
+  if(p.url&&/^https:\/\//i.test(p.url)&&!linkedUrls.has(p.url)){
+    linkedUrls.add(p.url);
     const lbl=p.tone==='done'?cl('openWork'):cl('openPreview');
     actions.push('<a data-ghost-link="'+cardText(p.url)+'" style="'+CARD_BTN+CARD_SEC+'">'+cardText(lbl)+'<span data-ghost-icon="external-link" style="display:inline-flex;width:12px;height:12px;color:var(--text-tertiary)">↗</span></a>');
   }
-  if(p.applyLink?.url&&/^https:\/\//i.test(p.applyLink.url)){
+  if(p.applyLink?.url&&/^https:\/\//i.test(p.applyLink.url)&&!linkedUrls.has(p.applyLink.url)){
+    linkedUrls.add(p.applyLink.url);
     const lbl=p.applyLink.label||cl('applyAccess');
     actions.push('<a data-ghost-link="'+cardText(p.applyLink.url)+'" style="'+CARD_BTN+CARD_SEC+'">'+cardText(lbl)+'<span data-ghost-icon="external-link" style="display:inline-flex;width:12px;height:12px;color:var(--text-tertiary)">↗</span></a>');
   }
