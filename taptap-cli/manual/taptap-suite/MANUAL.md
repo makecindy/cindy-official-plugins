@@ -29,6 +29,9 @@
 > | `taptap-member` | `taptap-suite/references/taptap-member/MANUAL.md` |
 > | `taptap-development` | `taptap-suite/references/taptap-development/MANUAL.md` |
 > | `taptap-game-service` | `taptap-suite/references/taptap-game-service/MANUAL.md` |
+> | `taptap-activity` | `taptap-suite/references/taptap-activity/MANUAL.md` |
+> | `taptap-game-content-review` | `taptap-suite/references/taptap-game-content-review/MANUAL.md` |
+> | `taptap-trial` | `taptap-suite/references/taptap-trial/MANUAL.md` |
 >
 > **两层手册**:本插件的手册是**执行纪律层**——它规定怎么经 `call_tool` 调、写门禁怎么走、失败三态怎么读,冲突时一律以它为准。
 > 需要 CLI 自带的官方原文(安装 CLI 时内置,随 CLI 版本更新)作为**深入参考**时,用:
@@ -40,7 +43,7 @@
 > **在 Cindy 里处理 TapTap 业务,一律以本插件的手册为准。**
 >
 > 本机可能因为安装 CLI 而存在官方 Skill,形态取决于 CLI 的 skills 布局:
-> - **separate 布局**(默认):12 个独立 skill,名字是 `taptap-app-edit`、`taptap-test-plan` 等;
+> - **separate 布局**(默认):多个独立 skill,名字是 `taptap-app-edit`、`taptap-trial` 等;
 > - **suite 布局**:只有 1 个 `taptap-suite`,子能力收在它的 `references/taptap-xxx/SKILL.md`。
 >
 > 两种布局描述的都是同一套流程,但其中的命令示例必须按上方映射表经 `call_tool` 执行,**不要照着它用 Bash 直接跑 taptap-cli**——那会绕过本插件的写门禁、只读限制和失败三态。遇到正文里的 `taptap-xxx` 名称时,一律按本表转成本插件手册,不要去查找或改读这些 Skill。
@@ -105,6 +108,9 @@
 | 导入签到每日奖励或集卡兑换码 | `sign` | 按「导入兑换码／恢复任务」核对目标和文件 |
 | 签到主体、奖励、集卡、提审/撤回 | `sign` | 提审前跑 readiness |
 | 明确要求串联签到 → 公告位 → 推送 | `interactive-operations-flow` | 只串联用户要求的域，按数据依赖顺序执行 |
+| 报名 TapTap 国内平台活动、按游戏投稿/改稿/撤回或查审核结果 | `activity` | 先看活动要求与问题，预览确认后提交 |
+| 自查游戏内容/题材/物料审核风险，或发行前题材预审 | `game-content-review` | 先读[取证边界](taptap-suite/references/game-content-review.md)，再查[专项自查指引](taptap-suite/references/review-topics.md) |
+| 制作、验包、本地预览、上传、扫码自测或提审 H5 试玩包 | `trial` | 见 [H5 试玩](taptap-suite/references/taptap-trial/MANUAL.md)；完整版包体走 packages 手册 |
 
 ## call_tool 返回解读
 
@@ -116,7 +122,8 @@
 ## 执行规则
 
 - 判断请求是否属于 TapTap 开发者后台;不是就不要强行套插件。复杂流程和写操作先读 references 里的 shared execution。
-- 读取长手册或 reference 时先按标题定位需要的章节再读对应段落，不要把整篇长文档或大段原始 JSON 一次性读入上下文；标为「开始前先读」的共享规范本会话尚未完整读过时先读完整。
+- 读取长手册或 reference 时先按标题定位需要的章节再读对应段落，不要把整篇长文档或大段原始 JSON 一次性读入上下文；标为「开始前先读」的共享规范本会话尚未完整读过时先读完整。阅读技巧见 [reading tips](taptap-suite/references/reading-tips.md)。
+- 游戏内容预审或自查先读[取证边界](taptap-suite/references/game-content-review.md)，再按[专项自查指引](taptap-suite/references/review-topics.md)选择业务入口；预审只提示风险与依据，不承诺过审。
 - 先区分调用 scope 与目标资源 ID；跨论坛列表的目标 App 使用 `args.data.forum_app_id`，`args.developer_id` / `args.app_id` 仍用已确认可用的厂商与游戏，详见 [社区管理](taptap-suite/references/taptap-community-management/MANUAL.md)。缺调用 scope 时转 `identity` 手册；多候选让用户选择，不猜 ID，也不复用可能过期的历史 ID。交接调用显式带 `developer_id` 和 `app_id`。
 - 发现命令:`list_tools()` 给顶层命令;`list_tools(category:"<命令路径>")` 下钻某个服务的操作(如 `"asset-library"`);传一个没有子命令的命令路径会返回它接受的 flag。不确定命令名时直接传前缀搜索(如 `category:"up"`)。只查服务名用 `call_tool(name:"schema", args:{names:true})`,只查 Skill 名称用 `call_tool(name:"skills", args:{_positional:["list"], names:true})`。
 - 参数不确定时先查目录:`list_tools` 下钻返回 schema 操作的参数 schema 与 use_when/avoid_when;也可以 `call_tool(name:"schema", args:{_positional:["<service>","<method>"]})` 或带资源层级时 `["<service>","<resource>","<method>"]` 查完整输入输出,或对任意命令传 `args._help:true` 查看完整帮助。不猜字段或枚举。
@@ -150,6 +157,12 @@
 | 游戏物料要求 | 回答图片、视频、Windows 素材规格或判断素材是否合规 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/material-requirements.md"})` |
 | 固定包体类型边界 | 判断能否上传/绑定某类包体、包体类型与关卡属性冲突、创建类型未保存时如何恢复 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/package-type-boundary.md"})` |
 | TapTap 上架规则目录 v4 | 资料填写提示、审核规则溯源,以及区分官方规则与历史审核 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/official-review-rules-v4.md"})` |
+| 取证边界 | 题材预审、内容自查的取证范围、授权边界和禁止动作 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/game-content-review.md"})` |
+| 专项自查指引 | 题材预审、小游戏追加检查、条款引用方式 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/review-topics.md"})` |
+| 阅读技巧 | 长文档和较大 JSON 的阅读方法 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/reading-tips.md"})` |
+| 平台活动手册 | 平台招募活动、厂商报名、游戏投稿/改稿/撤回与审核结果 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-activity/MANUAL.md"})` |
+| 游戏题材预审手册 | 题材、玩法、关卡或奖励的内容风险提示与自查 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-game-content-review/MANUAL.md"})` |
+| H5 试玩手册 | 制作、验包、本地预览、上传、扫码自测与提审 H5 试玩包 | `ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-trial/MANUAL.md"})` |
 
 ## 不在本插件范围
 

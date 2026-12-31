@@ -34,7 +34,7 @@ game-service 按服务资源组织查询和修改;同一个资源的读写在同
 - 分享：`contents` ≤21 UTF-8 字节，`remark` 必填 ≤100 Unicode；更新/删除用 `template_code`；未 `approved` 的模板不能给客户端使用。
 - 广告：只有 `active` 且 `selected_space_id` 非空才可生成代码；接入流程转 development 手册；自定义广告位为海外专属，当前国内环境只有 `get` 与 `create-rewarded-space`。
 - 调试反馈 GET 永远只读；只有明确领取处理时才用 POST，并带独立稳定幂等键。领取重试是同一批，不因附件下载失败再次领取。反馈 `total` 是查询过滤集合的统计，不是未处理剩余数；不要据此无限领取。
-- 聚合工作流：`+export-constants`（`lang` 为 `ts|js|cs|lua`，可选 `services`、`published_only`、`include_skus`、`out`）；`+test-users status|sync`（仅增量添加，移除走对应资源命令）。`--dry-run --offline` 仅校验本地输入，不查线上差异。
+- 聚合工作流：`+export-constants`（`lang` 为 `ts|js|cs|lua`，可选 `services`、`published_only`、`include_skus`、`out`）；`+test-users status|sync`（仅增量添加，移除走对应资源命令）。本地导出时，新建目录权限为 `0700`，新文件及 `force:true` 替换的文件权限为 `0600`；其他账号需要读取时，按构建流程将副本发布到授权的共享目录。`--dry-run --offline` 仅校验本地输入，不查线上差异。
 - 写操作需要用户确认；`dry_run:true` 只预览，不落任何业务状态（diff 命令支持 `offline:true`）。
 
 ## References

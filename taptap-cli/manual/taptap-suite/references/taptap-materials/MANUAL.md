@@ -30,6 +30,7 @@ inspect 输出位于成功 envelope 的 `data` 下(`data.materials[]`、`data.su
 | --- | --- | --- |
 | 本地图片 | `call_tool(name:"upload", args:{_positional:["<image>"], dev_id, app_id, idempotency_key})` | app-edit 手册决定字段用途;`app save-changes` 的图片新值按 `{"url", "info"}` 写入,info 五项(`size`/`format`/`width`/`height`/`image_ave.rgb`)缺一项服务端就 400 |
 | 本地视频 | `call_tool(name:"upload-video", args:{_positional:["<video>"], dev_id, app_id, scene:"trailer 或 gameplay_demo_video"})` | app-edit 手册用返回的 `videoId` 写入 |
+| 录制本地 H5 实机视频 | `call_tool(name:"development preview record", args:{_positional:["<app_url>"], duration:"20s", out:"gameplay.mp4", actions:"play.json"})` | 见[录制 H5 实机视频](taptap-suite/references/taptap-development/references/local-preview.md#录制-h5-实机视频)；用真实操作录制，实机视频上传前由 ffmpeg 自动检查留边 |
 | APK | `call_tool(name:"upload-apk", args:{_positional:["<apk>"], dev_id, app_id})` | packages 手册查状态,再转 app-edit 手册 |
 | Windows 包 | `call_tool(name:"upload-pc-package", args:{_positional:["<package>"], dev_id, app_id, launch_exe, launch_arg, version, windows_branch})` 或 `inherit_launch_configs:true` | packages 手册查状态,再转 app-edit 手册。上传前先确认沿用上次配置(`inherit_launch_configs:true`,与 `launch_exe`/`launch_arg` 互斥)还是显式传 `launch_exe` 与 `launch_arg`(未传 `launch_arg` 不会沿用旧参数)。**包体类别以接口返回为准**:没有 PC 包体分支能力的应用只有默认包体(`windows_branch=0`),有分支能力时才有游戏本体包(1)/启动器包(2);不传 `windows_branch` 时由上游 CLI 读 `get-app-module` 自动判定,判定失败会要求显式传 0/1/2。不要主动问用户要不要启动器包 |
 | H5 zip | `call_tool(name:"upload-h5-package", args:{_positional:["<package>"], dev_id, app_id, screen_orientation})` | packages 手册查状态,再转 app-edit 手册 |

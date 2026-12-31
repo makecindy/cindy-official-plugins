@@ -14,14 +14,14 @@
 | --- | --- |
 | 看当前支持哪些包体类型 | `call_tool(name:"package-management get-available-package-types", args:{developer_id, app_id})` |
 | 看某类型的包体列表 | 按类型调 `package-management list-apk-packages` / `list-pc-packages` / `list-h5-packages` / `list-mini-app-packages` / `list-spark-versions` |
-| 获取可玩入口 / 自测二维码 | 先从对应 `list-*` 取该版本的 `package_id`(TapTap 制造取 `version_code`),再直接调顶层 `test-qr-code` 一条命令出图;只有需要原始 URI 时才用动态 `package-management get-test-qr-code` |
+| 获取可玩入口 / 自测二维码 | 先从对应 `list-*` 取该版本的 `package_id`(普通星火和 TapTap 制造取 `version_code`,非当前线上候选也可获取),再直接调顶层 `test-qr-code` 一条命令出图;只有需要原始 URI 时才用动态 `package-management get-test-qr-code` |
 | 用户说"当前包体版本号 / 当前包体 / 包体版本" | Windows 直接看 `list-pc-packages` 的 `current_package_id`;其它类型列全部候选后让用户确认 |
 | 明确说 APK / Windows / H5 / 小游戏 / TapTap 制造 | 直接查该类型的 `list-*` 并解释状态 |
 | 上传单个 APK / PC / H5 / 小游戏包 | 转 materials 手册执行对应 upload shortcut |
 | 小游戏产物建开发版本 | `package-management +create-mini-app-version`，见 [Instant 版本流程](taptap-suite/references/taptap-package-management/references/mini-app-version-workflow.md) |
 | 上传目录、混合 zip 或多种本地物料 | 转 materials 手册盘点并逐项上传 |
 | 创建或更新 TapTap 制造包 | CLI 不上传;提供 TapTap 制造官方入口 `https://maker.taptap.cn/`(单独一行输出);完成后回 CLI 查询并编辑资料 |
-| 把某个包设为资料页主包体 | 转 app-edit 手册;Spark 使用 `app +bind-spark-version`,其它类型按槽位契约使用 `app select-package` |
+| 选包、换包、清包、编辑资料、提审或发布 | 转 app-edit 手册。国内普通非关卡游戏已有 APK + H5 或 APK + Tap 时，[只删 APK 保留小游戏](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#只移除安卓包)必须用 V2。Spark 绑定用 `app +bind-spark-version`，其他按[包体槽位](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#包体槽位)处理 |
 
 ## 常用调用
 

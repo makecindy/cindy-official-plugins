@@ -8,6 +8,7 @@
 - 非关卡 H5 游戏首包尚未建立版本类目时，使用创建时已保存的包体类型声明判断：正常创建结果的 `package_type_saved` 必须为 `true`，并读回实际声明与保留的创建输入核对；若保存曾失败，必须完成同游戏恢复并以最新声明读回确认。服务端还须确认游戏及关联对象真实存在、声明与已有版本类目不冲突，再按 H5 流程上传；不能因尚无首包版本就改走 Tap 小游戏。`NOT_FOUND`、未分类容器和无包体本身都不能当作可创建 H5 首包的许可。
 - 新建首包、仍无实际版本类目时，调用 `get-available-package-types` 读取 `declared_package_types`，非关卡 H5 游戏应精确为 `["h5"]`，Tap 小游戏应精确为 `["mini_app"]`，并与创建交接一致；`available_package_types` 不能代替声明读回。此阶段声明缺失或不符时停止，不根据附件补猜。
 - 已有实际版本类目的游戏沿可靠的服务端包体事实确认类型，并与创建交接比对；不能仅因没有草稿声明就阻止存量 H5 上传。若声明仍存在且与实际类目或交接冲突，必须停止。
-- APK/Windows 附加用途也必须显式保存：仅声明 `["apk"]` 不允许上传 Windows，仅声明 `["windows"]` 不允许上传 APK。用户已确认 APK + Windows 用途时，先增量保存 `["apk","windows"]` 并读回 `declared_package_types` 确认两项均在；保留原类型，不能删除或替换已有声明。随后仍须满足原有平台、槽位和权限门禁，声明本身不授予能力。H5 与 Tap 小游戏仍各自保持单一类型，不能借附加用途混入其它类型。
-- APK 主包体下的 Tap 小游戏附加用途是例外：该用途只进 `apk_mini_game_play`（APK 试玩小游戏）附加槽，不改变主包体方向，因此**不把 `mini_app` 加进创建声明**。在此场景下，已开通 Tap 小游戏、主体类目不是 H5、且 `main` 槽位已绑 APK 时，`available_package_types` 会同时给出 `apk` 与 `mini_app`，可正常上传并把候选绑到 `slot=apk_mini_game_play`；未绑 APK 时不会因该附加用途给出 `mini_app`，仍须先绑 APK 主包体。独立 Tap 小游戏不受此条约束：仍按创建选择声明 `["mini_app"]`，并用 `slot=main` + `package.type=mini_app` 绑定主包体。
+- APK/Windows 附加用途也必须显式保存：仅声明 `["apk"]` 不允许上传 Windows，仅声明 `["windows"]` 不允许上传 APK。用户已确认 APK + Windows 用途时，先增量保存 `["apk","windows"]` 并读回 `declared_package_types` 确认两项均在；保留原类型，不能删除或替换已有声明。随后仍须满足原有平台、槽位和权限门禁，声明本身不授予能力。创建时 H5 与 Tap 小游戏各自保持单一声明。
+- Tap 小游戏可独立使用，也可与 APK 同时绑定。创建声明、开通状态、主体和类目仍分别核对。既有 APK 游戏添加小游戏时不改创建声明。V1 保留 `main` 和 `apk_mini_game_play` 的原有用途。
 - `created:true` 与 `package_type_saved:false` 表示游戏已创建、类型尚未保存；保留返回的 appId，先补存同一类型并读回再上传，不重放创建或重建游戏。`package_type_saved` 缺失也不能当作已保存。创建类型声明不是永久不可变锁：开发者后台删除或改写声明后，首包阶段遇到缺失、或任一阶段与实际类目/创建交接不一致时必须停止，不能擅自用当前附件重写声明。
+- 国内普通非关卡游戏编辑已有版本时，先核对 `listPackagesV2`、`selectPackageV2`、`clearPackageV2` 都可用，再按当前候选和服务端允许的类型编辑 `apk`、`windows` 和 `mini_app`。Tap 小游戏和 H5 共用 `mini_app`，不能相互覆盖。每次只改目标槽，写后复核三槽。保留原创建声明，创建向导一次仍接收一个包。旧网关不提供新组合，V2 写失败后停止。

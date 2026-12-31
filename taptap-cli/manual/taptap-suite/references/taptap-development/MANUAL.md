@@ -12,6 +12,8 @@ development 按开发目标组织知识、指导、检查、本地预览与联�
 
 **CRITICAL — 小游戏/H5 是首批适用场景。** 其他引擎按同一场景流程扩展适配;不要把小游戏专属模板直接套到其他运行时。
 
+实现或调整核心玩法前，按[题材预审指南](taptap-suite/references/game-content-review.md)检查本次变化；预审只提示风险与依据。
+
 小游戏（含 H5 和 TapTap 制造）广告接入先读[广告接入渠道](taptap-suite/references/taptap-game-service/references/ad-config.md#广告接入渠道)。小游戏未说明游玩方式时先问清再继续。仅问开通时按对应渠道指引，不查账号或广告位。需要技术接入时再走下方流程。
 
 ## 场景
@@ -23,7 +25,7 @@ development 按开发目标组织知识、指导、检查、本地预览与联�
 | 联机/反馈/包体/环境问题 | `development troubleshoot <subject>` | 诊断清单或本地报告 |
 | 项目、依赖、构建与产物 | `development build inspect|check` | 工程检查和交接 |
 | 跨端能力与错误码 | `development capabilities` / `development docs --errno` | 各运行时与平台的支持状态、裁剪形态和错误码通道解释 |
-| 本地预览、安全区检查、日志与截屏 | `development preview start\|inspect\|logs\|screenshot\|stop` | H5 浏览器预览或小游戏局域网扫码调试 |
+| 本地预览、安全区检查、日志、截屏与实机录制 | `development preview start\|inspect\|logs\|screenshot\|record\|stop` | H5 浏览器预览、实机视频录制或小游戏局域网扫码调试 |
 
 ## 跨端能力矩阵
 
@@ -48,6 +50,7 @@ call_tool(name:"development optimize", args:{_positional:["startup"]})
 call_tool(name:"development build check")
 call_tool(name:"development preview start", args:{_positional:["./dist"], mode:"web", headless:true})
 call_tool(name:"development preview logs", args:{level:["error","exception"], lines:50})
+call_tool(name:"development preview record", args:{_positional:["http://127.0.0.1:8080/app/"], duration:"20s", out:"gameplay.mp4"})
 call_tool(name:"development preview stop")
 ```
 

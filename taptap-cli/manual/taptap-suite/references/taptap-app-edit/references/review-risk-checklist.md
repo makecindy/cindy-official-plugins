@@ -3,6 +3,7 @@
 本流程把资料填写提示和提审前复核统一为可溯源的风险清单。规则来源只使用：
 
 - [`official-review-rules-v4.md`](taptap-suite/references/official-review-rules-v4.md)
+- 遵守[取证边界](taptap-suite/references/game-content-review.md)，按[专项自查指引](taptap-suite/references/review-topics.md)核对小游戏额外要求
 - 当前 CLI 读取结果
 - 当前游戏的历史审核记录
 - 明确提供的测试证据
@@ -29,7 +30,7 @@
 - 当前事实：...
 
 官方规则
-- [规则 ID] 要求摘要（文档名，章节，链接）
+- 规则名称及要求摘要（文档名、章节或条款号）
 
 检查结果
 - 已满足：...

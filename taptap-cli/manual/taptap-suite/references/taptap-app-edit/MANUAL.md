@@ -10,6 +10,8 @@
 
 **CRITICAL — 创建前先确定游戏归属厂商（`developerId`）、游戏名、游戏类型和包体方向。普通创建不询问厂商类型，省略 `developer_role`，默认 `developer`，即“开发商和发行商（厂商）”。先给出预览，用户明确确认后才能创建。**
 
+创建预览前按[题材预审](taptap-suite/references/game-content-review.md)检查已知名称和玩法,不增加必答项;有风险只提示依据和调整建议。
+
 **CRITICAL — 创建流程不得因为缺少图片或视频而自动生成 AI 素材。创建成功并列出缺失物料和动态规格后,先询问用户是否有可用的本地素材或真实游戏截图;用户确认没有本地素材后,再询问是否需要为图标、宣传图或 Windows 素材生成本地候选图。只有用户明确同意 AI 生成时,才能转 materials 手册处理允许生图的场景;不得生成虚构游戏截图或实机录屏。**
 
 **素材 handoff — 创建后按图标、简介、开发者的话、截图、宣传图、视频和首页推荐逐项列出状态;本地候选每个文件单独输出实际绝对路径。宿主能返回图片时逐张展示并保留路径,不能返回图片时明确说明并逐行输出路径。**
@@ -64,6 +66,8 @@
 
 本部分修改资料草稿和版本状态,是高风险业务域。
 
+首次发布或更新确认版本后,在 `app +publish-game` 或 `prepare-review-snapshot` 前按[题材预审](taptap-suite/references/game-content-review.md)复核本次范围:先读[取证边界](taptap-suite/references/game-content-review.md),再按[专项自查指引](taptap-suite/references/review-topics.md)自查。预审只提示风险与依据,不改变提交资格、服务端结论和原有确认流程。
+
 **CRITICAL — 写入前必须 read-before-write:读取真实字段、可见性、必填项、版本状态和最新 `expected`,再构造变更。**
 
 **CRITICAL — 整版查缺用 `app +readiness`,按目标处理 `next_actions`,查建议用 `app analyze-status`,查单项用 `app get-module`。只问能否提审时给 `app +readiness` 加 `with_precheck:true`,用 `get-module` 核对同版 `package` 的[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告),返回报告即结束。有[明确提审意图](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#提审意图门禁)时在提审流程中统一预检。**
@@ -80,9 +84,9 @@
 
 **提审前用 `app list-versions --page-all` 读完整历史。成功提交审核或发布并完成状态读回后,按共享「运营阶段手册交接」补充一个官方手册;阶段识别与完整历史门禁以 `taptap-suite/references/operation-handbooks.md`「识别顺序」为唯一正本,历史不完整时不推断阶段。**
 
-**CRITICAL — 资料提示和提审风险必须区分 `official_rule`、`current_fact`、`historical_review`、`test_evidence` 和 `agent_assessment`。只有两份 v4 官方文档明确写出的内容才能称为官方规范;审核原文不得反向补造成规则。填写或提审前按 review risk checklist(`ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/review-risk-checklist.md"})`)输出可溯源结论。**
+**CRITICAL — 资料提示和提审风险必须区分 `official_rule`、`current_fact`、`historical_review`、`test_evidence` 和 `agent_assessment`。通用规则只引用两份 v4 官方文档;小游戏补充要求单列出处,历史审核意见和 AI 判断不能当作官方规则。填写或提审前按 review risk checklist(`ghost_manual({ghost_id:"taptap-cli", path:"taptap-suite/references/taptap-app-edit/references/review-risk-checklist.md"})`)输出可溯源结论。**
 
-**包体写入事实门禁 — 当前 schema 声明 `list-packages.result.package_slots` 时,它是唯一槽位写入事实,并固定包含 `main`、`windows`、`apk_mini_game_play`。只有目标槽位 `available=true`、同次 `list` 中存在状态为 `ready` 的目标候选,且 `expected` 完整非空时,才能把该 `expected` 原样传给 `select-package` / `clear-package`。当前 schema 未声明 `package_slots` 时必须停止资料页包体绑定并报告契约缺口,不得从 `current_bindings`、候选或历史响应补造 `available` / `expected`。`current_bindings` 只用于展示,不能作为写入前置条件。包体管理页面入口不由 CLI 承诺,不要从读取结果推导或拼接入口地址。**
+**包体写入事实门禁 — 国内普通非关卡游戏（排除关卡、UrhoX、Maker、Spark）先核对当前目录中 `listPackagesV2`、`selectPackageV2`、`clearPackageV2` 均可用;可用时用 `app list-packages-v2` 读取同一草稿的 `revision`、`list` 和 `package_slots`,按独立槽位 `apk` / `windows` / `mini_app` 操作;APK + H5 或 APK + Tap 只删 APK 时必须用 V2,禁止先清小游戏或退回 V1。V2 不可用时按 V1:当前 schema 声明 `list-packages.result.package_slots` 时,它固定包含 `main`、`windows`、`apk_mini_game_play`。只有目标槽位 `available=true`、同次 `list` 中存在状态为 `ready` 的目标候选,且 `expected` 完整非空时,才能把该 `expected` 原样传给同一协议的选包/清包命令。当前 schema 未声明 `package_slots` 时必须停止资料页包体绑定并报告契约缺口,不得从 `current_bindings`、候选或历史响应补造 `available` / `expected`。`current_bindings` 可用于核对绑定摘要及草稿归属,不能替代写入所需的 `expected`。包体管理页面入口不由 CLI 承诺,不要从读取结果推导或拼接入口地址。**
 
 ### 资料维护快速决策
 
@@ -98,7 +102,8 @@
 | 查字段、选项、图片/视频规格 | `call_tool(name:"app get-module", args:{dev_id, app_id, data:{module_id:"<module_id>"}})` |
 | 为 H5 开启 PC 分发(`platform-status`、`region_flag_pc`) | 读模块 → 保留全部现有平台并追加 `PC_OFFICIAL` → 写后立即重读 → 仅当 `region_flag_pc` 已实际返回且 `options` 含 `4` 时才按最新 `expected` 写入;H5 不得使用 `windows` 槽 |
 | 改文字、图片、视频等普通字段 | 读模块详情,带最新 `expected` 调 `app save-changes` |
-| 切换或清空主包体 / Windows 包体 | 确认可编辑草稿 → 必要时 `app create-draft` → 重新 `app list-packages` → `app select-package` / `app clear-package` |
+| 国内普通非关卡游戏，APK + H5 或 APK + Tap 只删 APK、保留小游戏 | `app list-packages-v2` → `app clear-package-v2` 只清 `apk` → 重读三槽。缺 V2 就停止，禁止先清小游戏或退回 V1；见[只移除安卓包](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#只移除安卓包) |
+| 其他选包、换包或清包 | 核对可编辑草稿，必要时 `app create-draft`。按游戏形态和目录能力选择 V2 或 V1，建草稿后重读；见[选包和清包流程](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#选包和清包流程) |
 | 按 Spark version_code 绑定资料页主包体 | `app list-packages` → `app +bind-spark-version` dry-run → 确认后 apply |
 | 提交审核并设置上线方式 | 核对资料风险、分发状态和适用协议 → 复核 → 预检 → 展示结果和上线安排并单独确认 → 提交并读回 |
 | 改发布设置、待发上线或取消、撤审、重置草稿 | 读版本 → 预览并确认 → 读回 |
@@ -122,7 +127,7 @@
 - 小游戏三端准备度用 `app +ecosystem-status` 只读聚合:它不创建草稿、不触发 precheck;纯 APK/Windows 返回 `out_of_minigame_scope:true` 时转 `app analyze-app-status`。
 - 图片和视频能否使用,以字段当次返回的 `image_spec` / `video_spec` 为准;`trailer` 与 `gameplay_demo_video` 最终不能使用同一个 `videoId`,重复时停止并让用户换一个视频。不同 `videoId` 只证明引用不同对象,不证明内容不同或已符合审核规范 2.6.10,需要内容判断时标记人工复核;不得把历史审核中的"高度雷同"表述成官方文档规则。素材库检索与收录转 materials 手册。
 - 选包后核对[小游戏广告](taptap-suite/references/taptap-app-edit/references/app-edit-fields-and-packages.md#小游戏广告)。
-- 所有包体统一分两条独立执行路径:**包体管理与自测**先用 `get-available-package-types` 取可用类型,再按类型调对应 `list-*` 查包体库与状态,自测二维码直接调 `call_tool(name:"test-qr-code", args:{dev_id, app_id, data:{package_id} | data:{version_code}, output})`,一条命令完成取地址与出图;该路径只读,不提供资料页 `expected`,也不执行绑定。**资料页包体槽位绑定**先确认可编辑草稿(无草稿时核对 `app create-draft` 前置条件并在已有编辑授权内创建,创建后丢弃旧快照重新 `app list-packages`),再按「包体槽位」契约执行(同次 `status=ready` 候选、目标 `available=true`、原样 `expected`、稳定 key dry-run → `yes:true`、写后读回;422 不原样重试且不加 `force:true` 绕过;409 先核对快照与草稿再重读,禁止自动覆盖)。Spark 使用专用 `app +bind-spark-version` 编排相同门禁。两条路径冲突时停止写入并报告 scope / 权限问题;上传成功不等于资料页包体槽位已绑定。
+- 所有包体统一分两条独立执行路径:**包体管理与自测**先用 `get-available-package-types` 取可用类型,再按类型调对应 `list-*` 查包体库与状态,自测二维码直接调 `call_tool(name:"test-qr-code", args:{dev_id, app_id, data:{package_id} | data:{version_code}, output})`,一条命令完成取地址与出图;该路径只读,不提供资料页 `expected`,也不执行绑定。**资料页包体槽位绑定**先确认可编辑草稿(无草稿时核对 `app create-draft` 前置条件并在已有编辑授权内创建,创建后丢弃旧快照重新读取),再按「包体槽位」与「选包和清包流程」执行:按目录能力选 `app list-packages-v2` 或 `app list-packages`,选包和清包都从本次草稿原样回填目标槽的 `expected`,选包还需同次 `status=ready` 候选和目标 `available=true`;稳定 key dry-run → `yes:true`、写后重读同一协议列表。V2 失败后停止,不改用 V1 重试。422 不原样重试且不加 `force:true` 绕过;409 先核对快照与草稿再重读,禁止自动覆盖。Spark 使用专用 `app +bind-spark-version` 编排相同门禁。两条路径冲突时停止写入并报告 scope / 权限问题;上传成功不等于资料页包体槽位已绑定。
 - TapTap 制造 / Spark 包体必须先在 TapTap 制造创建或更新;官方入口为 `https://maker.taptap.cn/`,面向用户时按共享规范单独一行输出。CLI 不上传或更新 Spark 包,只能把已存在且 ready 的版本绑定到资料页主槽位。
 - 任意图片或视频上传成功后,先完成目标资料字段回填并重新读取;包体上传成功后必须重新读取候选和槽位,用户确认后才能绑定,不能把"上传成功"解释成"已绑定"或"可以提交审核"。
 - 准备度查询用 `app +readiness`;需要完整预检时传 `with_precheck:true`。只有用户明确说出"提交审核"或"提审"后,才进入 `app prepare-review-snapshot` → `app precheck-review` → 单独最终确认 → `app submit-review`(write,`yes:true` + 稳定幂等键)。用户明确要求跳过预检并提交,或了解风险后明确选择继续提交时,按授权执行,由提交接口做最终校验。`release_schedule` 只在第 2、3 步传递且必须完全相同(第 1 步不接受);上线方式支持立即、定时或手动(当前命令 schema 支持时),模糊季度/档期必须追问具体时间或改为明确方式。任一步 `version_id` 与第一步不一致时回到第一步重读,禁止沿用旧快照。

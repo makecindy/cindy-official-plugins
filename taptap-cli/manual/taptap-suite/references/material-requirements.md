@@ -16,11 +16,11 @@
 
 | 来源类型 | 可以说明什么 | 不可以说明什么 |
 | --- | --- | --- |
-| `official_rule` | 两份 v4 文档明确写出的规则 | 文档没有出现的审核口径或检测阈值 |
+| `official_rule` | 两份 v4 文档的明确条款。补充规范只在[专项自查指引](taptap-suite/references/review-topics.md)列明的适用范围内引用，标明实际文档和小节 | 文档没有出现的审核口径或检测阈值 |
 | `current_fact` | 当前字段、包体、版本、资质和预检返回 | 永久规则、未来状态或未返回的数据 |
 | `historical_review` | 指定版本的审核原文和发生时间 | 当前问题仍存在、官方文档一定有对应条款 |
 | `test_evidence` | 指定包体、设备或素材的测试结果 | 未覆盖环境也通过、测试等于审核通过 |
-| `agent_assessment` | 图片、视频、文案的语义风险判断 | 服务端已确认、官方规则原文或确定性通过 |
+| `agent_assessment` | 基于获准查看的资料作出的语义风险判断 | 服务端已确认、官方规则原文或确定性通过 |
 
 两份文档没有写“宣传片与实机录屏内容不得高度雷同”，也没有指定具体设备测试矩阵。此类内容只能按历史审核或测试证据展示。
 
@@ -76,5 +76,6 @@
 ## 写入边界
 
 - 图片按字段意图使用 `append`、`remove`、`replace` 或 `replaceOne`，并携带最新 `expected`。
+- H5 需要录制实机视频时，优先使用 [development preview record](taptap-suite/references/taptap-development/references/local-preview.md#录制-h5-实机视频)。实机视频上传预览和正式上传都依赖 ffmpeg 自动检查成片，持续大幅留边或无法解码时停止。
 - 视频先通过 `upload-video` 获得数字 `videoId`，转码可用后再写入字段。
 - CLI 写入后重新读取字段，说明已完成项、剩余缺口和不满足的实时规格。
