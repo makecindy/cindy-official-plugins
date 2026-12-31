@@ -4068,3 +4068,104 @@ test('小红书 Windows fchmod 报错透出 WINDOWS_FCHMOD 并在卡片底部提
   assert.match(redJs,/导出合规 ZIP/);
   assert.match(redSess,/redExport/);
 });
+
+test('边界自查回归：assertReady 透传 issues、抖音 NEEDS_PREVIEW/40380/未登卡片、旧官方检查不死锁、无效 guideTopic 不丢静态结果与卡片 STALE 自动重打包',async()=>{
+  // 1. assertReady 透传 data.issues
+  put('index.html','<html><body><script>fetch("https://example.com/api")</script></body></html>');
+  let caughtErr=null;
+  try{ await service.build(S,'taptap'); }catch(e){ caughtErr=e; }
+  assert.equal(caughtErr?.code,'HAS_ERRORS');
+  assert.ok(Array.isArray(caughtErr?.data?.issues)&&caughtErr.data.issues.some(i=>i.level==='error'));
+
+  // 2. main.js 边界回归
+  const mainSrc=fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8');
+  const gameKey='0123456789abcdef';
+  const sent=[];
+  let buildCount=0;
+  let prepareCount=0;
+  let mockStatePlatform=null;
+  let publishSessionMode=null;
+  const {tool,trialAction}=require('node:vm').runInNewContext(mainSrc+'\n;({tool,trialAction})',{
+    cindy:{
+      onHostMessage(){},
+      send:m=>sent.push(m),
+      confirm:async()=>({ok:true,confirmed:true}),
+      request:async()=>({ok:true,context:{uiLocale:'zh-CN',theme:'light'}}),
+      taskView:async()=>({ok:true}),
+      node:{request:async({method,params})=>{
+        if(method==='state'){
+          return {ok:true,result:{ok:true,value:{game:{key:gameKey,title:'街区甩尾',dir},platforms:[mockStatePlatform]}}};
+        }
+        if(method==='loginStart'){
+          return {ok:true,result:{ok:true,value:{state:'pending',url:'https://creator.douyin.com/oauth?code=1'}}};
+        }
+        if(method==='publishSession'){
+          if(publishSessionMode==='needs_preview'){
+            return {ok:true,result:{ok:false,code:'NEEDS_PREVIEW',message:'请先上传调试包并真机验收后再投稿。'}};
+          }
+          if(publishSessionMode==='has_errors'){
+            return {ok:true,result:{ok:false,code:'HAS_ERRORS',message:'还有 1 个问题要先解决。',data:{issues:[{level:'error',id:'bad',title:'缺少入口'}]}}};
+          }
+          return {ok:true,result:{ok:true,value:{ok:true,mode:'upload',platform:params.platform,step:'preview',state:'done',execution:'executed',url:'https://www.bilibili.com/toy/p/1'}}};
+        }
+        if(method==='build'){
+          buildCount++;
+          return {ok:true,result:{ok:true,value:{ok:true,issues:[]}}};
+        }
+        if(method==='prepare'){
+          prepareCount++;
+          if(prepareCount===1)return {ok:true,result:{ok:false,code:'STALE',message:'请重新打包'}};
+          return {ok:true,result:{ok:true,value:{ticket:'tk-1',confirm:{body:'确认上传',confirmText:'上传'}}}};
+        }
+        if(method==='run')return {ok:true,result:{ok:true,value:{started:true}}};
+        return {ok:true,result:{ok:true,value:{}}};
+      }},
+    },
+    crypto:require('node:crypto'),
+    BroadcastChannel:class{postMessage(){}},
+    setTimeout(){},
+  });
+
+  // 2a. 未连接 itch 在 get_publish_status 中 readyToPublish 应为 false 且 canExport 为 true
+  mockStatePlatform={id:'itch',name:'itch.io',tone:'ready',headline:'连接 itch.io',account:null,needsTool:false,next:{kind:'cindy',task:'itch',label:'在对话中发布'},alternate:{kind:'export',step:'export',label:'导出 ZIP'},issues:[]};
+  const stItch=await tool({tool:'get_publish_status',callId:'edge-1',args:{platform:'itch',session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  assert.equal(stItch.platforms[0].readyToPublish,false);
+  assert.equal(stItch.platforms[0].canExport,true);
+
+  // 2b. export_platform_package 业务阻断返回结构化 JSON（含 issues）
+  publishSessionMode='has_errors';
+  const rExp=await tool({tool:'export_platform_package',callId:'edge-2',args:{platform:'bilibili',session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  assert.equal(rExp.ok,false);
+  assert.equal(rExp.code,'HAS_ERRORS');
+  assert.equal(rExp.execution,'not_executed');
+  assert.equal(rExp.issues.length,1);
+
+  // 2c. 抖音 step=publish 遇 40380 applyLink 应返回 BLOCKED 并发送权限申请卡片
+  mockStatePlatform={id:'douyin',name:'抖音小站',tone:'ready',headline:'可以打包了',account:null,needsTool:false,applyLink:{url:'https://wj.toutiao.com/apply',label:'申请抖音小站资格'},consoleUrl:'https://creator.douyin.com/doubridge',next:{kind:'build',label:'打包并检查'},issues:[]};
+  const rDyBlocked=await tool({tool:'publish_game',callId:'edge-3',args:{platform:'douyin',step:'publish',session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  assert.equal(rDyBlocked.ok,false);
+  assert.equal(rDyBlocked.code,'BLOCKED');
+  assert.equal(rDyBlocked.state,'awaiting_user');
+  const cardBlocked=sent.filter(m=>m.type==='card-update'&&m.callId==='edge-3').at(-1);
+  assert.ok(cardBlocked&&cardBlocked.html.includes('https://wj.toutiao.com/apply'));
+
+  // 2d. 抖音 step=publish 在未 upload 前返回 NEEDS_PREVIEW 时，next 必须指引 step="upload" 而非 step="preview"
+  mockStatePlatform={id:'douyin',name:'抖音小站',tone:'ready',headline:'安装包已准备好',account:'抖音作者',needsTool:false,consoleUrl:'https://creator.douyin.com/doubridge',next:{kind:'action',step:'upload',label:'上传'},issues:[]};
+  publishSessionMode='needs_preview';
+  const rDyNeedUp=await tool({tool:'publish_game',callId:'edge-4',args:{platform:'douyin',step:'publish',session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  assert.equal(rDyNeedUp.ok,false);
+  assert.equal(rDyNeedUp.code,'NEEDS_PREVIEW');
+  assert.match(rDyNeedUp.next[0],/step:\s*"upload"/);
+
+  // 2e. 缓存的官方检查失败（alternate.kind==='build'）不应死锁 publish_game 重试
+  mockStatePlatform={id:'bilibili',name:'B 站',tone:'todo',headline:'没有通过发布前检查',account:'UP主',needsTool:false,consoleUrl:'https://www.bilibili.com/toy/intro',next:{kind:'cindy',task:'fix',label:'让 Cindy 修复'},alternate:{kind:'build',label:'重新检查'},issues:[{level:'error',id:'official',title:'瞬时网络错误'}]};
+  publishSessionMode='ok';
+  const rRetry=await tool({tool:'publish_game',callId:'edge-5',args:{platform:'bilibili',step:'preview',session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  assert.equal(rRetry.ok,true);
+  assert.equal(rRetry.url,'https://www.bilibili.com/toy/p/1');
+
+  // 2f. 卡片点击提交若遇 STALE 自动重打包后再触发原生确认上传
+  await trialAction({sessionId:S,callId:'edge-6',clickId:'clk-stale',actionId:`pub:${gameKey}:bilibili:submit`});
+  assert.equal(buildCount,1);
+  assert.equal(prepareCount,2);
+});

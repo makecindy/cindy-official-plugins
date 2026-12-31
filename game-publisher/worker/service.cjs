@@ -371,6 +371,7 @@ class Service {
         bytes: build.bytes,
         unpackedBytes: build.unpackedBytes,
         ...(build.zipBytes != null ? { zipBytes: build.zipBytes } : {}),
+        ...(build.needsUpgrade ? { needsUpgrade: true } : {}),
         files: build.files,
         verification: build.verification || null,
         direct: Boolean(build.direct),
@@ -383,9 +384,9 @@ class Service {
 
   assertReady(platform, plan) {
     if (plan.working) throw new UserError('Cindy 对这个平台的修改还没保存。', 'WORKING');
-    if (plan.conflicts.length) throw new UserError('游戏改过的地方和平台改动有冲突，请先让 Cindy 合并。', 'CONFLICT');
+    if (plan.conflicts.length) throw Object.assign(new UserError('游戏改过的地方和平台改动有冲突，请先让 Cindy 合并。', 'CONFLICT'), { data: { conflicts: plan.conflicts } });
     const errors = errorsIn(plan.issues);
-    if (errors.length) throw new UserError(`还有 ${errors.length} 个问题要先解决。`, 'HAS_ERRORS');
+    if (errors.length) throw Object.assign(new UserError(`还有 ${errors.length} 个问题要先解决。`, 'HAS_ERRORS'), { data: { issues: plan.issues } });
   }
 
   freshBuild(game, platform, plan) {
@@ -429,7 +430,7 @@ class Service {
     if (this.running.has(`${game.key}/${id}`)) throw new UserError('正在上传，请等它结束。', 'BUSY');
     if (attempts.at(-1)?.state === 'unknown') throw new UserError('上一次的结果还不确定，请先去平台后台看看。', 'UNKNOWN_RESULT');
     if (this.doneStep(game, id, stepId, build, key)) throw new UserError('这一版已经发过了，不用重复上传。', 'DUPLICATE');
-    if (step.needs && !this.doneStep(game, id, step.needs, build, key)) throw new UserError('请先生成预览并看一遍。', 'NEEDS_PREVIEW');
+    if (step.needs && !this.doneStep(game, id, step.needs, build, key)) throw new UserError(step.needs === 'upload' ? '请先上传调试包并真机验收后再投稿。' : '请先生成预览并看一遍。', 'NEEDS_PREVIEW');
     if(platform.supportsVisibility&&!platform.supportsVisibility(config,status.info))throw new UserError('当前 Toy 工具无法确认所选可见范围，请更新工具或在官方后台操作。','VISIBILITY');
     const account = status.account || '当前登录账号';
     const bound = platform.stateFiles.some((name) => {

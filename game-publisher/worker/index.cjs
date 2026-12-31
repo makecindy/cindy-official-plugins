@@ -72,8 +72,13 @@ const methods = {
   check: async (p) => {
     const res = service.check(p.session, p.platform);
     if (p.platform === 'taptap' && typeof p.guideTopic === 'string' && p.guideTopic.trim()) {
-      const guide = await service.playGuide(p.session, p.guideTopic.trim());
-      return { ...res, officialGuide: guide.text.slice(0, 24000), guideTopic: guide.topic || p.guideTopic.trim() };
+      const topic = p.guideTopic.trim();
+      try {
+        const guide = await service.playGuide(p.session, topic);
+        return { ...res, officialGuide: guide.text.slice(0, 24000), guideTopic: guide.topic || topic };
+      } catch (err) {
+        return { ...res, guideTopic: topic, guideError: err.message || '读取指南失败，可尝试 guideTopic="topics" 查看可用主题。' };
+      }
     }
     return res;
   },
