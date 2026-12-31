@@ -2876,3 +2876,202 @@ test('B 站白名单未开通时对话发布卡片渲染 kind=link 权限申请�
   const badCard=sent.filter(m=>m.type==='card-update').at(-1);
   assert.ok(!badCard.html.includes('javascript:alert(1)'));
 });
+
+test('get_publish_status 冷启动等待探测完成、支持单平台过滤并透传 applyLink',async()=>{
+  const fresh=new Service({open:()=>{}});
+  try{
+    fresh.bind(S,dir);
+    setMode({'douyin-interact-bridge-cli':{denied:true}});
+    const beforeCalls=calls().length;
+    const single=await fresh.state(S,{refresh:true,wait:true,platform:'douyin'});
+    assert.equal(single.checking,false);
+    assert.equal(single.platforms.length,1);
+    assert.equal(single.platforms[0].id,'douyin');
+    assert.ok(single.platforms[0].applyLink?.url);
+    assert.notEqual(single.platforms[0].headline,'正在查看登录状态');
+    const spawned=calls().slice(beforeCalls).map(c=>c.name);
+    assert.ok(spawned.includes('douyin-interact-bridge-cli'));
+    assert.ok(!spawned.includes('toy'));
+    assert.ok(!spawned.includes('taptap-play'));
+    assert.ok(!spawned.includes('redminitool'));
+
+    const all=await fresh.state(S,{refresh:true,wait:true});
+    assert.equal(all.checking,false);
+    assert.equal(all.platforms.length,5);
+    assert.equal(all.platforms.find(p=>p.id==='bilibili')?.account,'测试账号');
+    assert.ok(all.platforms.find(p=>p.id==='taptap')?.account);
+    assert.ok(all.platforms.every(p=>p.headline!=='正在查看登录状态'));
+    await assert.rejects(fresh.state(S,{platform:'unknown'}),code('BAD_PLATFORM'));
+
+    const rpcCalls=[];
+    const mainSrc=fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8');
+    const {tool}=require('node:vm').runInNewContext(mainSrc+'\n;({tool})',{
+      cindy:{
+        onHostMessage(){},
+        send(){},
+        taskView:async()=>({ok:true}),
+        node:{request:async({method,params})=>{
+          rpcCalls.push({method,params});
+          if(method==='state'){
+            const value=await fresh.state(params.session,{refresh:Boolean(params.refresh),wait:Boolean(params.wait),platform:params.platform||null});
+            return {ok:true,result:{ok:true,value}};
+          }
+          return {ok:true,result:{ok:true,value:{}}};
+        }},
+      },
+      crypto:require('node:crypto'),
+      BroadcastChannel:class{postMessage(){}},
+      setTimeout(){},
+    });
+    const out=await tool({tool:'get_publish_status',callId:'st-1',args:{platform:'douyin',session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+    assert.equal(rpcCalls.filter(c=>c.method==='state').length,1);
+    assert.equal(rpcCalls[0].params.wait,true);
+    assert.equal(rpcCalls[0].params.refresh,true);
+    assert.equal(rpcCalls[0].params.platform,'douyin');
+    assert.equal(out.checking,false);
+    assert.equal(out.platforms.length,1);
+    assert.equal(out.platforms[0].id,'douyin');
+    assert.ok(out.platforms[0].applyLink?.url);
+  }finally{
+    await fresh.close();
+  }
+});
+
+test('setPlatformMaterialAsync 自动转换 TapTap 封面并支持无 game.json/编辑中写入，同时复用共享浏览器',async()=>{
+  const validWebp=Buffer.alloc(36,0);
+  validWebp.write('RIFF',0,'ascii');
+  validWebp.writeUInt32LE(28,4);
+  validWebp.write('WEBPVP8 ',8,'ascii');
+  validWebp.writeUInt32LE(16,16);
+  validWebp.writeUIntLE(0x2a019d,23,3);
+  validWebp.writeUInt16LE(600,26);
+  validWebp.writeUInt16LE(800,28);
+  const validWebpDataUrl=`data:image/webp;base64,${validWebp.toString('base64')}`;
+
+  const sandbox=fs.mkdtempSync(path.join(os.tmpdir(),'gp-mock-pw-'));
+  const statsFile=path.join(sandbox,'stats.json');
+  const pwFile=path.join(sandbox,'mock-pw.cjs');
+  fs.writeFileSync(pwFile,`
+    const fs=require('node:fs');
+    const stats={launches:0,contexts:0,closed:false};
+    const save=()=>fs.writeFileSync(${JSON.stringify(statsFile)},JSON.stringify(stats));
+    save();
+    module.exports={
+      chromium:{
+        executablePath:()=>process.execPath,
+        launch:async()=>{
+          stats.launches+=1;
+          save();
+          let connected=true;
+          return {
+            isConnected:()=>connected,
+            on(){},
+            newContext:async()=>{
+              stats.contexts+=1;
+              save();
+              return {
+                newPage:async()=>({
+                  setDefaultTimeout(){},
+                  on(){},
+                  route:async()=>{},
+                  goto:async()=>{},
+                  waitForTimeout:async()=>{},
+                  waitForFunction:async()=>{},
+                  evaluate:async(fn,arg)=>{
+                    if(typeof arg==='string'&&arg.startsWith('data:image/')){
+                      return {nw:1280,nh:720,best:{b64:${JSON.stringify(validWebp.toString('base64'))},quality:0.92,estBytes:${validWebp.length}}};
+                    }
+                    return {report:{view:{blank:false,collapsed:false,overflowX:0,overflowY:0,controls:[]},found:[]},logs:[],layouts:[]};
+                  },
+                }),
+                close:async()=>{},
+              };
+            },
+            close:async()=>{
+              connected=false;
+              stats.closed=true;
+              save();
+            },
+          };
+        },
+      },
+    };
+  `);
+
+  const pngPath=path.join(dir,'hero-cover.png');
+  const fakePng=Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),Buffer.alloc(24,0)]);
+  fakePng.writeUInt32BE(1280,16);
+  fakePng.writeUInt32BE(720,20);
+  fs.writeFileSync(pngPath,fakePng);
+
+  const webpPath=path.join(dir,'ready-cover.webp');
+  fs.writeFileSync(webpPath,validWebp);
+
+  const mocked=new Service({open:()=>{},playwright:pwFile});
+  const noPw=new Service({open:()=>{},playwright:false});
+  try{
+    mocked.bind(S,dir);
+    noPw.bind(S,dir);
+
+    // 1. 无浏览器引擎时转换非合规 PNG 返回清晰 BAD_COVER
+    await assert.rejects(noPw.setPlatformMaterialAsync(S,{platform:'taptap',kind:'cover',filePath:pngPath}),code('BAD_COVER'));
+
+    // 2. 尚未创建 game.json 时也能把 PNG 自动转换为 600x800 WebP 并写入 cover.webp
+    const r1=await mocked.setPlatformMaterialAsync(S,{platform:'taptap',kind:'cover',filePath:pngPath});
+    assert.equal(r1.saved,true);
+    assert.equal(r1.converted,true);
+    assert.equal(r1.coverFile,'cover.webp');
+    assert.equal(r1.width,600);
+    assert.equal(r1.height,800);
+    assert.equal(r1.sourceWidth,1280);
+    assert.equal(r1.sourceHeight,720);
+    assert.ok(r1.warnings.some(w=>w.includes('game.json')));
+    const queried=await mocked.setPlatformMaterialAsync(S,{platform:'taptap'});
+    assert.equal(queried.cover.saved,true);
+    assert.equal(queried.cover.mime,'image/webp');
+
+    // 3. start_platform_edit 打开草稿期间也能直接绑定（含合规 WebP 零浏览器 fast-path）
+    const edit=mocked.startEdit(S,'taptap');
+    fs.writeFileSync(path.join(edit.dir,'game.json'),JSON.stringify({title:'Draft',desc:'desc',hint:'tap',category:'casual',tags:['休闲'],howto:['a','b'],inputs:['tap'],platforms:['mobile'],poster:'#112233',mark:'★',devModel:'不公开'}));
+    const r2=await mocked.setPlatformMaterialAsync(S,{platform:'taptap',kind:'cover',filePath:webpPath});
+    assert.equal(r2.saved,true);
+    assert.equal(r2.converted,false);
+    assert.equal(r2.stagedInWork,true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(edit.dir,'game.json'),'utf8')).cover,'cover.webp');
+    mocked.saveEdit(S,'taptap');
+
+    // 4. 复用同一个共享浏览器实例执行 verifyRuntime，launches 仍为 1 且 contexts 递增
+    const rt=await mocked.verifyRuntime(S,{platform:'original'});
+    assert.equal(rt.runtime.executed,true);
+    const midStats=JSON.parse(fs.readFileSync(statsFile,'utf8'));
+    assert.equal(midStats.launches,1);
+    assert.equal(midStats.contexts,2);
+    assert.equal(midStats.closed,false);
+
+    await mocked.close();
+    const endStats=JSON.parse(fs.readFileSync(statsFile,'utf8'));
+    assert.equal(endStats.closed,true);
+  }finally{
+    await noPw.close();
+    await mocked.close();
+    fs.rmSync(sandbox,{recursive:true,force:true});
+  }
+});
+
+test('SKILL.md 精简路由至按需平台 references/ 且无过时说明',()=>{
+  const skillDir=path.join(__dirname,'../../game-publisher/skills/publish-web-game');
+  const skillText=fs.readFileSync(path.join(skillDir,'SKILL.md'),'utf8');
+  assert.ok(Buffer.byteLength(skillText,'utf8')<8*1024,'SKILL.md 应保持在 8 KiB 以内');
+  assert.doesNotMatch(skillText,/play\.taptap\.com\/create\/index\.md/);
+  assert.doesNotMatch(skillText,/\.cindy-game-publisher\/tools\/taptap-play\.mjs/);
+  for(const plat of ['bilibili','taptap','xiaohongshu','douyin','itch']){
+    const rel=`references/${plat}.md`;
+    assert.ok(skillText.includes(rel),`SKILL.md 应索引 ${rel}`);
+    const refPath=path.join(skillDir,rel);
+    assert.ok(fs.existsSync(refPath),`${rel} 必须存在`);
+    assert.ok(fs.statSync(refPath).size>300,`${rel} 不应为空`);
+  }
+  const tapRef=fs.readFileSync(path.join(skillDir,'references/taptap.md'),'utf8');
+  assert.match(tapRef,/taptap-play\.mjs/);
+  assert.match(tapRef,/vendor\/playwright-core/);
+});

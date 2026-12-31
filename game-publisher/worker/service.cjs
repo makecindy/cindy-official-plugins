@@ -10,7 +10,7 @@ const diagnostics = require('./diagnostics.cjs');
 const T = require('./tools.cjs');
 const { createZip } = require('./zip.cjs');
 const { Preview } = require('./preview.cjs');
-const { runRuntimeCheck, DEVICES, resolveLayout, resolvePlaywrightPath, resolveBrowserExecutable } = require('./runtime-check.cjs');
+const { runRuntimeCheck, convertPlayCover, closeSharedBrowser, DEVICES, resolveLayout, resolvePlaywrightPath, resolveBrowserExecutable } = require('./runtime-check.cjs');
 const { cindyPrompt } = require('./prompts.cjs');
 const { analyseFiles, Versions } = require('./library.cjs');
 const { normalizeStats, sampleStats, normalizeToyStats, sampleToyStats, normalizeQuality } = require('./insight.cjs');
@@ -238,21 +238,23 @@ class Service {
     const cached = this.statuses.get(key);
     if (cached?.promise) return cached.promise;
     if (!force && cached?.value && this.now() - cached.at < STATUS_TTL) return cached.value;
+    let settled = false;
     const promise = (async () => {
       const platform = this.platform(id);
       let tool = null;
+      let value;
       try {
         tool = platform.find();
-        if (!tool) return { installed: false };
-        return { installed: true, tool, ...(await platform.status(tool, cwd ? { cwd } : undefined)) };
+        value = tool ? { installed: true, tool, ...(await platform.status(tool, cwd ? { cwd } : undefined)) } : { installed: false };
       } catch (error) {
-        return { installed: Boolean(tool), tool, loggedIn: null, detail: T.redact(error.message).slice(0, 200) };
+        value = { installed: Boolean(tool), tool, loggedIn: null, detail: T.redact(error.message).slice(0, 200) };
       }
+      settled = true;
+      this.statuses.set(key, { value, at: this.now() });
+      return value;
     })();
-    this.statuses.set(key, { ...cached, promise });
-    const value = await promise;
-    this.statuses.set(key, { value, at: this.now() });
-    return value;
+    if (!settled) this.statuses.set(key, { ...cached, promise });
+    return promise;
   }
 
   settings(game, platform) {
@@ -904,17 +906,38 @@ class Service {
     });
   }
 
-  async state(session, { refresh = false } = {}) {
+  async state(session, { refresh = false, wait = false, waitMs = 4000, platform = null } = {}) {
+    const targetPlatforms = platform ? [this.platform(platform)] : PLATFORMS;
     await this.preview.start();
     const game = this.current(session);
     if (!game) return { game: null, recent: this.recent(null) };
-    for (const platform of PLATFORMS) {
-      const key = this.statusKey(platform.id, game.dir);
+    const pending = [];
+    for (const p of targetPlatforms) {
+      const key = this.statusKey(p.id, game.dir);
       const cached = this.statuses.get(key);
-      if (refresh || !cached?.value || this.now() - cached.at > STATUS_TTL) this.status(platform.id, refresh, game.dir);
+      if (refresh || !cached?.value || this.now() - cached.at > STATUS_TTL) {
+        pending.push(this.status(p.id, refresh, game.dir));
+      } else if (cached?.promise) {
+        pending.push(cached.promise);
+      }
+    }
+    if (wait && pending.length) {
+      const budget = Number.isFinite(waitMs) ? Math.max(200, Math.min(waitMs, 15_000)) : 4000;
+      let timer = null;
+      try {
+        await Promise.race([
+          Promise.allSettled(pending),
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, budget);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     }
     const original = this.previewOriginal(game);
-    const platforms = PLATFORMS.map((platform) => this.view(game, platform));
+    const platforms = targetPlatforms.map((p) => this.view(game, p));
     return {
       game: { key: game.key, title: this.title(game), dir: game.dir, bytes: C.totalBytes(original), files: original.size, thumb: this.thumbUrl(game), ownCover: Boolean(this.ownCover(game)), pack: this.pack(game), sample: game.dir === this.sampleDir() },
       recent: this.recent(game.key),
@@ -923,7 +946,7 @@ class Service {
       canRestore: game.root === game.dir,
       quality: this.qualityState(game),
       share: this.preview.shareState(),
-      checking: PLATFORMS.some((p) => this.statuses.get(this.statusKey(p.id, game.dir))?.promise),
+      checking: targetPlatforms.some((p) => this.statuses.get(this.statusKey(p.id, game.dir))?.promise),
       variants: [
         { id: 'original', name: '原版', url: this.preview.base(game.key, 'original') },
         ...PLATFORMS.map((p) => ({
@@ -1040,7 +1063,9 @@ class Service {
 
     if (!filePath) {
       if (p.id === 'taptap') {
-        const cover = this.ownCover(game, this.analyse(game, 'taptap').files);
+        const files = this.analyse(game, 'taptap').files;
+        const fallback = files.get('cover.webp');
+        const cover = this.ownCover(game, files) || (fallback && validPlayCover(fallback) ? fallback : null);
         const dims = cover ? imageDimensions(cover) : null;
         return { platform: p.id, cover: cover ? { saved: true, bytes: cover.length, mime: imageType(cover), ...dims } : { saved: false } };
       }
@@ -1093,6 +1118,105 @@ class Service {
       if (slot === 'icon' && Math.abs(dims.width - dims.height) > Math.max(dims.width, dims.height) * 0.08) warnings.push(`当前图标为 ${dims.width}×${dims.height}，建议使用 1:1 方形图（推荐 500×500）。`);
     }
     return { saved: true, platform: p.id, kind: slot, file: target, bytes: bytes.length, mime, ...(dims || {}), warnings };
+  }
+
+  stagePlayCover(session, game, webpBytes) {
+    const workDir = V.workDir(game, 'taptap');
+    if (fs.existsSync(workDir)) {
+      let meta = null;
+      const metaPath = path.join(workDir, 'game.json');
+      if (fs.existsSync(metaPath)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8').replace(/^\uFEFF/, ''));
+          if (parsed && !Array.isArray(parsed) && typeof parsed === 'object') meta = parsed;
+        } catch {}
+      }
+      const rawCover = typeof meta?.cover === 'string' ? meta.cover.replace(/\\/g, '/').trim() : '';
+      const safeCover = rawCover && !path.isAbsolute(rawCover) && !rawCover.split('/').includes('..') && rawCover.toLowerCase().endsWith('.webp') ? rawCover : null;
+      const name = safeCover || (meta?.cover && meta.cover !== 'cover.webp' && fs.existsSync(path.join(workDir, 'cover.webp')) ? 'studio-cover.webp' : 'cover.webp');
+      const target = path.resolve(workDir, name);
+      if (!target.startsWith(`${path.resolve(workDir)}${path.sep}`)) throw new UserError('封面路径无效。', 'BAD_PATH');
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, webpBytes);
+      if (meta) F.writeJson(metaPath, { ...meta, cover: name });
+      this.forget(game, 'taptap');
+      return { coverFile: name, stagedInWork: true, hasGameJson: Boolean(meta) };
+    }
+    this.forget(game, 'taptap');
+    const plan = this.analyse(game, 'taptap');
+    if (plan.conflicts.length) throw new UserError('请先保存平台草稿并处理文件冲突。', 'BUSY');
+    let meta = null;
+    try {
+      const parsed = JSON.parse(plan.files.get('game.json').toString('utf8').replace(/^\uFEFF/, ''));
+      if (parsed && !Array.isArray(parsed) && typeof parsed === 'object') meta = parsed;
+    } catch {}
+    if (meta) {
+      const name = meta.cover !== 'cover.webp' && plan.files.has('cover.webp') ? 'studio-cover.webp' : 'cover.webp';
+      this.applyPlayCover(session, game.key, `data:image/webp;base64,${webpBytes.toString('base64')}`);
+      return { coverFile: name, stagedInWork: false, hasGameJson: true };
+    }
+    const work = this.startEdit(session, 'taptap');
+    if (work.resumed || work.conflicts.length) throw new UserError('请先保存或合并平台版本。', 'BUSY');
+    fs.writeFileSync(path.join(work.dir, 'cover.webp'), webpBytes);
+    this.saveEdit(session, 'taptap');
+    return { coverFile: 'cover.webp', stagedInWork: false, hasGameJson: false };
+  }
+
+  async setPlatformMaterialAsync(session, { platform, kind = 'cover', filePath, workdir } = {}) {
+    if (platform !== 'taptap' || !filePath) {
+      return this.setPlatformMaterial(session, { platform, kind, filePath, workdir });
+    }
+    const p = this.platform(platform);
+    const slot = kind || 'cover';
+    if (!['cover', 'icon'].includes(slot)) throw new UserError('素材类型只支持 cover 或 icon。', 'BAD_KIND');
+    if (slot === 'icon') throw new UserError(`${p.name}只需要封面（cover），不支持单独设置图标。`, 'BAD_KIND');
+    const game = this.requireGame(session);
+    if (typeof filePath !== 'string' || !filePath.trim()) throw new UserError('请提供有效的图片文件路径。', 'BAD_PATH');
+    const resolved = path.isAbsolute(filePath)
+      ? filePath
+      : [path.resolve(game.dir, filePath), workdir && path.resolve(workdir, filePath)].find((f) => f && fs.existsSync(f)) || path.resolve(game.dir, filePath);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) throw new UserError(`找不到图片文件：${filePath}`, 'NO_FILE');
+    const bytes = fs.readFileSync(resolved);
+    const mime = imageType(bytes);
+    if (!mime) throw new UserError('文件不是有效的 JPG、PNG 或 WebP 图片。', 'BAD_IMAGE');
+    if (bytes.length > 25 * 1024 * 1024) {
+      throw new UserError(`图片太大（${C.sizeText(bytes.length)}），请提供 25 MiB 以内的原图。`, 'TOO_LARGE');
+    }
+
+    let webpBytes = bytes;
+    let converted = false;
+    let sourceDims = imageDimensions(bytes);
+    if (mime !== 'image/webp' || !validPlayCover(bytes)) {
+      const conv = await convertPlayCover(bytes, mime, { home: this.home, gameDir: game.dir, playwrightOverride: this.playwrightOverride });
+      if (!conv.ok || !validPlayCover(conv.bytes)) {
+        const msg = conv.reason === 'no-playwright' || conv.reason === 'no-browser'
+          ? 'TapTap Play 封面须为 600 × 800 的 WebP 图片（≤ 300 KiB）；当前环境未检测到无头浏览器，无法自动裁切转换。'
+          : 'TapTap Play 封面须为 600 × 800 的 WebP 图片（≤ 300 KiB），自动转换该图片失败，请换一张有效的 PNG/JPG/WebP 图片。';
+        throw new UserError(msg, 'BAD_COVER');
+      }
+      webpBytes = conv.bytes;
+      converted = true;
+      sourceDims = { width: conv.sourceWidth, height: conv.sourceHeight };
+    }
+
+    const staged = this.stagePlayCover(session, game, webpBytes);
+    const warnings = [];
+    if (!staged.hasGameJson) warnings.push(`封面已保存为 ${staged.coverFile}，稍后创建 game.json 时将 cover 字段指向 "${staged.coverFile}" 即可。`);
+    if (staged.stagedInWork) warnings.push(`封面已写入当前平台草稿目录（${staged.coverFile}），记得适配完成后调用 save_platform_edit 保存。`);
+    return {
+      saved: true,
+      platform: p.id,
+      kind: 'cover',
+      coverFile: staged.coverFile,
+      bytes: webpBytes.length,
+      mime: 'image/webp',
+      width: 600,
+      height: 800,
+      converted,
+      ...(converted && sourceDims ? { sourceMime: mime, sourceWidth: sourceDims.width, sourceHeight: sourceDims.height } : {}),
+      ...(staged.stagedInWork ? { stagedInWork: true } : {}),
+      warnings,
+    };
   }
 
   async verifyRuntime(session, { platform = 'original', layout, device = 'phone', timeoutMs } = {}) {
@@ -1434,7 +1558,7 @@ class Service {
 
   stopShare() { this.preview.stopShare(); return { ok: true }; }
 
-  close() { this.red.close(); this.preview.stop(); }
+  close() { this.red.close(); this.preview.stop(); return closeSharedBrowser().catch(() => {}); }
 }
 
 function imageType(data) {

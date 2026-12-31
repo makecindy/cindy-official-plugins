@@ -1,0 +1,22 @@
+# TapTap Play（`taptap`）适配与发布规范
+
+## 官方工具与登录（开箱即用）
+
+- **无需手动下载**：本插件已内置官方 `taptap-play.mjs` 与 `vendor/playwright-core`（仅需本机 Node 18+，无需让用户手工下载单文件或另装 `playwright-core`）。若用户目录 `.cindy-game-publisher/tools/taptap-play.mjs` 存在更新版，插件会自动优先使用。
+- **登录**：先查 `get_publish_status({ platform: "taptap" })` 确认是否已登录。未登录时运行插件内置工具的 `login --start --json`，把登录网址交给用户完成认证，确认后再运行 `whoami --json`。创作者条款必须由用户亲自阅读并同意。
+
+## 核心适配要求
+
+- **开场演示与一键接管**：打开先进入自动演示（AI/attract 模式），玩家一碰即无缝接管；单独在浏览器打开时也能正常游玩。
+- **宿主协议**：上报 `{ __g: 1, type: 'ready' }` 与至少每秒一次的 `{ __g: 1, type: 'state', ... }`；响应宿主 `{ __h: 1, type: 'run' | 'safe' | ... }` 消息，并按 `safe` 避让平台悬浮按钮。
+- **严格离线与存档**：禁止外链，不使用浏览器本地存储（`localStorage` / `IndexedDB`），改用官方宿主存档协议。
+- **`game.json` 与 `devModel`**：根目录须有合法 `game.json`（含标题、简介、玩法说明、标签等）；`devModel` 字段须先询问用户再填写。
+- **封面自动裁切转换**：直接调用 `set_platform_material({ platform: "taptap", kind: "cover", path })`，支持任意本地 PNG / JPG / WebP，插件会自动居中裁切并压缩为 `600×800 WebP (≤ 300 KiB)` 写入平台版本（即使尚未创建 `game.json` 或处于 `start_platform_edit` 期间也直接可用）。
+- **深度协议查阅（按需）**：常规适配直接按 `start_platform_edit` 返回的 `guide` 与上述要点即可，**无需每次改造前强拉外网文档**；仅在遇到罕见协议字段或存档 API 疑问时，再查阅 https://play.taptap.com/create/reference.md 或 https://play.taptap.com/create/port.md 。
+
+## 实测、发布与版本同步
+
+- **运行时冒烟与官方实测**：对话内直接调用 `verify_runtime({ platform: "taptap" })` 验证启动、无报错及 `__g: 1` `ready` 上报；需要完整官方质量实测时可打开工作台「检查」页启动（需本机 Chrome/Edge）。
+- **发布与推荐评审**：发布前先明确提醒用户 **TapTap Play 没有草稿，发布即公开**。用户确认后调用 `publish_game({ platform: "taptap", step: "publish" })`；若用户明确希望同时提交推荐评审，传入 `submitForReview: true`（对应 `--submit-review`）。
+- **`stale_base` 冲突处理**：先 `start_platform_edit({ platform: "taptap" })`，在 `dir` 内按官方工具 `pull` / `rebase` 合并云端更新、检查通过后再 `save_platform_edit`，**禁止使用 `--force`**。
+- **运营数据**：`get_game_data({ platform: "taptap", days })` 读取漏斗、时长、回访、加载、帧率、来源、语言、报错与玩家评论。

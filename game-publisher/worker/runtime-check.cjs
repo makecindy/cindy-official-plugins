@@ -187,6 +187,161 @@ function buildUrls(preview, gameKey, platform, dev, layout) {
   return { previewUrl, checkUrl };
 }
 
+const BROWSER_IDLE_MS = 30_000;
+let sharedBrowser = null;
+
+async function acquireBrowser(pw, executablePath) {
+  if (sharedBrowser && sharedBrowser.key === executablePath && sharedBrowser.pw === pw) {
+    const entry = sharedBrowser;
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    entry.refs += 1;
+    try {
+      const browser = entry.launching ? await entry.launching : entry.browser;
+      if (browser && (typeof browser.isConnected !== 'function' || browser.isConnected())) {
+        return entry;
+      }
+      entry.refs = Math.max(0, entry.refs - 1);
+    } catch {
+      entry.refs = Math.max(0, entry.refs - 1);
+    }
+    if (sharedBrowser === entry) sharedBrowser = null;
+  }
+  const previous = sharedBrowser;
+  if (previous && previous.refs === 0) {
+    if (previous.timer) clearTimeout(previous.timer);
+    sharedBrowser = null;
+    Promise.resolve(previous.launching || previous.browser).then((b) => b?.close?.().catch(() => {}), () => {});
+  }
+  const entry = { key: executablePath, pw, browser: null, launching: null, refs: 1, timer: null };
+  sharedBrowser = entry;
+  entry.launching = pw.chromium.launch({ headless: true, executablePath }).then(
+    (browser) => {
+      entry.browser = browser;
+      entry.launching = null;
+      browser.on?.('disconnected', () => {
+        if (sharedBrowser === entry) {
+          if (entry.timer) clearTimeout(entry.timer);
+          sharedBrowser = null;
+        }
+      });
+      return browser;
+    },
+    (error) => {
+      if (sharedBrowser === entry) sharedBrowser = null;
+      entry.launching = null;
+      throw error;
+    },
+  );
+  await entry.launching;
+  return entry;
+}
+
+function releaseBrowser(entry) {
+  if (!entry) return;
+  entry.refs = Math.max(0, entry.refs - 1);
+  if (entry.refs > 0) return;
+  if (sharedBrowser !== entry) {
+    entry.browser?.close?.().catch(() => {});
+    return;
+  }
+  if (entry.timer) clearTimeout(entry.timer);
+  entry.timer = setTimeout(() => {
+    if (sharedBrowser === entry && entry.refs === 0) {
+      sharedBrowser = null;
+      entry.browser?.close?.().catch(() => {});
+    }
+  }, BROWSER_IDLE_MS);
+  entry.timer.unref?.();
+}
+
+async function closeSharedBrowser() {
+  const entry = sharedBrowser;
+  if (!entry) return;
+  sharedBrowser = null;
+  if (entry.timer) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+  }
+  let browser = entry.browser;
+  if (!browser && entry.launching) {
+    try { browser = await entry.launching; } catch {}
+  }
+  try { await browser?.close?.(); } catch {}
+}
+
+async function convertPlayCover(bytes, mime, { home, gameDir, playwrightOverride, timeoutMs = 15_000 } = {}) {
+  if (!Buffer.isBuffer(bytes) || !bytes.length || !['image/png', 'image/jpeg', 'image/webp'].includes(mime)) {
+    return { ok: false, reason: 'bad-image' };
+  }
+  const pw = resolvePlaywright(home, playwrightOverride, gameDir);
+  if (!pw?.chromium) return { ok: false, reason: 'no-playwright' };
+  const executablePath = resolveBrowserExecutable(pw.chromium);
+  if (!executablePath) return { ok: false, reason: 'no-browser' };
+
+  const entry = await acquireBrowser(pw, executablePath);
+  let context = null;
+  try {
+    context = await entry.browser.newContext({ viewport: { width: 600, height: 800 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(timeoutMs);
+    const dataUrl = `data:${mime};base64,${bytes.toString('base64')}`;
+    const result = await page.evaluate(async (src) => {
+      const img = new Image();
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = () => reject(new Error('decode-failed'));
+        img.src = src;
+      });
+      const nw = img.naturalWidth;
+      const nh = img.naturalHeight;
+      if (!nw || !nh) throw new Error('empty-image');
+      const W = 600;
+      const H = 800;
+      const canvas = document.createElement('canvas');
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, W, H);
+      const scale = Math.max(W / nw, H / nh);
+      const dw = nw * scale;
+      const dh = nh * scale;
+      ctx.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
+      const qualities = [0.92, 0.85, 0.76, 0.66, 0.55, 0.45];
+      let best = null;
+      for (const q of qualities) {
+        const outUrl = canvas.toDataURL('image/webp', q);
+        if (!outUrl.startsWith('data:image/webp;base64,')) continue;
+        const b64 = outUrl.slice('data:image/webp;base64,'.length);
+        const estBytes = Math.floor((b64.length * 3) / 4);
+        best = { b64, quality: q, estBytes };
+        if (estBytes <= 300 * 1024) break;
+      }
+      return { nw, nh, best };
+    }, dataUrl);
+    if (!result?.best?.b64) return { ok: false, reason: 'encode-failed' };
+    const out = Buffer.from(result.best.b64, 'base64');
+    if (!out.length || out.length > 300 * 1024) return { ok: false, reason: 'too-large' };
+    return {
+      ok: true,
+      bytes: out,
+      width: 600,
+      height: 800,
+      sourceWidth: result.nw,
+      sourceHeight: result.nh,
+      quality: result.best.quality,
+    };
+  } catch {
+    return { ok: false, reason: 'decode-failed' };
+  } finally {
+    await context?.close?.().catch(() => {});
+    releaseBrowser(entry);
+  }
+}
+
 async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, device = 'phone', home, playwrightOverride, timeoutMs = 15_000 }) {
   const dev = DEVICES[device] || DEVICES.phone;
   const resolvedLayout = resolveLayout(platform, layout) || DEFAULT_LAYOUT[platform] || 'none';
@@ -220,9 +375,10 @@ async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, de
     };
   }
 
-  const browser = await pw.chromium.launch({ headless: true, executablePath });
+  const entry = await acquireBrowser(pw, executablePath);
+  let context = null;
   try {
-    const context = await browser.newContext({
+    context = await entry.browser.newContext({
       viewport: { width: dev.width, height: dev.height },
       hasTouch: dev.touch,
       isMobile: dev.touch && dev.id !== 'ipad',
@@ -343,11 +499,13 @@ async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, de
       },
     };
   } finally {
-    await browser.close();
+    await context?.close?.().catch(() => {});
+    releaseBrowser(entry);
   }
 }
 
 module.exports = {
   DEVICES, DEFAULT_LAYOUT, ALLOWED_LAYOUTS, resolveLayout,
-  resolvePlaywrightPath, resolvePlaywright, resolveBrowserExecutable, runRuntimeCheck,
+  resolvePlaywrightPath, resolvePlaywright, resolveBrowserExecutable,
+  runRuntimeCheck, convertPlayCover, closeSharedBrowser,
 };

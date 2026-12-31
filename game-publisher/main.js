@@ -663,7 +663,10 @@ async function tool(msg) {
       prevCardId=res?.prevCardId||null;
       return res;
     }
-    const state = await worker('state', { session, ...cardParam }, msg.callId);
+    const statusParams = msg.tool === 'get_publish_status'
+      ? { refresh: true, wait: true, ...(platform ? { platform } : {}) }
+      : {};
+    const state = await worker('state', { session, ...cardParam, ...statusParams }, msg.callId);
     snapshot = state;
     prevCardId = state?.prevCardId || null;
     if (state.game) return state.game;
@@ -709,13 +712,16 @@ async function tool(msg) {
     return { game: { title: game.title, dir: game.dir }, ...result };
   }
   if (msg.tool === 'get_publish_status') {
-    const state = await worker('state', { session, refresh: true }, msg.callId);
+    const state = snapshot?.game
+      ? snapshot
+      : await worker('state', { session, refresh: true, wait: true, ...(platform ? { platform } : {}) }, msg.callId);
     return {
       game: state.game,
       checking: state.checking,
-      platforms: state.platforms.map(({ id, name, headline, detail, account, needsTool, agentManagement, url, liveUrl, application, workId, next, build, issues, notes }) => ({
+      platforms: state.platforms.map(({ id, name, headline, detail, account, needsTool, agentManagement, applyLink, url, liveUrl, application, workId, next, build, issues, notes }) => ({
         id, name, headline, detail, account, needsTool,
         ...(agentManagement ? { agentManagement } : {}),
+        ...(applyLink ? { applyLink } : {}),
         url,
         ...(liveUrl ? { liveUrl } : {}),
         ...(application ? { application } : {}),

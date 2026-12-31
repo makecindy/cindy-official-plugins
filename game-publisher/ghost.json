@@ -53,13 +53,24 @@
     },
     {
       "name": "get_publish_status",
-      "description": "查看当前游戏在 B 站、TapTap Play、小红书、抖音小站的准备和发布状态。只读。 也支持 itch.io HTML5。",
+      "description": "查看当前游戏在 B 站、TapTap Play、小红书、抖音小站和 itch.io 的准备状态、官方工具与登录状态及发布进度（只读，首次调用即等待探测完成）。传入 platform 可只查单个平台，显著加快响应并节省上下文。",
       "parameters": {
         "type": "object",
         "properties": {
           "dir": {
             "type": "string",
             "description": "换到另一个游戏时传它的绝对路径"
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "bilibili",
+              "taptap",
+              "xiaohongshu",
+              "douyin",
+              "itch"
+            ],
+            "description": "可选，只查询单个平台状态；省略时返回全部 5 个平台"
           }
         },
         "additionalProperties": false
@@ -140,7 +151,7 @@
     },
     {
       "name": "set_platform_material",
-      "description": "为指定平台绑定本地封面或图标素材，或省略 path 查询当前已绑定的素材状态。B 站/小红书/抖音小站支持 JPG/PNG（抖音小站上传时自动附带 --cover）；TapTap Play 封面须为 600×800 WebP（≤ 300 KiB）。",
+      "description": "为指定平台绑定本地封面或图标素材，或省略 path 查询当前已绑定的素材状态。B 站/小红书/抖音小站支持 JPG/PNG（抖音小站上传时自动附带 --cover）；TapTap Play 支持 PNG/JPG/WebP，会自动居中裁切并压缩为 600×800 WebP（≤ 300 KiB）写入平台版本。",
       "parameters": {
         "type": "object",
         "properties": {

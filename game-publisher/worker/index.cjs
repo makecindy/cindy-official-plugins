@@ -38,9 +38,14 @@ const methods = {
   redRetry: p => service.red.retry(p),
   redStart: p => service.red.start(p),
   redResult: p => service.red.result(p),
-  state: (p) => {
-    const res = service.state(p.session, { refresh: Boolean(p.refresh) });
-    if (p.cardId) res.prevCardId = service.trackSessionCard(p.session, p.cardId).prev;
+  state: async (p) => {
+    const res = await service.state(p.session, {
+      refresh: Boolean(p.refresh),
+      wait: Boolean(p.wait),
+      ...(typeof p.waitMs === 'number' ? { waitMs: p.waitMs } : {}),
+      ...(p.platform ? { platform: p.platform } : {}),
+    });
+    if (p.cardId && res && typeof res === 'object') res.prevCardId = service.trackSessionCard(p.session, p.cardId).prev;
     return res;
   },
   bind: (p) => {
@@ -89,7 +94,7 @@ const methods = {
   saveEdit: (p) => service.saveEdit(p.session, p.platform),
   publishSession: (p) => service.publishSession(p.session, p),
   verifyRuntime: (p) => service.verifyRuntime(p.session, p),
-  setMaterial: (p) => service.setPlatformMaterial(p.session, p),
+  setMaterial: (p) => service.setPlatformMaterialAsync(p.session, p),
 };
 
 const reply = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
@@ -113,6 +118,5 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
   }
 }).on('close', () => {
   itch.active?.job.cancel();
-  service.close();
-  process.exit(0);
+  Promise.resolve(service.close()).finally(() => process.exit(0));
 });
