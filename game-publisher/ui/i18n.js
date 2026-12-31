@@ -140,6 +140,7 @@
     '一键安装官方工具': ['Install Official CLI', '公式CLIをインストール', '공식 CLI 설치'],
     '一键升级官方工具': ['Upgrade Official CLI', '公式CLIをアップデート', '공식 CLI 업그레이드'],
     '官方工具需要升级': ['Official CLI needs upgrade', '公式CLIの更新が必要', '공식 CLI 업그레이드 필요'],
+    '重新检查': ['Re-check', '再チェック', '다시 검사'],
     '切换已实名账号': ['Switch Verified Account', '本人確認済みアカウントへ切替', '실명 인증 계정으로 전환'],
     '让 Cindy 打开登录页': ['Ask Cindy to Sign In', 'Cindyでログインを開く', 'Cindy로 로그인 열기'],
     '登录 B 站': ['Sign In to Bilibili', 'Bilibiliにログイン', 'Bilibili 로그인'],

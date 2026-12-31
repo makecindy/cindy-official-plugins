@@ -915,6 +915,7 @@ function platformActions(p, run = async work=>{await work();await load();}, game
   if (p.alternate?.kind === 'login' && !loginActive) out.push(button(p.alternate.label, () => beginDirectLogin(id), ''));
   else if (p.alternate?.kind === 'install') out.push(button(p.alternate.label, () => installPlatformTool(id), ''));
   else if (p.alternate?.kind === 'upgrade') out.push(button(p.alternate.label, () => installPlatformTool(id, { upgrade: true }), ''));
+  else if (p.alternate?.kind === 'build') out.push(act(p.alternate.label, () => call('build', { platform: id, gameKey }, { timeout: 150_000 }), ''));
   else if (p.alternate?.kind === 'cindy') out.push(button(p.alternate.label, () => askCindy(id, p.alternate.task, p.alternate.task === 'fix' ? p.issues : undefined), ''));
   else if (p.alternate?.kind==='export') out.push(act('导出 ZIP',async()=>{await call('build',{platform:id,gameKey},{timeout:150000});return call('export',{platform:id,gameKey});},''));
   else if (p.alternate) out.push(act(p.alternate.label, upload(p.alternate.step), ''));

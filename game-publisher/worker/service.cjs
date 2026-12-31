@@ -27,6 +27,10 @@ const SHARE_MS = 30 * 60_000;
 const { UserError } = F;
 
 const errorsIn = (issues) => issues.filter((i) => i.level === 'error');
+const isCliUpdateError = (i) => Boolean(
+  i && i.level === 'error' && i.id === 'official'
+  && /自动更新：|原命令还没有执行|已自动更新|退出码\s*3|skill.*不是最新版本/i.test(`${i.title || ''} ${i.detail || ''}`),
+);
 
 function validPlayCover(data) {
   if(data.length<30 || data.length>300*1024 || data.toString('ascii',0,4)!=='RIFF' ||
@@ -383,6 +387,8 @@ class Service {
     if(plan.working||plan.conflicts.length)return null;
     const build = this.record(game).platforms[platform.id]?.build;
     if (!build) return null;
+    const buildErrors = errorsIn(build.issues || []);
+    if (buildErrors.length && buildErrors.every(isCliUpdateError)) return null;
     return build.sourceHash === plan.sourceHash && build.contentHash === plan.packageHash ? build : null;
   }
 
@@ -925,7 +931,12 @@ class Service {
     const upgradeDirect = Boolean(build && platform.toolOptional && !build.direct && status.installed && status.loggedIn === true && !status.blocked && build.verification !== 'failed');
     if (!build || upgradeDirect) return result('ready', upgradeDirect ? '官方工具已就绪，可重新打包直传' : this.record(game).platforms[platform.id]?.build ? '有新改动，需要重新打包' : '可以打包了', { kind: 'build', label: '打包并检查' }, { issues: plan.issues, detail: status.blocked?.text || status.detail });
     const all = [...(build.issues || []), ...plan.issues];
-    if (errorsIn(build.issues || []).length) return result('todo', '没有通过发布前检查', cindy('fix', '让 Cindy 修复'), { issues: all });
+    if (errorsIn(build.issues || []).length) {
+      return result('todo', '没有通过发布前检查', cindy('fix', '让 Cindy 修复'), {
+        issues: all,
+        alternate: { kind: 'build', label: '重新检查' },
+      });
+    }
     const failed = last?.state === 'failed' && last.buildId === build.id && !last.resolvedByUser ? last : null;
     if (failed?.fix === 'sync') return result('todo', '平台上有更新的版本', cindy('sync', '让 Cindy 同步合并'), { detail: failed.message, issues: all });
     const steps = platform.steps({ build: effectiveBuild });

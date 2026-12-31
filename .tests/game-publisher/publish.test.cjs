@@ -3538,3 +3538,30 @@ test('小红书提审确认弹窗结构化分行排版（长账号 ID 缩写）�
   assert.match(msg9003,/实名认证/);
   assert.match(msg9003,/切换已实名账号/);
 });
+
+test('旧版插件遗留的抖音自动更新脏构建缓存自动作废，且真实检查失败也保留插件内重新检查入口',async()=>{
+  install(['douyin-interact-bridge-cli']);
+  setMode({'douyin-interact-bridge-cli':{anonymous:true}});
+  const game=service.current(S);
+  const plan=service.analyse(game,'douyin');
+  // 模拟旧版 0.20.7 写进 record.json 的脏 build 缓存
+  service.updateRecord(game,'douyin',(item)=>{
+    item.build={
+      id:'stale-dy-1',sourceHash:plan.sourceHash,contentHash:plan.packageHash,bytes:1234,files:2,
+      direct:false,verification:'failed',createdAt:new Date().toISOString(),
+      issues:[{level:'error',id:'official',title:'抖音小站官方检查未通过',detail:'自动更新：本机的 skill /tmp/douyin-interact-bridge-skill（1.3.1）不是最新版本 1.3.3，下载替换…'}],
+    };
+  });
+  await service.status('douyin',true,game.dir);
+  const vRecovered=service.view(game,service.platform('douyin'));
+  assert.equal(vRecovered.next.kind,'login');
+  assert.equal(vRecovered.issues.some(i=>i.level==='error'),false);
+
+  // 真实官方校验报错时，仍保留插件内 alternate.kind='build' 重新检查按钮
+  setMode({'douyin-interact-bridge-cli':{account:'抖音创作者',block:true}});
+  await service.status('douyin',true,game.dir);
+  await service.build(S,'douyin',game.key);
+  const vFailed=service.view(game,service.platform('douyin'));
+  assert.equal(vFailed.next.kind,'cindy');
+  assert.equal(vFailed.alternate?.kind,'build');
+});
