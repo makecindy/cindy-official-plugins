@@ -4846,3 +4846,102 @@ test('外界用户全链路体验回归：导出不丢登录/安装入口、抖�
     assert.notEqual(t('让 Cindy 适配抖音小站', loc), '让 Cindy 适配抖音小站');
   }
 });
+
+test('MCP App publish.html 深色主题适配与 publish_game 终态单卡去重回归', async () => {
+  // 1. publish.html、red-session、itch-session 均在文档根声明 light dark，避免暗色宿主白底浅字
+  const pubHtml = fs.readFileSync(path.join(__dirname, '../../game-publisher/ui/publish.html'), 'utf8');
+  assert.match(pubHtml, /<meta\s+name="color-scheme"\s+content="light dark">/i);
+  assert.match(pubHtml, /:root\{[^}]*color-scheme:light dark/);
+  assert.match(pubHtml, /html,body\{[^}]*background:transparent/);
+  assert.match(pubHtml, /document\.documentElement\.style\.colorScheme/);
+  assert.match(pubHtml, /app\.getHostContext\?\.\(\)/);
+  assert.doesNotMatch(pubHtml, /document\.body\.style\.colorScheme/);
+  const redSrc = fs.readFileSync(path.join(__dirname, '../../game-publisher/worker/red-session.cjs'), 'utf8');
+  const itchSrc = fs.readFileSync(path.join(__dirname, '../../game-publisher/worker/itch-session.cjs'), 'utf8');
+  assert.match(redSrc, /<meta name="color-scheme" content="light dark">/);
+  assert.match(itchSrc, /<meta name="color-scheme" content="light dark">/);
+
+  // 2. publish_game 终态完成（TapTap 公开、B 站提审、抖音投稿、无登录兜底导出、TapTap 状态）不再重复发 GhostToolCard，
+  //    而交由 MCP App 卡片单卡渲染；需要交互按钮的场景仍发 GhostToolCard 并标记 cardInChat: true 折叠兜底条
+  const mainSrc = fs.readFileSync(path.join(__dirname, '../../game-publisher/main.js'), 'utf8');
+  const gameKey = '0123456789abcdef';
+  const sent = [];
+  let entry;
+  let playFinishResp = {
+    ok: true, mode: 'upload', platform: 'taptap', workId: 'u-mpn7vsy2sk',
+    url: 'https://play.taptap.com/play/u-mpn7vsy2sk',
+    message: '社区版已公开。原送审版仍在评审，需要时可在评审页替换。',
+  };
+  let sessionResp = {
+    ok: true, mode: 'upload', platform: 'bilibili', step: 'submit', workId: 'T99',
+    url: 'https://www.bilibili.com/toy/T99', message: '已提交审核',
+  };
+  let mockPlat = {
+    id: 'taptap', name: 'TapTap Play', tone: 'ready', headline: '可发布', needsTool: false,
+    consoleUrl: 'https://play.taptap.com/works', next: { kind: 'action', step: 'publish', label: '发布' }, issues: [],
+  };
+  require('node:vm').runInNewContext(mainSrc, {
+    cindy: {
+      onHostMessage(fn) { entry = fn; },
+      send(m) { sent.push(m); },
+      confirm: async () => ({ ok: true, confirmed: true }),
+      request: async () => ({ ok: true, context: { uiLocale: 'zh-CN', theme: 'dark' } }),
+      node: {
+        request: async ({ method }) => {
+          if (method === 'state') return { ok: true, result: { ok: true, value: { game: { key: gameKey, title: '窗边的小鱼缸 · 暖阳 Demo', dir }, platforms: [mockPlat] } } };
+          if (method === 'playPublishPrepare') return { ok: true, result: { ok: true, value: { ticket: 'tk-1', confirm: { body: '发布', confirmText: '发布' } } } };
+          if (method === 'playPublishFinish') return { ok: true, result: { ok: true, value: playFinishResp } };
+          if (method === 'playStatus') return { ok: true, result: { ok: true, value: { bound: true, gameId: 'u-mpn7vsy2sk', live: '111122223333', community: '444455556666', url: 'https://play.taptap.com/play/u-mpn7vsy2sk' } } };
+          if (method === 'publishSession') return { ok: true, result: { ok: true, value: sessionResp } };
+          return { ok: true, result: { ok: true, value: {} } };
+        },
+      },
+    },
+    crypto: require('node:crypto'),
+    BroadcastChannel: class { postMessage() {} },
+    setTimeout() {},
+  });
+
+  const callPub = async (callId, args) => {
+    const before = sent.length;
+    await entry({ type: 'tool-call', tool: 'publish_game', callId, args: { ...args, session_context: { session_id: S, workdir_is_local: true, workdir: dir } } });
+    const batch = sent.slice(before);
+    return {
+      cards: batch.filter((m) => m.type === 'card-update'),
+      reply: batch.find((m) => m.type === 'tool-result')?.result,
+    };
+  };
+
+  // 2a. TapTap 公开完成：0 张重复 GhostToolCard，单张 MCP App 卡片带完整 summary 与打开作品链接
+  const tapDone = await callPub('single-tap-done', { platform: 'taptap', step: 'publish' });
+  assert.equal(tapDone.cards.length, 0, 'TapTap 发布完成不应再额外发重复 GhostToolCard');
+  assert.equal(tapDone.reply._meta.summary.cardInChat, false);
+  assert.equal(tapDone.reply._meta.summary.headline, 'TapTap Play · u-mpn7vsy2sk');
+  assert.equal(tapDone.reply._meta.summary.detail, '社区版已公开。原送审版仍在评审，需要时可在评审页替换。');
+  assert.equal(tapDone.reply._meta.summary.links[0].url, 'https://play.taptap.com/play/u-mpn7vsy2sk');
+
+  // 2b. TapTap step=status：返回人类可读版本摘要而非原始 JSON
+  const tapStatus = await callPub('single-tap-status', { platform: 'taptap', step: 'status' });
+  assert.equal(tapStatus.cards.length, 0);
+  assert.equal(tapStatus.reply._meta.summary.cardInChat, false);
+  assert.match(tapStatus.reply._meta.summary.detail, /线上 11112222.*社区 44445555/);
+
+  // 2c. B 站 submit 终态完成：0 张重复 GhostToolCard，单卡带打开作品链接
+  mockPlat = { id: 'bilibili', name: 'B 站', tone: 'ready', headline: '可提审', needsTool: false, consoleUrl: 'https://www.bilibili.com/toy/publish', next: { kind: 'action', step: 'submit', label: '提交审核' }, issues: [] };
+  const biliDone = await callPub('single-bili-done', { platform: 'bilibili', step: 'submit' });
+  assert.equal(biliDone.cards.length, 0, 'B 站提交审核完成不应再发重复 GhostToolCard');
+  assert.equal(biliDone.reply._meta.summary.cardInChat, false);
+  assert.equal(biliDone.reply._meta.summary.links[0].url, 'https://www.bilibili.com/toy/T99');
+
+  // 2d. 需要交互按钮（如 B 站缺工具 / 抖音上传调试包）仍发 GhostToolCard，并标记 cardInChat: true 折叠下方兜底条
+  mockPlat = { id: 'bilibili', name: 'B 站', tone: 'warn', headline: '缺少工具', needsTool: true, consoleUrl: 'https://www.bilibili.com/toy/intro', next: { kind: 'install', label: '一键安装官方工具' }, issues: [] };
+  const biliNeedTool = await callPub('action-bili-tool', { platform: 'bilibili' });
+  assert.equal(biliNeedTool.cards.length, 1);
+  assert.equal(biliNeedTool.reply._meta.summary.cardInChat, true);
+
+  mockPlat = { id: 'douyin', name: '抖音小站', tone: 'ready', headline: '可上传', account: 'dy-user', needsTool: false, consoleUrl: 'https://creator.douyin.com/doubridge', next: { kind: 'action', step: 'upload', label: '上传调试包' }, issues: [] };
+  sessionResp = { ok: true, mode: 'upload', platform: 'douyin', step: 'upload', workId: 'dy-9', message: '已上传调试包' };
+  const dyUp = await callPub('action-dy-up', { platform: 'douyin', step: 'upload' });
+  assert.equal(dyUp.cards.length, 1, '抖音上传调试包需要真机码与投稿按钮，应保留交互卡');
+  assert.equal(dyUp.reply._meta.summary.cardInChat, true);
+});

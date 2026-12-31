@@ -8,7 +8,7 @@ const asset=name=>fs.readFileSync(path.join(__dirname,'../ui',name),'utf8');
 // creator details, drafts and receipts are fetched by the mounted app.
 function page({key,title,thumb},flow,status){
   const config=JSON.stringify({game:{key,title,thumb},flow,status}).replace(/</g,'\\u003c');
-  return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+
+  return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">'+
     '<style>'+asset('red-publish.css')+'\n'+asset('red-session.css')+'</style><body>'+
     '<div id="opening" role="status">正在连接小红书发布服务…</div>'+
     '<script type="module">import {App} from "@modelcontextprotocol/ext-apps";\nconst state='+config+';\n'+

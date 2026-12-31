@@ -1,27 +1,236 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>body{font:14px/1.6 system-ui;margin:16px;color:light-dark(#222,#eee);color-scheme:light dark;overflow-wrap:anywhere}button{font:inherit}</style>
-<body><div role="status">正在打开游戏发行台…</div><button hidden>重试</button>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light dark;--fg:var(--color-text-primary,light-dark(#18181b,#f4f4f5));--muted:var(--color-text-secondary,light-dark(#52525b,#a1a1aa));--line:var(--color-border-primary,light-dark(rgba(24,24,27,.16),rgba(255,255,255,.16)));--btn-bg:light-dark(rgba(24,24,27,.05),rgba(255,255,255,.08));--btn-hover:light-dark(rgba(24,24,27,.1),rgba(255,255,255,.14));--pri-bg:var(--color-text-primary,light-dark(#18181b,#f4f4f5));--pri-fg:var(--color-background-primary,light-dark(#ffffff,#18181b));--err:var(--color-text-danger,light-dark(#dc2626,#f87171))}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+html,body{margin:0;padding:0;background:transparent;color:var(--fg);font:13.5px/1.5 -apple-system,BlinkMacSystemFont,'PingFang SC',system-ui,sans-serif;overflow-wrap:anywhere}
+.card{padding:12px 14px}
+.card.compact{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;min-height:76px}
+.head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.plat{display:inline-flex;align-items:center;gap:7px;min-width:0;font-weight:600;font-size:14px}
+.game{font-weight:400;font-size:12.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;flex:none}
+.status{display:inline-flex;align-items:center;gap:5px;font-size:12px;white-space:nowrap;color:var(--muted)}
+.status .dot{width:6px;height:6px}
+.headline{margin-top:6px;font-size:13px;font-weight:600;line-height:1.4}
+.detail{margin-top:4px;font-size:12.5px;line-height:1.5;color:var(--muted)}
+.compact-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;flex:1 1 180px}
+.compact-hint{font-size:12.5px;color:var(--muted)}
+.actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:10px}
+.card.compact .actions{margin-top:0;flex:none}
+button{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:32px;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--btn-bg);color:var(--fg);font:inherit;font-size:13px;line-height:18px;cursor:pointer;white-space:nowrap;transition:background-color 120ms ease-out,opacity 120ms ease-out}
+button:hover:not(:disabled){background:var(--btn-hover)}
+button.primary{border-color:transparent;background:var(--pri-bg);color:var(--pri-fg);font-weight:600}
+button.primary:hover:not(:disabled){opacity:.88}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible{outline:2px solid #417cdd;outline-offset:2px}
+.err{margin-top:6px;font-size:12px;color:var(--err)}
+.err:empty{display:none}
+[hidden]{display:none!important}
+</style>
+</head><body><main id="root" class="card"><div id="status" class="detail" role="status">正在打开游戏发行台…</div><div class="actions"><button id="retry" type="button" hidden>重试</button></div></main>
 <script type="module">
 import {App} from '@modelcontextprotocol/ext-apps';
-const note=document.querySelector('div'),retry=document.querySelector('button');
-let app;
+const root=document.getElementById('root'),retry=document.getElementById('retry');
+const PLATFORMS={
+  taptap:{name:'TapTap Play',color:'#0f9f94'},
+  bilibili:{name:['B 站','Bilibili','Bilibili','Bilibili'],color:'#fb7299'},
+  xiaohongshu:{name:['小红书','Xiaohongshu','Xiaohongshu','Xiaohongshu'],color:'#ff2442'},
+  douyin:{name:['抖音小站','Douyin Xiaozhan','Douyin Xiaozhan','Douyin Xiaozhan'],color:'#fe2c55'},
+  itch:{name:'itch.io',color:'#fa5c5c'},
+};
+const TONE_COLOR={good:'#16a34a',ready:'#0f9f94',busy:'#2563eb',warn:'#d97706',poor:'#dc2626'};
+const COPY={
+  'zh-CN':{opening:'正在打开游戏发行台…',retry:'重试',connectErr:'连接未完成，请重试。',fallback:'请在对话里查看处理结果。',cardAbove:'请在上方卡片继续操作',workbench:'打开工作台',openWork:'打开作品',openConsole:'打开平台后台',linkErr:'暂时无法打开链接，请重试。',wbErr:'暂时无法打开工作台，请重试。',done:'已完成',pending:'处理中',failed:'未完成',appName:'游戏发行台'},
+  en:{opening:'Opening Game Publishing Studio…',retry:'Retry',connectErr:'Connection did not complete. Please retry.',fallback:'View the result in chat.',cardAbove:'Continue using the action card above',workbench:'Open Studio',openWork:'Open Live Game',openConsole:'Open Console',linkErr:'Could not open link. Please retry.',wbErr:'Could not open Studio. Please retry.',done:'Done',pending:'In Progress',failed:'Not Completed',appName:'Game Publishing Studio'},
+  ja:{opening:'ゲーム配信スタジオを開いています…',retry:'再試行',connectErr:'接続が完了しませんでした。再試行してください。',fallback:'チャットで結果をご確認ください。',cardAbove:'上のカードから操作を続けてください',workbench:'スタジオを開く',openWork:'作品を開く',openConsole:'管理画面を開く',linkErr:'リンクを開けませんでした。再試行してください。',wbErr:'スタジオを開けませんでした。再試行してください。',done:'完了',pending:'処理中',failed:'未完了',appName:'ゲーム配信スタジオ'},
+  ko:{opening:'게임 퍼블리싱 스튜디오를 여는 중…',retry:'다시 시도',connectErr:'연결이 완료되지 않았습니다. 다시 시도해 주세요.',fallback:'채팅에서 처리 결과를 확인해 주세요.',cardAbove:'위 카드에서 작업을 계속하세요',workbench:'스튜디오 열기',openWork:'작품 열기',openConsole:'콘솔 열기',linkErr:'링크를 열 수 없습니다. 다시 시도해 주세요.',wbErr:'스튜디오를 열 수 없습니다. 다시 시도해 주세요.',done:'완료',pending:'처리 중',failed:'미완료',appName:'게임 퍼블리싱 스튜디오'},
+};
+let app,ro,locale='zh-CN';
+function normLocale(raw){
+  const s=String(raw||'').trim();
+  if(!s)return null;
+  if(/^zh\b/i.test(s))return 'zh-CN';
+  if(/^ja\b/i.test(s))return 'ja';
+  if(/^ko\b/i.test(s))return 'ko';
+  return 'en';
+}
+function t(key){return (COPY[locale]||COPY['zh-CN'])[key]||COPY['zh-CN'][key]||'';}
+function platMeta(id){
+  const p=PLATFORMS[id];
+  if(!p)return {name:t('appName'),color:'#0f9f94'};
+  const idx=locale==='en'?1:locale==='ja'?2:locale==='ko'?3:0;
+  return {name:Array.isArray(p.name)?p.name[idx]||p.name[0]:p.name,color:p.color};
+}
+function applyContext(ctx){
+  if(!ctx||typeof ctx!=='object')return;
+  const nextLoc=normLocale(ctx.locale||ctx.uiLocale);
+  if(nextLoc){locale=nextLoc;document.documentElement.lang=locale;}
+  if(ctx.theme==='light'||ctx.theme==='dark'){
+    document.documentElement.style.colorScheme=ctx.theme;
+    document.documentElement.dataset.theme=ctx.theme;
+  }
+  const vars=ctx.styles?.variables;
+  if(vars&&typeof vars==='object'){
+    for(const [k,v] of Object.entries(vars)){
+      if(k.startsWith('--color-')&&typeof v==='string'&&v.trim()){
+        document.documentElement.style.setProperty(k,v);
+      }
+    }
+  }
+}
+function notifySize(){
+  requestAnimationFrame(()=>{
+    const h=Math.ceil(root.getBoundingClientRect().height);
+    if(h>0&&app?.sendSizeChanged)app.sendSizeChanged({height:h}).catch(()=>{});
+  });
+}
+function el(tag,cls,text){
+  const n=document.createElement(tag);
+  if(cls)n.className=cls;
+  if(text!=null)n.textContent=String(text);
+  return n;
+}
+function actionBtn(label,primary,fn,errNode){
+  const b=el('button',primary?'primary':'',label);
+  b.type='button';
+  b.onclick=async()=>{
+    if(b.disabled)return;
+    b.disabled=true;
+    if(errNode)errNode.textContent='';
+    try{await fn();}
+    catch(e){if(errNode)errNode.textContent=e?.message||t('linkErr');notifySize();}
+    finally{b.disabled=false;}
+  };
+  return b;
+}
+function safeLinks(summary,record){
+  const out=[],seen=new Set();
+  const push=(url,label,primary)=>{
+    if(typeof url!=='string'||!/^https:\/\//i.test(url)||seen.has(url))return;
+    seen.add(url);
+    out.push({url,label:label||t('openWork'),primary:Boolean(primary)});
+  };
+  if(Array.isArray(summary?.links)){
+    for(const item of summary.links)push(item?.url,item?.label,item?.primary);
+  }
+  if(!out.length&&record&&typeof record==='object'){
+    push(record.url||record.liveUrl,t('openWork'),true);
+    if(record.consoleUrl)push(record.consoleUrl,t('openConsole'),out.length===0);
+  }
+  return out;
+}
+function renderResult(r){
+  const record=r?.structuredContent&&typeof r.structuredContent==='object'?r.structuredContent:null;
+  const summary=r?._meta?.summary&&typeof r._meta.summary==='object'?r._meta.summary:null;
+  const platform=summary?.platform||record?.platform||'';
+  const pm=platMeta(platform);
+  const gameTitle=summary?.gameTitle||record?.game?.title||'';
+  const links=safeLinks(summary,record);
+  const errNode=el('div','err','');
+  errNode.setAttribute('role','alert');
+  root.replaceChildren();
+  if(summary?.cardInChat){
+    root.className='card compact';
+    const meta=el('div','compact-meta');
+    const plat=el('span','plat');
+    const dot=el('span','dot');dot.style.background=pm.color;
+    plat.append(dot,el('span','',pm.name));
+    if(gameTitle)plat.append(el('span','game','· '+gameTitle));
+    meta.append(plat,el('span','compact-hint',summary.hint||t('cardAbove')));
+    const acts=el('div','actions');
+    if(links[0]){
+      const first=links[0];
+      acts.append(actionBtn(first.label+' ↗',false,async()=>{
+        const res=await app.openLink({url:first.url});
+        if(res?.isError)throw new Error(t('linkErr'));
+      },errNode));
+    }
+    if(summary.canOpenWorkbench!==false){
+      acts.append(actionBtn(t('workbench'),false,async()=>{
+        const args=PLATFORMS[platform]?{preview:platform}:{};
+        const res=await app.callServerTool({name:'open_workbench',arguments:args});
+        if(res?.isError)throw new Error(t('wbErr'));
+      },errNode));
+    }
+    root.append(meta,acts);
+    if(errNode)root.append(errNode);
+    notifySize();
+    return;
+  }
+  root.className='card';
+  const tone=summary?.tone||(r?.isError||record?.ok===false?(record?.state==='awaiting_user'?'warn':'poor'):record?.pending?'busy':'good');
+  const statusText=summary?.statusLabel||(tone==='good'?t('done'):tone==='busy'?t('pending'):t('failed'));
+  const head=el('div','head');
+  const plat=el('span','plat');
+  const dot=el('span','dot');dot.style.background=pm.color;
+  plat.append(dot,el('span','',pm.name));
+  if(gameTitle)plat.append(el('span','game','· '+gameTitle));
+  const status=el('span','status');
+  const sdot=el('span','dot');sdot.style.background=TONE_COLOR[tone]||'#71717a';
+  status.style.color=TONE_COLOR[tone]||'var(--muted)';
+  status.append(sdot,el('span','',statusText));
+  head.append(plat,status);
+  root.append(head);
+  const headline=summary?.headline||(record?.workId?pm.name+' · '+record.workId:'');
+  if(headline)root.append(el('div','headline',headline));
+  const rawFallback=typeof r?.content?.[0]?.text==='string'?r.content[0].text:'';
+  const cleanFallback=rawFallback&&!/^\s*[\[{]/.test(rawFallback)?rawFallback:'';
+  const detail=summary?.detail||record?.message||record?.summary||record?.detail||cleanFallback||t('fallback');
+  if(detail)root.append(el('div','detail',detail));
+  const acts=el('div','actions');
+  for(const item of links){
+    acts.append(actionBtn(item.label+' ↗',item.primary,async()=>{
+      const res=await app.openLink({url:item.url});
+      if(res?.isError)throw new Error(t('linkErr'));
+    },errNode));
+  }
+  if(summary?.canOpenWorkbench!==false&&PLATFORMS[platform]){
+    acts.append(actionBtn(t('workbench'),acts.children.length===0,async()=>{
+      const res=await app.callServerTool({name:'open_workbench',arguments:{preview:platform}});
+      if(res?.isError)throw new Error(t('wbErr'));
+    },errNode));
+  }
+  if(acts.children.length)root.append(acts);
+  root.append(errNode);
+  notifySize();
+}
 async function connect(){
   retry.hidden=true;
+  const st=document.getElementById('status');
+  if(st)st.textContent=t('opening');
+  ro?.disconnect();
   await app?.close().catch(()=>{});
-  app=new App({name:'游戏发行台',version:'0.22.0'});
-  app.onhostcontextchanged=c=>{if(c.theme)document.body.style.colorScheme=c.theme;};
+  app=new App({name:'游戏发行台',version:'0.23.0'});
+  app.onhostcontextchanged=applyContext;
   app.ontoolresult=async r=>{
-    const html=r._meta?.view?.html;
-    if(r.isError||typeof html!=='string'){
-      const record=r.structuredContent;
-      note.textContent=record?.message||record?.detail||record?.state||r.content?.[0]?.text||'请在对话里查看处理结果。';
+    const html=r?._meta?.view?.html;
+    if(!r?.isError&&typeof html==='string'){
+      ro?.disconnect();
+      await app.close();
+      document.open();document.write(html);document.close();
       return;
     }
-    await app.close();
-    document.open();document.write(html);document.close();
+    renderResult(r);
   };
-  try{await app.connect(undefined,{timeout:10000,maxTotalTimeout:10000});}
-  catch{note.textContent='连接未完成，请重试。';retry.hidden=false;}
+  try{
+    await app.connect(undefined,{timeout:10000,maxTotalTimeout:10000});
+    applyContext(app.getHostContext?.());
+    if(typeof ResizeObserver==='function'){
+      ro=new ResizeObserver(notifySize);
+      ro.observe(root);
+    }
+    notifySize();
+  }catch{
+    const statusEl=document.getElementById('status')||el('div','detail',t('connectErr'));
+    statusEl.id='status';
+    statusEl.textContent=t('connectErr');
+    retry.textContent=t('retry');
+    retry.hidden=false;
+    if(!statusEl.isConnected)root.replaceChildren(statusEl,retry);
+    notifySize();
+  }
 }
 retry.onclick=connect;
 connect();

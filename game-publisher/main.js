@@ -626,7 +626,13 @@ function sendCardMsg(msg) {
   return done;
 }
 
+const publishCardCalls = new Set();
+
 function renderPublishCard(callId, { gameTitle, platform, tone = 'ready', statusCode = 'waiting', statusLabel = '', headline = '', detail = '', codeText = '', qrImage = null, actions = [] }) {
+  if (callId) {
+    publishCardCalls.add(callId);
+    if (publishCardCalls.size > 100) publishCardCalls.delete(publishCardCalls.values().next().value);
+  }
   const t = CARD_THEMES[platform] || CARD_THEMES.taptap;
   const tag = cardStatusTag(tone, statusLabel || headline || t.name, statusCode);
   const safeQr = typeof qrImage === 'string' && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(qrImage) ? qrImage : null;
@@ -1823,7 +1829,7 @@ async function tool(msg) {
         result={ok:false,platform,code:'UNKNOWN_RESULT',state:'unknown',execution:'unknown',message:'没有收到上传回执，请先查询发布状态，不要重复上传。'};
       }
       channel.postMessage({type:'changed',session});
-      if (msg.callId) {
+      if (msg.callId && (!result.ok || result.pending)) {
         const postState=await worker('state',{session,platform:'taptap'},msg.callId).catch(()=>null);
         const postPlat=postState?.platforms?.find((x)=>x.id==='taptap');
         if (postState?.game && postPlat) {
@@ -1879,7 +1885,11 @@ async function tool(msg) {
       };
     }
     channel.postMessage({ type: 'changed', session });
-    if(msg.callId && ['bilibili','douyin'].includes(platform)){
+    const needsActionCard = result.code === 'UNKNOWN_RESULT'
+      || result.code === 'NO_LOGIN'
+      || (result.mode === 'export' && ['no-tool', 'needs-upgrade', 'not-logged-in'].includes(result.reason))
+      || (result.mode === 'upload' && result.ok && ((platform === 'bilibili' && result.step === 'preview') || (platform === 'douyin' && result.step === 'upload')));
+    if(msg.callId && needsActionCard && ['bilibili','douyin'].includes(platform)){
       const postState=await worker('state',{session,platform},msg.callId).catch(()=>null);
       const postPlat=postState?.platforms?.find((x)=>x.id===platform);
       if(postState?.game && postPlat){
@@ -1959,6 +1969,116 @@ async function dispatchPlay(msg) {
   return playStudio.dispatch({...msg,tool:command,args:{...args,session_context:context}});
 }
 
+function buildPublishAppSummary(args, result, cardInChat) {
+  const platform = (result && typeof result === 'object' && result.platform) || args?.platform || '';
+  const pName = (CARD_THEMES[platform] && platLabel(platform)) || platform || cl('appName');
+  const gameTitle = (result && typeof result === 'object' && result.game?.title) || '';
+  const links = [];
+  const seenUrls = new Set();
+  const pushLink = (url, label, primary = false) => {
+    if (typeof url !== 'string' || !/^https:\/\//i.test(url) || seenUrls.has(url)) return;
+    seenUrls.add(url);
+    links.push({ url, label, primary });
+  };
+  if (result && typeof result === 'object') {
+    if (result.mode === 'export') {
+      pushLink(result.consoleUrl, cl('openConsoleUpload'), true);
+      if (result.reason === 'not-whitelisted') pushLink(result.applyUrl, '申请抖音小站资格', links.length === 0);
+    } else {
+      const workUrl = result.url || result.liveUrl;
+      if (workUrl) {
+        const lbl = platform === 'douyin' && result.step === 'publish'
+          ? '打开抖音投稿页'
+          : result.step === 'preview' ? cl('openPreview') : cl('openWork');
+        pushLink(workUrl, lbl, true);
+      }
+      if (result.verifyUrl) pushLink(result.verifyUrl, cl('openLoginPage'), links.length === 0);
+      if (result.applyUrl) pushLink(result.applyUrl, cl('applyAccess'), links.length === 0);
+      if (result.consoleUrl && !workUrl) pushLink(result.consoleUrl, cl('openConsole'), links.length === 0);
+    }
+  }
+  if (cardInChat) {
+    return { cardInChat: true, platform, gameTitle, canOpenWorkbench: true, links: links.slice(0, 1) };
+  }
+  if (platform === 'taptap' && args?.step === 'status' && result && typeof result === 'object') {
+    const ver = (v) => (typeof v === 'string' && v ? v.slice(0, 8) : '—');
+    const detail = !result.bound
+      ? '尚未关联 TapTap Play 线上作品。'
+      : [
+          `线上 ${ver(result.live)}`,
+          `社区 ${ver(result.community)}`,
+          `送审 ${ver(result.reviewSnapshot)}`,
+          result.reviewAvailable && result.stage ? result.stage : '',
+          result.position != null ? `#${result.position}` : '',
+          result.round ? `R${result.round}` : '',
+        ].filter(Boolean).join(' · ');
+    return {
+      cardInChat: false,
+      platform,
+      gameTitle,
+      tone: result.bound ? 'good' : 'ready',
+      statusLabel: result.bound ? '线上状态' : '尚未关联',
+      headline: result.gameId ? `${pName} · ${result.gameId}` : pName,
+      detail,
+      links,
+      canOpenWorkbench: true,
+    };
+  }
+  if (result?.mode === 'export') {
+    return {
+      cardInChat: false,
+      platform,
+      gameTitle,
+      tone: 'good',
+      statusLabel: 'ZIP 已导出',
+      headline: result.file ? '已导出到电脑' : '合规 ZIP 已导出',
+      detail: result.message || '请前往平台后台上传该压缩包。',
+      links,
+      canOpenWorkbench: true,
+    };
+  }
+  if (result?.ok && (result.mode === 'upload' || platform === 'taptap')) {
+    const isDyPublish = platform === 'douyin' && result.step === 'publish';
+    return {
+      cardInChat: false,
+      platform,
+      gameTitle,
+      tone: result.pending ? 'busy' : 'good',
+      statusLabel: result.pending ? '平台检查中' : isDyPublish ? '已打开投稿页' : '已完成',
+      headline: (result.workId ? `${pName} · ${result.workId}` : pName) + (result.submittedForReview ? ' · 已送推荐评审' : ''),
+      detail: result.message || result.summary || '',
+      links,
+      canOpenWorkbench: true,
+    };
+  }
+  if (result?.mode === 'style-check') {
+    return {
+      cardInChat: false,
+      platform,
+      gameTitle,
+      tone: result.ok ? 'good' : 'warn',
+      statusLabel: result.ok ? '首屏复检完成' : '待复检',
+      headline: result.workId ? `${pName} · ${result.workId}` : `${pName} · 首屏样式复检`,
+      detail: result.message || result.nextStepHint || '',
+      links,
+      canOpenWorkbench: true,
+    };
+  }
+  const failed = result?.ok === false;
+  const awaiting = result?.state === 'awaiting_user';
+  return {
+    cardInChat: false,
+    platform,
+    gameTitle,
+    tone: failed ? (awaiting ? 'warn' : 'poor') : 'good',
+    statusLabel: failed ? (awaiting ? '待处理' : '未完成') : '已完成',
+    headline: result?.workId ? `${pName} · ${result.workId}` : '',
+    detail: result?.message || result?.summary || result?.detail || '',
+    links,
+    canOpenWorkbench: true,
+  };
+}
+
 cindy.onHostMessage(async (msg) => {
   if(msg.type==='tool-call' && ((msg.tool==='manage_play' && msg.args?.command!==undefined)||(msg.tool==='open_workbench'&&msg.args?.playStudio===true))){
     try { return await dispatchPlay(msg); }
@@ -1976,9 +2096,14 @@ cindy.onHostMessage(async (msg) => {
   if (msg.type !== 'tool-call') return;
   try {
     let result=await tool(msg);
-    if(msg.tool==='publish_game'&&!result?._meta?.view)result={structuredContent:result,content:[{type:'text',text:JSON.stringify(result)}]};
+    const hadChatCard = publishCardCalls.delete(msg.callId);
+    if(msg.tool==='publish_game'&&!result?._meta?.view){
+      const summary = buildPublishAppSummary(msg.args, result, hadChatCard);
+      result={structuredContent:result,content:[{type:'text',text:JSON.stringify(result)}],_meta:{summary}};
+    }
     cindy.send({type:'tool-result',callId:msg.callId,ok:true,result});
   } catch (error) {
+    publishCardCalls.delete(msg.callId);
     if(['itch_session_read','itch_session_action','red_session_read','red_session_action'].includes(msg.tool)){
       cindy.send({type:'tool-result',callId:msg.callId,ok:true,result:{isError:true,content:[{type:'text',text:error.message}],_meta:{code:error.code}}});
     }else cindy.send({type:'tool-result',callId:msg.callId,ok:false,message:error.message});

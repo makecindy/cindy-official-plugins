@@ -21,7 +21,7 @@ function target({project='', channel='html5', version=''}) {
 }
 
 function page(config) {
-  return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+
+  return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">'+
     '<style>'+asset('itch-session.css')+'</style><body>'+asset('itch-session.html')+
     '<script type="module">import {App} from "@modelcontextprotocol/ext-apps";\nconst config='+
     JSON.stringify(config).replace(/</g,'\\u003c')+';\n'+asset('itch-session.js')+'\n</script></body></html>';
