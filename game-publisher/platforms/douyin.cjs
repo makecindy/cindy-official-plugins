@@ -157,7 +157,10 @@ module.exports = {
 
   find() {
     const extra = WINDOWS
-      ? [path.join(process.env.LOCALAPPDATA || os.homedir(), 'Programs', 'douyin-interact-bridge-cli')]
+      ? [
+        path.join(process.env.LOCALAPPDATA || os.homedir(), 'Programs', 'douyin-interact-bridge-cli'),
+        path.join(os.homedir(), '.local', 'bin'),
+      ]
       : [path.join(os.homedir(), '.local', 'bin')];
     return resolveTool('douyin-interact-bridge-cli', extra);
   },

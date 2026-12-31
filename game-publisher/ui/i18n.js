@@ -438,6 +438,80 @@
     '图片': ['Images', '画像', '이미지'],
     '音频': ['Audio', '音声', '오디오'],
     '其他': ['Other', 'その他', '기타'],
+    '一个游戏，五个平台': ['One Game, Five Platforms', '1つのゲームを5つのプラットフォームへ', '하나의 게임, 다섯 플랫폼'],
+    '先玩示例游戏': ['Try Sample Game', 'サンプルゲームを試遊', '샘플 게임 먼저 해보기'],
+    '最近的游戏': ['Recent Games', '最近のゲーム', '최근 게임'],
+    '示例游戏': ['Sample Game', 'サンプルゲーム', '샘플 게임'],
+    '选择文件夹': ['Choose Folder', 'フォルダを選択', '폴더 선택'],
+    '还没有别的游戏。': ['No other games yet.', '他のゲームはまだありません。', '아직 다른 게임이 없습니다.'],
+    '选择要发布的平台': ['Choose a Platform to Publish', '公開するプラットフォームを選択', '배포할 플랫폼 선택'],
+    '登录账号': ['Sign In', 'ログイン', '로그인'],
+    '安装工具': ['Install CLI', 'CLIを導入', 'CLI 설치'],
+    '已完成': ['Done', '完了', '완료'],
+    '重试': ['Retry', '再試行', '다시 시도'],
+    '关闭': ['Close', '閉じる', '닫기'],
+    '取消': ['Cancel', 'キャンセル', '취소'],
+    '退出登录': ['Sign Out', 'ログアウト', '로그아웃'],
+    '打开抖音小站门户 ↗': ['Open Douyin Portal ↗', 'Douyinポータルを開く ↗', '더우인 포털 열기 ↗'],
+    '申请抖音小站资格 ↗': ['Apply for Douyin Access ↗', 'Douyin権限を申請 ↗', '더우인 권한 신청 ↗'],
+    '任务编号': ['Task ID', 'タスクID', '작업 ID'],
+    '作品编号': ['Work ID', '作品ID', '작품 ID'],
+    '处理进度': ['Build Stage', '処理状況', '처리 상태'],
+    '投稿状态': ['Publish Status', '投稿状況', '투고 상태'],
+    '当前版本': ['Current Version', '現在のバージョン', '현재 버전'],
+    '处理成功': ['Processed', '処理完了', '처리 완료'],
+    '未投稿': ['Not Submitted', '未投稿', '미투고'],
+    '首次上传后生成': ['Generated after first upload', '初回アップロード後に生成', '첫 업로드 후 생성'],
+    '未登录（可导出压缩包）': ['Signed out (ZIP export available)', '未ログイン（ZIP書き出し可）', '미로그인 (ZIP 내보내기 가능)'],
+    '未安装工具（可导出压缩包）': ['CLI not installed (ZIP export available)', 'CLI未導入（ZIP書き出し可）', 'CLI 미설치 (ZIP 내보내기 가능)'],
+    '已登录（未开通资格）': ['Signed in (access pending)', 'ログイン済み（権限未付与）', '로그인됨 (권한 미승인)'],
+    'B 站云端作品与审核回执': ['Bilibili Cloud Works & Review Status', 'Bilibili クラウド作品・審査状況', 'Bilibili 클라우드 작품 및 심사 현황'],
+    '审核结果': ['Review Result', '審査結果', '심사 결과'],
+    '绑定视频': ['Linked Videos', '連携動画', '연결된 영상'],
+    '当前作品': ['Current Work', '現在の作品', '현재 작품'],
+    '刷新中…': ['Refreshing…', '更新中…', '새로고침 중…'],
+    '静态检查无阻断': ['No static blockers', '静的検査のブロッカーなし', '정적 검사 차단 항목 없음'],
+    '发现的问题': ['Findings', '検出された項目', '발견된 항목'],
+    '通过': ['Passed', '合格', '통과'],
+    '有问题': ['Issues Found', '問題あり', '문제 발견'],
+    '没测到': ['Not Tested', '未検証', '미측정'],
+    'TapTap 官方实测': ['TapTap Official Verification', 'TapTap 公式実機チェック', 'TapTap 공식 실기 검증'],
+    '最多保存 40 个原版快照。恢复前会先备份当前文件，平台线上版本不会回退。': [
+      'Saves up to 40 local snapshots. Current files are backed up before restoring; live releases are unaffected.',
+      'ローカルスナップショットを最大40件保存します。復元前に現在のファイルを自動バックアップし、公開版は巻き戻りません。',
+      '로컬 스냅샷을 최대 40개 저장합니다. 복원 전 현재 파일을 자동 백업하며 라이브 버전은 되돌아가지 않습니다.',
+    ],
+    '还没有保存过版本。': ['No snapshots saved yet.', '保存されたスナップショットはまだありません。', '저장된 스냅샷이 아직 없습니다.'],
+    '发布到 TapTap Play 并登录后，这里会列出每个线上版本。': [
+      'Sign in and publish to TapTap Play to see online versions here.',
+      'TapTap Play にログインして公開すると、ここにオンライン版が一覧表示されます。',
+      'TapTap Play에 로그인해 배포하면 이곳에 온라인 버전 목록이 표시됩니다.',
+    ],
+    '抖音小站暂不提供接口化玩家数据': ['Douyin does not expose analytics APIs yet', 'Douyin はプレイヤー統計 API に未対応です', '더우인은 플레이어 통계 API를 지원하지 않습니다'],
+    '查看云端进度与真机码': ['View Cloud Status & QR', 'クラウド進捗とQRを見る', '클라우드 상태 및 QR 보기'],
+    '上传或导出': ['Upload / Export', 'アップロード/書出', '업로드 / 내보내기'],
+    '会检查白屏、报错、画面超出、缺少文件、联网、包体大小和平台规则。': [
+      'Checks blank screen, runtime errors, overflow, missing files, network calls, package size, and platform rules.',
+      '白画面、エラー、はみ出し、ファイル欠損、外部通信、容量、プラットフォーム規則を検査します。',
+      '백지 화면, 런타임 오류, 화면 넘침, 누락 파일, 네트워크 호출, 용량 및 플랫폼 규칙을 점검합니다.',
+    ],
+    '申请资格': ['Apply for Access', '権限を申請', '권한 신청'],
+    'ZIP 已导出到电脑': ['ZIP exported to computer', 'ZIPをPCに書き出しました', 'ZIP을 PC로 내보냈습니다'],
+    '官方工具安装完成': ['Official CLI installed', '公式CLIをインストールしました', '공식 CLI 설치 완료'],
+    '官方工具升级完成': ['Official CLI upgraded', '公式CLIをアップグレードしました', '공식 CLI 업그레이드 완료'],
+    '首屏截图采集异常，可点「首屏样式复检」续跑审核（无需重传）。': [
+      'First-screen capture failed. Click Re-run Style Check to resume without re-uploading.',
+      '初回画面のキャプチャに失敗しました。再アップロード不要で「初回画面スタイル再検査」から続行できます。',
+      '첫 화면 캡처에 실패했습니다. 재업로드 없이 「첫 화면 스타일 재검사」로 이어서 진행할 수 있습니다.',
+    ],
+    '首屏样式审核仍在等待中，可点「首屏样式复检」续跑。': [
+      'First-screen style review is still pending. Click Re-run Style Check to resume.',
+      '初回画面スタイル審査は待機中です。「初回画面スタイル再検査」で続行できます。',
+      '첫 화면 스타일 심사가 대기 중입니다. 「첫 화면 스타일 재검사」로 이어서 확인하세요.',
+    ],
+    '还没有登录抖音小站工具。': ['Douyin CLI is not signed in yet.', 'Douyin CLI にまだログインしていません。', '더우인 CLI에 아직 로그인하지 않았습니다.'],
+    '打开所在文件夹': ['Reveal in Folder', 'フォルダを開く', '폴더 열기'],
+    '发布到小红书': ['Publish to Xiaohongshu', '小紅書へ公開', '샤오홍슈에 배포'],
   };
 
   const PATTERNS = [
@@ -493,9 +567,22 @@
         `${tp}에 배포하면 이곳에 플레이어 데이터가 표시됩니다.`,
       ][i];
     }],
-    [/^发布到 (.+)$/, ([, p], i) => {
+    [/^发布到\s*(.+)$/, ([, p], i) => {
       const tp = translateString(p, SUPPORTED[i + 1]);
       return [`Publish to ${tp}`, `${tp}へ公開`, `${tp}에 배포`][i];
+    }],
+    [/^让 Cindy 适配\s*(.+)$/, ([, p], i) => {
+      const tp = translateString(p, SUPPORTED[i + 1]);
+      return [`Adapt for ${tp} with Cindy`, `Cindy で ${tp} に最適化`, `Cindy로 ${tp} 적응하기`][i];
+    }],
+    [/^绑定草稿\s+(.+)$/, ([, id], i) => [
+      `Bind Draft ${id}`,
+      `下書き ${id} を紐付け`,
+      `초안 ${id} 연결`,
+    ][i]],
+    [/^安装(.+)官方工具$/, ([, p], i) => {
+      const tp = translateString(p, SUPPORTED[i + 1]);
+      return [`Install ${tp} CLI`, `${tp} 公式CLIを導入`, `${tp} 공식 CLI 설치`][i];
     }],
     [/^正在(.+)$/, ([, act], i) => {
       const ta = translateString(act, SUPPORTED[i + 1]);

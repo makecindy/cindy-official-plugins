@@ -4749,3 +4749,99 @@ test('itch.io 外部预览与游戏分源，手机入口点击后进入原包，
   const other=service.preview.mobileLink(S,g,'original',false);
   assert.equal(await (await fetch(other)).text(),HTML);
 });
+
+test('外界用户全链路体验回归：导出不丢登录/安装入口、抖音PC独立命名、Vite/引擎目录识别、无裁剪卡片与四语补全', async () => {
+  const F = require('../../game-publisher/worker/files.cjs');
+  const C = require('../../game-publisher/worker/checks.cjs');
+  const bilibili = require('../../game-publisher/platforms/bilibili.cjs');
+
+  // 1. 导出一次 ZIP 后不进入死胡同：未登录保留 login 备选，缺 CLI 保留 install 备选
+  setMode({ 'douyin-interact-bridge-cli': { anonymous: true } });
+  await service.build(S, 'douyin', undefined, { target: 'pc' });
+  const expPc = await service.publishSession(S, { platform: 'douyin', exportOnly: true, target: 'pc' });
+  assert.equal(expPc.ok, true);
+  assert.equal(expPc.target, 'pc');
+  assert.match(path.basename(expPc.file), /^Douyin-PC-.*\.zip$/, '抖音 PC 离线导出应独立命名为 Douyin-PC-*.zip，不覆盖移动包');
+
+  const stAfterExport = await service.state(S, { refresh: true, wait: true, platform: 'douyin' });
+  const dyAfter = stAfterExport.platforms.find((p) => p.id === 'douyin');
+  assert.equal(dyAfter.next?.kind, 'reveal');
+  assert.equal(dyAfter.alternate?.kind, 'login', '未登录导出 ZIP 后必须保留登录抖音小站入口');
+
+  // 缺 CLI 时导出 ZIP 后保留一键安装入口
+  install(['toy', 'taptap-play', 'redminitool']);
+  const stNoCli = await service.state(S, { refresh: true, wait: true, platform: 'douyin' });
+  const dyNoCli = stNoCli.platforms.find((p) => p.id === 'douyin');
+  assert.equal(dyNoCli.next?.kind, 'reveal');
+  assert.equal(dyNoCli.alternate?.kind, 'install', '缺 CLI 导出 ZIP 后必须保留安装官方工具入口');
+  install();
+
+  // 2. 外部工程识别与垃圾文件过滤：Vite 纯 JS 源码拦截、Cocos build/web-mobile 识别、过滤 Thumbs.db / desktop.ini
+  const tmpProj = fs.mkdtempSync(path.join(os.tmpdir(), 'gp-ext-proj-'));
+  try {
+    // Vite 纯 JS 未构建源码工程 -> NEEDS_BUILD
+    const viteDir = path.join(tmpProj, 'vite-js');
+    fs.mkdirSync(viteDir);
+    fs.writeFileSync(path.join(viteDir, 'package.json'), '{"name":"demo"}');
+    fs.writeFileSync(path.join(viteDir, 'vite.config.js'), 'export default {};');
+    fs.writeFileSync(path.join(viteDir, 'index.html'), '<!doctype html><script type="module" src="/src/main.js"></script>');
+    assert.throws(() => F.findGameRoot(viteDir), code('NEEDS_BUILD'));
+
+    // Cocos build/web-mobile 目录自动识别 + 忽略 Windows Thumbs.db / desktop.ini
+    const cocosDir = path.join(tmpProj, 'cocos-proj');
+    fs.mkdirSync(path.join(cocosDir, 'build', 'web-mobile'), { recursive: true });
+    fs.writeFileSync(path.join(cocosDir, 'build', 'web-mobile', 'index.html'), '<!doctype html><title>Cocos</title>');
+    fs.writeFileSync(path.join(cocosDir, 'build', 'web-mobile', 'Thumbs.db'), 'junk');
+    fs.writeFileSync(path.join(cocosDir, 'build', 'web-mobile', 'desktop.ini'), 'junk');
+    const resolvedRoot = F.findGameRoot(cocosDir);
+    assert.equal(resolvedRoot, path.join(cocosDir, 'build', 'web-mobile'));
+    const listed = F.listFiles(resolvedRoot).map((f) => f.rel);
+    assert.deepEqual(listed, ['index.html']);
+  } finally {
+    fs.rmSync(tmpProj, { recursive: true, force: true });
+  }
+
+  // 3. checks.cjs 动态 JS 联网扫描尊重平台 allowExternal（B 站官方 SDK 不误报）
+  const biliSdkFiles = new Map([
+    ['index.html', Buffer.from('<!doctype html><meta name="viewport" content="width=device-width"><script>fetch("https://s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js?v=1");</script>')],
+  ]);
+  const biliNetIssues = C.commonChecks(biliSdkFiles, { allowExternal: bilibili.allowExternal });
+  assert.ok(!biliNetIssues.some((i) => i.id === 'network'), 'B 站官方白名单 SDK 地址不应误报游戏会联网');
+
+  // 4. main.js renderPublishCard 动态高度防裁剪：QR+4键、带核对码OAuth、长驳回回执均高于固定旧值
+  const mainSrc = fs.readFileSync(path.join(__dirname, '../../game-publisher/main.js'), 'utf8');
+  const cards = [];
+  const { buildPublishStateCard } = require('node:vm').runInNewContext(mainSrc + '\n;({buildPublishStateCard})', {
+    cindy: {
+      onHostMessage() {},
+      send(m) { if (m.type === 'card-update') cards.push(m); },
+      request: async () => ({ ok: true, context: { uiLocale: 'zh-CN', theme: 'light' } }),
+      node: { request: async () => ({ ok: true, result: { ok: true, value: {} } }) },
+    },
+    crypto: require('node:crypto'),
+    BroadcastChannel: class { postMessage() {} },
+    setTimeout() {},
+  });
+  const fakeGame = { key: '0123456789abcdef', title: '街区甩尾' };
+  const fakeDy = { id: 'douyin', name: '抖音小站', tone: 'ready', headline: '可上传', consoleUrl: 'https://creator.douyin.com/doubridge', next: { kind: 'export', step: 'export', label: '导出 ZIP' }, alternate: { kind: 'login', label: '登录抖音小站' } };
+  buildPublishStateCard('h-qr', { game: fakeGame, p: fakeDy, cloud: { state: 'ready', taskId: 'dy-1', current: { stage: '处理成功', publishStatus: '未投稿', styleChecks: { status: 'pending', screenshotError: 'timeout' } }, qrImage: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==', consoleUrl: fakeDy.consoleUrl } });
+  buildPublishStateCard('h-code', { game: fakeGame, p: fakeDy, loginRes: { url: 'https://creator.douyin.com/oauth', userCode: 'ABCD-1234' } });
+  assert.ok(cards.find((c) => c.callId === 'h-qr').height >= 350, 'QR+多按钮卡片高度应自动扩展，避免截断底部按钮');
+  assert.ok(cards.find((c) => c.callId === 'h-code').height >= 215, '带核对码 OAuth 卡片高度应容纳核对码与按钮行');
+
+  // 5. 工作台 B 站云端面板、内联退出登录、抖音草稿快捷绑定与四语补全验证
+  const taskSrc = fs.readFileSync(path.join(__dirname, '../../game-publisher/ui/task.js'), 'utf8');
+  assert.match(taskSrc, /bilibiliCloudPanel\(\{\s*inDetail:\s*true\s*\}\)/);
+  assert.match(taskSrc, /call\('logout',\s*\{\s*platform:\s*p\.id\s*\}/);
+  assert.match(taskSrc, /绑定草稿 \$\{c\.draftTaskId\}/);
+  const i18nSrc = fs.readFileSync(path.join(__dirname, '../../game-publisher/ui/i18n.js'), 'utf8');
+  const i18nCtx = { window: {}, location: { search: '' }, localStorage: { getItem: () => null, setItem() {} }, document: { readyState: 'complete' } };
+  require('node:vm').runInNewContext(i18nSrc, i18nCtx);
+  const t = i18nCtx.window.GP_I18N.t;
+  for (const loc of ['en', 'ja', 'ko']) {
+    assert.notEqual(t('退出登录', loc), '退出登录');
+    assert.notEqual(t('打开所在文件夹', loc), '打开所在文件夹');
+    assert.notEqual(t('B 站云端作品与审核回执', loc), 'B 站云端作品与审核回执');
+    assert.notEqual(t('让 Cindy 适配抖音小站', loc), '让 Cindy 适配抖音小站');
+  }
+});

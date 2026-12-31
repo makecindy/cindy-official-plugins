@@ -9,6 +9,7 @@ let checked = null;
 let checking = false;
 let liveVersions = null;
 let douyinCloud = null;
+let bilibiliCloud = null;
 let shareCode = null;
 let checkRun = 0;
 let pollTimer = 0;
@@ -51,7 +52,9 @@ function scheduleLoginPoll() {
     if (changed) {
       await load(true);
       douyinCloud = null;
+      bilibiliCloud = null;
       if (view.platform === 'douyin' || view.variant === 'douyin') loadDouyinCloud({ refresh: true });
+      if (view.platform === 'bilibili' || view.variant === 'bilibili') loadBilibiliCloud({ refresh: true });
     }
     syncAllReleases();
     scheduleLoginPoll();
@@ -62,12 +65,13 @@ async function beginDirectLogin(plat, { force = false } = {}) {
   loginFlows.set(plat, { state: 'starting' });
   syncAllReleases();
   try {
-    const res = await call('loginStart', { platform: plat, openBrowser: true, force }, { timeout: 35_000 });
+    const res = await call('loginStart', { platform: plat, openBrowser: true, force }, { timeout: 95_000 });
     if (res.state === 'done') {
       loginFlows.delete(plat);
       toast(`${platformOf(plat)?.name || plat} 已完成登录`);
       await load(true);
       if (plat === 'douyin') { douyinCloud = null; loadDouyinCloud({ refresh: true }); }
+      if (plat === 'bilibili') { bilibiliCloud = null; loadBilibiliCloud({ refresh: true }); }
     } else {
       loginFlows.set(plat, res);
       toast(`已在浏览器打开 ${platformOf(plat)?.name || plat} 授权页，也可直接手机扫码`);
@@ -82,12 +86,13 @@ async function beginDirectLogin(plat, { force = false } = {}) {
 
 async function checkDirectLogin(plat) {
   try {
-    const res = await call('loginStatus', { platform: plat, checkNow: true }, { timeout: 25_000 });
+    const res = await call('loginStatus', { platform: plat, checkNow: true }, { timeout: 45_000 });
     if (res.state === 'done') {
       loginFlows.delete(plat);
       toast(`${platformOf(plat)?.name || plat} 登录成功`);
       await load(true);
       if (plat === 'douyin') { douyinCloud = null; loadDouyinCloud({ refresh: true }); }
+      if (plat === 'bilibili') { bilibiliCloud = null; loadBilibiliCloud({ refresh: true }); }
     } else if (res.state === 'blocked') {
       loginFlows.set(plat, res);
       toast(res.error || '当前账号未开通官方 CLI 权限');
@@ -325,7 +330,7 @@ function go(tab, patch = {}) {
   if(moved&&view.tab==='check'){checkRun+=1;checking=false;}
   if(moved&&tab==='check'&&checked?.id!==(patch.checkVariant||view.checkVariant))checked=null;
   Object.assign(view, { tab, gamesOpen: false }, patch);
-  if (moved) { if(tab === 'versions') liveVersions = null; if(tab === 'versions' || tab === 'publish') douyinCloud = null; checked = tab === 'check' ? checked : null; }
+  if (moved) { if(tab === 'versions') liveVersions = null; if(tab === 'versions' || tab === 'publish') { douyinCloud = null; bilibiliCloud = null; } checked = tab === 'check' ? checked : null; }
   render(moved);
   if (moved) $('drawer').scrollTop = 0;
   if (tab === 'publish') load();
@@ -361,7 +366,10 @@ async function load(refresh = false) {
     if (before) {
       const prevDy = before.platforms?.find((x) => x.id === 'douyin');
       const nextDy = next.platforms?.find((x) => x.id === 'douyin');
-      if (prevDy && nextDy && (prevDy.workId !== nextDy.workId || prevDy.history?.length !== nextDy.history?.length || prevDy.account !== nextDy.account)) douyinCloud = null;
+      if (prevDy && nextDy && (prevDy.workId !== nextDy.workId || prevDy.history?.length !== nextDy.history?.length || prevDy.account !== nextDy.account || prevDy.target !== nextDy.target)) douyinCloud = null;
+      const prevBili = before.platforms?.find((x) => x.id === 'bilibili');
+      const nextBili = next.platforms?.find((x) => x.id === 'bilibili');
+      if (prevBili && nextBili && (prevBili.workId !== nextBili.workId || prevBili.history?.length !== nextBili.history?.length || prevBili.account !== nextBili.account)) bilibiliCloud = null;
     }
     state = next;
     render(switched);
@@ -400,6 +408,7 @@ function reset() {
   checked = null;
   liveVersions = null;
   douyinCloud = null;
+  bilibiliCloud = null;
   shareCode = null;
 }
 
@@ -490,6 +499,7 @@ function render(enter = false) {
   } else cancelCover?.();
   if (view.tab === 'versions' && view.versionPlatform==='taptap' && liveVersions === null) loadLive();
   if (((view.tab === 'versions' && view.versionPlatform === 'douyin') || (view.tab === 'publish' && view.platform === 'douyin')) && douyinCloud === null) loadDouyinCloud();
+  if (((view.tab === 'versions' && view.versionPlatform === 'bilibili') || (view.tab === 'publish' && view.platform === 'bilibili')) && bilibiliCloud === null) loadBilibiliCloud();
   window.GP_I18N?.translateDom(document.body);
   syncLocaleButtons();
 }
@@ -639,6 +649,15 @@ function douyinCloudPanel({ compact = false, inDetail = false } = {}) {
       c.qrError ? el('p', { class: 'dy-fail' }, c.qrError) : ''));
   } else {
     nodes.push(el('p', { class: 'soft' }, '当前游戏还没有关联抖音小站任务。上传一次调试包，或从下方云端作品里绑定一个未投稿草稿，就能查看进度并生成真机预览码。'));
+    if (c.draftTaskId) {
+      nodes.push(el('div', { class: 'actions' }, button(`绑定草稿 ${c.draftTaskId}`, async () => {
+        await call('settings', { platform: 'douyin', values: { workId: c.draftTaskId } });
+        await load();
+        douyinCloud = null;
+        loadDouyinCloud({ notify: true });
+        toast(`已绑定抖音任务 ${c.draftTaskId}`);
+      })));
+    }
   }
   if (c.tasks?.length) {
     nodes.push(el('small', { class: 'soft' }, `我的云端作品（最近 ${c.tasks.length} 个）`));
@@ -660,6 +679,83 @@ function douyinCloudPanel({ compact = false, inDetail = false } = {}) {
     nodes.push(el('p', { class: 'soft' }, c.listError));
   }
   return wrap(nodes);
+}
+
+function loadBilibiliCloud({ notify = false, refresh = false } = {}) {
+  const prev = bilibiliCloud?.loaded ? bilibiliCloud : null;
+  const ticket = bilibiliCloud = { ...(prev || {}), loading: true };
+  if (notify && (view.tab === 'versions' || view.tab === 'publish')) render();
+  call('bilibiliCloud', { refresh }, { timeout: 130_000 })
+    .catch((error) => ({ state: 'error', message: error.message }))
+    .then((value) => {
+      if (bilibiliCloud !== ticket) return;
+      bilibiliCloud = { ...value, loaded: true, loading: false };
+      if (view.tab === 'versions' || view.tab === 'publish') render();
+    });
+}
+
+function bilibiliCloudPanel({ inDetail = false } = {}) {
+  if (!bilibiliCloud) loadBilibiliCloud();
+  const c = bilibiliCloud || { loading: true };
+  if (inDetail && c.loaded && ['no-tool', 'blocked', 'login'].includes(c.state)) return '';
+  const wrap = (body) => el('section', { class: 'dy-cloud' },
+    heading('B 站云端作品与审核回执', button(c.loading ? '刷新中…' : '刷新', () => loadBilibiliCloud({ notify: true, refresh: true }))),
+    ...body);
+  if (!c.loaded && c.loading) return wrap([el('p', { class: 'soft' }, '正在读取 B 站云端作品与审核状态…')]);
+  if (c.state === 'no-tool' || c.state === 'blocked' || c.state === 'login') {
+    return wrap([el('p', { class: 'soft' }, c.message || '安装并登录 B 站 Toy 官方工具后，可在这里查看云端作品、审核回执与最新通知。')]);
+  }
+  if (c.state !== 'ready') {
+    return wrap([
+      el('p', { class: 'soft' }, c.message || '暂时读不到 B 站云端状态。'),
+      el('div', { class: 'actions' }, button('重试', () => loadBilibiliCloud({ notify: true, refresh: true }))),
+    ]);
+  }
+  const nodes = [];
+  const rev = Array.isArray(c.reviewInfo) ? c.reviewInfo[0] : c.reviewInfo;
+  const cur = c.currentWork || {};
+  if (c.workId || rev) {
+    const meta = [
+      c.workId ? ['作品编号', c.workId] : null,
+      cur.status ? ['状态', cur.status] : null,
+      rev?.result ? ['审核结果', rev.result] : null,
+      rev?.version ? ['当前版本', rev.version] : null,
+      c.boundVideos?.length ? ['绑定视频', `${c.boundVideos.length} 个`] : null,
+    ].filter(Boolean);
+    const rejected = Boolean(rev?.result && /驳回|拒绝|未通过|fail|reject/i.test(rev.result));
+    nodes.push(el('div', { class: 'dy-cloud-card' },
+      meta.length ? el('div', { class: 'dy-cloud-meta' }, ...meta.map(([k, v]) => el('span', {}, `${k}：`, el('b', {}, v)))) : '',
+      rev?.reason ? el('p', { class: rejected ? 'dy-fail' : 'soft' }, `审核回执：${rev.reason}`) : (rev?.text ? el('p', { class: 'soft' }, rev.text) : ''),
+      c.boundVideos?.length ? el('div', { class: 'actions' }, ...c.boundVideos.slice(0, 3).map((v) => (v.url ? el('a', { class: 'button', href: v.url, rel: 'noopener noreferrer' }, `${v.bvid || v.title || '绑定视频'} ↗`) : ''))) : '',
+      cur.url ? el('div', { class: 'actions' }, el('a', { class: 'button', href: cur.url, rel: 'noopener noreferrer' }, '打开作品页 ↗')) : ''));
+  }
+  if (c.notifications?.length) {
+    nodes.push(el('small', { class: 'soft' }, `最新平台通知（只读，不清空未读 · ${c.notifications.length} 条）`));
+    nodes.push(el('ul', { class: 'dy-task-list' }, ...c.notifications.slice(0, 5).map((n) => el('li', { class: 'dy-task-item' },
+      el('div', {},
+        el('b', {}, n.title || n.category || '平台通知'),
+        el('small', {}, [n.content, n.at].filter(Boolean).join(' · ')))))));
+  }
+  if (c.works?.length) {
+    nodes.push(el('small', { class: 'soft' }, `我的云端作品（最近 ${c.works.length} 个）`));
+    nodes.push(el('ul', { class: 'dy-task-list' }, ...c.works.slice(0, 10).map((w) => el('li', { class: 'dy-task-item' },
+      el('div', {},
+        el('b', {}, w.title),
+        el('small', {}, [w.id, w.status, w.visibility].filter(Boolean).join(' · '))),
+      el('div', { class: 'dy-task-actions' },
+        w.id === c.workId ? el('span', { class: 'tag good' }, '当前作品')
+          : button('绑定续传', async () => {
+            await call('settings', { platform: 'bilibili', values: { workId: w.id } });
+            await load();
+            bilibiliCloud = null;
+            loadBilibiliCloud({ notify: true, refresh: true });
+            toast(`已绑定 B 站作品 ${w.id}`);
+          }),
+        w.url ? el('a', { href: w.url, rel: 'noopener noreferrer' }, '查看 ↗') : '')))));
+  } else if (c.listError) {
+    nodes.push(el('p', { class: 'soft' }, c.listError));
+  }
+  return wrap(nodes.length ? nodes : [el('p', { class: 'soft' }, '当前账号下还没有云端 Toy 作品。')]);
 }
 
 const pick = async () => { if (await call('pick', {}, { timeout: 600_000 })) await load(); };
@@ -837,7 +933,7 @@ function publishPage() {
   view.platform = current.id;
   return [
     ['rail', [state.platforms.map((p) => [p.headline, p.tone]), current.id, state.checking], () => el('div', { class: 'rail', role: 'tablist' }, ...state.platforms.map((p) => el('button', { role: 'tab', 'aria-selected': String(p.id === current.id), onclick: () => { view.platform = p.id; render(); } }, glyph(p.id), el('span', {}, el('b', {}, p.name), el('small', {}, p.headline)), el('i', { class: `lamp ${p.tone}` }))))],
-    ['detail', [current, state.game.key, state.game.thumb, current.id === 'douyin' ? douyinCloud : null], () => current.id==='taptap'?playDetail(current):platformDetail(current)],
+    ['detail', [current, state.game.key, state.game.thumb, current.id === 'douyin' ? douyinCloud : current.id === 'bilibili' ? bilibiliCloud : null], () => current.id==='taptap'?playDetail(current):platformDetail(current)],
     ['refresh', state.checking, () => button(state.checking ? '正在刷新登录和作品状态' : '刷新登录和作品状态', () => load(true), { kind: 'link', image: 'reload' })],
   ];
 }
@@ -871,6 +967,7 @@ function versionsPage() {
       v.current || !state.canRestore ? '' : button('恢复到这版', async () => { await call('restore', { id: v.id }, { timeout: 150_000 }); toast('已恢复。'); await load(); })))) : el('p', { class: 'soft' }, '还没有保存过版本。')];
     }],
     ...(view.versionPlatform === 'douyin' ? [['douyin-cloud', douyinCloud, () => [douyinCloudPanel()]]] : []),
+    ...(view.versionPlatform === 'bilibili' ? [['bili-cloud', bilibiliCloud, () => [bilibiliCloudPanel()]]] : []),
     ...(channelArt[view.versionPlatform]?[['platform-history',platformOf(view.versionPlatform).history,()=>{
       const target=platformOf(view.versionPlatform);
       return [heading(target.name+' · 本机发布记录',button('作品设置与记录',()=>go('publish',{platform:target.id}))),
@@ -993,13 +1090,36 @@ function platformDetail(p) {
   const field = (f) => {
     const input = f.type === 'select' ? el('select', {}, ...f.options.map((o) => el('option', { value: o.value }, o.label))) : el('input', { type: 'text', maxlength: f.max });
     input.value = f.value;
-    input.addEventListener('change', () => attempt(null, async () => { await call('settings', { platform: p.id, values: { [f.key]: input.value } }); input.blur(); await load(); if (p.id === 'douyin' && f.key === 'workId') { douyinCloud = null; loadDouyinCloud(); } }));
+    input.addEventListener('change', () => attempt(null, async () => {
+      await call('settings', { platform: p.id, values: { [f.key]: input.value } });
+      input.blur();
+      await load();
+      if (p.id === 'douyin' && (f.key === 'workId' || f.key === 'target')) { douyinCloud = null; loadDouyinCloud(); }
+      if (p.id === 'bilibili' && f.key === 'workId') { bilibiliCloud = null; loadBilibiliCloud(); }
+    }));
     return el('label', {}, f.label, input, f.key === 'workId' ? el('small', {}, p.id === 'douyin' ? '填上未投稿任务的编号后，上传会直接更新该草稿；已投稿的作品不能覆盖更新。' : '填上以后，发布会更新那个作品，也能在这里看它的数据。') : '');
   };
   const hint = p.next?.kind !== 'action' ? '' : p.id === 'taptap' ? 'TapTap Play 没有草稿，发布后所有人都能玩到。' : p.id === 'douyin' && p.next?.step === 'publish' ? '抖音小站每个作品只能投稿一次，投稿后不能再覆盖更新。' : '';
   const loginFlow = loginFlows.get(p.id);
   const accountText = p.account || (p.applyLink || loginFlow?.state === 'blocked' ? '已登录（未开通资格）' : (p.id === 'xiaohongshu' || p.id === 'douyin' || p.id === 'itch' || p.id === 'bilibili') ? (p.needsTool ? '未安装工具（可导出压缩包）' : '未登录（可导出压缩包）') : '未登录');
-  const facts = [['账号', accountText], ['平台版本', p.files ? sizeText(p.size) : '还没有'], ['安装包', p.build ? `${sizeText(p.build.bytes)}，${ago(p.build.createdAt)}` : '还没打包'], [p.id === 'douyin' ? '任务编号' : '作品编号', p.workId || '首次上传后生成']].slice(0, p.id === 'bilibili' || p.id === 'douyin' || (p.id === 'taptap' && p.workId) ? 4 : 3);
+  const canLogout = Boolean(p.account && ['bilibili', 'douyin'].includes(p.id));
+  const accountNode = canLogout
+    ? el('span', { class: 'inline-fact' }, accountText, ' ', button('退出登录', async () => {
+      await call('logout', { platform: p.id }, { timeout: 45_000 });
+      if (p.id === 'douyin') douyinCloud = null;
+      if (p.id === 'bilibili') bilibiliCloud = null;
+      toast(`已退出${p.name}登录`);
+      await load(true);
+    }, { kind: 'link' }))
+    : accountText;
+  const dyTargetLabel = p.id === 'douyin' ? ({ pc: 'PC 端（横屏）', both: '移动 + PC 双端' }[p.target] || '移动端（竖屏）') : null;
+  const facts = [
+    ['账号', accountNode],
+    ...(dyTargetLabel ? [['发布端型', dyTargetLabel]] : []),
+    ['平台版本', p.files ? sizeText(p.size) : '还没有'],
+    ['安装包', p.build ? `${sizeText(p.build.bytes)}，${ago(p.build.createdAt)}` : '还没打包'],
+    ...(p.id === 'bilibili' || p.id === 'douyin' || (p.id === 'taptap' && p.workId) ? [[p.id === 'douyin' ? '任务编号' : '作品编号', p.workId || '首次上传后生成']] : []),
+  ];
   const headline = loginFlow?.state === 'blocked' ? '账号还没开通' : p.headline;
   const detailText = loginFlow?.state === 'blocked' || loginFlow?.state === 'pending' ? '' : p.detail;
   return el('article', { class: 'detail' },
@@ -1027,7 +1147,7 @@ function platformDetail(p) {
     el('dl', { class: 'facts' }, ...facts.map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, v)))),
     ...p.notes.map((n) => el('p', { class: 'soft' }, n)),
     p.issues.length ? (p.issues.some((i) => i.level === 'error') ? issueList(p.issues) : fold('issues', `${p.issues.length} 个建议`, issueList(p.issues))) : '',
-    p.id === 'douyin' ? douyinCloudPanel({ inDetail: true }) : '',
+    p.id === 'douyin' ? douyinCloudPanel({ inDetail: true }) : p.id === 'bilibili' ? bilibiliCloudPanel({ inDetail: true }) : '',
     p.fields.length ? fold('fields', '作品设置', el('div', { class: 'fields' }, ...p.fields.map(field))) : '',
     p.history.length ? fold('history', '发布记录', timeline(p.history.map((h) => ({ ...h, platform: p.id, name: p.name })), '')) : '');
 }

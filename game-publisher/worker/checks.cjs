@@ -73,8 +73,13 @@ function commonChecks(files, { offline = false, allowExternal = null } = {}) {
   const hosts = new Set();
   for (const [rel, data] of files) {
     if (!/\.(m?js|html?)$/i.test(rel)) continue;
-    const calls = data.toString('utf8').matchAll(/(?:fetch|importScripts|WebSocket|EventSource|sendBeacon|\.open)\s*\(\s*(?:["'`](?:GET|POST)["'`]\s*,\s*)?["'`]((?:https?|wss?):\/\/[^"'`/\s]+)/gi);
-    for (const match of calls) hosts.add(`${match[1]}|${rel}`);
+    const calls = data.toString('utf8').matchAll(/(?:fetch|importScripts|WebSocket|EventSource|sendBeacon|\.open)\s*\(\s*(?:["'`](?:GET|POST)["'`]\s*,\s*)?["'`]((?:https?|wss?):\/\/[^"'`\s]+)/gi);
+    for (const match of calls) {
+      const fullUrl = match[1];
+      if (allowExternal && (typeof allowExternal === 'function' ? allowExternal(fullUrl) : allowExternal.test(fullUrl))) continue;
+      const originMatch = /^((?:https?|wss?):\/\/[^"'`/\s]+)/i.exec(fullUrl);
+      if (originMatch) hosts.add(`${originMatch[1]}|${rel}`);
+    }
   }
   for (const entryHost of hosts) {
     const [host, file] = entryHost.split('|');

@@ -38,7 +38,17 @@ module.exports = {
   toolName: 'itch.io 官方工具 butler', consoleUrl: 'https://itch.io/dashboard',
   packageKind: 'zip', exportPrefix: 'itch.io', exportSummary: '已导出 HTML5 ZIP 到本机，尚未上传。',
   fields: () => [], steps: () => [{ id: 'itchPush', local:true, label: '上传到 itch.io', stageLabel: '上传' }],
-  find: () => resolveTool('butler', [path.join(os.homedir(), '.local/share/itch-butler')]),
+  find: () => resolveTool('butler', [
+    path.join(os.homedir(), '.local', 'share', 'itch-butler'),
+    ...(process.platform === 'win32'
+      ? [
+        path.join(os.homedir(), 'scoop', 'shims'),
+        ...(process.env.APPDATA ? [path.join(process.env.APPDATA, 'itch', 'broth', 'butler', 'chosen')] : []),
+      ]
+      : process.platform === 'darwin'
+        ? [path.join(os.homedir(), 'Library', 'Application Support', 'itch', 'broth', 'butler', 'chosen')]
+        : [path.join(os.homedir(), '.config', 'itch', 'broth', 'butler', 'chosen')]),
+  ]),
   async status() {
     const saved = Boolean(identity());
     return { loggedIn: saved, account: saved ? '本机已有授权，上传前核验' : null };

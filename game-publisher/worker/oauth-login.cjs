@@ -6,7 +6,7 @@ const { UserError } = require('./files.cjs');
 const douyin = require('../platforms/douyin.cjs');
 
 const LOGIN_TIMEOUT_MS = 300_000;
-const START_URL_TIMEOUT_MS = 12_000;
+const START_URL_TIMEOUT_MS = 25_000;
 const TAPTAP_POLL_MS = 2_500;
 const DOUYIN_WAIT_ROUNDS = 5;
 

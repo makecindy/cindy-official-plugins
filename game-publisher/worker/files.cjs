@@ -3,11 +3,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const MAX_FILES = 5000;
+const MAX_FILES = 10000;
 // The input tree must accommodate an HTML5 ZIP before per-platform checks run.
 const MAX_BYTES = 500 * 1024 * 1024;
 const MAX_FILE_BYTES = 200 * 1024 * 1024;
 const SKIP_DIRS = new Set(['node_modules', '__MACOSX']);
+const SKIP_FILES = new Set(['thumbs.db', 'desktop.ini']);
 const TEXT = /\.(html?|m?js|cjs|css|json|txt|svg|xml|md|glsl|vert|frag|csv|atlas|fnt|gltf)$/i;
 
 const sha = (value) => crypto.createHash('sha256').update(value).digest('hex');
@@ -30,7 +31,7 @@ function listFiles(root) {
       const abs = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.has(entry.name)) visit(abs, `${rel}/`);
-      } else if (entry.isFile() && !/\.cindy$/i.test(entry.name)) {
+      } else if (entry.isFile() && !/\.cindy$/i.test(entry.name) && !SKIP_FILES.has(entry.name.toLowerCase())) {
         const stat = fs.statSync(abs);
         bytes += stat.size;
         out.push({ rel, abs, size: stat.size, mtime: stat.mtimeMs });
@@ -104,11 +105,15 @@ function readJson(file, fallback) {
 
 function findGameRoot(dir) {
   const has = (sub) => fs.existsSync(path.join(dir, sub, 'index.html'));
-  const built = ['dist', 'build', 'out', 'www', 'public'].find(has);
+  const built = ['dist', 'build', 'build/web-mobile', 'build/web-desktop', 'build/web', 'web', 'out', 'www', 'public'].find(has);
   if (has('.')) {
     const html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
-    const needsBuild = /<script[^>]+src=["']\/?(?:\.\/)?src\/[^"']+\.(?:tsx?|jsx?|vue)["']/i.test(html)
-      && fs.existsSync(path.join(dir, 'package.json'));
+    const hasPkg = fs.existsSync(path.join(dir, 'package.json'));
+    const needsBuild = hasPkg && (
+      /<script[^>]+src=["']\/?(?:\.\/)?src\/[^"']+\.(?:tsx?|jsx?|vue)["']/i.test(html)
+      || (/<script[^>]+type=["']?module["']?[^>]+src=["']\/?(?:\.\/)?src\/[^"']+\.m?js["']/i.test(html)
+        && ['vite.config.js', 'vite.config.ts', 'vite.config.mjs', 'vite.config.cjs'].some((f) => fs.existsSync(path.join(dir, f))))
+    );
     if (!needsBuild) return dir;
     if (built && built !== 'public') return path.join(dir, built);
     throw new UserError('这是还没构建的源码工程。请先让 Cindy 构建它，再回来选择同一个文件夹。', 'NEEDS_BUILD');

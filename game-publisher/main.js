@@ -582,7 +582,22 @@ function renderPublishCard(callId, { gameTitle, platform, tone = 'ready', status
     + qrHtml
     + (actions.length ? '<div data-ghost-details style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">' + actions.join('') + '</div>' : '')
     + '</div>';
-  const height = safeQr ? 286 : (detail && detail.length > 70 ? 156 : 134);
+  const textRows = (text, perRow) => (text ? Math.max(1, Math.ceil(cardUnits(text) / perRow)) : 0);
+  let btnRows = 0;
+  for (let i = 0, x = 0; i < actions.length; i += 1) {
+    const lbl = (/aria-label="([^"]*)"/.exec(actions[i]) || />([^<]+)</.exec(actions[i]) || [])[1] || '';
+    const w = cardUnits(lbl, 0.54) * 13 + 26 + (actions[i].includes('data-ghost-link=') ? 18 : 0);
+    if (!btnRows || x + 6 + w > 314) { btnRows += 1; x = w; } else x += 6 + w;
+  }
+  const height = Math.round(
+    46
+    + (headline ? 7 + textRows(headline, 21) * 19 : 0)
+    + (detail ? 5 + textRows(detail, 24) * 18 : 0)
+    + (codeText ? 28 : 0)
+    + (safeQr ? 176 : 0)
+    + (btnRows ? 12 + btnRows * 32 + (btnRows - 1) * 6 : 0)
+    + 10,
+  );
   return sendCardMsg({ type: 'card-update', v: 2, callId, height, html });
 }
 

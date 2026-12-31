@@ -48,8 +48,15 @@ module.exports = {
   toolName: 'B 站官方工具 toy',
 
   find: () => resolveTool('toy', process.platform === 'win32'
-    ? [path.join(process.env.LOCALAPPDATA || os.homedir(), 'Programs', 'toy')]
-    : [path.join(os.homedir(), '.toy', 'bin')]),
+    ? [
+      path.join(process.env.LOCALAPPDATA || os.homedir(), 'Programs', 'toy'),
+      path.join(os.homedir(), '.toy', 'bin'),
+      path.join(os.homedir(), '.local', 'bin'),
+    ]
+    : [
+      path.join(os.homedir(), '.toy', 'bin'),
+      path.join(os.homedir(), '.local', 'bin'),
+    ]),
 
   async status(tool) {
     const who = await run(tool, ['whoami', '--json']);

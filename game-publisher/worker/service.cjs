@@ -608,24 +608,31 @@ class Service {
     return { ok: true };
   }
 
-  exportLocalZip(session, id, gameKey, digest, { requireDigest = false } = {}) {
+  exportLocalZip(session, id, gameKey, digest, { requireDigest = false, target: rawTarget } = {}) {
     if (requireDigest && (!gameKey || !digest)) throw new UserError('请从当前 Toy 版本重新导出。', 'STALE');
     const game = this.requireGame(session, gameKey);
     const platform = this.platform(id);
     if (this.running.has(game.key + '/' + id) || this.building.has(game.key + '/' + id)) throw new UserError('请等当前操作结束。', 'BUSY');
     if (this.attempts(game, id).at(-1)?.state === 'unknown') throw new UserError('请先核对上一次上传结果。', 'UNKNOWN_RESULT');
     this.forget(game, id);
-    const plan = this.analyse(game, id);
+    const dyTarget = id === 'douyin' ? platform.normalizeTarget(rawTarget || V.readConfig(game).platforms?.douyin?.target) : null;
+    const plan = this.analyse(game, id, dyTarget ? { target: dyTarget } : {});
     this.assertReady(platform, plan);
     if (digest && plan.packageHash !== digest) throw new UserError('当前内容有变化，请刷新后重新导出。', 'STALE');
     const archive = createZip(plan.files);
-    if (id === 'douyin' && archive.length >= 50_000_000) throw new UserError('压缩包达到或超过抖音小站 50 MB 上限。', 'HAS_ERRORS');
+    if (id === 'douyin') {
+      const limitBytes = dyTarget === 'pc' ? 200 * C.MB : 50_000_000;
+      if (archive.length >= limitBytes) {
+        throw new UserError(dyTarget === 'pc' ? '压缩包达到或超过抖音小站 PC 端 200 MiB 上限。' : '压缩包达到或超过抖音小站 50 MB 上限。', 'HAS_ERRORS');
+      }
+    }
     const folder = path.join(V.publishDir(game), 'exports');
     fs.mkdirSync(folder, { recursive: true });
     const token = crypto.randomBytes(8).toString('hex');
     const { title } = this.settings(game, platform);
     const safeTitle = title.replace(/[\\/:*?"<>|\u0000-\u001f.]/g, ' ').trim().replace(/\s+/g, '-').slice(0, 40) || 'game';
-    const prefix = platform.exportPrefix || 'Toy';
+    const basePrefix = platform.exportPrefix || 'Toy';
+    const prefix = id === 'douyin' && dyTarget === 'pc' ? `${basePrefix}-PC` : basePrefix;
     const target = path.join(folder, `${prefix}-${safeTitle}.zip`);
     const tmp = path.join(folder, `.${prefix}-${token.slice(0, 8)}.tmp`);
     fs.writeFileSync(tmp, archive);
@@ -636,7 +643,7 @@ class Service {
       startedAt: new Date(this.now()).toISOString(), receipt: { file: target, summary: platform.exportSummary || '已导出本机 ZIP，未上传。请在 Toy 后台选择访问范围。' },
     }));
     this.open(target);
-    return { file: target, bytes: archive.length };
+    return { file: target, bytes: archive.length, ...(dyTarget ? { target: dyTarget } : {}) };
   }
 
   exportToy(session, gameKey, digest) {
@@ -699,7 +706,7 @@ class Service {
           this.assertReady(platform, plan);
           let b = this.freshBuild(game, platform, plan);
           const st = await this.status('douyin', true, game.dir);
-          if (st.installed && (!b || !b.pcPackagePath || !fs.existsSync(b.pcPackagePath))) {
+          if (st.installed && st.loggedIn === true && !st.blocked && (!b || !b.pcPackagePath || !fs.existsSync(b.pcPackagePath))) {
             const built = await this.build(session, 'douyin', game.key, { target: dyTarget });
             if (!built.ok) throw Object.assign(new UserError(`打包检查未通过：${errorsIn(built.issues).map((i) => i.title).join('；')}`, 'HAS_ERRORS'), { data: { issues: built.issues } });
             b = this.freshBuild(game, platform, this.analyse(game, id, { target: dyTarget }));
@@ -719,20 +726,31 @@ class Service {
                 mobileOut = this.exportLocalZip(session, 'douyin', game.key, plan.packageHash).file;
               }
             }
+            const summary = dyTarget === 'both'
+              ? '已导出抖音小站 PC 源包与移动端 ZIP 到本机，可直接前往抖音小站门户手动上传。'
+              : '已通过官方 pack-pc 校验并导出抖音小站 PC 源包 ZIP 到本机，可直接前往抖音小站门户手动上传。';
+            this.updateRecord(game, id, (item) => item.attempts.push({
+              id: crypto.randomBytes(8).toString('hex'),
+              step: 'export',
+              buildId: b.id,
+              digest: plan.packageHash,
+              settings: this.settings(game, platform).key,
+              state: 'done',
+              startedAt: new Date(this.now()).toISOString(),
+              receipt: { file: pcOut, summary },
+            }));
             this.open(pcOut);
             return {
               ok: true, mode: 'export', platform: id, target: dyTarget,
               file: pcOut, bytes: fs.statSync(pcOut).size,
               ...(mobileOut ? { mobileFile: mobileOut } : {}),
               consoleUrl: platform.consoleUrl,
-              message: dyTarget === 'both'
-                ? '已导出抖音小站 PC 源包与移动端 ZIP 到本机，可直接前往抖音小站门户手动上传。'
-                : '已通过官方 pack-pc 校验并导出抖音小站 PC 源包 ZIP 到本机，可直接前往抖音小站门户手动上传。',
+              message: summary,
             };
           }
         }
-        const exported = this.exportLocalZip(session, 'douyin', game.key, plan.packageHash);
-        return { ok: true, mode: 'export', platform: id, target: dyTarget, ...exported, consoleUrl: platform.consoleUrl, message: '已导出抖音小站合规 ZIP 到本机，可直接前往抖音小站门户手动上传。' };
+        const exported = this.exportLocalZip(session, 'douyin', game.key, plan.packageHash, { target: dyTarget });
+        return { ok: true, mode: 'export', platform: id, target: dyTarget, ...exported, consoleUrl: platform.consoleUrl, message: dyTarget === 'pc' ? '已导出抖音小站 PC 端合规 ZIP 到本机，可直接前往抖音小站门户手动上传。' : '已导出抖音小站合规 ZIP 到本机，可直接前往抖音小站门户手动上传。' };
       }
       if (id !== 'xiaohongshu') throw new UserError(`${platform.name}不支持导出本地 ZIP。`, 'BAD_STEP');
       this.forget(game, id);
@@ -1199,8 +1217,20 @@ class Service {
     const receipt = previous.done.receipt || {};
     if (receipt.pending) return result('busy', '平台正在检查', { kind: 'follow', label: '看看是否已公开' }, { detail: receipt.summary });
     const lostId = platform.id === 'bilibili' && receipt.manual && !config.workId;
+    const revealAlt = receipt.file
+      ? (status?.needsUpgrade
+        ? { kind: 'upgrade', label: '一键升级官方工具' }
+        : !status?.installed && ['bilibili', 'douyin', 'itch', 'xiaohongshu'].includes(platform.id)
+          ? { kind: 'install', label: `安装${platform.name}官方工具` }
+          : canDirectLogin
+            ? { kind: 'login', label: `登录${platform.name}` }
+            : null)
+      : null;
     return result('done', previous.step.done, receipt.file ? { kind: 'reveal', label: '打开所在文件夹' } : null, {
-      detail: lostId ? '请在下面填上 B 站的作品编号，否则下次会新建作品。' : receipt.summary, url: receipt.url || (receipt.file ? platform.consoleUrl : null), issues: all,
+      detail: lostId ? '请在下面填上 B 站的作品编号，否则下次会新建作品。' : receipt.summary,
+      url: receipt.url || (receipt.file ? platform.consoleUrl : null),
+      issues: all,
+      ...(revealAlt ? { alternate: revealAlt } : {}),
     });
   }
 

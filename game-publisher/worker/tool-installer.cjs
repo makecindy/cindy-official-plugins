@@ -244,9 +244,15 @@ async function installRedminitool(spec) {
   if (!npmBin) {
     throw new UserError('本机未检测到 npm，无法自动安装小红书官方工具 redminitool，请先安装 Node.js（22.20+）。', 'NO_NPM');
   }
-  const r = T.WINDOWS && /\.cmd$/i.test(npmBin)
-    ? await runCommand(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${npmBin}" install -g ${spec.packageName}`], { timeoutMs: INSTALL_TIMEOUT_MS })
-    : await runCommand(npmBin, ['install', '-g', spec.packageName], { timeoutMs: INSTALL_TIMEOUT_MS });
+  const runNpm = (args) => (T.WINDOWS && /\.cmd$/i.test(npmBin)
+    ? runCommand(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${npmBin}" ${args.join(' ')}`], { timeoutMs: INSTALL_TIMEOUT_MS })
+    : runCommand(npmBin, args, { timeoutMs: INSTALL_TIMEOUT_MS }));
+  let r = await runNpm(['install', '-g', spec.packageName]);
+  if (r.code !== 0 && !T.WINDOWS && /EACCES|EPERM|permission denied/i.test(`${r.stderr || ''}\n${r.stdout || ''}`)) {
+    const userPrefix = path.join(os.homedir(), '.npm-global');
+    fs.mkdirSync(userPrefix, { recursive: true });
+    r = await runNpm(['install', '-g', '--prefix', userPrefix, spec.packageName]);
+  }
   if (r.code !== 0) {
     const detail = T.redact(r.stderr || r.stdout || (r.timedOut ? '安装超时' : '安装失败')).trim().slice(0, 220);
     throw new UserError(`安装小红书官方工具失败：${detail}`, 'INSTALL_FAILED');
