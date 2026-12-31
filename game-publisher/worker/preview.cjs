@@ -15,9 +15,11 @@ const {
   buildMobileSdk,
   mobileWall,
 } = require('./mobile-preview.cjs');
+const {resource: itchResource} = require('./itch-html.cjs');
+const {ItchHost,launchPage} = require('./itch-host.cjs');
 const TYPES = {
   html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8',
-  css: 'text/css; charset=utf-8', json: 'application/json; charset=utf-8', txt: 'text/plain; charset=utf-8', svg: 'image/svg+xml',
+  xml: 'application/xml', css: 'text/css; charset=utf-8', json: 'application/json; charset=utf-8', txt: 'text/plain; charset=utf-8', svg: 'image/svg+xml',
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', avif: 'image/avif', ico: 'image/x-icon',
   mp3: 'audio/mpeg', ogg: 'audio/ogg', m4a: 'audio/mp4', wav: 'audio/wav', mp4: 'video/mp4', webm: 'video/webm',
   woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf', wasm: 'application/wasm', glb: 'model/gltf-binary', gltf: 'model/gltf+json',
@@ -35,6 +37,7 @@ class Preview {
     Object.assign(this, { loadFiles, getSignature, getPolicy });
     this.token = crypto.randomBytes(18).toString('hex');
     this.cache = new Map();
+    this.itchHost = new ItchHost();
     this.mobile = new Map();
     this.probe = fs.readFileSync(path.join(__dirname, 'probe.js'), 'utf8');
     this.viewportSrc = fs.readFileSync(path.join(__dirname, '../ui/viewport.js'), 'utf8');
@@ -66,7 +69,7 @@ class Preview {
   }
 
   base(gameKey, variant) {
-    return `${this.origin}/${this.token}/g/${gameKey}/${variant}/`;
+    return `${this.origin}/${this.token}/${variant==='itch'?'html':'g'}/${gameKey}/${variant}/`;
   }
 
   mobileLink(session, game, variant, wall) {
@@ -76,6 +79,7 @@ class Preview {
     this.mobile.set(session, [...links.slice(-3), { token, key: game.key, title: game.title, variant, until: Date.now() + 1800000 }]);
     const entry = wall ? 'compare.html' : 'index.html';
     const url = new URL(this.origin + '/' + token + '/' + entry);
+    if (variant==='itch' && !wall) url.searchParams.set('itchLaunch','1');
     url.searchParams.set('cindyView', 'immersive');
     url.searchParams.set('cindyTitle', mobileTitle(game.title, variant, wall));
     const sdkExtra = hasMobileSdk(variant) ? this.platforms.length + 5200 : 0;
@@ -102,6 +106,16 @@ class Preview {
   }
 
   serveMobileAsset(req, res, files, rel, gameKey, variant, headers, title) {
+    if (variant==='itch' && rel!=='compare.html') {
+      const request=new URL(req.url,'http://local');
+      if (rel==='index.html' && (request.searchParams.get('itchLaunch')==='1'||request.pathname.endsWith('/'))) {
+        return this.send(req,res,headers,TYPES.html,launchPage({direct:true,poster:pickPoster(files)}));
+      }
+      const data=files.get(rel);
+      if (!data) return res.writeHead(403).end();
+      const asset=itchResource(rel,data,TYPES);
+      return this.send(req,res,{...headers,...asset.headers},asset.type,data);
+    }
     if (rel === 'compare.html') {
       this.send(req, res, headers, TYPES.html, mobileWall({ title, variant }));
       return;
@@ -213,11 +227,14 @@ class Preview {
       this.events(res, headers, gameKey, variant);
       return;
     }
-    if (kind !== 'g') {
+    // Keep the /g/sdk development fallback out of itch.io packages.
+    if (kind==='html' && (variant!=='itch' || !/^[a-f0-9]{16}$/.test(gameKey))) return res.writeHead(403).end();
+    if (kind !== 'g' && kind !== 'html') {
       res.writeHead(404).end();
       return;
     }
     let rel;
+    if (variant==='itch' && !rest.join('/')) return res.writeHead(403,headers).end();
     try { rel = decodeURIComponent(rest.join('/')) || 'index.html'; } catch { rel = ''; }
     const files = this.files(gameKey, variant);
     if (variant === 'bilibili' && /(?:^|\/)toy-sdk\.js$/i.test(rel)) {
@@ -226,9 +243,11 @@ class Preview {
     }
     const data = files.get(rel);
     if (!data) {
-      res.writeHead(404, { ...headers, 'content-type': 'text/plain; charset=utf-8' }).end('找不到文件');
+      res.writeHead(variant==='itch'?403:404, { ...headers, 'content-type': 'text/plain; charset=utf-8' }).end('找不到文件');
       return;
     }
+    const asset=variant==='itch'?itchResource(rel,data,TYPES):null;
+    if (asset?.headers['content-encoding']) return this.send(req,res,{...headers,...asset.headers},asset.type,data);
     const type = TYPES[path.extname(rel).slice(1).toLowerCase()] || 'application/octet-stream';
     let body = data;
     if (type === TYPES.html) {
@@ -245,6 +264,16 @@ class Preview {
         if (policy) headers['content-security-policy'] = policy;
       }
       body = this.inject(data.toString('utf8'), gameKey, variant, url.searchParams.get('frame') || '', { play, params: url.searchParams, live: !checking && !url.searchParams.has('quiet'), touch: url.searchParams.has('touch'), files });
+    }
+    if (variant==='itch' && !req.headers.range && /(?:^|,)\s*gzip\s*(?:,|$)/i.test(req.headers['accept-encoding']||'') &&
+        (/\.(?:html|js|css|svg|wasm|wav|glb|pck)$/i.test(rel)||/^(?:text\/(?:html|javascript|css)|application\/(?:xml|json)|image\/svg\+xml)\b/i.test(type))) {
+      res.writeHead(200,{...headers,'content-type':type,'content-encoding':'gzip','vary':'Accept-Encoding'});
+      if (req.method==='HEAD') return res.end();
+      // Stream the encoded response. Ranges and already encoded assets keep their original bytes.
+      const gz=require('node:zlib').createGzip({level:1});
+      res.once('close',()=>gz.destroy());
+      gz.on('error',()=>res.destroy()).pipe(res);
+      return gz.end(body);
     }
     this.send(req, res, headers, type, body);
   }
@@ -266,6 +295,10 @@ class Preview {
   inject(html, gameKey, variant, frame, { live, touch, play, params, files }) {
     const query = new URLSearchParams({ frame });
     if (['xiaohongshu', 'bilibili', 'douyin'].includes(variant)) query.set('platform', variant);
+    if (variant==='itch') {
+      query.set('platform','itch');
+      if (params.get('scroll')==='1') query.set('scroll','1');
+    }
     if (touch) query.set('touch', '1');
     if (params.has('check')) query.set('check','1');
     if (live) query.set('events', `${this.origin}/${this.token}/events/${gameKey}/${variant}`);
@@ -313,6 +346,7 @@ class Preview {
 
   stop() {
     this.mobile.clear();
+    this.itchHost.close();
     this.stopShare();
     this.server?.closeAllConnections?.();
     this.server?.close();

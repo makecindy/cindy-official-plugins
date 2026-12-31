@@ -4,6 +4,7 @@ const path = require('node:path');
 const {sha, UserError, writeJson, readJson} = require('./files.cjs');
 const {resolvePlaywright, resolveBrowserExecutable} = require('./runtime-check.cjs');
 const {TYPES} = require('./preview.cjs');
+const {resource} = require('./itch-html.cjs');
 
 const origin = 'https://listing.invalid';
 const names = ['01-cover.png','02-gameplay.png','03-gameplay.png','04-gameplay.png'];
@@ -12,14 +13,18 @@ function metadata(files, file) {
 }
 const clean = (v,n) => typeof v==='string' ? v.replace(/[\u0000-\u0009\u000b-\u001f]/g,' ').trim().slice(0,n) : '';
 const english = (...values) => values.find(v=>typeof v==='string' && /[a-z]/i.test(v) && !/[\u3040-\u9fff\uac00-\ud7af]/u.test(v));
+function englishMetadata(files) {
+  const en=metadata(files,'locales/en.json');
+  return {...en,...en._meta};
+}
 function listingBrief(files){
-  const m=metadata(files,'game.json'), en=metadata(files,'locales/en.json');
+  const m=metadata(files,'game.json'), en=englishMetadata(files);
   const list=a=>Array.isArray(a)?a.slice(0,8).map(x=>clean(x,180)).filter(Boolean):[];
   return {id:clean(m.id,100),title:clean(m.title,100),desc:clean(m.desc,450),howto:list(m.howto),tags:list(m.tags),inputs:list(m.inputs),
     english:{title:clean(en.title,100),desc:clean(en.desc,450),howto:list(en.howto)}};
 }
 function copyFor(files,original,suggested={}) {
-  const meta=metadata(files,'game.json'), en=metadata(files,'locales/en.json');
+  const meta=metadata(files,'game.json'), en=englishMetadata(files);
   const slugify=v=>clean(v,120).toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
   const slug=slugify(suggested?.slug)||slugify(meta.id)||slugify(suggested?.title)||slugify(en.title)||slugify(original)||'web-game';
   const title=clean(suggested?.title,80)||clean(english(en.title,meta.title,original),80)||
@@ -33,7 +38,7 @@ function copyFor(files,original,suggested={}) {
   const how=Array.isArray(en.howto)?en.howto:meta.howto;
   const lines=Array.isArray(how)?how.filter(x=>english(x)).slice(0,5).map(x=>clean(x,200)):[];
   const controls=Array.isArray(meta.inputs)?['keyboard','mouse','touch'].filter(k=>meta.inputs.some(x=>k==='touch'?/^(tap|touch|drag|swipe)/.test(x):x===k)):[];
-  const extra=lines.length?'How to play\n'+lines.join('\n'):controls.length?'Controls: '+controls.join(', ')+'.':'';
+  const extra=[lines.length?'How to play\n'+lines.join('\n'):'',controls.length?'Controls: '+controls.join(', ')+'.':''].filter(Boolean).join('\n\n');
   const description=clean(suggested?.description,2000)||[clean(suggested?.shortDescription,120)||intro,extra].filter(Boolean).join('\n\n');
   return {title,slug,shortDescription,description};
 }
@@ -97,24 +102,29 @@ async function capture(pw,files,title,art) {
     const context=await browser.newContext({viewport:{width:1280,height:720},serviceWorkers:'block',acceptDownloads:false});
     await context.route('**/*',route=>{
       const url=new URL(route.request().url());
+      if (url.href==='https://page.invalid/') return route.fulfill({contentType:'text/html',body:
+        '<!doctype html><style>html,body,iframe{width:100%;height:100%;border:0;margin:0;display:block;overflow:hidden}</style><iframe sandbox="allow-scripts allow-same-origin allow-forms allow-pointer-lock" src="'+origin+'/html/index.html"></iframe>'});
+      if (url.origin!==origin || !url.pathname.startsWith('/html/')) return route.abort();
       let key;
-      try {key=decodeURIComponent(url.pathname.slice(1));}catch{return route.abort();}
-      const body=url.origin===origin && files.get(key||'index.html');
+      try {key=decodeURIComponent(url.pathname.slice(6));}catch{return route.abort();}
+      const body=files.get(key);
       if(!body)return route.abort();
-      return route.fulfill({body,contentType:TYPES[key.split('.').pop().toLowerCase()]||'application/octet-stream',
-        headers:{'Content-Security-Policy':"default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src 'self' data: blob:; form-action 'none'; base-uri 'self'; object-src 'none'"}});
+      const asset=resource(key,body,TYPES);
+      return route.fulfill({body,contentType:asset.type,
+        headers:{...asset.headers,'Content-Security-Policy':"default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src 'self' data: blob:; form-action 'none'; base-uri 'self'; object-src 'none'"}});
     });
     await context.routeWebSocket?.('**/*',socket=>socket.close());
     const page=await context.newPage();
     page.setDefaultTimeout(7000);
     const shots=[];
     try {
-      await page.goto(origin+'/index.html',{waitUntil:'load',timeout:10000});
+      await page.goto('https://page.invalid/',{waitUntil:'load',timeout:10000});
+      await page.locator('iframe').focus();
       await page.waitForTimeout(950);
-      const start=page.getByRole('button',{name:/^(play|start|start game|开始|开始游戏|开玩|进入游戏)$/i}).first();
+      const start=page.frameLocator('iframe').getByRole('button',{name:/^(play|start|start game|开始|开始游戏|开玩|进入游戏)$/i}).first();
       if(await start.isVisible())await start.click({timeout:1200});
       else await page.keyboard.press('Space');
-      for(const [key,delay] of [['ArrowRight',1000],['ArrowLeft',2000],['ArrowRight',2900],['Space',1800]]){
+      for(const [key,delay] of [['ArrowRight',1000],['ArrowDown',1600],['ArrowLeft',1800],['ArrowUp',1400],['Space',1500],['ArrowRight',1200]]){
         await page.keyboard.press(key);
         await page.waitForTimeout(delay);
         const bytes=await page.screenshot({type:'png',timeout:6000});
@@ -148,22 +158,42 @@ function imageFile(s,g,id,slot) {
   if(!st?.isFile()||st.size>4*1024*1024)throw new UserError('图片已失效，请重新取景。');
   return file;
 }
+function currentFile(s,g) {
+  return path.join(s.home,'materials',g.key,'itch','current.json');
+}
+function preview(s,g,plan) {
+  let current;
+  try { current=readJson(currentFile(s,g),null); } catch { /* The generated index is disposable. */ }
+  if (current?.version===1 && current.digest===plan.packageHash && /^[a-f0-9]{32}$/.test(current.id)) {
+    const copy=copyFor(plan.files,s.title(g),current.copy);
+    try {
+      const images=readJson(folder(s,g,current.id)+'.json',[]);
+      if (images.length<=4 && images.every(i=>imageFile(s,g,current.id,i.slot) && /^data:image\/jpeg;base64,/.test(i.thumb)))
+        return {copy,images};
+    } catch { /* Discard missing or expired local artwork, keeping edited copy. */ }
+    return {copy,images:[]};
+  }
+  return {copy:copyFor(plan.files,s.title(g)),images:[]};
+}
+
 async function prepare(s,g,suggested,retake=false) {
   const original=s.previewOriginal(g), plan=s.analyse(g,'itch');
-  const copy=copyFor(original,s.title(g),suggested);
-  const art=coverSource(original);
-  const id=sha(JSON.stringify([2,plan.packageHash,copy,art&&sha(art)])).slice(0,32);
+  const copy=copyFor(plan.files,s.title(g),suggested ?? preview(s,g,plan).copy);
+  const art=coverSource(plan.files)||coverSource(original);
+  const id=sha(JSON.stringify([3,plan.packageHash,copy,art&&sha(art)])).slice(0,32);
+  const remember=()=>writeJson(currentFile(s,g),{version:1,id,digest:plan.packageHash,copy});
   const dir=folder(s,g,id);
   const index=dir+'.json';
   if(!retake){
     try {
       const cached=readJson(index,null);
-      if(cached?.length===4 && cached.every((v,i)=>v.slot===i && imageFile(s,g,id,i)))return {id,dir,copy,images:cached};
+      if(cached?.length===4 && cached.every((v,i)=>v.slot===i && imageFile(s,g,id,i))){remember();return {id,dir,copy,images:cached};}
     }catch { /* Regenerate an incomplete cache. */ }
   }
   const listing={id,dir,copy,images:[]};
   fs.mkdirSync(dir,{recursive:true});
   fs.writeFileSync(path.join(dir,'listing.txt'),['Title',copy.title,'','Project URL',copy.slug,'','Short description',copy.shortDescription,'','Description',copy.description,''].join('\n'));
+  remember();
   // Only use trusted tooling, never require modules from the game being published.
   const pw=resolvePlaywright(s.home,s.playwrightOverride);
   if(!pw)return {...listing,warning:'缺少 Playwright，文案已就绪。可让 Cindy 配置截图工具后重新取景。'};
@@ -178,4 +208,4 @@ async function prepare(s,g,suggested,retake=false) {
   }catch(e){listing.warning=e instanceof UserError?e.message:'未能完成取景，文案仍可复制。请检查本机浏览器后重试。';}
   return listing;
 }
-module.exports={prepare,imageFile,folder,copyFor,listingBrief,names};
+module.exports={prepare,preview,imageFile,folder,copyFor,listingBrief,names};

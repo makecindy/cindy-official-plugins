@@ -97,7 +97,7 @@ function writeText(node,value) {
 const lastPaneByPlatform=new Map();
 function selectTrialPlatform(id) {
   if(!trialPrefs.compare)lastPaneByPlatform.set(view.variant,trialPrefs.pane);
-  trialPrefs.pane=lastPaneByPlatform.get(id) || (id==='bilibili'?'动态':id==='xiaohongshu'?'笔记':id==='douyin'?'小站':'运行');
+  trialPrefs.pane=lastPaneByPlatform.get(id) || (id==='bilibili'?'动态':id==='xiaohongshu'?'笔记':id==='douyin'?'小站':id==='itch'?'嵌入':'运行');
   view.variant=id;
   trialPrefs.compare=false;
 }
@@ -191,7 +191,7 @@ function playPage() {
         wall ? pickOne('对比设备',[['review','评审五屏'],['wide','手机、平板与电脑']],prefs.wall,v=>update({wall:v}))
           : devicePicker(prefs,device)),
       row(studio&&!prefs.compare?trialBtn(prefs.lang==='en'?'EN':'中',()=>update({lang:prefs.lang==='en'?'zh-CN':'en'}),'切换游戏语言'):'',
-        ...[['safe','安全区'],['rail','平台按钮'],['drawer','调试台']].filter(([k])=>(!['itch','original'].includes(variant.id)||prefs.compare||k!=='rail')&&(!prefs.compare||k!=='drawer')).map(([k,title])=>
+        ...[['safe','安全区'],['rail','平台按钮'],['drawer','调试台']].filter(([k])=>(variant.id!=='itch'||prefs.compare||k==='drawer')&&(variant.id!=='original'||prefs.compare||k!=='rail')&&(!prefs.compare||k!=='drawer')).map(([k,title])=>
           toolIcon(k,title,()=>toggle(k),prefs[k])))
     ];
   };
@@ -262,8 +262,8 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
   if(!peer)disposeTrial();
   const p = peer?{...trialPrefs,sdk:false,drawer:false,pane:'运行'}:trialPrefs, id = variant.id, tap = id==='taptap', red = id==='xiaohongshu', bili = id==='bilibili', dy = id==='douyin';
   const game = state.game, sdk = tap && p.sdk;
-  const nativeChannel=bili||red||dy;
-  const primaryPane=bili?'动态':red?'笔记':dy?'小站':'运行';
+  const nativeChannel=bili||red||dy, isItch=id==='itch';
+  const primaryPane=bili?'动态':red?'笔记':dy?'小站':isItch?'嵌入':'运行';
   const windowPane=bili?'容器':dy?'场景':'窗口';
   const storagePane=bili?'云端':red?'存储':dy?'云档':'存档';
   const material=nativeChannel&&!peer?channelMaterials(id,game,()=>active,()=>{if(root.isConnected && p.pane===primaryPane){showPane();fit(active);}}):null;
@@ -323,6 +323,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     surface.prepend(stageHead);
   }
   const health=el('button',{class:'stage-health',title:'查看运行日志',onclick:()=>{
+    if(isItch&&!peer&&(itch.issues(active).protocol||itch.issues(active).errors.length)){openPane('自检');return;}
     p.logFilter=active.errors||active.tick?.errors?'异常':'全部';
     if(!peer){openPane('日志');return;}
     p.pane='日志';
@@ -380,6 +381,14 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     fit(r);
     if((bili||dy||red&&r.layout==='half')&&r.screenHeight!==h)env(r);
   }));
+  const itch=isItch?itchTrial({
+    game,root,peer,wall,current:()=>active,openPane,reset:resetMetrics,record:logs,select:focus,
+    redraw:panelToo=>{
+      records.forEach(fit);
+      if(panelToo===true || panelToo==='art'&&['页面','嵌入'].includes(p.pane))showPane();
+      else refresh();
+    }
+  }):null;
   const records = ids.map((name,i)=>{
     const d = trialDevices.find(d=>d.id===name);
     const f = crypto.randomUUID(), url = new URL(variant.url+(tap?'':'index.html'));
@@ -389,7 +398,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     for (const [k,v] of Object.entries({ ...params,quiet:i>0,wall,touch:d.id!=='desktop',safe:p.safe,noRail:!p.rail,sdk })) {
       if (v) url.searchParams.set(k,v===true?'1':v);
     }
-    const frame = el('iframe',{title:variant.name+' · '+d.name,src:url.href,'data-frame':f,allow:'autoplay; fullscreen',sandbox:'allow-scripts allow-same-origin allow-pointer-lock allow-forms'});
+    const frame = el('iframe',{title:variant.name+' · '+d.name,src:isItch?null:url.href,'data-frame':f,allow:'autoplay; fullscreen',sandbox:'allow-scripts allow-same-origin allow-pointer-lock allow-forms'});
     const bar = el('div',{class:'trial-bar'}), overlay = el('div',{class:'trial-overlay'});
     const glass = el('div',{class:'glass'},frame,bar,overlay);
     const size = miniText(''), fps = el('b',{},'加载中');
@@ -398,7 +407,9 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     const card = el('div',{class:'trial-card'},row(select,wall?trialBtn('↗',()=>{p.last=d.id;device(d.id);},'单独查看'+d.name):''),viewport);
     const r = { d,frame,glass,bar,overlay,card,size,fps,select,viewport,logs:[],trail:[],samples:[],layout:initialLayout,ratio:p.halfRatio,denied:false,offline:false,errors:0 };
     if (!active) active=r;
+    itch?.setup(r,url.href);
     r.previewPicture=()=>{
+      if(isItch&&!r.started)return Promise.resolve(null);
       if(r.still)return r.still;
       if(!r.tick&&r.ready==null){
         if(!r.firstPicture){
@@ -450,6 +461,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     if(!wall)r.card.classList.toggle('no-label',viewport.clientWidth-(w+strip)*scale<248);
     r.size.textContent = w+'×'+height+' · '+Math.round(scale*100)+'%';
     if (tap) return;
+    if (itch) return itch.fit(r,w,h,scale);
     overlay.replaceChildren();
     glass.dataset.layout=r.layout||'original';
     glass.dataset.shell=toy?.sheet?'video':toy?.mobile?'toy':half?'sheet':'';
@@ -639,12 +651,17 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     refresh();
   }
   function resetMetrics(r){
-    Object.assign(r,{stats:null,ready:null,tick:null,trail:[],samples:[],level:null,haptic:null,still:null,errors:0,playProtocol:false});
+    Object.assign(r,{stats:null,ready:null,loaded:false,tick:null,trail:[],samples:[],level:null,haptic:null,still:null,errors:0,playProtocol:false});
     r.fps.textContent='等待采样';r.fps.className='';
     if(r===active&&plot){plot.querySelector('circle')?.setAttribute('r',0);plot.querySelector('polyline')?.setAttribute('points','');plot.querySelector('polygon')?.setAttribute('points','');}
   }
   function receive(r,kind,data,studio) {
     if (!data && data!==0 && data!==false || typeof data!=='object' && typeof data!=='string' && typeof data!=='boolean') return;
+    if(itch){
+      if(!r.started)return;
+      if(kind==='exitEmbed'){itch.exit(r);return;}
+      if(kind==='loaded'){r.loaded=true;if(active===r&&!peer)r.frame.focus({preventScroll:true});}
+    }
     if(kind==='starting' && !tap){
       resetMetrics(r);r.logs=[];r.events=[];r.lastGeometry=null;r.hideEnterBtn=false;
       if(active===r)logsDirty=true;
@@ -652,7 +669,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     if (kind==='refresh') {
       if (refreshing) return;
       refreshing=true;
-      records.forEach(other=>{if(tap || other!==r){resetMetrics(other);other.frame.src=other.frame.src;}});
+      records.forEach(other=>{if((tap || other!==r) && (!itch || other.started)){resetMetrics(other);other.frame.src=other.frame.src;}});
       setTimeout(()=>{refreshing=false;},500);
       return;
     }
@@ -731,9 +748,10 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     else if (kind==='result') {
       r.results=data;
       if (active===r && p.pane===windowPane) showPane();
-    } else if (kind==='playProtocol' && nativeChannel) {
+    } else if (kind==='playProtocol' && (nativeChannel||itch)) {
       if(!r.playProtocol){
         r.playProtocol=true;
+        if(itch&&r===active&&['嵌入','自检'].includes(p.pane))showPane();
         logs(r,'异常 · 检测到 TapTap Play 协议消息（__g），当前平台不会下发 TapTap 启动信号，请让 Cindy 适配本平台');
       }
     } else if (kind==='failure') {logs(r,'失败 · '+String(data));toast(String(data));}
@@ -752,6 +770,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     }
     if (active===r) schedule();
   }
+  const stopItch=itch?button('结束试玩',()=>itch.exit(active)):null;
   const fields = {};
   const set = (k,v) => writeText(fields[k],v);
   const metric = (k,text) => el('div',{'data-metric':k},el('dt',{},text),fields[k]=el('dd',{},'—'));
@@ -765,7 +784,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
   function refresh() {
     const r=active,t=r.tick||{}, c=r.chrome;
     syncLayoutChoice();
-    writeText(badge,tap ? (r.full===false?'简化界面':sdk?'第一方 SDK':r.full?'Play App':'正在加载') : id==='original'?'原版':(red?'小红书':dy?'抖音小站':'B 站')+(r.profile?' · 参数回放':' · 布局估算'));
+    writeText(badge,itch?'itch.io · HTML5':tap ? (r.full===false?'简化界面':sdk?'第一方 SDK':r.full?'Play App':'正在加载') : id==='original'?'原版':(red?'小红书':dy?'抖音小站':'B 站')+(r.profile?' · 参数回放':' · 布局估算'));
     writeText(takeLabel,c?.paused?'继续玩':c?.mode==='human'?'游玩中':'开玩');
     if(audio.dataset.muted!==String(!!c?.muted)){
       audio.dataset.muted=String(!!c?.muted);
@@ -774,17 +793,32 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
       audio.replaceChildren(studioIcon(c?.muted?'quiet':'sound'),el('span',{},c?.muted?'静音':'有声'));
     }
     const waiting=tap&&(r.full==null||r.ready==null||c?.running===false&&!c.paused);
-    writeText(modeLabel,tap?(sdk?'第一方 SDK':r.full===false?'简化预览':'Play App'):bili?'B 站 Toy':red?'小红书小工具':dy?'抖音小站':'游戏预览');
-    writeText(modeNote,waiting?'正在载入游戏…':tap?(c?.paused?'游戏已暂停，点「继续玩」返回':c?.mode==='human'?'正在试玩，退出后可继续':sdk?'模拟账号、成就和榜单，数据只保存在本机':'点画面或「开玩」接手演示'):nativeChannel&&r.playProtocol?'检测到 TapTap 启动协议 · 需适配本平台才能开玩':r.profile?'按导入的窗口参数回放':nativeChannel&&!p.rail?'已隐藏平台控件 · 游戏视口不变':bili?(r.d.id==='desktop'?'桌面 Web':r.layout==='video'?'边看边玩 · 半屏估算':r.layout==='normal'?'普通模式 · 上下栏估算':'沉浸模式 · 顶部避让估算'):red?(r.layout==='half'?'笔记半屏 · 拖动调整模拟高度':r.layout==='creator'?'创作平台 · 全屏预览':r.layout==='legacy'?'独立按钮 · 位置估算':'胶囊容器 · 位置估算'):dy?(r.layout==='detail'?'详情页 · 右侧避让 ≥ 44pt':'Feed 推荐流 · 双场景估算'):'仅显示游戏内容');
+    writeText(modeLabel,itch?'itch.io':tap?(sdk?'第一方 SDK':r.full===false?'简化预览':'Play App'):bili?'B 站 Toy':red?'小红书小工具':dy?'抖音小站':'游戏预览');
+    writeText(modeNote,itch?itch.mode(r):waiting?'正在载入游戏…':tap?(c?.paused?'游戏已暂停，点「继续玩」返回':c?.mode==='human'?'正在试玩，退出后可继续':sdk?'模拟账号、成就和榜单，数据只保存在本机':'点画面或「开玩」接手演示'):nativeChannel&&r.playProtocol?'检测到 TapTap 启动协议 · 需适配本平台才能开玩':r.profile?'按导入的窗口参数回放':nativeChannel&&!p.rail?'已隐藏平台控件 · 游戏视口不变':bili?(r.d.id==='desktop'?'桌面 Web':r.layout==='video'?'边看边玩 · 半屏估算':r.layout==='normal'?'普通模式 · 上下栏估算':'沉浸模式 · 顶部避让估算'):red?(r.layout==='half'?'笔记半屏 · 拖动调整模拟高度':r.layout==='creator'?'创作平台 · 全屏预览':r.layout==='legacy'?'独立按钮 · 位置估算':'胶囊容器 · 位置估算'):dy?(r.layout==='detail'?'详情页 · 右侧避让 ≥ 44pt':'Feed 推荐流 · 双场景估算'):'仅显示游戏内容');
     writeText(context.lastElementChild,r.size.textContent);
-    writeText(stageDim,r.size.textContent+(waiting?'':' · '+r.fps.textContent));
-    writeText(fields.pulse,waiting?'等待采样':r.fps.textContent);
+    const idle=itch&&itch.waiting(r);
+    writeText(stageDim,r.size.textContent+(waiting||idle?'':' · '+r.fps.textContent));
+    writeText(fields.pulse,idle?'':waiting?'等待采样':r.fps.textContent);
     writeText(fields.dimensions,peer?r.size.textContent:'');
-    writeText(fields.phase,waiting?'加载中':tap?(c?.paused?'已暂停':c?.mode==='human'?'游玩中':'演示中'):r.background?'后台':nativeChannel&&r.playProtocol?'需适配':'运行中');
-    fields.phase.classList.toggle('fair',Boolean(nativeChannel&&r.playProtocol));
     const errorCount=r.errors+(t.errors||0);
-    writeText(health,waiting&&!errorCount?'检查中':errorCount?'异常 '+errorCount:'无异常');
+    if(!itch) {
+      writeText(fields.phase,waiting?'加载中':tap?(c?.paused?'已暂停':c?.mode==='human'?'游玩中':'演示中'):r.background?'后台':nativeChannel&&r.playProtocol?'需适配':'运行中');
+      fields.phase.classList.toggle('fair',Boolean(nativeChannel&&r.playProtocol));
+      writeText(health,waiting&&!errorCount?'检查中':errorCount?'异常 '+errorCount:'无异常');
+    }
     health.classList.toggle('poor',errorCount>0);
+    if(itch){
+      const {errors,protocol}=itch.issues(r);
+      stopItch.hidden=!(r.expanded&&itch.force(r));
+      const phase=protocol?'需适配':errors.length?'需修复':idle?'等待点击':!r.loaded&&!r.tick?'加载中':errorCount?'运行异常':'运行中';
+      const problem=protocol||errors.length>0;
+      writeText(fields.phase,phase);
+      fields.phase.classList.toggle('fair',problem);
+      status.classList.toggle('itch-warning',problem||errorCount>0);
+      writeText(health,protocol?'TapTap 协议':errors.length?errors.length+' 项需修复':errorCount?'异常 '+errorCount:idle?'尚未运行':!r.tick?'检查中':'无异常');
+      health.title=problem?'查看自检':'查看运行日志';
+      set('viewport',r.started?r.itchSize:'—');set('startup',itch.mode(r));
+    }
     if(!p.drawer || root.classList.contains('focused'))return;
     set('recentHaptic',r.haptic || '等待游戏触发');
     if (p.pane==='日志') updateLevels();
@@ -845,7 +879,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
         tip.setAttribute('cy',pts.at(-1)[1]);
       }
       plot.querySelector('polygon').setAttribute('points',pts.length>1?'0,48 '+path+' 240,48':'');
-      if (tap || nativeChannel) {
+      if (tap || nativeChannel || itch) {
         if(comparison && fields.snapshot?.isConnected){
           const sample=snapshotOf(r);
           set('snapshot',sample?sample.device+' · '+sample.n+' 秒平均 '+sample.fps+' FPS，最长 '+sample.gap+' ms':'等待当前画面采样…');
@@ -895,12 +929,13 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
   function channelCheck(){
     const target=platformOf(id),issues=target.audit||target.issues;
     const errors=issues.filter(i=>i.level==='error'),warnings=issues.filter(i=>i.level!=='error');
-    return [inspectorGroup(groupTitle(red?'小工具自检':dy?'抖音小站自检':'Toy 自检',trialBtn('多屏实测',()=>{checked=null;go('check',{checkVariant:id});if(!checking)runCheck();})),
+    return [inspectorGroup(groupTitle(itch?'itch.io 自检':red?'小工具自检':dy?'抖音小站自检':'Toy 自检',trialBtn('多屏实测',()=>{checked=null;go('check',{checkVariant:id});if(!checking)runCheck();})),
       el('div',{class:'check-count'},el('span',{class:errors.length?'poor':''},errors.length+' 项需修复'),miniText(warnings.length+' 项提醒')),
+      itch&&active.playProtocol?itch.alert(active):'',
       errors.length?issueList(errors):miniText(target.headline),
       warnings.length?el('details',{open:!errors.length,class:'audit-files'},el('summary',{},'优化建议'),issueList(warnings)):'',
       issues.length||!variant.changed?button(errors.length?'让 Cindy 修复并适配':'让 Cindy 适配'+target.name,()=>askCindy(id,'adapt',issues),{kind:'primary'}):''),
-      auditPackage(target),auditChecklist(target,game.key,openPane),channelLinks(id)];
+      auditPackage(target),auditChecklist(target,game.key,openPane),itch?itch.versions():channelLinks(id)];
   }
   function summary() {
     plot=svg('svg',{viewBox:'0 0 240 48',preserveAspectRatio:'none','aria-hidden':'true'},
@@ -960,12 +995,12 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     return [el('div',{class:'speed'},fields.fps=el('strong',{},'…'),plot),
       el('dl',{class:'telemetry'},metric('gap','最长帧间隔'),metric('load','打开用时'),metric('paint','首次绘制'),metric('memory','内存'),metric('requests','加载文件'),metric('errors','异常'),
 
-        ...(id!=='original'?[metric('safe','边距 上 / 右 / 下 / 左'),metric('haptic','最近触感')]:[])),
+        ...(itch?[metric('viewport','游戏视口'),metric('startup','启动方式')]:[])),
       fields.error=el('p',{class:'poor'}),
 
       miniText('包体 '+sizeText(platformOf(id)?.size??game.bytes)+' · 原版首屏估算 '+sizeText(game.pack.first)),
       row(trialBtn('检查这一版',()=>{checked=null;go('check',{checkVariant:id});if(!checking)runCheck();}),trialBtn('版本记录',()=>go('versions'))),
-      id!=='original'&&!variant.changed?miniText('沿用原版内容，当前仅模拟平台环境。'):''];
+      itch?itch.alert(active):''];
   }
   const env = r => sendTo(r,'env',{screenHeight:r.screenHeight,denied:r.denied,offline:r.offline,layout:r.layout});
   root.layout=layout=>{
@@ -1453,7 +1488,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     const saveSnapshotBtn=trialBtn('保存当前版本',async()=>{await call('saveVersion',{label:versionLabel.value.trim()});active.versionNote='';await load();toast('已保存本机版本');});
     const versionLabel=el('input',{'aria-label':'版本备注',placeholder:'版本备注（可选）',maxlength:48,value:active.versionNote||'',oninput:e=>{active.versionNote=e.target.value;},onkeydown:e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();saveSnapshotBtn.click();}}});
     return [
-      inspectorGroup(groupTitle(red?'小工具版本':bili?'Toy 链接':dy?'抖音小站链接':'试玩链接',trialBtn('刷新',()=>{if(tap)loadLive();if(dy)loadDouyinCloud({notify:true,refresh:true});return load(true);})),
+      itch?itch.versions():inspectorGroup(groupTitle(red?'小工具版本':bili?'Toy 链接':dy?'抖音小站链接':'试玩链接',trialBtn('刷新',()=>{if(tap)loadLive();if(dy)loadDouyinCloud({notify:true,refresh:true});return load(true);})),
       red?trialBtn(target?.next?.kind==='red'?target.next.label:'查看发布进度',()=>target?.next?.kind==='red'?openRedPublish(state.game.key):go('publish',{platform:id})):url?el('a',{class:'button',href:url},bili?'打开 Toy 链接':dy?'打开抖音小站作品页':link?.public?'打开公开版本':'打开试玩链接'):miniText(bili?'当前包暂无预览链接。旧包链接不会用于本次验收。':dy?'当前版本还没有上传到抖音小站。上传后可在此打开作品页并生成真机预览码。':'暂无可用的平台试玩链接。'),
       bili?el('a',{href:channelArt[id].url,rel:'noopener noreferrer'},'前往 Toy 发布后台 ↗'):dy?el('a',{href:channelArt[id].url,rel:'noopener noreferrer'},'前往抖音小站门户 ↗'):'',
       nativeChannel?miniText('局域网扫码仅打开本机游戏文件。平台真机体验请使用官方预览。'):'',
@@ -1482,6 +1517,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
   if(material)root.openMaterials=()=>openPane(primaryPane);
   function syncPanel(){
     const current=platformOf(id);
+    if(itch)itch.read();
     const stamp=JSON.stringify([current?.coverThumb,current?.digest,current?.build,current?.history,current?.headline,current?.tone,current?.next,liveVersions,dy?douyinCloud:null,state.versions[0],state.activity[0],state.game.thumb,state.quality?.running,state.quality?.report?.at]);
     if(stamp===panelStamp)return;
     panelStamp=stamp;
@@ -1494,7 +1530,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
         el('span',{class:'grow'}),el('button',{class:'build-link',title:'查看版本',onclick:()=>openPane('版本')},
           studioIcon('stack'),el('span',{},current.build?'已打包':'本机版本'),studioIcon('arrow')));
     } else launch.hidden=true;
-    if(['版本','自检','提审','发布','投稿','性能','外观'].includes(p.pane))showPane();
+    if(['版本','自检','提审','发布','投稿','性能','外观','嵌入','页面'].includes(p.pane))showPane();
   }
   root.syncPanel=()=>{syncLayoutChoice();syncPanel();};
   function showPane() {
@@ -1502,13 +1538,13 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
       ...(platformOf(id)?.issues?.length?[issueList(platformOf(id).issues)]:[]),
       trialBtn('检查这一版',()=>{checked=null;go('check',{checkVariant:id});if(!checking)runCheck();})];
     const general={'自检':channelCheck,'性能':summary,'日志':logTools,'版本':versionTools,'指南':guide};
-    const panes=bili?{'动态':material?.render,'容器':platformTools,'视频':toyVideo,'云端':saves,'发布':publication,...general}:
+    const panes=itch?{'嵌入':itch.embed,'页面':itch.listing,...general,'指南':itch.guide}:bili?{'动态':material?.render,'容器':platformTools,'视频':toyVideo,'云端':saves,'发布':publication,...general}:
       red?{'笔记':material?.render,'窗口':platformTools,'权限':permissions,'存储':saves,'提审':publication,...general}:
       dy?{'小站':material?.render,'场景':platformTools,'云档':saves,'投稿':publication,...general}:
       tap?{'运行':summary,'自检':playCheck,'外观':appearance,'指南':guide,'存档':saves,'日志':logTools,'版本':versionTools,...(sdk&&{'成就':sdkTools,'榜单':sdkTools})}:{'运行':summary,'自检':check,'日志':logTools,'版本':versionTools,'指南':guide};
     if(!Object.hasOwn(panes,p.pane))p.pane=primaryPane;
     if(peer)return;
-    writeText(paneTitle,({'运行':'运行监测','动态':'Toy 动态','笔记':'笔记与个人页','小站':'抖音小站封面','场景':'Feed 与详情场景','云档':'云存档（500 KB）','投稿':'发布到抖音小站','视频':'视频联动','权限':'权限检查','窗口':'小工具窗口','容器':'Toy 容器','云端':'云存档与榜单','发布':'发布 Toy','提审':'小工具提审','存储':'小工具存储','性能':'运行监测','自检':'发布前自检','版本':'版本与链接','日志':'事件日志','外观':'上架外观','指南':'试玩指南','成就':'成就','榜单':'榜单','存档':'本地进度'})[p.pane]);
+    writeText(paneTitle,({'嵌入':'itch.io · HTML5','页面':'作品页与素材','运行':'运行监测','动态':'Toy 动态','笔记':'笔记与个人页','小站':'抖音小站封面','场景':'Feed 与详情场景','云档':'云存档（500 KB）','投稿':'发布到抖音小站','视频':'视频联动','权限':'权限检查','窗口':'小工具窗口','容器':'Toy 容器','云端':'云存档与榜单','发布':'发布 Toy','提审':'小工具提审','存储':'小工具存储','性能':'运行监测','自检':'发布前自检','版本':'版本与链接','日志':'事件日志','外观':'上架外观','指南':'试玩指南','成就':'成就','榜单':'榜单','存档':'本地进度'})[p.pane]);
     if(content.dataset.pane!==p.pane)content.scrollTop=0;
     content.dataset.pane=p.pane;
     tabs.dataset.count=Object.keys(panes).length;
@@ -1525,6 +1561,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
   const reload = (complete=false) => {
     active.events=[];active.still=null;
     const r=active;
+    if(itch){itch.restart(r);fit(r);showPane();return;}
     if(tap && r.full && r.ready!=null && !complete) {
       resetMetrics(r);r.logs=[];
       r.fps.textContent='重载中';
@@ -1551,7 +1588,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     focusBtn.setAttribute('aria-label','退出专注');
     focusBtn.title='退出专注';
   });
-  const escape=e=>{if(e.key==='Escape' && root.classList.contains('focused'))exitFocus();};
+  const escape=e=>{if(e.key!=='Escape')return;if(itch&&active.expanded)itch.exit(active);else if(root.classList.contains('focused'))exitFocus();};
   const command=(name,label,cmd)=>el('button',{title:label,'aria-label':label,onclick:()=>sendCmd(cmd)},studioIcon(name),el('span',{},label));
   if(!peer)addEventListener('keydown',escape);
   if(tap){
@@ -1562,6 +1599,7 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
       toolIcon('copy','复制诊断',copyReport),
       toolIcon('compare','记录性能对比',comparePerformance),toolIcon('camera','截取封面',draftFrame),focusBtn);
   }else{
+    if(itch&&!peer)dock.append(stopItch,button('嵌入设置',()=>openPane('嵌入'),{kind:'channel-shortcut'}));
     if(nativeChannel&&!peer){
       const desktop=bili&&view.device==='desktop';
       const shortcut=button(red?'检查权限':dy?'场景与安全区':desktop?'查看容器':'视频联动',()=>openPane(red?'权限':dy?'场景':desktop?'容器':'视频'),{kind:'channel-shortcut'});

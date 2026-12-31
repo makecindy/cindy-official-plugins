@@ -11,6 +11,7 @@
 <div class="row media"><strong>封面与实机截图</strong><button id="retake" class="link">重新取景</button><button id="reveal">打开素材文件夹</button></div>
 <div id="gallery"></div>
 <p id="artNote"></p><p id="kitNote" role="status" aria-live="polite"></p>
+<p class="tip">建议使用 630 × 500 或等比例大图作封面，另配 3–5 张不同的实机截图。</p>
 <p class="tip">图片框不支持粘贴时，打开素材文件夹，选择对应的 PNG。</p>
 </details>
 <div id="form" hidden>
@@ -22,6 +23,10 @@
 <section id="record" hidden><strong id="result"></strong><p id="detail"></p><button id="open" class="link" hidden>查看作品 ↗</button></section>
 <dialog id="lightbox"><div class="row"><strong id="picTitle"></strong><button id="closePic">关闭</button></div><img id="full" alt=""></dialog>
 <div id="resolve" hidden><button id="received">后台已收到</button><button id="missing">后台未收到</button></div>
+<details id="embedHelp"><summary>浏览器试玩与公开设置</summary>
+<p>先选 HTML 类型并保存草稿。频道构建处理完后，勾选对应文件的 <b>This file will be played in the browser</b>。</p>
+<p>桌面可设置嵌入宽高、点击运行、全屏按钮和滚动条，也可点击后直接全屏。手机始终点击全屏，请实测后勾选 <b>Mobile Friendly</b> 并核对方向。</p>
+<p>在草稿实测声音、存档与切屏，再核对分类、最多 10 个相关标签、生成式 AI 使用情况、成人内容标记和访问范围。上传不会自动公开新草稿，更新公开项目可能直接影响玩家。</p></details>
 <p id="notice" role="status" aria-live="polite"></p>
 <footer><button id="export" hidden>导出 ZIP</button><button id="refresh">刷新状态</button><button id="upload" class="primary" hidden>预检并上传</button></footer>
 </main>

@@ -11,6 +11,12 @@ function auditMeter(label,n,max,unit,goal){
 function auditPackage(target){
   const {metrics:m,build}=target,mb=1048576;
   if(!m)return miniText('请刷新以读取平台包。');
+  if(target.id==='itch')return inspectorGroup(groupTitle('HTML5 ZIP',miniText(build?auditBytes(build.bytes):'待打包')),
+    auditMeter('解压后',target.size,500*mb,'500 MiB'),auditMeter('文件数',target.files,1000,'1000 个'),
+    auditMeter('最大文件',m.largest[0]?.bytes,200*mb,'200 MiB'),
+    auditLine('最长路径',(m.pathLength??'—')+' / 240'),
+    auditLine('butler dry-run',build?.verification==='butler-dry-run'?'已通过预检':'未确认'),
+    miniText('按 UTF-8 和大小写检查路径。包内预检不代表已上传或公开。'));
   if(target.id==='xiaohongshu')return inspectorGroup(groupTitle('离线包',miniText(build?'已打包':'待打包')),
     auditMeter('最终 ZIP',build?.bytes,10*mb,'10 MiB',2*mb),miniText('刻度为 2 MiB 性能建议，10 MiB 为上传上限。'),
     auditMeter('解压后',target.size,30*mb,'30 MiB'),auditMeter('文件数',target.files,2000,'2000 个'),
@@ -35,7 +41,11 @@ function auditPackage(target){
 }
 function auditChecklist(target,key,open){
   const red=target.id==='xiaohongshu',bili=target.id==='bilibili',dy=target.id==='douyin';
-  const entries=red?[
+  const entries=target.id==='itch'?[
+    ['已验证桌面嵌入与全屏缩放','嵌入'],['手机横竖屏可操作，声音在手势后播放','嵌入'],
+    ['存储受限时仍能打开和重试','指南'],['封面、截图与实际玩法一致','页面'],
+    ['HTML 类型和浏览器运行文件已选对','版本'],['已核对内容声明和访问范围','版本']
+  ]:red?[
     ...(target.metrics?.hits||[]).map(h=>['核对 '+h.title+' · '+h.method,'权限',h.file]),
     ['上传时已勾选实际使用的权限','权限'],['拒绝授权后仍可用','权限'],['iOS 真机检查全屏与半屏','窗口'],['Android 真机检查离线启动与恢复','窗口']
   ]:bili?[
@@ -63,7 +73,7 @@ function auditChecklist(target,key,open){
 function auditHistory(target){
   const stateLabel={running:'进行中',failed:'失败',done:'成功',unknown:'结果未知'};
   const items=target.history||[];
-  return inspectorGroup(groupTitle(target.id==='bilibili'?'Toy 预览与送审':target.id==='xiaohongshu'?'离线包与上传':target.id==='douyin'?'抖音小站上传与投稿':'公开发布记录',miniText('本机记录')),
+  return inspectorGroup(groupTitle(target.id==='itch'?'itch.io 上传记录':target.id==='bilibili'?'Toy 预览与送审':target.id==='xiaohongshu'?'离线包与上传':target.id==='douyin'?'抖音小站上传与投稿':'公开发布记录',miniText('本机记录')),
     auditLine('当前内容',target.digest?.slice(0,10)||'—'),auditLine('本次打包',target.build?auditBytes(target.build.bytes)+' · '+ago(target.build.createdAt):'尚未打包'),
     ...(items.length?items.map(a=>el('div',{class:'audit-receipt'},
       auditLine(a.step,stateLabel[a.state]||'待确认',a.state==='failed'?'poor':''),

@@ -35,6 +35,7 @@ function measure(files,id,issues){
   if(entry)for(const {url} of htmlRefs(entry.toString('utf8')))initial.add(path.posix.normalize(url.split(/[?#]/)[0]));
   const hosts=new Set();
   const result={entry:entry?.length||0,first:0,text:0,base64:0,largest:[],webgl:false};
+  if(id==='itch')result.pathLength=Math.max(0,...[...files.keys()].map(k=>[...k].length));
   let maxText=0,textFile,encodedFile;
   for(const [file,data] of files){
     if(initial.has(file))result.first+=data.length;

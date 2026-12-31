@@ -16,7 +16,7 @@
       "description": "게임 파일, 용량 제한 및 플랫폼 규칙을 정적 점검합니다(읽기 전용). taptap에서 guideTopic을 넘기면 내장 공식 가이드를 오프라인으로 조회할 수 있습니다. 실행 화면 점검은 verify_runtime을 사용합니다."
     },
     "verify_runtime": {
-      "description": "내장 미리보기 서버(플랫폼 CSP·안전영역·SDK 모의 포함)로 읽기 전용 런타임 스모크 점검을 실행하고 previewUrl, 백지/오류/404/CSP, 컨트롤 겹침 및 SDK 로그를 반환합니다."
+      "description": "내장 미리보기 서버(플랫폼 CSP·안전영역·SDK 모의 포함)로 읽기 전용 런타임 스모크 점검을 실행하고 previewUrl, 백지/오류/404/CSP, 컨트롤 겹침 및 SDK 로그를 반환합니다. itch.io에서 데스크톱의 embed, fullscreen, autostart와 모바일의 탭 후 전체 화면, 403 오류 및 TapTap 시작 메시지를 확인합니다."
     },
     "set_platform_material": {
       "description": "지정 플랫폼에 로컬 커버 또는 아이콘 이미지를 연결하거나 path 생략 시 현재 연결된 소재 상태를 조회합니다. Bilibili·Xiaohongshu·Douyin Xiaozhan은 JPG/PNG(Douyin은 9:16 cover와 16:9 pc_cover 지원 및 자동 첨부), TapTap Play는 PNG/JPG/WebP를 자동으로 600×800 WebP(300 KiB 이하)로 변환합니다."

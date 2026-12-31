@@ -55,7 +55,7 @@ addEventListener('message', (event) => {
   }
   const id = frame.dataset.frame;
   if (frame.receiveTrial) {
-    if (event.origin !== (frame.sandbox.contains('allow-same-origin') ? new URL(frame.src).origin : 'null')) return;
+    if (!frame.getAttribute('src') || event.origin !== (frame.sandbox.contains('allow-same-origin') ? new URL(frame.src).origin : 'null')) return;
     if (data.__tpStudio === 1 && data.viewportId === id) frame.receiveTrial(data.kind, data.data, true);
     if (data.__g === 1 && frame.dataset.host !== 'taptap') frame.receiveTrial('playProtocol', data, false);
     if (data.__gamePublisher === 1 && data.frame === id) {
@@ -65,6 +65,7 @@ addEventListener('message', (event) => {
     return;
   }
   if (data.__g === 1 && waiting.has(id)) {
+    waiting.get(id).host.playProtocol=true;
     if (data.type === 'ready') waiting.get(id).host.ready = true;
     if (data.type === 'state') waiting.get(id).host.beats += 1;
   }
@@ -127,6 +128,7 @@ function mergeIssues(list, total) {
 
 async function inspect(variant, root) {
   const devices = DEVICES.filter((d) => ['small', 'phone', 'land', 'tablet'].includes(d.id));
+  if(variant.id==='itch')devices.push({...DEVICES.find(d=>d.id==='desktop'),w:960,h:540,name:'桌面嵌入'});
   const results = await Promise.all(devices.map(async (device) => {
     const frameId = crypto.randomUUID();
     const host = { ready: false, beats: 0 };
@@ -141,6 +143,7 @@ async function inspect(variant, root) {
     const report = await promise;
     waiting.delete(frameId);
     const issues = runtimeIssues(report, device, host, variant.host === 'taptap');
+    if(variant.id==='itch' && host.playProtocol)issues.push({level:'error',device:device.name,title:'检测到 TapTap 启动协议',detail:'itch.io 不会发送启动消息，请确认能直接操作游戏。'});
     if(report?.view&&['bilibili','xiaohongshu','douyin'].includes(variant.id)){
       const regions=trialViewport.overlaps(variant.id,host.geo,report.view.controls);
       if(regions.length)issues.push({level:'warn',device:device.name,title:'可点击控件可能被遮挡',detail:regions.join('、')+'与页面控件重叠，请用 App 实测。'});

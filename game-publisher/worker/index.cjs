@@ -13,6 +13,7 @@ service.red.onSessionLogin=params=>reply({method:'red.session.login',params});
 const itch = new (require('./itch-session.cjs').ItchSession)(service);
 itch.notify=params=>reply({method:'itch.session.login',params});
 const methods = {
+  itchListing:p=>itch.workbench(p),
   itchPage:p=>itch.openWithListing(p),
   itchMaterial:p=>itch.material(p),
   itchRetake:p=>itch.retake(p),

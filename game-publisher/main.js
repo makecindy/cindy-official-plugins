@@ -1,8 +1,8 @@
 'use strict';
 const channel = new BroadcastChannel('game-publisher');
 const seen = new Map();
-const DIRECT = new Set(['redDraft','redReviewStatus','redPoll', 'redForm', 'redResult', 'xhsCapabilities', 'materials', 'guide', 'state', 'sample', 'check', 'build', 'follow', 'export', 'reveal', 'settings', 'resolve', 'switch', 'thumb', 'data', 'history', 'douyinCloud', 'douyinStyleCheck', 'bilibiliCloud', 'quality', 'shot', 'image', 'saveVersion', 'stopShare', 'loginStart', 'loginStatus', 'loginCancel']);
-const LONG = new Set(['itchPage','itchRetake','itchPrepare','itchStart','redLoginReceipt','redRetry','redPrepare','redConnect','redForm','redStart','build', 'follow', 'prepare', 'run', 'publishSession', 'platformStatus', 'data', 'history', 'douyinCloud', 'douyinStyleCheck', 'bilibiliCloud', 'quality', 'loginStart', 'loginStatus', 'toolInstallRun']);
+const DIRECT = new Set(['itchListing','redDraft','redReviewStatus','redPoll', 'redForm', 'redResult', 'xhsCapabilities', 'materials', 'guide', 'state', 'sample', 'check', 'build', 'follow', 'export', 'reveal', 'settings', 'resolve', 'switch', 'thumb', 'data', 'history', 'douyinCloud', 'douyinStyleCheck', 'bilibiliCloud', 'quality', 'shot', 'image', 'saveVersion', 'stopShare', 'loginStart', 'loginStatus', 'loginCancel']);
+const LONG = new Set(['itchListing','itchPage','itchRetake','itchPrepare','itchStart','redLoginReceipt','redRetry','redPrepare','redConnect','redForm','redStart','build', 'follow', 'prepare', 'run', 'publishSession', 'platformStatus', 'data', 'history', 'douyinCloud', 'douyinStyleCheck', 'bilibiliCloud', 'quality', 'loginStart', 'loginStatus', 'toolInstallRun']);
 const EDIT_TOOLS = { start_platform_edit: 'startEdit', save_platform_edit: 'saveEdit' };
 
 const fail = (message, code = 'FAILED') => Object.assign(new Error(message), { code });
@@ -336,7 +336,7 @@ channel.onmessage = async ({ data }) => {
   } catch (error) {
     reply = { type: 'reply', reqId: data.reqId, ok: false, code: error.code, message: error.message };
   }
-  if (['redPoll','redForm','redResult','redReviewStatus','managePlay'].includes(data.method)) {
+  if (['redPoll','redForm','redResult','redReviewStatus','managePlay','itchListing'].includes(data.method)) {
     seen.delete(data.reqId);
     const replies=new BroadcastChannel('game-publisher-red-'+data.reqId);
     replies.postMessage(reply);

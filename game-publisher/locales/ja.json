@@ -16,7 +16,7 @@
       "description": "ゲームファイル、容量制限、プラットフォーム規約を静的検査します（読み取り専用）。taptap で guideTopic を指定すると同梱の公式ガイドをオフライン参照できます。実行時の画面検査には verify_runtime を使用します。"
     },
     "verify_runtime": {
-      "description": "内蔵プレビューサーバー（プラットフォーム CSP・セーフエリア・SDK モック付き）で読み取り専用の実行時スモーク検査を行い、previewUrl・白画面/エラー/404/CSP・UI 重なり・SDK ログを返します。"
+      "description": "内蔵プレビューサーバー（プラットフォーム CSP・セーフエリア・SDK モック付き）で読み取り専用の実行時スモーク検査を行い、previewUrl・白画面/エラー/404/CSP・UI 重なり・SDK ログを返します。 itch.io では PC の embed・fullscreen・autostart、モバイルのタップ全画面起動、403 と TapTap 起動メッセージを確認します。"
     },
     "set_platform_material": {
       "description": "指定プラットフォームにローカルのカバーまたはアイコン画像を紐付けます（path 省略で現在の素材状態を確認）。Bilibili・Xiaohongshu・Douyin Xiaozhan は JPG/PNG（Douyin は 9:16 cover と 16:9 pc_cover に対応し自動付与）、TapTap Play は PNG/JPG/WebP を自動で 600×800 WebP（300 KiB 以下）へ変換します。"

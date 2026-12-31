@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { MB, limit, issue, awayFromPlay } = require('../worker/checks.cjs');
+const { MB, limit, issue } = require('../worker/checks.cjs');
 const { resolveTool, run } = require('../worker/tools.cjs');
 
 // butler --json streams JSON lines, interleaving log and progress events.
@@ -31,21 +31,7 @@ function identity() {
   return null;
 }
 
-function transform(input) {
-  const files = new Map(input), notes = [];
-  for (const [rel, bytes] of files) {
-    if (!/\.(m?js|html?)$/i.test(rel)) continue;
-    const code = bytes.toString('utf8');
-    // Only the recognizable TapTap host gate. Leave unrelated iframe checks alone.
-    if (!code.includes('__h') || !code.includes('__g') || !/\brunning\s*:\s*!\s*embedded\b/.test(code)) continue;
-    const output = code.replace(/^([ \t]*)const\s+embedded\s*=\s*(?:window\.)?parent\s*!==\s*window\s*;/m, '$1const embedded=false;');
-    if (output !== code) {
-      files.set(rel, Buffer.from(output));
-      notes.push(rel + ' 已在 itch.io 副本中切换到独立启动，嵌入网页时无需等待 TapTap 消息。');
-    }
-  }
-  return { files, notes };
-}
+const {transform, htmlChecks} = require('../worker/itch-html.cjs');
 
 module.exports = {
   id: 'itch', name: 'itch.io', offline: false, stateFiles: [], toolOptional: true,
@@ -60,16 +46,14 @@ module.exports = {
   adaptationGuide: [
     '用根目录 index.html 和区分大小写的相对路径，确保在跨域 iframe 内独立启动。',
     '首个手势后再播放音频，处理存储受限、全屏、触控和键盘，不能依赖 TapTap 启动消息。',
+    '桌面可页内嵌入或点击全屏，移动端始终点击全屏。手机可玩后再勾选 Mobile Friendly，核对横竖屏和触控。',
+    '资源按 CDN 子目录加载，外部请求用 HTTPS / WSS。若使用多线程，在草稿中验证跨域隔离。',
     '解压后最多 1000 个文件，总计 500 MB，单文件 200 MB，路径最多 240 个字符。',
   ],
   transform, result, identity,
   checks(files) {
     const out = [...limit(files, { maxBytes: 500 * MB, maxFiles: 1000 })];
-    const inspect = new Map([...files].filter(([,data])=>!data.includes('const embedded=false;') || !data.includes('running:!embedded')));
-    for (const i of awayFromPlay(files)) {
-      if (i.id !== 'play-host') out.push(i);
-      else if (awayFromPlay(inspect).some(x=>x.id==='play-host')) out.push(issue('warn',i.id,'检查内嵌启动','请在普通 iframe 验证游戏无需等待 TapTap 的启动信号。'));
-    }
+    out.push(...htmlChecks(files));
     for (const [rel, bytes] of files) {
       if ([...rel].length > 240 || rel.includes('\uFFFD')) out.push(issue('error','itch-path','路径过长或编码异常','请使用 UTF-8 编码，路径最长 240 个字符。',rel));
       if (bytes.length > 200 * MB) out.push(issue('error','itch-size','单个文件超过 200 MB','请拆分资源后再上传。',rel));

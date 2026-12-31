@@ -16,7 +16,7 @@
       "description": "静态检查游戏文件、包体大小和平台规则（只读）。传 guideTopic 可直接离线读取内置 TapTap Play 官方指南。需要检查真实运行画面、报错、CSP 与安全区遮挡时请调用 verify_runtime。"
     },
     "verify_runtime": {
-      "description": "使用游戏发行台内置预览服务（含平台 CSP、安全区与 SDK 模拟）执行只读运行时冒烟检查，返回 previewUrl、白屏/报错/资源 404/CSP 拦截、安全区控件遮挡及 SDK 事件摘要。"
+      "description": "使用游戏发行台内置预览服务（含平台 CSP、安全区与 SDK 模拟）执行只读运行时冒烟检查，返回 previewUrl、白屏/报错/资源 404/CSP 拦截、安全区控件遮挡及 SDK 事件摘要。itch.io 桌面支持 embed、fullscreen、autostart，手机和平板固定点击全屏，并检查资源 403 和 TapTap 启动依赖。"
     },
     "set_platform_material": {
       "description": "为指定平台绑定本地封面或图标素材，或省略 path 查询当前已绑定的素材状态。B 站/小红书/抖音小站支持 JPG/PNG（抖音小站 cover 为 9:16 竖屏封面、pc_cover 为 16:9 PC 横版封面，上传自动附带 --cover / --pc-cover）；TapTap Play 支持 PNG/JPG/WebP，自动裁切转换为 600×800 WebP（≤ 300 KiB）。"

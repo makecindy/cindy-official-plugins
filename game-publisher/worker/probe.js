@@ -2,15 +2,23 @@
   const params = new URL(document.currentScript.src).searchParams;
   const frame = params.get('frame') || '';
   const events = params.get('events');
+  if (params.get('platform')==='itch') {
+    addEventListener('keydown',e=>{
+      if (e.key==='Escape' && !document.fullscreenElement && !document.pointerLockElement)
+        parent.postMessage({__gamePublisher:1,type:'exitEmbed',frame},'*');
+    });
+  }
   addEventListener('pointerdown',()=>parent.postMessage({__gamePublisher:1,type:'focus',frame},'*'),true);
   if (params.get('touch')) {
     const match = window.matchMedia.bind(window);
     const media = q => String(q).replace(/\((?:any-)?pointer:\s*(coarse|fine)\)|\((?:any-)?hover:\s*hover\)/g, (_, k) => k === 'coarse' ? '(min-width:0px)' : '(max-width:0px)');
     window.matchMedia = query => match(media(query));
     Object.defineProperty(navigator, 'maxTouchPoints', { configurable:true, get:() => 5 });
-    const bare = document.createElement('style');
-    bare.textContent = '::-webkit-scrollbar{display:none}';
-    document.documentElement.append(bare);
+    if (params.get('scroll')!=='1') {
+      const bare = document.createElement('style');
+      bare.textContent = '::-webkit-scrollbar{display:none}';
+      document.documentElement.append(bare);
+    }
   }
   parent.postMessage({ __gamePublisher:1, type:'starting', frame }, '*');
   const found = [];
@@ -30,7 +38,7 @@
     const value = String(text || '').slice(0, 300);
     if (found.length < 40 && !found.some((f) => f.kind === kind && f.text === value)) { found.push({ kind, text: value }); log(kind + ' · ' + value,true); }
   };
-  const local = (url) => String(url || '').replace(/^https?:\/\/127\.0\.0\.1:\d+\/[^/]+\/g\/[^/]+\/[^/]+\//, '').split('?')[0];
+  const local = (url) => String(url || '').replace(/^https?:\/\/127\.0\.0\.1:\d+\/[^/]+\/(?:g|html)\/[^/]+\/[^/]+\//, '').split('?')[0];
 
   addEventListener('error', (event) => {
     if (event.target && event.target !== window && (event.target.src || event.target.href)) {

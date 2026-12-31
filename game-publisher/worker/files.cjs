@@ -4,7 +4,9 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const MAX_FILES = 5000;
-const MAX_BYTES = 200 * 1024 * 1024;
+// The input tree must accommodate an HTML5 ZIP before per-platform checks run.
+const MAX_BYTES = 500 * 1024 * 1024;
+const MAX_FILE_BYTES = 200 * 1024 * 1024;
 const SKIP_DIRS = new Set(['node_modules', '__MACOSX']);
 const TEXT = /\.(html?|m?js|cjs|css|json|txt|svg|xml|md|glsl|vert|frag|csv|atlas|fnt|gltf)$/i;
 
@@ -33,7 +35,8 @@ function listFiles(root) {
         bytes += stat.size;
         out.push({ rel, abs, size: stat.size, mtime: stat.mtimeMs });
         if (out.length > MAX_FILES) throw new UserError(`文件超过 ${MAX_FILES} 个，请选择游戏的构建结果目录，而不是整个工程。`);
-        if (bytes > MAX_BYTES) throw new UserError('游戏超过 200 MB，请先精简素材，或选择构建结果目录。');
+        if (stat.size > MAX_FILE_BYTES) throw new UserError(`单个文件超过 200 MB，请拆分资源后重试。文件为 ${rel}`);
+        if (bytes > MAX_BYTES) throw new UserError('游戏超过 500 MB，请先精简素材，或选择构建结果目录。');
       }
     }
   };

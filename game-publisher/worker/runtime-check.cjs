@@ -23,7 +23,7 @@ const DEFAULT_LAYOUT = {
 
 const ALLOWED_LAYOUTS = {
   original: ['none'],
-  itch: ['none'],
+  itch: ['none','embed','fullscreen','autostart'],
   taptap: ['none'],
   bilibili: ['immersive', 'normal', 'video'],
   xiaohongshu: ['capsule', 'legacy', 'creator', 'half'],
@@ -342,7 +342,7 @@ async function convertPlayCover(bytes, mime, { home, gameDir, playwrightOverride
   }
 }
 
-function attachRuntimeFrame({ src, playMessages }) {
+function attachRuntimeFrame({ src, playMessages, clickToPlay }) {
   const frame = document.getElementById('f');
   const result = window.__gp = {
     report: null, geometry: null, readyMs: null, btnVisibility: null, playProtocol: false,
@@ -372,7 +372,16 @@ function attachRuntimeFrame({ src, playMessages }) {
     else if (d.type === 'layout' && typeof d.data?.layout === 'string') result.layouts.push(d.data.layout);
     else if (d.type === 'log' && typeof d.data === 'string' && result.logs.length < 40) result.logs.push(d.data);
   });
-  frame.src = src;
+  if (clickToPlay) {
+    const launch = document.getElementById('launch');
+    launch.onclick = () => {
+      launch.remove();
+      frame.src = src;
+      frame.focus();
+    };
+  } else {
+    frame.src = src;
+  }
 }
 
 function playStartup(dev) {
@@ -383,12 +392,17 @@ function playStartup(dev) {
 }
 
 async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, device = 'phone', home, playwrightOverride, timeoutMs = 15_000 }) {
-  const dev = DEVICES[device] || DEVICES.phone;
-  const resolvedLayout = resolveLayout(platform, layout) || DEFAULT_LAYOUT[platform] || 'none';
-  const { previewUrl, checkUrl } = buildUrls(preview, gameKey, platform, dev, resolvedLayout);
+  const screen = DEVICES[device] || DEVICES.phone;
+  const requested = resolveLayout(platform, layout) || DEFAULT_LAYOUT[platform] || 'none';
+  const itch = platform==='itch';
+  const resolvedLayout = itch ? (screen.touch ? 'fullscreen' : requested==='none' ? 'embed' : requested) : requested;
+  const dev = itch && resolvedLayout!=='fullscreen' ? {...screen,width:960,height:540} : screen;
+  const { previewUrl:gameUrl, checkUrl } = buildUrls(preview, gameKey, platform, dev, resolvedLayout);
+  const previewUrl=itch ? await preview.itchHost.page(require('./itch-host.cjs').launchPage({src:gameUrl,layout:resolvedLayout})) : gameUrl;
   const baseInfo = {
     platform,
     layout: resolvedLayout,
+    ...(itch?{embed:{clickToPlay:resolvedLayout!=='autostart',mobile:screen.touch,width:dev.width,height:dev.height}}:{}),
     device: { id: dev.id, name: dev.name, width: dev.width, height: dev.height },
     previewUrl,
   };
@@ -442,12 +456,18 @@ async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, de
       if (msg.type() === 'error') consoleErrors.push(String(msg.text()).slice(0, 300));
     });
 
-    const hostHtml = `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden}iframe{display:block;width:${dev.width}px;height:${dev.height}px;border:0}</style><body><iframe id="f" allow="autoplay; fullscreen" sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms"></iframe></body>`;
+    const clickToPlay=itch && resolvedLayout!=='autostart';
+    const hostHtml = `<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden}iframe{display:block;width:${dev.width}px;height:${dev.height}px;border:0}</style><body>${clickToPlay?'<button id="launch">Run game</button>':''}<iframe id="f" allow="autoplay; fullscreen" sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms"></iframe></body>`;
 
-    await page.route(`${preview.origin}/__runtime-host__`, (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: hostHtml }));
-    await page.goto(`${preview.origin}/__runtime-host__`, { waitUntil: 'domcontentloaded' });
+    if (itch) await page.goto(await preview.itchHost.page(hostHtml,true),{waitUntil:'domcontentloaded'});
+    else {
+      const hostUrl=preview.origin+'/__runtime-host__';
+      await page.route(hostUrl, (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: hostHtml }));
+      await page.goto(hostUrl, { waitUntil: 'domcontentloaded' });
+    }
     const isPlay = platform === 'taptap';
-    await page.evaluate(attachRuntimeFrame, { src: checkUrl, playMessages: isPlay ? playStartup(dev) : null });
+    await page.evaluate(attachRuntimeFrame, { src: checkUrl, clickToPlay, playMessages: isPlay ? playStartup(dev) : null });
+    if (clickToPlay) await page.click('#launch');
     try {
       await page.waitForFunction((play) => {
         const r = window.__gp;
@@ -471,8 +491,10 @@ async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, de
     }
 
     const nativeChannel = ['bilibili', 'xiaohongshu', 'douyin'].includes(platform);
-    const playProtocolBlocked = Boolean(nativeChannel && collected?.playProtocol);
+    const playProtocolBlocked = Boolean((nativeChannel || itch) && collected?.playProtocol);
     const warnings = [];
+    if (itch && !report) warnings.push('未收到 iframe 内的运行报告，请检查入口和加载请求。');
+    if (itch && view?.unsure) warnings.push('无法确认画面已绘制，请在试玩页核对。');
     if (playProtocolBlocked) warnings.push('检测到 TapTap Play 协议消息（__g），当前平台不会下发启动信号，游戏可能卡在起点');
     if (overlaps.length) warnings.push(`检测到界面控件与安全区/平台组件重叠：${overlaps.join('、')}`);
     if (view?.overflowX > 2) warnings.push(`横向溢出 ${view.overflowX}px`);
@@ -487,6 +509,7 @@ async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, de
       report
       && !view?.blank
       && !view?.collapsed
+      && !(itch && (view?.overflowX>2 || view?.unsure))
       && !playProtocolBlocked
       && !playNotReady && !playNoState
       && httpErrors.length === 0

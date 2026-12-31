@@ -60,11 +60,35 @@ class ItchSession {
     } catch { /* A damaged cache invalidates old cards, not the other platforms. */ }
     this.locks=new Set();
   }
+  async workbench(p) {
+    const s=this.s, g=s.requireGame(p.session,p.gameKey);
+    if (p.capture===true) s.forget(g,'itch');
+    const plan=s.analyse(g,'itch');
+    if (!p.gameKey || plan.packageHash!==p.digest) error('作品已变化，请刷新预览。','STALE');
+    if (p.capture!==true) return listing.preview(s,g,plan);
+    if (plan.working || plan.conflicts.length || plan.issues.some(i=>i.level==='error'))
+      error('请先保存平台版本并修复阻断项。');
+    const key='listing/'+g.key;
+    if (this.locks.has(key)) error('正在取景，请稍候。','BUSY');
+    this.locks.add(key);
+    try {
+      const {images,copy,warning}=await listing.prepare(s,g,undefined,true);
+      s.requireGame(p.session,p.gameKey);
+      s.forget(g,'itch');
+      if (s.analyse(g,'itch').packageHash!==p.digest) error('取景期间游戏已改变，请刷新预览。','STALE');
+      return {images,copy,warning};
+    } finally { this.locks.delete(key); }
+  }
   async openWithListing(p) {
     const g=this.s.requireGame(p.session,p.gameKey);
     if(p.status || p.project || latest(this.s,g)?.dest)return this.open(p);
-    const kit=await listing.prepare(this.s,g,p.listing);
-    return this.open(p,kit);
+    const key='listing/'+g.key;
+    if (this.locks.has(key)) error('正在取景，请稍候。','BUSY');
+    this.locks.add(key);
+    try {
+      const kit=await listing.prepare(this.s,g,p.listing);
+      return this.open(p,kit);
+    } finally {this.locks.delete(key);}
   }
   material(p) {
     const {g,f}=this.get(p,true);

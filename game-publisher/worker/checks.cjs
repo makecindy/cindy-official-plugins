@@ -140,4 +140,4 @@ function limit(files, { maxBytes, maxFiles, entryBytes }) {
   return out;
 }
 
-module.exports = { MB, issue, sizeText, totalBytes, commonChecks, playFeatures, awayFromPlay, platformAdaptationChecks, limit, htmlRefs };
+module.exports = { MB, issue, sizeText, totalBytes, commonChecks, playFeatures, awayFromPlay, platformAdaptationChecks, limit, htmlRefs, inspect };

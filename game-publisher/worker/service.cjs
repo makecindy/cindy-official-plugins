@@ -186,14 +186,17 @@ class Service {
   }
 
   analyse(game, id, opts = {}) {
+    const { snapshot } = opts;
     const platform = this.platform(id);
     const target = id === 'douyin' ? platform.normalizeTarget?.(opts.target || V.readConfig(game).platforms?.douyin?.target) : null;
     const sign = `${this.sign(game, id)}${target ? `:${target}` : ''}`;
     const cacheId = `${game.key}/${id}`;
     const hit = this.analyses.get(cacheId);
     if (hit?.sign === sign) return hit.value;
-    const source = F.readTree(game.root);
-    const sourceHash = F.fingerprint(source);
+    // Each view gets a separate map. Reuse unchanged bytes across the same state request.
+    const sameSource = snapshot && sign.split('.')[0]===snapshot.sourceSign;
+    const source = sameSource ? snapshot.files : F.readTree(game.root);
+    const sourceHash = sameSource ? snapshot.hash : F.fingerprint(source);
     const composed = V.compose(game, id, source);
     const work=V.workDir(game,id);
     const working=fs.existsSync(work);
@@ -1009,10 +1012,9 @@ class Service {
     const build=this.freshBuild(game,platform,plan);
     const issues=[...(build?.issues||[]),...plan.issues];
     const gameTitle = this.title(game, id);
-    if(plan.working)return {gameTitle,issues,notes:plan.notes,bytes:C.totalBytes(plan.files),files:plan.files.size,unsaved:true,...(plan.target?{target:plan.target}:{})};
-    if (plan.conflicts.length) issues.unshift(C.issue('error', 'conflict', '游戏更新和平台改动有冲突', plan.conflicts.join('、')));
-    const listingBrief=id==='itch'?require('./itch-listing.cjs').listingBrief(this.previewOriginal(game)):undefined;
-    return { gameTitle, issues, notes: plan.notes, bytes: C.totalBytes(plan.files), files: plan.files.size, ...(plan.target?{target:plan.target}:{}), ...(listingBrief?{listingBrief}:{}) };
+    if (!plan.working && plan.conflicts.length) issues.unshift(C.issue('error', 'conflict', '游戏更新和平台改动有冲突', plan.conflicts.join('、')));
+    const listingBrief=id==='itch'?require('./itch-listing.cjs').listingBrief(plan.files):undefined;
+    return { gameTitle, issues, notes: plan.notes, bytes: C.totalBytes(plan.files), files: plan.files.size, ...(plan.working?{unsaved:true}:{}), ...(plan.target?{target:plan.target}:{}), ...(listingBrief?{listingBrief}:{}) };
   }
 
   prompt(session, id, task, issues) {
@@ -1022,8 +1024,8 @@ class Service {
     return cindyPrompt({ game, platform, task, issues: list, title: this.title(game) });
   }
 
-  view(game, platform) {
-    const plan = this.analyse(game, platform.id);
+  view(game, platform, snapshot) {
+    const plan = this.analyse(game, platform.id, { snapshot });
     const cached = this.statuses.get(this.statusKey(platform.id, game.dir));
     const status = cached?.value;
     const lock = `${game.key}/${platform.id}`;
@@ -1233,12 +1235,13 @@ class Service {
       }
     }
     const original = this.previewOriginal(game);
-    const platforms = targetPlatforms.map((p) => this.view(game, p));
+    const snapshot = { files:original, hash:F.fingerprint(original), sourceSign:game.original.sign.split('.')[0] };
+    const platforms = targetPlatforms.map((p) => this.view(game, p, snapshot));
     return {
       game: { key: game.key, title: this.title(game), dir: game.dir, bytes: C.totalBytes(original), files: original.size, thumb: this.thumbUrl(game), ownCover: Boolean(this.ownCover(game)), pack: this.pack(game), sample: game.dir === this.sampleDir() },
       recent: this.recent(game.key),
       activity: this.activity(game),
-      versions: this.versions(game).list().map(({ files, hash, ...v }, i, all) => ({ ...v, count: Object.keys(files).length, current: hash === F.fingerprint(original) && all.findIndex((x) => x.hash === hash) === i })),
+      versions: this.versions(game).list().map(({ files, hash, ...v }, i, all) => ({ ...v, count: Object.keys(files).length, current: hash === snapshot.hash && all.findIndex((x) => x.hash === hash) === i })),
       canRestore: game.root === game.dir,
       quality: this.qualityState(game),
       share: this.preview.shareState(),

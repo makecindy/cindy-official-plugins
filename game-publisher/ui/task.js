@@ -801,8 +801,8 @@ function checkPage() {
   return [
     ['verdict', [view.checkVariant, checked?.at, checking, state.platforms.map((p) => p.issues)], () => [
       segmented([['original', '原版'], ...state.platforms.map((p) => [p.id, p.name, glyph(p.id)])], view.checkVariant, choose, '检查哪个版本'),
-      el('section', { class: `verdict ${verdict?.[1] || ''}` }, el('div', {}, el('h1', {}, verdict ? verdict[0] : checking ? '正在四种屏幕上运行…' : '在四种屏幕上跑一遍'),
-        el('p', { class: 'soft' }, checked ? [...checked.notes, platform==='xiaohongshu'?'请在发布面板核对权限，用「手机试玩」在 iOS 和 Android 复测。':platform==='bilibili'?'请在 B 站 App 预览中核对实际安全区和已授权域名。':platform==='douyin'?'请在抖音小站 CLI 模拟器或抖音 App 扫码复测 Feed、详情页安全区与真机音频。':platform==='taptap'?'仍需核对 TapTap 官方检查结果和真实试玩链接。':'', checked.unsaved ? '检查的是 Cindy 正在修改、还没保存的版本。' : ''].filter(Boolean).join(' ') : '会检查白屏、报错、画面超出、缺少文件、联网、包体大小和平台规则。')),
+      el('section', { class: `verdict ${verdict?.[1] || ''}` }, el('div', {}, el('h1', {}, verdict ? verdict[0] : platform==='itch' ? (checking?'正在五种屏幕上运行…':'在五种屏幕上跑一遍') : checking ? '正在四种屏幕上运行…' : '在四种屏幕上跑一遍'),
+        el('p', { class: 'soft' }, checked ? [...checked.notes, platform==='xiaohongshu'?'请在发布面板核对权限，用「手机试玩」在 iOS 和 Android 复测。':platform==='bilibili'?'请在 B 站 App 预览中核对实际安全区和已授权域名。':platform==='douyin'?'请在抖音小站 CLI 模拟器或抖音 App 扫码复测 Feed、详情页安全区与真机音频。':platform==='itch'?'请在 itch.io 草稿核对浏览器运行文件、手机方向和声音。':platform==='taptap'?'仍需核对 TapTap 官方检查结果和真实试玩链接。':'', checked.unsaved ? '检查的是 Cindy 正在修改、还没保存的版本。' : ''].filter(Boolean).join(' ') : '会检查白屏、报错、画面超出、缺少文件、联网、包体大小和平台规则。')),
       el('div', { class: 'actions' }, checked?.issues.length ? button('让 Cindy 修复', () => askCindy(platform, 'fix', checked.issues), { kind: 'primary' }) : '', button(checked ? '重新检查' : '开始检查', runCheck, { kind: checked?.issues.length ? '' : 'primary', image: 'check' })))]],
     ['strip', checkRun, () => el('div', { id: 'check-stage', class: 'stage filmstrip' })],
     ...(checked ? [['found', [checked.at, view.level], () => {

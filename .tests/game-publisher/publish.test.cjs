@@ -4597,3 +4597,155 @@ test('B 站云端作品/审核回执/只读通知/绑定视频与跨平台退出
   await trialAction({ sessionId: S, callId: 'bili-st-1', clickId: 'clk-lo-yes', actionId: `pub:${gameKey}:bilibili:logout` });
   assert.ok(rpcCalls.some((c) => c.method === 'logout' && c.params.platform === 'bilibili'));
 });
+
+test('itch.io 独立运行副本打包语言脚本、许可和启动修正，保留原文件与同名资源',()=>{
+  const html=HTML+'<script defer src="../../sdk/i18n.js?v=5"></script>';
+  const js='const IN_FEED = window.parent !== window;\nlet running = !IN_FEED;\nif(IN_FEED)parent.postMessage({__g:1},"*");\nwindow.onmessage=e=>e.data.__h;';
+  put('index.html',html);
+  put('game.js',js);
+  put('itch-i18n/NOTICE','author');
+  const g=service.current(S);
+  const result=service.check(S,'itch');
+  assert.equal(result.issues.some(i=>i.id==='play-host'||i.level==='error'),false);
+  const {files}=service.analyse(g,'itch');
+  assert.match(files.get('game.js').toString(),/const IN_FEED=false/);
+  assert.match(files.get('index.html').toString(),/\.\/itch-i18n-2\/game-i18n\.js\?v=5/);
+  assert.equal(files.get('itch-i18n/NOTICE').toString(),'author');
+  for(const name of ['game-i18n.js','LICENSE','NOTICE'])assert.ok(files.get('itch-i18n-2/'+name).length>0);
+  assert.deepEqual(itchCli.transform(files),{files,notes:[]});
+  assert.equal(fs.readFileSync(path.join(dir,'index.html'),'utf8'),html);
+  assert.equal(service.variantFiles(g,'original').get('game.js').toString(),js);
+  assert.equal(service.variantFiles(g,'taptap').get('game.js').toString(),js);
+});
+
+test('itch.io 不改写普通嵌入判断，协议不确定时保留提醒，检查跨域、目录和不安全请求',()=>{
+  for(const js of ['const embedded=parent!==window;\nlet running=!embedded;',
+    'const IN_FEED=parent!==window;\nconst info={__g:1,__h:1};',
+    'const IN_FEED=parent!==window;\nconst embedded=parent!==window;\nlet run=!embedded;\nconst info={__g:1,__h:1};']){
+    const files=new Map([['app.js',Buffer.from(js)]]);
+    assert.deepEqual(itchCli.transform(files),{files,notes:[]});
+    assert.equal(itchCli.checks(files).some(i=>i.id==='play-host'),js.includes('__h'));
+  }
+  put('index.html',HTML+'<base href="/"><img src="http://invalid.example/a.png"><iframe src="levels/"></iframe>');
+  put('game.js','let threads=typeof SharedArrayBuffer; const sdk=parent.xdGame; fetch("http://invalid.example");');
+  const {issues}=service.check(S,'itch');
+  for(const id of ['itch-sdk','itch-base','itch-isolation','itch-directory','itch-http'])assert.ok(issues.some(i=>i.id===id),id);
+  assert.ok(issues.some(i=>i.level==='error'&&i.id==='itch-http'));
+  assert.ok(issues.some(i=>i.level==='warn'&&i.id==='itch-http'));
+});
+
+test('itch.io 预览模拟 CDN 子目录与大小写 403，识别 gzip、Brotli 及 WebAssembly',async()=>{
+  const zlib=require('node:zlib');
+  const raw=Buffer.from([0,97,115,109,1,0,0,0]);
+  put('libs/module.wasm.gz',zlib.gzipSync(raw));
+  put('libs/direct.wasm',zlib.gzipSync(raw));
+  put('libs/module.wasm.br',zlib.brotliCompressSync(raw));
+  put('libs/index.html','not a directory shortcut');
+  const g=service.current(S);
+  await service.preview.start();
+  const base=service.preview.base(g.key,'itch');
+  for(const file of ['libs/module.wasm.gz','libs/direct.wasm','libs/module.wasm.br']){
+    const res=await fetch(base+file);
+    assert.equal(res.status,200);
+    assert.equal(res.headers.get('content-encoding'),file.endsWith('.br')?'br':'gzip');
+    assert.equal(res.headers.get('content-type'),'application/wasm');
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()),raw);
+  }
+  const automatic=await fetch(base+'game.js',{headers:{'accept-encoding':'gzip'}});
+  assert.equal(automatic.headers.get('content-encoding'),'gzip');
+  assert.equal(await automatic.text(),fs.readFileSync(path.join(dir,'game.js'),'utf8'));
+  const range=await fetch(base+'game.js',{headers:{range:'bytes=0-2'}});
+  assert.equal(range.status,206);
+  assert.equal(range.headers.get('content-encoding'),null);
+  assert.equal(await range.text(),'let');
+  for(const file of ['', 'libs/','libs/Index.html','missing.js','../../sdk/i18n.js'])
+    assert.equal((await fetch(new URL(file,base))).status,403,file);
+  assert.equal((await fetch(new URL('../../sdk/i18n.js',service.preview.base(g.key,'original')))).status,200);
+});
+
+test('itch.io 运行检查区分桌面嵌入、自动和全屏，触屏始终点击全屏，缺浏览器不报通过',async()=>{
+  service.playwrightOverride=false;
+  for(const [device,layout,actual,width,click] of [
+    ['desktop','none','embed',960,true],['desktop','autostart','autostart',960,false],
+    ['desktop','fullscreen','fullscreen',1280,true],['phone','autostart','fullscreen',390,true],
+    ['ipad','embed','fullscreen',768,true]]){
+    const r=await service.verifyRuntime(S,{platform:'itch',device,layout});
+    assert.equal(r.runtime.executed,false);
+    assert.equal(r.layout,actual);
+    assert.equal(r.embed.width,width);
+    assert.equal(r.embed.clickToPlay,click);
+    assert.equal(r.embed.mobile,device!=='desktop');
+  }
+  await assert.rejects(service.verifyRuntime(S,{platform:'itch',layout:'feed'}),code('BAD_LAYOUT'));
+  await assert.rejects(service.verifyRuntime(S,{platform:'taptap',layout:'embed'}),code('BAD_LAYOUT'));
+});
+
+test('itch.io 工作台与首发卡片共享当前副本资料，拒绝跨会话、旧版本和未保存取景',async t=>{
+  const {app,p,fake}=itchSetup(t);
+  service.playwrightOverride=false;
+  put('locales/en.json',JSON.stringify({_meta:{title:'Starlight',desc:'Light the stars.',howto:['Swipe to move.']}}));
+  const g=service.current(S);
+  assert.equal(service.check(S,'itch').listingBrief.english.desc,'Light the stars.');
+  const request={...p,digest:service.analyse(g,'itch').packageHash};
+  const view=await app.workbench(request);
+  assert.equal(view.copy.title,'Starlight');
+  assert.match(view.copy.description,/Swipe to move/);
+  const {materials}=await app.openWithListing({...p,project:'',listing:{title:'My Starlight'}});
+  assert.equal((await app.workbench(request)).copy.title,'My Starlight');
+  assert.match((await app.workbench({...request,capture:true})).warning,/Playwright/);
+  await assert.rejects(app.workbench({...request,session:'other'}),code('STALE'));
+  await assert.rejects(app.workbench({...request,digest:'old'}),code('STALE'));
+  fs.writeFileSync(path.join(materials.dir,'..','current.json'),'{');
+  assert.equal((await app.workbench(request)).copy.title,'Starlight');
+  put('game.js','console.log("changed")');
+  await assert.rejects(app.workbench({...request,capture:true}),code('STALE'));
+  const work=service.startEdit(S,'itch').dir;
+  fs.writeFileSync(path.join(work,'locales/en.json'),JSON.stringify({_meta:{title:'Pending'}}));
+  assert.equal(service.check(S,'itch').listingBrief.english.title,'Pending');
+  await assert.rejects(app.workbench({...request,digest:service.analyse(g,'itch').packageHash,capture:true}),/请先保存/);
+  assert.equal(fake.writes.length,0);
+});
+
+test('itch.io 目录总量可超过 200 MiB，单文件和合计上限在读取大文件前检查',()=>{
+  const {listFiles}=require('../../game-publisher/worker/files.cjs');
+  const mb=1024*1024;
+  // Sparse entries exercise metadata checks without allocating or loading hundreds of MB.
+  function size(name,n){put(name,'');fs.truncateSync(path.join(dir,name),n);}
+  size('a',200*mb);
+  size('b',200*mb);
+  const bytes=listFiles(dir).reduce((n,entry)=>n+entry.size,0);
+  size('c',500*mb-bytes);
+  assert.equal(listFiles(dir).reduce((n,entry)=>n+entry.size,0),500*mb);
+  size('c',500*mb-bytes+1);
+  assert.throws(()=>listFiles(dir),/500 MB/);
+  size('a',200*mb+1);
+  assert.throws(()=>listFiles(dir),/单个文件超过 200 MB/);
+});
+
+test('itch.io 文件数量、UTF-8 路径字符数及单件大小的边界独立判定',()=>{
+  const files=new Map(Array.from({length:999},(_,i)=>[i+'.bin',Buffer.alloc(0)]));
+  files.set('🌟'.repeat(240),Buffer.alloc(0));
+  assert.deepEqual(itchCli.checks(files),[]);
+  files.set('🌟'.repeat(241),{length:200*1024*1024+1});
+  const ids=itchCli.checks(files).map(i=>i.id);
+  for(const id of ['itch-path','itch-size','count'])assert.ok(ids.includes(id));
+});
+
+test('itch.io 外部预览与游戏分源，手机入口点击后进入原包，标识不扩散到其他平台',async()=>{
+  service.playwrightOverride=false;
+  const r=await service.verifyRuntime(S,{platform:'itch',device:'desktop'});
+  assert.notEqual(new URL(r.previewUrl).origin,service.preview.origin);
+  const host=await fetch(r.previewUrl);
+  assert.equal(host.headers.get('referrer-policy'),'no-referrer');
+  assert.match(await host.text(),/Run game/);
+  assert.equal((await fetch(new URL('/other',r.previewUrl))).status,404);
+  const g=service.current(S);
+  const url=service.preview.mobileLink(S,g,'itch',false);
+  const html=await (await fetch(url)).text();
+  assert.match(html,/href="\.\/index\.html">Launch game/);
+  assert.doesNotMatch(html,/<iframe|game\.js/);
+  assert.equal(await (await fetch(new URL('./index.html',url))).text(),HTML);
+  assert.equal((await fetch(new URL('./Game.js',url))).status,403);
+  const other=service.preview.mobileLink(S,g,'original',false);
+  assert.equal(await (await fetch(other)).text(),HTML);
+});

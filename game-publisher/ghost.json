@@ -3,10 +3,10 @@
   "id": "game-publisher",
   "name": "游戏发行台",
   "icon": "assets/icon.png",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "author": "xuzini-xzn",
   "minCindyVersion": "0.1.212",
-  "releaseNotes": "完整对齐 TapTap Play 创作工作台（Play Studio）：支持愿望立项与核对、多屏对照与工作目录菜单直达、封面制作、官方检查与自检、测试链接、评审节点维护，以及线上同步、推荐评审跟进、逐条回复与复核、版本回退；同时包含 itch.io 首发文案与素材生成、小红书对话扫码提审及五端动态主题。",
+  "releaseNotes": "新增 itch.io 专属试玩和作品页预览，可调桌面嵌入、全屏和手机启动方式，复用首发文案与截图。自检可识别资源 403、压缩格式和 TapTap 启动依赖，修复部分游戏在网页中停留在演示的问题。保留 Play Studio、对话发布与各平台独立副本。",
   "description": "试玩、适配和发布网页游戏。",
   "whenToUse": "用户想试玩、检查网页小游戏，或说要把游戏上架、发布、上传、提交审核、迁移、适配到 B 站、TapTap Play、小红书、抖音小站、itch.io 时；想在对话里适配、打包、导出、发布，查状态或玩家数据与评论，或用 Play Studio 从愿望立项、多屏试玩、封面、同步、评审跟进、回复、复核与回退时。",
   "readme": {
@@ -122,7 +122,7 @@
     },
     {
       "name": "verify_runtime",
-      "description": "使用游戏发行台内置预览服务（含平台 CSP、安全区与 SDK 模拟）执行只读运行时冒烟检查，返回 previewUrl、白屏/报错/资源 404/CSP 拦截、安全区控件遮挡及 SDK 事件摘要。未装浏览器引擎时仍返回可用的 previewUrl 供外部验收。",
+      "description": "使用游戏发行台内置预览服务（含平台 CSP、安全区与 SDK 模拟）执行只读运行时冒烟检查，返回 previewUrl、白屏/报错/资源 404/CSP 拦截、安全区控件遮挡及 SDK 事件摘要。未装浏览器引擎时仍返回可用的 previewUrl 供外部验收。itch.io 桌面支持 embed、fullscreen、autostart，手机和平板固定点击全屏，并检查资源 403 和 TapTap 启动依赖。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -149,9 +149,12 @@
               "creator",
               "half",
               "feed",
-              "detail"
+              "detail",
+              "embed",
+              "fullscreen",
+              "autostart"
             ],
-            "description": "可选，平台模拟布局（如抖音 feed/detail、B 站 immersive/normal/video、小红书 capsule/half）"
+            "description": "可选，平台模拟布局（如抖音 feed/detail、B 站 immersive/normal/video、小红书 capsule/half、itch.io 桌面 embed/fullscreen/autostart，手机固定点击全屏）"
           },
           "device": {
             "type": "string",

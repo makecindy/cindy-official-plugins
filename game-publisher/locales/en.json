@@ -16,7 +16,7 @@
       "description": "Static inspection of game files, package budgets, and platform rules (read-only). Pass guideTopic on taptap to read bundled official guides offline. Use verify_runtime for live runtime smoke checks."
     },
     "verify_runtime": {
-      "description": "Run a read-only runtime smoke check through the built-in preview server (with platform CSP, safe areas, and SDK shims) and return previewUrl, blank/error/404/CSP diagnostics, control overlaps, and SDK logs."
+      "description": "Run a read-only runtime smoke check through the built-in preview server (with platform CSP, safe areas, and SDK shims) and return previewUrl, blank/error/404/CSP diagnostics, control overlaps, and SDK logs. itch.io checks embed, fullscreen and autostart on desktop, forces tap-to-launch fullscreen on mobile, and detects 403s and TapTap startup messages."
     },
     "set_platform_material": {
       "description": "Bind a local cover or icon image to a platform (or inspect bound artwork when path is omitted). Supports JPG/PNG for Bilibili, Xiaohongshu, and Douyin Xiaozhan (cover 9:16 + pc_cover 16:9, auto-passed as --cover / --pc-cover on upload), and auto-crops PNG/JPG/WebP into 600×800 WebP (≤ 300 KiB) for TapTap Play."

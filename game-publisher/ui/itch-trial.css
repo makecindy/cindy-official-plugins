@@ -1,0 +1,59 @@
+/* Only the simulated project and its inspector use the itch.io treatment. */
+.trial[data-kind=itch] .glass[data-layout=itch] {
+  --paper:var(--card); --ink:var(--text);
+  background:var(--paper); color:var(--ink); border-radius:10px;
+  box-shadow:0 0 0 1px var(--line),0 8px 32px #1015211a;
+}
+.trial[data-kind=itch] .glass.itch-phone {border-radius:26px;box-shadow:0 0 0 4px #16171c,0 0 0 5px #75758088,0 8px 20px #0002}
+.trial[data-kind=itch] .glass.itch-expanded {background:#090a0c}
+.itch-mast,.itch-caption,.itch-splash {position:absolute}
+.itch-mast {display:flex;align-items:center;gap:8px;line-height:1.2;font-size:24px;letter-spacing:-.5px}
+.itch-mast b {color:var(--ink);font-weight:750}
+.itch-mast span {margin-left:auto;max-width:68%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:20px;font-weight:650}
+.itch-caption {font-size:16px;line-height:1.38;display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;color:var(--mute);text-align:left}
+.itch-phone .itch-mast {font-size:20px}
+.itch-phone .itch-mast span {font-size:18px}
+.itch-phone .itch-caption {font-size:14px}
+.itch-caption.warning {color:var(--fair)}
+.itch-splash {overflow:hidden;display:grid;place-items:center;background:#242333;border-radius:4px;isolation:isolate}
+.itch-splash>img {width:100%;height:100%;position:absolute;object-fit:cover;z-index:-2}
+.itch-splash.shaded:before {content:"";position:absolute;inset:0;background:linear-gradient(165deg,color-mix(in srgb,var(--itch-tint) 20%,transparent),color-mix(in srgb,var(--itch-tint) 60%,transparent));z-index:-1}
+#work .trial .itch-start,#work .trial .itch-expand {pointer-events:auto;display:inline-flex;align-items:center;justify-content:center;color:white;border:0;cursor:pointer}
+#work .trial .itch-start {background:#d53a50;font:700 20px/1.3 system-ui,sans-serif;border-radius:6px;gap:10px;min-height:52px;padding:12px 22px;box-shadow:0 3px 0 #9f2333,0 4px 15px #0003}
+#work .trial .itch-start .icon {width:21px;height:21px;fill:currentColor}
+#work .trial .itch-expand {position:absolute;background:#13131cd6;border:1px solid #fff4;border-radius:7px;width:40px;height:40px;padding:7px;box-shadow:0 1px 8px #0003}
+#work .trial .itch-expand .icon {width:100%;height:100%}
+#work .trial .itch-start:hover,#work .trial .itch-expand:hover {filter:brightness(1.15)}
+.trial[data-kind=itch] .stage-status.itch-warning b,#page .trial[data-kind=itch] .stage-status.itch-warning .stage-health {color:var(--fair)}
+.trial[data-kind=itch] .stage-status.itch-warning>i {background:var(--fair)}
+#page .trial[data-kind=itch] .trial-tabs {overflow-x:auto;scrollbar-width:none}
+#page .trial[data-kind=itch] .trial-tabs button {min-width:max-content;padding-inline:7px}
+#page .trial[data-kind=itch] .inspect-group {overflow-wrap:anywhere}
+#page .trial[data-kind=itch] .inspect-group .trial-row {flex-wrap:wrap}
+#page .trial[data-kind=itch] .inspect-group .trial-row button {flex:1 0 auto;max-width:100%;white-space:normal}
+#page .trial[data-kind=itch] .inspect-group a {color:var(--play);font-size:12px;align-self:start}
+#page .trial[data-kind=itch] .inspect-group .segmented {display:flex;width:100%}
+#page .trial[data-kind=itch] .inspect-group .segmented button {flex:1;white-space:normal;min-width:0}
+.itch-copy {width:min(360px,88vw);background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:10px}
+.itch-copy textarea {box-sizing:border-box;display:block;width:100%;min-height:130px;margin-bottom:12px;font-size:14px;resize:vertical}
+.itch-flag,.itch-dims {display:flex;align-items:center;gap:8px;font-size:12px}
+#page .trial .itch-flag {cursor:pointer;min-height:24px}
+#page .trial .itch-flag input {margin:0;width:15px;min-width:15px;height:15px;accent-color:var(--signal)}
+#page .trial .itch-flag input[type=color] {padding:0;width:34px;height:24px;border:0;background:none;cursor:pointer}
+#page .trial .itch-dims input {flex:1;width:0;min-width:54px;background:var(--fill);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-variant-numeric:tabular-nums}
+.itch-alert {display:grid;gap:7px;padding:12px;border-radius:9px;background:color-mix(in srgb,var(--fair) 10%,var(--card));color:var(--fair);font-size:13px}
+.itch-card,.itch-detail {display:grid;gap:12px;min-width:0;color:var(--text);line-height:1.4}
+.itch-card {grid-template-columns:38% minmax(0,1fr);align-items:center}
+.itch-card p,.itch-detail p {margin:4px 0;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+#page .itch-cover {width:100%;min-width:0;padding:0;border:0;aspect-ratio:315/250;border-radius:6px;overflow:hidden;display:grid;place-items:center;background:var(--fill)}
+.itch-cover img {width:100%;height:100%;object-fit:cover;min-height:0}
+#work .trial[data-kind=itch] .trial-dock button[hidden] {display:none}
+#page .trial[data-kind=itch] .segmented button[aria-pressed=true] {background:var(--signal);color:#fff;border-color:transparent}
+#page .trial[data-kind=itch] .segmented button[aria-pressed=false] {background:none;box-shadow:none}
+.itch-detail {padding:12px;background:var(--fill);border-radius:6px}
+.itch-detail.columns {grid-template-columns:minmax(0,1fr) 34%}
+.itch-shots {display:grid;align-content:start;gap:5px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.itch-detail .itch-shots {grid-template-columns:1fr}
+#page .itch-shots button {display:block;overflow:hidden;border:0;padding:0;background:none;border-radius:4px;min-width:0}
+.itch-shots img {width:100%;display:block}
+@media(prefers-reduced-motion:no-preference){.itch-start,.itch-expand {transition:filter .15s}}
