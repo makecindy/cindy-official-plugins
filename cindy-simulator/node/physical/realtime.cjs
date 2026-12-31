@@ -3,6 +3,7 @@ const fs=require('node:fs/promises'),path=require('node:path');
 const {spawn}=require('node:child_process');
 const {randomUUID,createHash}=require('node:crypto');
 const {fail}=require('./devices.cjs');
+const {nativePoint}=require('./geometry.js');
 
 // Framed HEVC access units plus private JSON control messages. Bound both the
 // helper pipe and browser queues; slow consumers reconnect at a fresh keyframe.
@@ -20,7 +21,7 @@ class Packets {
 }
 function coordinates(points,screen){
   if(!Array.isArray(points)||points.length<1||points.length>2||points.some(p=>!Array.isArray(p)||p.length!==2||p.some((v,i)=>!Number.isFinite(v)||v<0||v>(i?screen.height:screen.width))))throw fail('INVALID_CONTACTS','触点坐标无效。');
-  return points.map(([x,y])=>[Math.round(x/screen.width*65535),Math.round(y/screen.height*65535)]);
+  return points.map(([x,y])=>nativePoint(x,y,screen).map(n=>Math.round(n*65535)));
 }
 function createRealtime({root,run,devices,children=new Set(),spawnImpl=spawn}){
   const entries=new Map(),starts=new Map();let preparingRuntime;
@@ -105,7 +106,9 @@ function createRealtime({root,run,devices,children=new Set(),spawnImpl=spawn}){
         if(finished)return;finished=true;
         if(errors)void fs.writeFile(path.join(root,'realtime',d.udid+'.log'),errors,{mode:0o600}).catch(()=>{});
         children.delete(child);rejectPending(e);for(const res of e.subscribers.keys())res.destroy();e.subscribers.clear();
-        if(!e.stopped){e.state='failed';e.error={message:/DISPLAY_ASLEEP|locked/i.test(errors)?'请唤醒并解锁手机，画面会自动恢复。':/SCREEN_CHANGED/.test(errors)?'屏幕已变化，正在重新连接。':'实时连接已中断，正在重新连接。'};}
+        if(!e.stopped){e.state='failed';e.error=/TOUCHSCREEN_UNAVAILABLE/.test(errors)
+          ?{code:'TOUCHSCREEN_UNAVAILABLE',message:'无法唯一匹配当前屏幕的触摸服务，请检查手机的展开状态并重新连接。'}
+          :{message:/DISPLAY_ASLEEP|locked/i.test(errors)?'请唤醒并解锁手机，画面会自动恢复。':/SCREEN_CHANGED/.test(errors)?'屏幕已变化，正在重新连接。':'实时连接已中断，正在重新连接。'};}
       };
       child.once('exit',finishedChild);child.once('close',finishedChild);
       child.stdin.write(JSON.stringify({serial:d.hardwareUdid,screen})+'\n');e.state='ready';
@@ -122,7 +125,7 @@ function createRealtime({root,run,devices,children=new Set(),spawnImpl=spawn}){
   async function wait(e,p,predicate){
     const end=Math.min(p._deadline||Infinity,Date.now()+30000);
     while(!predicate()){
-      if(e.stopped||e.state==='failed')throw fail('LIVE_DISCONNECTED',e.error?.message||'实时连接已中断，请重新观察手机。');
+      if(e.stopped||e.state==='failed')throw fail(e.error?.code||'LIVE_DISCONNECTED',e.error?.message||'实时连接已中断，请重新观察手机。');
       if(Date.now()>=end)throw fail('LIVE_PREPARING','实时画面尚未就绪，请稍后重新观察；不要因此重复输入。');
       await new Promise(resolve=>setTimeout(resolve,25));
     }

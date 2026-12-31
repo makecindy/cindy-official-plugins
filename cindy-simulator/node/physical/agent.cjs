@@ -3,6 +3,7 @@ const fs=require('node:fs/promises'),path=require('node:path'),os=require('node:
 const {randomUUID}=require('node:crypto');
 const {PNG,jpeg}=require('../../vendor/android/deps.cjs');
 const {fail}=require('./devices.cjs');
+const {orientImage}=require('./geometry.js');
 const number=(v,name,min,max,fallback)=>{if(v===undefined&&fallback!==undefined)return fallback;if(typeof v!=='number'||!Number.isFinite(v)||v<min||v>max)throw fail('INVALID_ARGUMENT',`${name}: ${min}–${max}`);return v;};
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 function compact(tree){
@@ -27,7 +28,9 @@ function createAgent({root,wda,run,devices,live}){
   }
   async function frame(d,p={}){
     if(live){
-      const f=await live.snapshot(d,p),bytes=Buffer.from(f.image,'base64'),image=jpeg.decode(bytes),ratio=image.width/f.screen.width;
+      const f=await live.snapshot(d,p),bytes=Buffer.from(f.image,'base64'),image=orientImage(jpeg.decode(bytes),f.screen.rotation),ratio=image.width/f.screen.width;
+      if(!Buffer.isBuffer(image.data))image.data=Buffer.from(image.data.buffer,image.data.byteOffset,image.data.byteLength);
+      if(Math.abs(image.height/f.screen.height-ratio)>.05)throw fail('SCREEN_CHANGED','视频帧与手机坐标比例不一致，请重新观察。');
       return {bytes,image,screen:{...f.screen,ratio},source:f.source,capturedAt:new Date(f.capturedAt).toISOString(),frameAgeMs:f.frameAgeMs,sequence:f.sequence};
     }
     if(devices?.capture){

@@ -147,8 +147,7 @@
       else if(c.error)notice(c.error.message,true);
     },onframe:(picture,newScreen,count)=>{
       if(JSON.stringify(screen)!==JSON.stringify(newScreen)){releaseInput();screen=newScreen;shell?.update(screen);}
-      if(canvas.width!==picture.displayWidth||canvas.height!==picture.displayHeight){canvas.width=picture.displayWidth;canvas.height=picture.displayHeight;}
-      ctx.drawImage(picture,0,0);canvas.dataset.frames=String(count);canvas.dataset.transport='continuous';available=true;ready=true;
+      window.PhysicalGeometry.drawFrame(canvas,ctx,picture,screen);canvas.dataset.frames=String(count);canvas.dataset.transport='continuous';available=true;ready=true;
       frame.hidden=false;frame.style.opacity='';fit();$('message').hidden=true;
       if(count===1)notice('');
     },onerror:e=>{available=false;ready=false;releaseInput();connection(e);notice(e.message,true);}});

@@ -3,6 +3,7 @@ const fs=require('node:fs/promises'),path=require('node:path'),net=require('node
 const {randomUUID}=require('node:crypto');
 const {commandBudget}=require('../budget.cjs');
 const LIST_MS=10000;
+const {orientedScreen}=require('./geometry.js');
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const fail=(code,message,execution='not_executed')=>Object.assign(Error(message),{code,execution});
 function normalize(row){
@@ -35,7 +36,7 @@ function activeDisplay(result){
 }
 function activeScreen(result){
   const d=activeDisplay(result);
-  return {displayId:d.displayId,width:d.bounds[1][0]/d.pointScale,height:d.bounds[1][1]/d.pointScale,rotation:d.currentOrientation};
+  return orientedScreen({displayId:d.displayId,width:d.bounds[1][0]/d.pointScale,height:d.bounds[1][1]/d.pointScale,rotation:d.currentOrientation});
 }
 function createDevices({root,run,host=process.platform}){
   async function command(args,p={},mutation=false){
