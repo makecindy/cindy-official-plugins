@@ -1,7 +1,7 @@
 {
   "name": "游戏发行台",
   "description": "试玩、适配和发布网页游戏。",
-  "whenToUse": "用户想试玩、检查网页小游戏，或说要把游戏上架、发布、上传、提交审核、迁移、适配到 B 站、TapTap Play、小红书、抖音小站、itch.io 时；想直接在对话里完成适配、打包、导出和上传发布，查看发布状态，或分析 B 站、TapTap Play 的玩家数据和评论时。也可同步 TapTap Play 版本、跟进推荐评审、回复、复核和回退。",
+  "whenToUse": "用户想试玩、检查网页小游戏，或说要把游戏上架、发布、上传、提交审核、迁移、适配到 B 站、TapTap Play、小红书、抖音小站、itch.io 时；想在对话里适配、打包、导出、发布，查状态或玩家数据与评论，或用 Play Studio 从愿望立项、多屏试玩、封面、同步、评审跟进、回复、复核与回退时。",
   "taskView": {
     "title": "游戏发行台"
   },
@@ -52,7 +52,7 @@
       "description": "在对话卡片重新取景、复制原图、显示本机素材、授权、导出、确认上传到 itch.io 或核对回执。"
     },
     "manage_play": {
-      "description": "管理当前 TapTap Play 作品。先用 status 查看版本、评审轮次、队列和问题。sync 合并线上更新，冲突处理后 resolve_sync。apply 指定社区版 snapshot，替换须传旧版 replace。reply 和 recheck 要 thread、round、message。shots 取本轮截图。rollback 指定目标 snapshot。follow 和 unfollow 管理只读跟进。结果不确定先查状态，核实后方可 resolve。"
+      "description": "管理当前 TapTap Play 作品与 Play Studio。直接传 action 可操作多平台发行台流程（status 查版本与评审、sync/resolve_sync 同步、apply 申请推荐、reply/recheck 回复复核、shots 取截图、rollback 回退、follow/unfollow 跟进、resolve 核实）。传 command 可用完整 Play Studio（command=describe 查命令与参数），涵盖愿望立项、创建项目、多屏试玩、封面、检查、自检、发布、数据、评论、版本、测试链接与评审节点维护。发布即公开，回复、换版、回退、开关跟进与管理操作需作者明确要求。"
     }
   }
 }

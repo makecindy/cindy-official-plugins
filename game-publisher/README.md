@@ -16,6 +16,14 @@ Playtest, adapt, package, and publish HTML5 web games to **Bilibili Toy**, **Tap
 - **Published TapTap Play games**. Open Publish → TapTap Play → Review or Versions. Compare the live, community and submitted versions, sync changes into the platform copy, inspect queue position, feedback and screenshots, reply or request a recheck. Submit a public community snapshot directly. Confirm the target before replacing a submission or rolling back. Player saves stay intact. Optional read-only monitoring checks every three minutes for up to 30 days and reports changes to the current task.
 - **Analytics**: Read-only player funnel, retention, performance, and comments for TapTap Play and daily PV/UV/retention/engagement for Bilibili.
 
+## TapTap Play Studio
+
+Open **Play Studio · Game Publisher** from the task folder menu or the TapTap Play check or publishing panel. The dashboard uses an isolated Play copy. Save the version back in the dashboard before packaging. The folder menu and explicit paths work on the selected project itself. Use a persistent directory for review tracking.
+
+Start from a wish, verify its source, compare devices, debug saves, inspect reports and prepare covers. Sync cloud edits, compare versions, create and revoke playtests, preview rollbacks, read comments and statistics, and track reviews. Publishing is public. Confirm replies, creator terms and rollbacks on the card. Fleet operations require administrator access.
+
+Use `manage_play` with `action` for workbench sync/review/rollback flows, or with `command` for full Play Studio (`command=describe` lists commands and `topic` shows parameters). Studio uses the local Play account and official CLI. Cindy automations check followed games and return to the original conversation when there is progress. Cards and follow records are separate from the standalone plugin.
+
 ## Xiaohongshu publishing
 
 Ask to publish to Xiaohongshu in chat. The embedded card uses the official redminitool CLI and reuses a valid login. Scan sign-in or playtest codes directly in the card. Save basic edits and artwork explicitly, or when requesting preview or submission. After a successful QR sign-in, the plugin checks the current submission and requests one follow-up in the originating chat. If delivery is unavailable, the card still shows progress. The workbench is optional. Confirm project management once per project, sign in by QR when needed, and verify the creator, app, version, artwork, price and permissions. The panel suggests a short description and crops existing artwork. Basic drafts stay on this computer per game and creator. Images are kept per game. Phone preview does not require pricing or a complete listing. Confirm submission separately and use the review status button to check that exact version. Turning off project management preserves the CLI login.

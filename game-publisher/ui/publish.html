@@ -8,7 +8,7 @@ let app;
 async function connect(){
   retry.hidden=true;
   await app?.close().catch(()=>{});
-  app=new App({name:'游戏发行台',version:'0.21.0'});
+  app=new App({name:'游戏发行台',version:'0.22.0'});
   app.onhostcontextchanged=c=>{if(c.theme)document.body.style.colorScheme=c.theme;};
   app.ontoolresult=async r=>{
     const html=r._meta?.view?.html;

@@ -1,7 +1,7 @@
 {
   "name": "Game Publishing Studio",
   "description": "Test and publish web games.",
-  "whenToUse": "Test, adapt, package, export or publish web games to Bilibili, TapTap Play, Xiaohongshu, Douyin Xiaozhan and itch.io. Check releases, read Bilibili and TapTap Play analytics and comments, or sync, track reviews, reply, request a recheck or roll back on TapTap Play.",
+  "whenToUse": "Test, adapt, package, export or publish web games to Bilibili, TapTap Play, Xiaohongshu, Douyin Xiaozhan and itch.io. Check releases, read analytics and comments, or use Play Studio for wishes, device previews, covers, sync, reviews, follow-up, rollbacks and fleet ops.",
   "taskView": {
     "title": "Game Publishing Studio"
   },
@@ -52,7 +52,7 @@
       "description": "Recapture screenshots, copy images, reveal local materials, authorize, export, confirm an itch.io upload or reconcile its receipt in the card."
     },
     "manage_play": {
-      "description": "Manage a TapTap Play release. Read status first. Sync with sync and finish conflicts with resolve_sync. Apply using the community snapshot and replace with the previous snapshot if needed. Reply or request a recheck with thread, round and message. View shots, rollback to a snapshot, follow or unfollow. Only resolve uncertain results after verification."
+      "description": "Manage TapTap Play games and Play Studio. Pass action for workbench flows (status, sync, resolve_sync, apply, reply, recheck, shots, rollback, follow, unfollow, resolve). Pass command for full Play Studio (command=describe for schemas): wishes, project init, device previews, covers, checks, verification, publishing, stats, versions, playtests, reviews and fleet ops. Publishing is public; replies, rollbacks, follow schedules and admin actions require explicit intent."
     }
   }
 }

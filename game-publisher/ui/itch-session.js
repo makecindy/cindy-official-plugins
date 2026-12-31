@@ -128,7 +128,7 @@ function theme(ctx){if(ctx?.theme)document.documentElement.style.colorScheme=ctx
 async function connect(){
   if(app)await app.close().catch(()=>{});
   disposed=false;
-  app=new App({name:'游戏发行台 · itch.io',version:'0.21.0'});
+  app=new App({name:'游戏发行台 · itch.io',version:'0.22.0'});
   app.onhostcontextchanged=theme;
   app.onteardown=async()=>{disposed=true;clearTimeout(timer);return {};};
   await app.connect(undefined,{timeout:10000,maxTotalTimeout:10000});

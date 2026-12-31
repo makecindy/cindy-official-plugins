@@ -883,6 +883,35 @@ class Service {
     return { ok: true };
   }
 
+  // The dashboard owns a platform copy. Never point Studio at another game's
+  // directory or save work that was already open in a separate editing session.
+  studioTarget(session, gameKey, save=false, onSaved) {
+    if (!gameKey) throw new UserError('请重新选择作品。','NO_GAME');
+    const game=this.requireGame(session,gameKey);
+    this.play.guard(game);
+    const lock=game.key+'/taptap';
+    if(this.running.has(lock)||this.building.has(lock))throw new UserError('请等当前打包或发布结束。','BUSY');
+    const work=V.workDir(game,'taptap');
+    const marker=path.join(work,'.publisher-studio.json');
+    const plan=this.analyse(game,'taptap');
+    if(plan.conflicts.length || fs.existsSync(path.join(work,'.conflicts.json')))
+      throw new UserError('请先处理 TapTap Play 平台版本冲突。','CONFLICT');
+    if(save){
+      if(!plan.working || F.readJson(marker,null)?.owner!==game.key)throw new UserError('这个版本不属于当前 Studio 编辑任务。','STALE');
+      if(fs.existsSync(path.join(work,'.taptap-play','cover-draft.webp')))
+        throw new UserError('请先在 Play Studio 的外观页应用或放弃封面草稿。','COVER_PENDING');
+      const dir=fs.realpathSync(work);
+      const result=this.saveEdit(session,'taptap');
+      onSaved?.(dir);
+      return result;
+    }
+    if(!plan.files.has('game.json'))throw new UserError('请先适配 TapTap Play，补齐 game.json。','NO_GAME');
+    const target=this.startEdit(session,'taptap');
+    if(target.conflicts.length)throw new UserError('请先处理 TapTap Play 平台版本冲突。','CONFLICT');
+    if(!target.resumed)F.writeJson(marker,{owner:game.key});
+    return {dir:target.dir, workdir:game.dir};
+  }
+
   startEdit(session, id) {
     const game = this.requireGame(session);
     const platform = this.platform(id);
@@ -969,7 +998,7 @@ class Service {
           ? { cover: Boolean(this.materialFile(game, platform.id, 'cover')), icon: Boolean(this.materialFile(game, platform.id, 'icon')) }
           : undefined;
     const base = {
-      ...(platform.id==='taptap'?{coverThumb:playCover?`${game.key}/play-cover/${F.sha(playCover).slice(0,12)}`:null}:{}),
+      ...(platform.id==='taptap'?{studioEditing:plan.working && F.readJson(path.join(V.workDir(game,'taptap'),'.publisher-studio.json'),null)?.owner===game.key,coverThumb:playCover?`${game.key}/play-cover/${F.sha(playCover).slice(0,12)}`:null}:{}),
       ...(materials ? { materials } : {}),
       metrics:plan.metrics, digest:plan.packageHash, audit:[...(plan.conflicts.length?[C.issue('error','conflict','平台版本存在合并冲突',plan.conflicts.slice(0,6).join('、'))]:[]),...(build?.issues||[]),...plan.issues],
       stages, size: C.totalBytes(plan.files), files: plan.files.size, workId: config.workId || playWork?.id || null, ...(platformUrl ? { url: platformUrl } : {}), ...(liveUrl ? { liveUrl } : {}), ...(application ? { application } : {}), needsTool: Boolean(status && !status.installed), needsUpgrade: Boolean(status?.needsUpgrade || build?.needsUpgrade), ...(status?.termsRequired ? { termsRequired: true } : {}),
@@ -991,6 +1020,7 @@ class Service {
     if (last?.state === 'unknown') return result('warn', '上次上传结果未知', { kind: 'unknown' }, { detail: `${last.message} 请先到平台后台查看，再告诉我结果，避免重复上传。` });
     const needTool = status && !status.installed && !platform.toolOptional;
     const install = () => result('todo', '需要安装官方工具', { kind: 'install', label: '一键安装官方工具' }, { detail: `${platform.toolName}还没装在这台电脑上。点击即可在插件内确认并安装，无需离开当前界面。` });
+    if (base.studioEditing) return result('todo','正在编辑 Play 版本',null,{issues:plan.issues,detail:'保存后即可打包。原版和其他平台版本保持不变。'});
     if (plan.working) return result('todo', 'Cindy 的修改还没保存', cindy('resume', '让 Cindy 继续'), { issues: plan.issues });
     if (plan.conflicts.length) return result('todo', '新改动和平台版本有冲突', cindy('merge', '让 Cindy 合并'), { detail: plan.conflicts.slice(0, 6).join('、') });
     const errors = errorsIn(plan.issues);

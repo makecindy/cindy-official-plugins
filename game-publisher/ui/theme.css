@@ -2713,3 +2713,8 @@ body {
 :root[data-dark] #games {
   box-shadow: 0 20px 48px -12px rgba(0, 0, 0, .68), 0 0 0 1px rgba(255, 255, 255, .06);
 }
+/* Embedded Play Studio entry in the platform panel. */
+.play-studio-entry{padding:12px 14px;margin:12px 0;border:1px solid var(--line);background:var(--card);border-radius:12px}
+.play-studio-entry .soft{margin:4px 0 10px}
+.play-studio-entry .actions{display:flex;flex-wrap:wrap;gap:6px;margin:0}
+.play-studio-entry .actions button{max-width:100%;white-space:normal}

@@ -881,7 +881,9 @@ function buildTrial(variant,wall,device,peer=false,host=null) {
     const actions=quality.querySelector('.actions');
     const buttons=actions?[...actions.children]:[];
     if(!state.quality.report)actions?.remove();
-    return [inspectorGroup(groupTitle('本地自检',...(!state.quality.report?buttons:[])),el('div',{class:'play-quality'},quality),
+    return [inspectorGroup(groupTitle('Play Studio',button('打开 Play Studio',()=>openPlayStudio())),
+      row(button('多屏对照',()=>openPlayStudio(true)),target.studioEditing?button('保存 Play 版本',savePlayStudio,{kind:'primary'}):'')),
+      inspectorGroup(groupTitle('本地自检',...(!state.quality.report?buttons:[])),el('div',{class:'play-quality'},quality),
       el('dl',{class:'telemetry'},metric('ready','游戏就绪'),metric('beats','最大心跳间隔'),metric('score','当前分数'),metric('errors','异常与拦截'),
       el('div',{},el('dt',{},'包体 / 入口引用估算'),el('dd',{},sizeText(target.size)+' / '+auditBytes(target.metrics?.first))),metric('safe','安全区 上 / 右 / 下 / 左'))),
       inspectorGroup(

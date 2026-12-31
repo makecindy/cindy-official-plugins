@@ -1,6 +1,7 @@
 'use strict';
 const readline = require('node:readline');
 const { Service } = require('./service.cjs');
+const studio = require('./play/worker.cjs');
 
 const service = new Service();
 const sessionUI = require('./red-session.cjs');
@@ -124,6 +125,14 @@ const methods = {
     await service.preview.start();
     return { gameKey:game.key,url:service.preview.mobileLink(p.session,{key:game.key,title:service.title(game)},p.variant,p.wall) };
   },
+  playDocs:({locale,topic})=>{
+    const lang=['zh-CN','en','ja','ko'].includes(locale)?locale:'en';
+    const docs=require('./play/tools-'+lang+'.json');
+    if(topic && Object.hasOwn(docs,topic))return {[topic]:docs[topic]};
+    return Object.fromEntries(Object.entries(docs).map(([name,v])=>[name,{description:v.description}]));
+  },
+  studioTarget:p=>service.studioTarget(p.session,p.gameKey),
+  studioSave:p=>service.studioTarget(p.session,p.gameKey,true,studio.closePreview),
   startEdit: (p) => service.startEdit(p.session, p.platform),
   saveEdit: (p) => service.saveEdit(p.session, p.platform),
   publishSession: (p) => service.publishSession(p.session, p),
@@ -142,6 +151,8 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
   let request;
   try { request = JSON.parse(line); } catch { return; }
   if (request.id === undefined) return;
+  // The embedded Studio already emits complete JSON-RPC replies and heartbeats.
+  if (typeof request.method==='string' && request.method.includes('/')) return studio.dispatch(request);
   const method = Object.hasOwn(methods, request.method) ? methods[request.method] : null;
   if (!method) {
     reply({ id: request.id, error: { code: -32601, message: 'Method not found' } });
@@ -155,7 +166,12 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     if (!known) process.stderr.write(`${request.method}: ${error.stack}\n`);
     reply({ id: request.id, result: { ok: false, code: known ? error.code : 'INTERNAL', message: known ? error.message : `处理时出错：${error.message}`.slice(0, 300), ...(known && error.data ? { data: error.data } : {}) } });
   }
-}).on('close', () => {
+}).on('close', shutdown);
+let stopping=false;
+function shutdown(){
+  if(stopping)return;
+  stopping=true;
   itch.active?.job.cancel('interrupted');
-  Promise.resolve(service.close()).finally(() => process.exit(0));
-});
+  Promise.allSettled([service.close(),studio.stopWorker()]).finally(()=>process.exit(0));
+}
+for (const sig of ['SIGTERM','SIGINT','SIGHUP']) process.once(sig, shutdown);

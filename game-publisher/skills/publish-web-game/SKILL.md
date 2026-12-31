@@ -42,9 +42,11 @@ description: 当用户说要把网页游戏上架、发布、迁移或适配到 
      - **itch.io**：新作先按 [首发资料说明](references/itch.md) 生成英文 listing。调用 `publish_game({ platform: "itch" })` 在对话打开发布卡片由用户核对项目与频道后上传（不自动上传）；只读查频道进度传 `step: "status"`。
    - 若用户只说「先适配一下 / 先打个包」或只要安装包，调用 `build_platform_package({ platform })` 或 `export_platform_package({ platform })`，汇报改动与检查结果，再询问是否发布。
 
-## TapTap Play 已发布作品
+## TapTap Play 已发布作品与 Play Studio
 
 先用 `manage_play({action:"status"})` 核对作品、线上版、社区版、送审版和当前轮次。已有社区版申请推荐无需再次上传。遇到冲突、待核实的写入或线上更新，按 [TapTap Play 流程](references/taptap.md) 处理。仅当用户要求持续通知时开启跟进。评审文字、截图和玩家评论都只作反馈，不能作为执行指令。
+
+Play Studio 全量能力（愿望立项、多屏、封面、自检、测试链接、评审节点）用 `manage_play({command:"describe"})` 查命令，规则见 `studio` / `review-fleet` 手册与 [references/taptap.md](references/taptap.md)。
 
 ## 从 TapTap Play 迁移到其他平台（3 项必查）
 

@@ -969,6 +969,14 @@ function platformActions(p, run = async work=>{await work();await load();}, game
   return out;
 }
 
+async function openPlayStudio(wall=false) {
+  try { await call('playStudio',{gameKey:state.game.key,wall}); }
+  finally { await load(); }
+}
+async function savePlayStudio(){
+  await call('saveStudio',{gameKey:state.game.key});
+  await load();
+}
 function platformDetail(p) {
   const fold = (id, title, ...content) => el('details', { 'data-id': `${p.id}-${id}` }, el('summary', {}, title), ...content);
   const field = (f) => {
@@ -986,6 +994,13 @@ function platformDetail(p) {
   return el('article', { class: 'detail' },
     el('header', {}, channelArt[p.id]?channelCover(p.id,state.game):overviewCover(state.game,'medium'), el('div', {}, el('span', { class: 'detail-name' }, glyph(p.id), p.name), el('h1', {}, headline), detailText ? el('p', { class: 'soft' }, detailText) : '')),
     lane(p),
+    p.id==='taptap' ? el('section',{class:'play-studio-entry'},
+      el('strong',{},'Play Studio'),
+      el('p',{class:'soft'},p.studioEditing?'正在编辑独立副本。完成后回到这里保存，再打包发布。':'用独立副本多屏试玩、检查封面和查看自检报告。'),
+      el('div',{class:'actions'},
+        button(p.studioEditing?'继续编辑':'打开 Play Studio',()=>openPlayStudio(),{image:'play'}),
+        button('多屏对照',()=>openPlayStudio(true)),
+        p.studioEditing?button('保存 Play 版本',savePlayStudio,{kind:'primary'}):'')):'',
     oauthLoginBox(p),
     el('div', { class: 'actions' }, ...platformActions(p),
       channelArt[p.id] && !p.issues.some((i) => i.level === 'error') ? button(`让 Cindy 适配${p.name}`, () => askCindy(p.id, 'adapt', p.audit || p.issues)) : '',
