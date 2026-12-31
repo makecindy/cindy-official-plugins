@@ -164,4 +164,15 @@ test('Single worker serves Studio and publisher, using real bundled init, offlin
   assert.equal(fs.readFileSync(path.join(target,'game.json'),'utf8'),original);
   assert.equal((await rpc('studioSave',{session,gameKey})).ok,false);
   assert.equal((await studio({command:'stop_preview',all:true})).stopped,1);
+  // Packaged Cindy spawns worker/index.cjs with __taptap_cli and closed stdin; verify it runs CLI cleanly without booting Service/readline.
+  const cliOut=await new Promise((resolve,reject)=>{
+    const p=spawn(process.execPath,[path.join(root,'worker','index.cjs'),'__taptap_cli',target,'check','--json'],{stdio:['ignore','pipe','pipe']});
+    let out='',err='';
+    p.stdout.on('data',d=>{out+=d;});
+    p.stderr.on('data',d=>{err+=d;});
+    p.on('error',reject);
+    p.on('close',code=>resolve({code,out,err}));
+  });
+  assert.equal(cliOut.err,'',cliOut.err);
+  assert.ok(cliOut.out.includes('"issues"'),cliOut.out.slice(0,300));
 });

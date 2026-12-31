@@ -1,4 +1,8 @@
 'use strict';
+if (['__taptap_confirm_publish', '__taptap_cli', '__taptap_quality'].includes(process.argv[2])) {
+  require('./play/worker.cjs');
+  return;
+}
 const readline = require('node:readline');
 const { Service } = require('./service.cjs');
 const studio = require('./play/worker.cjs');
