@@ -555,11 +555,11 @@ describe('dsh location chosen in the settings page', { concurrency: true, timeou
 
     render({ available: true, version: '0.2.2', source: 'auto' }, 'zh-CN', false);
     await waitFor(() => checks.length === 1 && !el('cli-action').hidden, 3_000, 'update offered for a found dsh');
-    assert.equal(el('cli-action').textContent, '更新到 0.3.0');
+    assert.equal(el('cli-action').textContent, '更新到 0.3.0（npm latest）');
 
     render({ available: true, version: '0.2.2', source: 'chosen' }, 'zh-CN', false);
     assert.equal(el('cli-action').hidden, true, 'no install that the chosen dsh would hide anyway');
-    assert.equal(el('cli-status').textContent, '官方版本 0.3.0 可用');
+    assert.equal(el('cli-status').textContent, 'npm latest 提供新版本 0.3.0');
     assert.deepEqual(checks, ['check']);
   });
 

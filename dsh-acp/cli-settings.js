@@ -18,48 +18,50 @@ window.createCliMaintenance = function (channel, refresh, refreshId) {
   };
   const strings = {
     'zh-CN': {
-      install: '从官方安装', check: '检测 CLI 版本和更新', update: '更新到 {version}', installing: '正在安装…',
-      updating: '正在更新…', checking: '正在检查更新…', installed: '已安装 {version}',
-      current: '已是最新版本', newer: '官方版本 {version} 可用', unknown: '官方版本 {version}，无法比较本机版本。',
+      install: '从官方安装', check: '检测 CLI 版本并检查 npm latest 更新', update: '更新到 {version}（npm latest）', installing: '正在安装…',
+      updating: '正在更新…', checking: '正在检查 npm latest…', installed: '已安装 {version}',
+      current: '暂无更新（npm latest）', newer: 'npm latest 提供新版本 {version}', unknown: 'npm latest 为 {version}，无法与本机版本比较。',
+      checkFailed: '无法查询 npm latest，请稍后重试。',
       missing: '本机尚未安装。', source: '无法连接官方发布源，请稍后重试。',
       integrity: '下载文件校验失败，请重试。', unsupported: '官方源不提供适用于这台电脑的安装包。',
       busy: '操作正在另一处进行，请稍后重试。', verify: '安装后仍未检测到目标版本，请重新检测。',
       operation: '安装或更新未完成，请重试。', 'node-required': '请先安装 Node.js ^24.22.3 或 >=26.13.1（含 npm），再重试。',
       timeout: '未收到操作结果，请先重新检测。',
       steps: {
-        resolve: '获取官方最新版本', node: '检查 Node.js 和 npm', npm: '从 npm 下载并安装', download: '下载安装包',
+        resolve: '查询 npm latest', node: '检查 Node.js 和 npm', npm: '从 npm 下载并安装', download: '下载安装包',
         extract: '解压安装包', signature: '检查应用签名', probe: '检查新版本能否运行', activate: '启用新版本',
         wizard: '等待安装向导完成', native: '运行 CLI 自带的更新', confirm: '确认安装结果',
       },
       stepOf: '第 {index}/{count} 步 · {step}',
       notes: {
-        versions: '官方最新版本 {latest}，本机版本 {current}', versionsMissing: '官方最新版本 {latest}，本机尚未安装',
+        versions: 'npm latest 为 {latest}，本机版本 {current}', versionsMissing: 'npm latest 为 {latest}，本机尚未安装',
         node: '使用 Node.js {version}', downloaded: '已下载 {size}，校验通过', probe: '新版本 {version} 可以运行',
-        done: '已安装 {version}', current: '本机已是最新版本 {version}', failed: '未完成：{message}',
+        done: '已安装 {version}', current: '本机版本 {version}，npm latest 暂无更新', failed: '未完成：{message}',
       },
       bytes: '已下载 {loaded} / {total}', bytesUnknown: '已下载 {loaded}', eta: '剩余 {time}', elapsed: '已用 {time}',
       log: '安装日志', logCount: '安装日志（{count} 行）', logRecent: '安装日志（最近 {count} 行）',
     },
     en: {
-      install: 'Install from official source', check: 'Check CLI version and updates', update: 'Update to {version}', installing: 'Installing…',
-      updating: 'Updating…', checking: 'Checking for updates…', installed: 'Installed {version}',
-      current: 'Up to date', newer: 'Official version {version} is available', unknown: 'Official version: {version}. Could not compare the installed version.',
+      install: 'Install from official source', check: 'Check CLI version and updates on npm latest', update: 'Update to {version} (npm latest)', installing: 'Installing…',
+      updating: 'Updating…', checking: 'Checking npm latest…', installed: 'Installed {version}',
+      current: 'No updates on npm latest', newer: 'Version {version} is available on npm latest', unknown: 'Could not compare the installed version with npm latest ({version}).',
+      checkFailed: 'Could not check npm latest. Try again.',
       missing: 'Not installed on this computer.', source: 'Could not reach the official release source. Try again.',
       integrity: 'The download failed verification. Try again.', unsupported: 'The official source has no installer for this computer.',
       busy: 'An operation is already running. Try again later.', verify: 'The expected version was not detected after installation. Check again.',
       operation: 'Installation or update did not finish. Try again.', 'node-required': 'Install Node.js ^24.22.3 or >=26.13.1 with npm, then try again.',
       timeout: 'No result was received. Check the local CLI again.',
       steps: {
-        resolve: 'Getting the latest official version', node: 'Checking Node.js and npm', npm: 'Downloading and installing from npm',
+        resolve: 'Looking up npm latest', node: 'Checking Node.js and npm', npm: 'Downloading and installing from npm',
         download: 'Downloading the package', extract: 'Extracting the package', signature: 'Checking the app signature',
         probe: 'Checking that the new version runs', activate: 'Switching to the new version',
         wizard: 'Waiting for the installer to finish', native: 'Running the CLI’s own updater', confirm: 'Confirming the installation',
       },
       stepOf: 'Step {index} of {count} · {step}',
       notes: {
-        versions: 'Latest official version {latest}; installed {current}', versionsMissing: 'Latest official version {latest}; not installed yet',
+        versions: 'npm latest: {latest}; installed {current}', versionsMissing: 'npm latest: {latest}; not installed yet',
         node: 'Using Node.js {version}', downloaded: 'Downloaded {size} and verified it', probe: 'New version {version} runs',
-        done: 'Installed {version}', current: 'Already up to date ({version})', failed: 'Did not finish: {message}',
+        done: 'Installed {version}', current: 'Installed {version}. No updates on npm latest', failed: 'Did not finish: {message}',
       },
       bytes: '{loaded} of {total}', bytesUnknown: '{loaded} downloaded', eta: '{time} left', elapsed: '{time} elapsed',
       log: 'Install log', logCount: 'Install log ({count} lines)', logRecent: 'Install log (last {count} lines)',
@@ -208,6 +210,7 @@ window.createCliMaintenance = function (channel, refresh, refreshId) {
     if (data.reqId !== settledRequest && !data.active) {
       settledRequest = data.reqId;
       result = data.result;
+      if (data.action === 'check' && ['source', 'operation'].includes(result?.error)) result = { error: 'checkFailed' };
       render();
       if (result?.state === 'installed' || (data.action !== 'check' && result?.state === 'current')) refresh();
     } else render();

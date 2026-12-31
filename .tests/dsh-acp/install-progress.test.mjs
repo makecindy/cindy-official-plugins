@@ -106,6 +106,109 @@ function openSettings(t) {
   return { element, close, refreshes, render };
 }
 
+describe('CLI update checks on npm latest', () => {
+  const latest = '0.3.0-rc.4';
+  for (const [version, status, offer] of [
+    ['0.3.0-rc.3', '', true],
+    [latest, '暂无更新（npm latest）', false],
+    ['0.3.0-rc.5', '暂无更新（npm latest）', false],
+    ['0.4.0-alpha.1', '暂无更新（npm latest）', false],
+    ['unknown', 'npm latest 为 0.3.0-rc.4，无法与本机版本比较。', true],
+  ]) {
+    test(`installed ${version} against ${latest}`, async (t) => {
+      const lookup = gate();
+      const install = t.mock.fn();
+      const maintain = createMaintenance({
+        installed: async () => ({ present: true, runnable: true, version }),
+        latest: async () => { await lookup.promise; return { version: latest }; },
+        install,
+      });
+      startMain(t, maintain);
+      const { element, render } = openSettings(t);
+      const local = { available: true, version };
+      render(local, 'zh-CN', false);
+      const refresh = element('recheck');
+      const action = element('cli-action');
+      const message = element('cli-status');
+      assert.match(refresh.title, /npm latest/);
+      assert.equal(refresh.attributes['aria-label'], refresh.title);
+      await waitFor(() => message.textContent === '正在检查 npm latest…', 3000, 'checking npm latest');
+      assert.equal(refresh.disabled, true);
+      lookup.open();
+      await waitFor(() => !refresh.disabled, 3000, 'check complete');
+      assert.equal(element('cli-maintenance').hidden, false);
+      assert.equal(message.textContent, status);
+      assert.equal(action.hidden, !offer);
+      if (offer) {
+        assert.equal(action.disabled, false);
+        assert.equal(action.textContent, '更新到 0.3.0-rc.4（npm latest）');
+      }
+      render(local, 'en', false);
+      assert.match(refresh.title, /npm latest/);
+      if (offer) assert.equal(action.textContent, 'Update to 0.3.0-rc.4 (npm latest)');
+      else assert.equal(message.textContent, 'No updates on npm latest');
+      if (version === 'unknown') assert.match(message.textContent, /Could not compare.*npm latest/);
+      assert.equal(install.mock.callCount(), 0);
+    });
+  }
+
+  test('rechecking a manually selected CLI only reports the npm target', async (t) => {
+    const install = t.mock.fn();
+    startMain(t, createMaintenance({
+      installed: async () => ({ present: true, version: '0.3.0-rc.3' }),
+      latest: async () => ({ version: latest }),
+      install,
+    }));
+    const { element, render, refreshes } = openSettings(t);
+    await waitFor(() => !element('recheck').disabled, 3000, 'initial detection');
+    assert.equal(element('cli-action').textContent, '从官方安装');
+    element('recheck').click();
+    assert.equal(refreshes.length, 1);
+    const local = { available: true, source: 'chosen', version: '0.3.0-rc.3' };
+    render(local, 'zh-CN', false);
+    await waitFor(() => !element('recheck').disabled, 3000, 'manual check');
+    assert.equal(element('cli-status').textContent, 'npm latest 提供新版本 0.3.0-rc.4');
+    assert.equal(element('cli-action').hidden, true);
+    render(local, 'en', false);
+    assert.equal(element('cli-status').textContent, 'Version 0.3.0-rc.4 is available on npm latest');
+    assert.equal(install.mock.callCount(), 0);
+  });
+
+  test('the update log distinguishes a newer local version from npm latest', async (t) => {
+    let version = '0.3.0-rc.3';
+    const install = t.mock.fn();
+    startMain(t, createMaintenance({
+      installed: async () => ({ present: true, runnable: true, version }),
+      latest: async () => ({ version: latest }),
+      install,
+    }));
+    const { element, render } = openSettings(t);
+    render({ available: true, version }, 'zh-CN', false);
+    await waitFor(() => !element('cli-action').hidden, 3000, 'update offered');
+    version = '0.4.0-alpha.1';
+    element('cli-action').click();
+    const log = element('cli-log-lines');
+    await waitFor(() => log.textContent.includes('npm latest 暂无更新'), 3000, 'update log');
+    assert.ok(log.textContent.includes('npm latest 为 0.3.0-rc.4，本机版本 0.4.0-alpha.1'));
+    assert.ok(log.textContent.endsWith('本机版本 0.4.0-alpha.1，npm latest 暂无更新'));
+    assert.equal(install.mock.callCount(), 0);
+  });
+
+  test('a failed lookup does not offer an update or report an install failure', async (t) => {
+    startMain(t, createMaintenance({
+      installed: async () => ({ present: true, version: '0.3.0-rc.3' }),
+      latest: async () => ({ version: 'invalid' }),
+    }));
+    const { element, render } = openSettings(t);
+    const local = { available: true, version: '0.3.0-rc.3' };
+    render(local, 'zh-CN', false);
+    await waitFor(() => element('cli-status').textContent === '无法查询 npm latest，请稍后重试。', 3000, 'lookup error');
+    assert.equal(element('cli-action').hidden, true);
+    render(local, 'en', false);
+    assert.equal(element('cli-status').textContent, 'Could not check npm latest. Try again.');
+  });
+});
+
 describe('CLI install progress', () => {
   test('the settings page follows the install step by step and keeps the log after reopening', async (t) => {
     const download = gate();
@@ -147,7 +250,7 @@ describe('CLI install progress', () => {
     await waitFor(() => element('cli-log-lines').textContent.includes('token='), 3_000, 'log lines');
     const log = element('cli-log-lines').textContent;
     assert.equal(element('cli-log').hidden, false);
-    assert.match(log, /0:0\d {2}官方最新版本 1\.2\.3，本机尚未安装/);
+    assert.match(log, /0:0\d {2}npm latest 为 1\.2\.3，本机尚未安装/);
     assert.match(log, /fetch https:\/\/\*\*\*@registry\.example\/pkg\.tgz into ~[\\/]cache/);
     assert.ok(!log.includes('hunter2') && !log.includes('abc123secret') && !log.includes('\u001b'), log);
     assert.ok(!log.includes(os.homedir()), 'the home folder is shortened to ~');
