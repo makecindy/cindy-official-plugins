@@ -3,7 +3,8 @@
 ## 官方工具与登录（开箱即用）
 
 - **无需手动下载**：本插件已内置官方 `taptap-play.mjs` 与 `vendor/playwright-core`（仅需本机 Node 18+，无需让用户手工下载单文件或另装 `playwright-core`）。若用户目录 `.cindy-game-publisher/tools/taptap-play.mjs` 存在更新版，插件会自动优先使用。
-- **登录**：先查 `get_publish_status({ platform: "taptap" })` 确认是否已登录。未登录时运行插件内置工具的 `login --start --json`，把登录网址交给用户完成认证，确认后再运行 `whoami --json`。创作者条款必须由用户亲自阅读并同意。
+- **登录与创作者条款（优先走对话卡片）**：调用 `publish_game({ platform: "taptap" })` 时，若未登录或检测到 `termsRequired: true`（创作者条款未确认），插件会自动在对话发送交互卡片（直接提供官方 OAuth 链接、核对码、刷新按钮，或引导前往 https://play.taptap.com/works 顶部由用户亲自确认条款），无需优先手敲命令行。
+- **离线查阅官方指南**：需要核对官方协议细节时，直接调用 `check_game({ platform: "taptap", guideTopic: "topics" | "port" | "takeover" | "design" })` 离线读取随包官方指南，无需强拉外网文档。
 
 ## 核心适配要求
 

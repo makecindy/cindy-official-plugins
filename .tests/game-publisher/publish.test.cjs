@@ -3728,7 +3728,7 @@ test('工作台与弹窗交互去重与样式契约：抖音详情不双渲染�
   assert.match(trialSrc,/kind==='export'\?'正在导出 ZIP…'/);
   assert.match(redCss,/\.red-publish\s+button\.primary,\.red-publish\s+a\.button\.primary/);
   assert.match(redJs,/shortAccount\(f\.account\)/);
-  assert.match(redJs,/footer\.append\(button\('返回',\(\)=>dialog\.close\(\)\),portalNode,actionNode\)/);
+  assert.match(redJs,/footer\.append\(button\('返回',\(\)=>dialog\.close\(\)\),portalNode,exportBtn,actionNode\)/);
 });
 
 test('itch.io 授权失败说明具体阶段，回执仅触发一次且不暴露原始输出',async t=>{
@@ -3850,4 +3850,221 @@ test('itch.io 卡片只复制当前会话指定的原图，宿主限流时不报
   args.session_context.workdir_is_read_only=true;
   await assert.rejects(handle(msg),/只读/);
   assert.equal(calls.length,3);
+});
+
+test('Agent 工具契约补齐：get_publish_status 透出素材/备选/readyToPublish/itch频道，check_game 等补齐 dir 与离线 guideTopic',async()=>{
+  const manifest=JSON.parse(fs.readFileSync(path.join(__dirname,'../../game-publisher/ghost.json'),'utf8'));
+  const byName=new Map(manifest.tools.map(t=>[t.name,t]));
+  assert.equal(manifest.tools.length,16);
+  assert.ok(byName.has('manage_play'));
+  for(const name of ['check_game','start_platform_edit','save_platform_edit','get_game_data']){
+    assert.ok(byName.get(name)?.parameters?.properties?.dir,`${name} 应支持可选 dir`);
+  }
+  assert.ok(byName.get('check_game').parameters.properties.guideTopic);
+  assert.ok(byName.get('red_session_action').parameters.properties.action.enum.includes('redExport'));
+
+  install(['toy','taptap-play','douyin-interact-bridge-cli']);
+  await service.state(S,{refresh:true,wait:true});
+  const realState=await service.state(S);
+  const mainSrc=fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8');
+  const {tool}=require('node:vm').runInNewContext(mainSrc+'\n;({tool})',{
+    cindy:{
+      onHostMessage(){},
+      send(){},
+      request:async()=>({ok:true,context:{uiLocale:'zh-CN',theme:'light'}}),
+      taskView:async()=>({ok:true}),
+      node:{request:async({method,params})=>{
+        if(method==='state')return {ok:true,result:{ok:true,value:realState}};
+        if(method==='check')return {ok:true,result:{ok:true,value:{gameTitle:'街区甩尾',issues:[],bytes:100,files:2,officialGuide:'# Offline Guide',guideTopic:params.guideTopic}}};
+        return {ok:true,result:{ok:true,value:{}}};
+      }},
+    },
+    crypto:require('node:crypto'),
+    BroadcastChannel:class{postMessage(){}},
+    setTimeout(){},
+  });
+
+  const st=await tool({tool:'get_publish_status',callId:'agent-st-1',args:{session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  const bili=st.platforms.find(p=>p.id==='bilibili');
+  const itch=st.platforms.find(p=>p.id==='itch');
+  assert.ok(bili.materials&&typeof bili.materials.cover==='boolean'&&typeof bili.materials.icon==='boolean');
+  assert.ok(typeof bili.readyToPublish==='boolean');
+  assert.ok(typeof bili.nextAction==='string'&&bili.nextAction.length>0);
+  assert.ok(bili.consoleUrl);
+  assert.equal(itch.channel,'html5');
+
+  const chk=await tool({tool:'check_game',callId:'agent-chk-1',args:{platform:'taptap',guideTopic:'port',session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  assert.equal(chk.guideTopic,'port');
+  assert.match(chk.officialGuide,/Offline Guide/);
+});
+
+test('TapTap Play 创作者条款前置拦截与离线 playGuide(topic)',async()=>{
+  const binDir=fs.mkdtempSync(path.join(os.tmpdir(),'gp-play-terms-'));
+  const modeFile=path.join(binDir,'mode.json');
+  const playBin=path.join(binDir,'taptap-play');
+  const script=`#!${process.execPath}
+const fs=require('node:fs');
+const mode=JSON.parse(fs.readFileSync(${JSON.stringify(modeFile)},'utf8'));
+const a=process.argv.slice(2);
+if(a[0]==='whoami'){
+  console.log(JSON.stringify({signedIn:true,user:{name:'Play作者'},termsAccepted:mode.termsAccepted!==false,package:{bytes:33554432}}));
+  process.exit(0);
+}
+if(a[0]==='guide'){
+  console.log('Guide topic: '+(a[1]||'default'));
+  process.exit(0);
+}
+process.exit(0);
+`;
+  fs.writeFileSync(playBin,script,{mode:0o755});
+  fs.writeFileSync(modeFile,JSON.stringify({termsAccepted:false}));
+  const prevPath=process.env.PATH;
+  process.env.PATH=`${binDir}${path.delimiter}${prevPath}`;
+  const s=newService();
+  try{
+    put('index.html',HTML+'<script>parent.postMessage({__g:1,type:"ready"},"*");</script>');
+    put('game.json',JSON.stringify({title:'Play测试',desc:'一个好玩的测试游戏简介',hint:'点击开始',category:'casual',tags:['休闲'],howto:['点击屏幕','获得高分'],inputs:['tap'],platforms:['mobile'],poster:'#112233',mark:'★',devModel:'human-only',cover:'cover.webp'}));
+    put('cover.webp',Buffer.from('RIFF\x24\x00\x00\x00WEBPVP8 \x18\x00\x00\x00\x30\x01\x00\x9d\x01\x2a\x58\x02\x20\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00','binary'));
+    s.bind(S,dir);
+    await s.state(S,{refresh:true,wait:true,platform:'taptap'});
+    const st1=await s.state(S,{platform:'taptap'});
+    const p1=st1.platforms.find(x=>x.id==='taptap');
+    assert.equal(p1.termsRequired,true);
+    assert.equal(p1.headline,'还没有确认创作者条款');
+    assert.equal(p1.next.kind,'link');
+    assert.match(p1.next.url,/play\.taptap\.com\/works/);
+
+    const guideRes=await s.playGuide(S,'takeover');
+    assert.match(guideRes.text,/Guide topic: takeover/);
+    assert.equal(guideRes.topic,'takeover');
+  }finally{
+    await s.close();
+    process.env.PATH=prevPath;
+    fs.rmSync(binDir,{recursive:true,force:true});
+  }
+});
+
+test('对话 publish_game 结构化业务返回与交互卡（缺工具/未登录/结果未知解锁/传输超时防重传/抖音真机码/TapTap STALE_BASE 指引 manage_play）',async()=>{
+  const mainSrc=fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8');
+  const gameKey='0123456789abcdef';
+  const sent=[];
+  let mockPlatformState={
+    id:'bilibili',name:'B 站',tone:'todo',headline:'需要安装官方工具',detail:'缺少 toy',
+    needsTool:true,needsUpgrade:false,consoleUrl:'https://www.bilibili.com/toy/intro',
+    next:{kind:'install',label:'一键安装官方工具'},alternate:{kind:'export',step:'export',label:'导出 ZIP'},
+    digest:'abc123',issues:[],
+  };
+  let mockLoginStart={state:'pending',url:'https://account.bilibili.com/pc/account-pc/auth/oauth?client_id=test'};
+  let mockPublishError=null;
+  let mockDouyinCloud={
+    state:'ready',taskId:'dy-888',consoleUrl:'https://creator.douyin.com/doubridge',
+    current:{taskId:'dy-888',stage:'处理完成',publishStatus:'未投稿',url:'https://creator.douyin.com/doubridge/task/dy-888'},
+    qrImage:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  };
+  let resolvedArgs=null;
+  const {tool,trialAction}=require('node:vm').runInNewContext(mainSrc+'\n;({tool,trialAction})',{
+    cindy:{
+      onHostMessage(){},
+      send:m=>sent.push(m),
+      confirm:async()=>({ok:true,confirmed:true}),
+      request:async()=>({ok:true,context:{uiLocale:'zh-CN',theme:'light'}}),
+      taskView:async()=>({ok:true}),
+      node:{request:async({method,params})=>{
+        if(method==='state')return {ok:true,result:{ok:true,value:{game:{key:gameKey,title:'街区甩尾',dir},platforms:[mockPlatformState]}}};
+        if(method==='loginStart')return {ok:true,result:{ok:true,value:mockLoginStart}};
+        if(method==='resolve'){resolvedArgs=params;mockPlatformState={...mockPlatformState,next:{kind:'build',label:'打包并检查'},tone:'ready',headline:'可以打包了'};return {ok:true,result:{ok:true,value:{ok:true}}};}
+        if(method==='build')return {ok:true,result:{ok:false,code:'WORKING',message:'修改还没保存'}};
+        if(method==='platformStatus')return {ok:true,result:{ok:true,value:{ok:true,mode:'status',platform:'douyin',...mockDouyinCloud}}};
+        if(method==='playPublishPrepare')return {ok:true,result:{ok:false,code:'STALE_BASE',message:'线上版本已更新，请先同步。'}};
+        if(method==='publishSession'){
+          if(mockPublishError)return {ok:false,errorCode:'WORKER',message:mockPublishError};
+          return {ok:true,result:{ok:true,value:{ok:true,mode:'export',platform:'douyin',reason:'not-logged-in',file:'/tmp/Douyin.zip',consoleUrl:'https://creator.douyin.com/doubridge',message:'已导出 ZIP'}}};
+        }
+        return {ok:true,result:{ok:true,value:{}}};
+      }},
+    },
+    crypto:require('node:crypto'),
+    BroadcastChannel:class{postMessage(){}},
+    setTimeout(){},
+  });
+
+  // 1. B 站缺工具 -> 结构化 NO_TOOL + 安装卡片
+  const rNoTool=await tool({tool:'publish_game',callId:'pub-1',args:{platform:'bilibili',session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  assert.equal(rNoTool.ok,false);
+  assert.equal(rNoTool.code,'NO_TOOL');
+  assert.equal(rNoTool.execution,'not_executed');
+  assert.equal(rNoTool.state,'awaiting_user');
+  const card1=sent.filter(m=>m.type==='card-update'&&m.callId==='pub-1').at(-1);
+  assert.ok(card1&&card1.html.includes(`pub:${gameKey}:bilibili:install`));
+
+  // 2. B 站未登录 -> 自动发起 OAuth 并出授权卡片
+  mockPlatformState={...mockPlatformState,needsTool:false,headline:'还没有登录',next:{kind:'login',label:'登录 B 站'}};
+  const rLogin=await tool({tool:'publish_game',callId:'pub-2',args:{platform:'bilibili',session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  assert.equal(rLogin.ok,false);
+  assert.equal(rLogin.code,'NO_LOGIN');
+  assert.equal(rLogin.verifyUrl,'https://account.bilibili.com/pc/account-pc/auth/oauth?client_id=test');
+  const card2=sent.filter(m=>m.type==='card-update'&&m.callId==='pub-2').at(-1);
+  assert.ok(card2&&card2.html.includes('data-ghost-link="https://account.bilibili.com/pc/account-pc/auth/oauth?client_id=test"'));
+
+  // 3. UNKNOWN_RESULT -> 核对卡片 + 点击后台未收到解锁
+  mockPlatformState={...mockPlatformState,tone:'warn',headline:'上次上传结果未知',next:{kind:'unknown'}};
+  const rUnknown=await tool({tool:'publish_game',callId:'pub-3',args:{platform:'bilibili',session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  assert.equal(rUnknown.ok,false);
+  assert.equal(rUnknown.code,'UNKNOWN_RESULT');
+  assert.equal(rUnknown.execution,'unknown');
+  await trialAction({sessionId:S,callId:'pub-3',clickId:'clk-1',actionId:`pub:${gameKey}:bilibili:resolve_no`});
+  assert.equal(resolvedArgs.session,S);
+  assert.equal(resolvedArgs.platform,'bilibili');
+  assert.equal(resolvedArgs.succeeded,false);
+
+  // 4. build_platform_package 业务失败返回结构化 JSON（不丢 code/next）
+  const rBuild=await tool({tool:'build_platform_package',callId:'bld-1',args:{platform:'bilibili',session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  assert.equal(rBuild.ok,false);
+  assert.equal(rBuild.code,'WORKING');
+  assert.equal(rBuild.execution,'not_executed');
+  assert.ok(Array.isArray(rBuild.next)&&rBuild.next.length>0);
+
+  // 5. 传输超时保护 -> 明确标记 execution: 'unknown' 防盲目重传
+  mockPlatformState={...mockPlatformState,tone:'ready',headline:'安装包已准备好',next:{kind:'action',step:'preview',label:'上传预览'}};
+  mockPublishError='RPC timeout';
+  const rTimeout=await tool({tool:'publish_game',callId:'pub-4',args:{platform:'bilibili',step:'preview',session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  assert.equal(rTimeout.ok,false);
+  assert.equal(rTimeout.code,'UNKNOWN_RESULT');
+  assert.equal(rTimeout.execution,'unknown');
+
+  // 6. 抖音 step=status（只读任务亦允许）：Agent JSON 剥离 base64 二维码省 token，卡片直出二维码图
+  mockPublishError=null;
+  mockPlatformState={id:'douyin',name:'抖音小站',tone:'ready',headline:'已上传调试包',needsTool:false,consoleUrl:'https://creator.douyin.com/doubridge',next:{kind:'action',step:'publish',label:'打开发布页投稿'},issues:[]};
+  const rDyStatus=await tool({tool:'publish_game',callId:'pub-5',args:{platform:'douyin',step:'status',session_context:{session_id:S,workdir_is_local:true,workdir_is_read_only:true,workdir:dir}}});
+  assert.equal(rDyStatus.ok,true);
+  assert.equal(rDyStatus.hasQrImage,true);
+  assert.equal(rDyStatus.qrDisplayedInCard,true);
+  assert.equal(rDyStatus.qrImage,undefined);
+  const card5=sent.filter(m=>m.type==='card-update'&&m.callId==='pub-5').at(-1);
+  assert.ok(card5&&card5.html.includes('data:image/png;base64,'));
+
+  // 7. TapTap STALE_BASE 结构化指引 manage_play(action="sync") 并发送同步卡片
+  mockPlatformState={id:'taptap',name:'TapTap Play',tone:'ready',headline:'安装包已准备好',needsTool:false,consoleUrl:'https://play.taptap.com/create',next:{kind:'action',step:'publish',label:'公开发布'},issues:[]};
+  const rStale=await tool({tool:'publish_game',callId:'pub-6',args:{platform:'taptap',step:'publish',session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  assert.equal(rStale.ok,false);
+  assert.equal(rStale.code,'STALE_BASE');
+  assert.equal(rStale.execution,'not_executed');
+  assert.match(rStale.next[0],/manage_play/);
+  const card6=sent.filter(m=>m.type==='card-update'&&m.callId==='pub-6').at(-1);
+  assert.ok(card6&&card6.html.includes(`pub:${gameKey}:taptap:sync`));
+});
+
+test('小红书 Windows fchmod 报错透出 WINDOWS_FCHMOD 并在卡片底部提供一键导出合规 ZIP 兜底',async()=>{
+  install(['redminitool']);
+  setMode({redminitool:{fchmod:true}});
+  const game=service.current(S);
+  await assert.rejects(
+    service.red.connect({session:S,gameKey:game.key,flow:'f-win-1'}),
+    code('WINDOWS_FCHMOD'),
+  );
+  const redJs=fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/red-publish.js'),'utf8');
+  const redSess=fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/red-session.js'),'utf8');
+  assert.match(redJs,/WINDOWS_FCHMOD/);
+  assert.match(redJs,/导出合规 ZIP/);
+  assert.match(redSess,/redExport/);
 });

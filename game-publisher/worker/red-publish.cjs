@@ -103,6 +103,7 @@ class RedPublish {
     }
     let info = await this.s.platform(ID).status(tool, { cwd: game.dir });
     this.game(p);
+    if (info.cliWindowsFchmod) throw new UserError(info.detail, 'WINDOWS_FCHMOD');
     if (info.agentManagement === 'off') {
       if (p.allow !== true) return { consent: true, title: clean(this.s.title(game)).slice(0,50), dir: game.dir };
       const enabled = await this.cli(p, tool, ['agent-management','on','--project',game.dir]);

@@ -10,10 +10,10 @@
       "description": "在当前任务右侧打开游戏发行台工作台。仅在需要工作台或本地试玩时调用。小红书发布直接调用 publish_game。传 dir 可选定游戏文件夹，sample 可切换到本地示例，preview 可直达试玩。使用本机 Node 预览，Play 会从 play.taptap.com 获取并在用户目录缓存官方预览界面，不上传游戏。"
     },
     "get_publish_status": {
-      "description": "查看当前游戏在 B 站、TapTap Play、小红书、抖音小站和 itch.io 的准备状态、官方工具与登录状态及发布进度（只读，首次调用即等待探测完成）。传入 platform 可只查单个平台。"
+      "description": "查看当前游戏在 B 站、TapTap Play、小红书、抖音小站和 itch.io 的准备状态、官方工具与登录状态、已绑素材、离线导出备选及发布进度（只读，首次调用即等待探测完成）。传入 platform 可只查单个平台。"
     },
     "check_game": {
-      "description": "静态检查游戏文件、包体大小和平台规则（只读）。需要检查真实运行画面、报错、CSP 与安全区遮挡时请调用 verify_runtime。"
+      "description": "静态检查游戏文件、包体大小和平台规则（只读）。传 guideTopic 可直接离线读取内置 TapTap Play 官方指南。需要检查真实运行画面、报错、CSP 与安全区遮挡时请调用 verify_runtime。"
     },
     "verify_runtime": {
       "description": "使用游戏发行台内置预览服务（含平台 CSP、安全区与 SDK 模拟）执行只读运行时冒烟检查，返回 previewUrl、白屏/报错/资源 404/CSP 拦截、安全区控件遮挡及 SDK 事件摘要。"
@@ -37,7 +37,7 @@
       "description": "在对话里直接导出指定平台的本机 ZIP 安装包（不上传），适用于小红书后台导入、抖音小站门户上传或 B 站手动上传。 也支持 itch.io HTML5。"
     },
     "publish_game": {
-      "description": "发布游戏到 B 站、TapTap Play（支持 submitForReview）、小红书、抖音小站和 itch.io。小红书默认在当前对话展示发布卡片，无需打开工作台，登录有效则复用，否则在卡片扫码。step=status 打开进度卡片，不启动登录。用户确认项目管理、扫码并核对资料后由官方 CLI 提审。awaiting_user 仅代表等待用户操作。显式 upload 仅上传包，export 仅导出。小红书 retry 仅限原样重试一次 30 分钟内明确被拒的已确认新作。itch.io 通过 butler 在对话核对授权、网址及频道，确认后上传，status 仅查询。上传不代表公开。 itch.io 新作根据 check_game 的 listingBrief 自动撰写英文 listing（title、slug、shortDescription、description），卡片在本地生成封面和实机截图。"
+      "description": "发布游戏到 B 站、TapTap Play（支持 submitForReview）、小红书、抖音小站和 itch.io。遇缺工具、需升级、未登录、未开通资格、条款未确认或结果未知时返回结构化指引并在对话发交互卡片处理（awaiting_user 仅代表等待用户操作）。step=status 支持全部 5 个平台只读查进度（含抖音云端进度与真机码、B 站状态、TapTap 线上状态、小红书/itch 进度卡）。小红书默认在对话卡片确认托管、扫码并提审，显式 upload 仅上传包，export 仅导出，retry 仅限原样重试 30 分钟内明确被拒的新作。itch.io 新作根据 check_game 的 listingBrief 自动撰写英文 listing（title、slug、shortDescription、description），卡片生成本地封面和实机截图后由用户确认上传，上传不代表公开。"
     },
     "red_session_read": {
       "description": "发布卡片查询本项目的登录、作品、素材和审核进度。"

@@ -69,12 +69,20 @@ const methods = {
     const tracked = p.cardId ? service.trackSessionCard(p.session, p.cardId) : null;
     return { dir: g.dir, title: service.title(g), ...(tracked ? { prevCardId: tracked.prev, prevCardIds: tracked.prevList } : {}) };
   },
-  check: (p) => service.check(p.session, p.platform),
+  check: async (p) => {
+    const res = service.check(p.session, p.platform);
+    if (p.platform === 'taptap' && typeof p.guideTopic === 'string' && p.guideTopic.trim()) {
+      const guide = await service.playGuide(p.session, p.guideTopic.trim());
+      return { ...res, officialGuide: guide.text.slice(0, 24000), guideTopic: guide.topic || p.guideTopic.trim() };
+    }
+    return res;
+  },
   build: (p) => service.build(p.session, p.platform, p.gameKey),
   prepare: (p) => service.prepareAction(p.session, p.platform, p.step, p.gameKey),
   run: (p) => service.runAction(p.session, p.ticket, { openBrowser: Boolean(p.openBrowser) }),
   resolve: (p) => service.resolveUnknown(p.session, p.platform, p.succeeded === true, p.gameKey),
   follow: (p) => service.followUp(p.session, p.platform),
+  platformStatus: (p) => service.platformStatus(p.session, p.platform),
   export: (p) => service.exportPackage(p.session, p.platform, p.gameKey, p.digest),
   reveal: (p) => service.reveal(p.session, p.platform),
   settings: (p) => service.saveSettings(p.session, p.platform, p.values),
@@ -95,7 +103,7 @@ const methods = {
   playTracking: p => service.play.tracking(p.session,p),
   playSchedule: p => require('./play-follow.cjs').save(service,p),
   douyinCloud: (p) => service.douyinCloud(p.session, { qr: p.qr === true, refresh: p.refresh === true }),
-  guide: (p) => service.playGuide(p.session),
+  guide: (p) => service.playGuide(p.session, p.topic),
   quality: (p) => service.startQuality(p.session,p.quick === true),
   image: (p) => service.thumbImage(p.session, p.id),
   shot: (p) => service.qualityShot(p.session, p.file),
@@ -140,7 +148,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
   } catch (error) {
     const known = error.name === 'Error' && typeof error.code === 'string' && !error.syscall;
     if (!known) process.stderr.write(`${request.method}: ${error.stack}\n`);
-    reply({ id: request.id, result: { ok: false, code: known ? error.code : 'INTERNAL', message: known ? error.message : `处理时出错：${error.message}`.slice(0, 300) } });
+    reply({ id: request.id, result: { ok: false, code: known ? error.code : 'INTERNAL', message: known ? error.message : `处理时出错：${error.message}`.slice(0, 300), ...(known && error.data ? { data: error.data } : {}) } });
   }
 }).on('close', () => {
   itch.active?.job.cancel('interrupted');

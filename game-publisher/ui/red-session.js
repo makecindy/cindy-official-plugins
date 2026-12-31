@@ -53,7 +53,7 @@ async function call(method,args){
     return {saved:false};
   }
   const action=method==='redPoll'&&args.cancel?'redCancel':method;
-  const write=['redConnect','redCancel','redPublish','redSave','redInstall','workbench'].includes(action);
+  const write=['redConnect','redCancel','redPublish','redSave','redInstall','redExport','workbench'].includes(action);
   const payload={gameKey:state.game.key,flow:state.flow,action};
   for(const k of ['formId','appId','loginId','attemptId','switchAccount','fields','preview','resumeJob']){
     if(args[k]!==undefined)payload[k]=args[k];

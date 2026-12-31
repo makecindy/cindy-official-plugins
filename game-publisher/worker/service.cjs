@@ -420,6 +420,7 @@ class Service {
     const status = await this.status(id, true, game.dir);
     if (!status.installed) throw new UserError(`还没有安装${platform.toolName}。`, 'NO_TOOL');
     if (status.blocked) throw new UserError(status.blocked.text, 'BLOCKED');
+    if (status.termsRequired) throw new UserError(status.detail || '还没有接受 TapTap Play 创作者条款。请在“我的社区游戏”里亲自阅读并接受，再回来发布。', 'TERMS_REQUIRED');
     if (status.loggedIn !== true) throw new UserError(status.loggedIn === false ? `还没有登录${platform.name}。` : `查不到${platform.name}的登录状态，请稍后再试。`, 'NO_LOGIN');
     const step = platform.steps({ build }).find((s) => s.id === stepId);
     if (!step || step.local) throw new UserError('当前安装包尚未启用官方直传，请先重新打包并检查。', 'STALE');
@@ -682,7 +683,7 @@ class Service {
       const plan = this.analyse(game, id);
       if (!this.freshBuild(game, platform, plan)) {
         const built = await this.build(session, id, game.key);
-        if (!built.ok) throw new UserError(`打包检查未通过：${errorsIn(built.issues).map((i) => i.title).join('；')}`, 'HAS_ERRORS');
+        if (!built.ok) throw Object.assign(new UserError(`打包检查未通过：${errorsIn(built.issues).map((i) => i.title).join('；')}`, 'HAS_ERRORS'), { data: { issues: built.issues } });
       }
       const exported = this.exportPackage(session, id, game.key);
       return { ok: true, mode: 'export', platform: id, ...exported, consoleUrl: platform.consoleUrl, message: '已导出小红书合规 ZIP 到本机，可直接前往创作服务平台导入。' };
@@ -693,7 +694,7 @@ class Service {
     let optStatus = platform.toolOptional ? await this.status(id, true, game.dir) : null;
     if (!build || errorsIn(build.issues || []).length || this.packageHash(build) !== build.hash || (platform.toolOptional && !build.direct && optStatus?.installed && optStatus?.loggedIn === true && !optStatus?.blocked)) {
       const built = await this.build(session, id, game.key);
-      if (!built.ok) throw new UserError(`打包检查未通过：${errorsIn(built.issues).map((i) => i.title).join('；')}`, 'HAS_ERRORS');
+      if (!built.ok) throw Object.assign(new UserError(`打包检查未通过：${errorsIn(built.issues).map((i) => i.title).join('；')}`, 'HAS_ERRORS'), { data: { issues: built.issues } });
       plan = this.analyse(game, id);
       build = this.freshBuild(game, platform, plan);
       if (platform.toolOptional) optStatus = this.statuses.get(this.statusKey(id, game.dir))?.value || optStatus;
@@ -740,13 +741,16 @@ class Service {
         let message = status.detail || '抖音小站官方工具当前无法直传，已自动检查并导出合规 ZIP 到本机，请前往抖音小站门户手动上传。';
         if (!status.installed) {
           reason = 'no-tool';
-          message = '未检测到抖音小站官方 CLI（douyin-interact-bridge-cli），已自动检查并导出合规 ZIP 到本机。可前往抖音小站门户手动上传，或征得同意后安装官方 CLI 开启直传。';
+          message = '未检测到抖音小站官方 CLI（douyin-interact-bridge-cli），已自动检查并导出合规 ZIP 到本机。可前往抖音小站门户手动上传，或直接在对话卡片确认一键安装官方工具开启直传。';
+        } else if (status.needsUpgrade || build?.needsUpgrade) {
+          reason = 'needs-upgrade';
+          message = status.detail || '抖音小站官方 CLI 版本过低或组件未同步，已自动导出合规 ZIP 到本机；也可直接在对话卡片点击「一键升级官方工具」。';
         } else if (status.blocked) {
           reason = 'not-whitelisted';
           message = status.blocked.text;
         } else if (status.loggedIn === false) {
           reason = 'not-logged-in';
-          message = '抖音小站官方 CLI 已安装但尚未登录，已自动导出合规 ZIP 到本机。可运行 douyin-interact-bridge-cli login --json 完成抖音扫码授权后再直传。';
+          message = '抖音小站官方 CLI 已安装但尚未登录，已自动导出合规 ZIP 到本机。也可直接在对话卡片点击「前往官方授权登录」完成扫码后再直传。';
         }
         return {
           ok: true,
@@ -793,7 +797,7 @@ class Service {
     }
     const currentView = this.view(game, platform);
     if (!outcome) {
-      return { ok: true, mode: 'upload', platform: id, step: stepId, state: 'running', message: '仍在上传中，稍后调用 get_publish_status 查看结果。', next: currentView.next };
+      return { ok: true, mode: 'upload', platform: id, step: stepId, state: 'running', execution: 'unknown', message: '仍在上传中，稍后调用 get_publish_status 查看结果。', consoleUrl: platform.consoleUrl || null, next: currentView.next };
     }
     return {
       ok: outcome.state === 'done',
@@ -801,7 +805,9 @@ class Service {
       platform: id,
       step: stepId,
       state: outcome.state,
-      ...(id==='taptap'?{execution:outcome.state==='done'?'executed':outcome.state==='unknown'?'unknown':'not_executed',snapshot:outcome.receipt?.snapshot || null}:{}),
+      execution: outcome.state === 'done' ? 'executed' : outcome.state === 'unknown' ? 'unknown' : 'not_executed',
+      ...(id === 'taptap' ? { snapshot: outcome.receipt?.snapshot || null } : {}),
+      ...(outcome.state === 'unknown' ? { code: 'UNKNOWN_RESULT' } : outcome.login ? { code: 'NO_LOGIN' } : outcome.fix === 'sync' ? { code: 'STALE_BASE', fix: 'sync' } : {}),
       url: outcome.receipt?.url || currentView.url || null,
       ...(outcome.receipt?.liveUrl ? { liveUrl: outcome.receipt.liveUrl } : {}),
       ...(outcome.receipt?.application ? { application: outcome.receipt.application } : {}),
@@ -811,8 +817,61 @@ class Service {
       pending: Boolean(outcome.receipt?.pending),
       summary: outcome.receipt?.summary || null,
       message: outcome.message || null,
+      consoleUrl: platform.consoleUrl || null,
+      ...(id === 'douyin' && stepId === 'upload' && outcome.state === 'done'
+        ? { nextStepHint: '可调用 publish_game({ platform: "douyin", step: "status" }) 获取云端处理进度与抖音 App 真机预览二维码；验收后调用 step: "publish" 打开投稿页。' }
+        : {}),
       next: currentView.next,
     };
+  }
+
+  async platformStatus(session, id) {
+    const game = this.requireGame(session);
+    const platform = this.platform(id);
+    if (id === 'taptap') return this.play.status(session, game.key);
+    if (id === 'douyin') {
+      const cloud = await this.douyinCloud(session, { qr: true, refresh: true });
+      const v = this.view(game, platform);
+      return {
+        ok: cloud.state === 'ready',
+        mode: 'status',
+        platform: 'douyin',
+        ...cloud,
+        workId: cloud.taskId || v.workId || null,
+        materials: v.materials,
+        next: v.next,
+        alternate: v.alternate || null,
+      };
+    }
+    if (id === 'bilibili') {
+      await this.status('bilibili', true, game.dir);
+      const v = this.view(game, platform);
+      const latest = this.attempts(game, 'bilibili').at(-1) || null;
+      return {
+        ok: true,
+        mode: 'status',
+        platform: 'bilibili',
+        headline: v.headline,
+        detail: v.detail || null,
+        account: v.account,
+        needsTool: v.needsTool,
+        needsUpgrade: v.needsUpgrade,
+        workId: v.workId,
+        url: v.url || null,
+        materials: v.materials,
+        latestAttempt: latest ? {
+          step: latest.step,
+          state: latest.state,
+          at: latest.endedAt || latest.startedAt,
+          message: latest.message || latest.receipt?.summary || '',
+          url: latest.receipt?.url || null,
+        } : null,
+        next: v.next,
+        alternate: v.alternate || null,
+        consoleUrl: v.consoleUrl,
+      };
+    }
+    throw new UserError('该平台请使用专属进度卡片查看状态。', 'BAD_STEP');
   }
 
   reveal(session, id) {
@@ -901,10 +960,18 @@ class Service {
     const platformUrl = (platform.id === 'taptap' ? (lastDoneReceipt?.url || playWork?.url) : null) || undefined;
     const liveUrl = platform.id === 'taptap' ? (lastDoneReceipt?.liveUrl || (playWork?.url && playWork.url !== platformUrl ? playWork.url : null)) : null;
     const application = platform.id === 'taptap' ? (lastDoneReceipt?.application || null) : null;
+    const materials = platform.id === 'taptap'
+      ? { cover: Boolean(playCover) }
+      : platform.id === 'douyin'
+        ? { cover: Boolean(this.materialFile(game, 'douyin', 'cover')) }
+        : ['bilibili', 'xiaohongshu'].includes(platform.id)
+          ? { cover: Boolean(this.materialFile(game, platform.id, 'cover')), icon: Boolean(this.materialFile(game, platform.id, 'icon')) }
+          : undefined;
     const base = {
       ...(platform.id==='taptap'?{coverThumb:playCover?`${game.key}/play-cover/${F.sha(playCover).slice(0,12)}`:null}:{}),
+      ...(materials ? { materials } : {}),
       metrics:plan.metrics, digest:plan.packageHash, audit:[...(plan.conflicts.length?[C.issue('error','conflict','平台版本存在合并冲突',plan.conflicts.slice(0,6).join('、'))]:[]),...(build?.issues||[]),...plan.issues],
-      stages, size: C.totalBytes(plan.files), files: plan.files.size, workId: config.workId || playWork?.id || null, ...(platformUrl ? { url: platformUrl } : {}), ...(liveUrl ? { liveUrl } : {}), ...(application ? { application } : {}), needsTool: Boolean(status && !status.installed),
+      stages, size: C.totalBytes(plan.files), files: plan.files.size, workId: config.workId || playWork?.id || null, ...(platformUrl ? { url: platformUrl } : {}), ...(liveUrl ? { liveUrl } : {}), ...(application ? { application } : {}), needsTool: Boolean(status && !status.installed), needsUpgrade: Boolean(status?.needsUpgrade || build?.needsUpgrade), ...(status?.termsRequired ? { termsRequired: true } : {}),
       ...(status?.agentManagement ? { agentManagement: status.agentManagement } : {}),
       ...(platform.toolOptional && status?.blocked ? { applyLink: { url: status.blocked.url, label: status.blocked.label } } : {}),
       id: platform.id, name: platform.name, account: status?.account || null, fields: [...fields, ...extra], consoleUrl: platform.consoleUrl || null,
@@ -932,7 +999,7 @@ class Service {
       const uploaded=attempts.findLast(a=>a.step==='itchPush');
       const same=uploaded?.state==='done' && uploaded.digest===plan.packageHash;
       const next=cindy('itch',same?'核对频道或更新':'在对话中发布');
-      const extra={issues:plan.issues,alternate:{kind:'export',step:'export',label:'导出 ZIP'},workId:uploaded?.dest?.project,url:uploaded?.dest?.url};
+      const extra={issues:plan.issues,alternate:{kind:'export',step:'export',label:'导出 ZIP'},workId:uploaded?.dest?.project,channel:uploaded?.dest?.channel||'html5',url:uploaded?.dest?.url};
       base.stages.splice(2,1,{label:'授权',done:!!status.loggedIn},{label:'上传',done:same});
       if (same) return result('done','已上传，公开状态待核对',next,{...extra,detail:uploaded.message});
       if (!status.installed) return {...install(),...extra};
@@ -972,6 +1039,12 @@ class Service {
         detail: status.detail || '官方工具版本过低或组件未同步，点击即可在插件内升级后重试。',
         issues: [...(build?.issues || []), ...plan.issues],
         alternate: platform.supportsExport ? { kind: 'export', step: 'export', label: '导出 ZIP' } : null,
+      });
+    }
+    if (status.termsRequired) {
+      return result('warn', '还没有确认创作者条款', { kind: 'link', url: 'https://play.taptap.com/works', label: '前往确认创作者条款' }, {
+        detail: status.detail || '请用发布账号在 TapTap Play 网页顶部确认创作者条款，再回来发布。',
+        issues: plan.issues,
       });
     }
     if (status.blocked && !platform.toolOptional) {
@@ -1649,13 +1722,14 @@ class Service {
     return { image: `data:image/jpeg;base64,${image.toString('base64')}` };
   }
 
-  async playGuide(session) {
+  async playGuide(session, topic = '') {
     this.requireGame(session);
     const status=await this.status('taptap');
     if (!status.installed) throw new UserError('安装 TapTap Play 官方工具后可查阅完整指南。','NO_TOOL');
-    const result=await T.run(status.tool,['guide'],{timeoutMs:30000});
+    const cleanTopic = typeof topic === 'string' && /^[a-z0-9_-]{1,32}$/i.test(topic.trim()) ? topic.trim() : '';
+    const result=await T.run(status.tool,['guide', ...(cleanTopic ? [cleanTopic] : [])],{timeoutMs:30000});
     if (result.code!==0 || !result.stdout.trim()) throw new UserError(T.messageOf(result)||'读取指南失败。');
-    return {text:T.redact(result.stdout).slice(0,240000)};
+    return {text:T.redact(result.stdout).slice(0,240000), ...(cleanTopic ? { topic: cleanTopic } : {})};
   }
 
   async startQuality(session,quick=false) {

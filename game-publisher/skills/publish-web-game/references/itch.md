@@ -8,7 +8,7 @@
 
 ## 官方工具 `butler` 与授权
 
-- **安装（先征得同意）**：若缺少 `butler`，说明来源并征得同意后按 https://itch.io/docs/butler/installing.html 安装到当前用户目录，**务必保留同目录动态库**。插件默认查找 `PATH` 与 `~/.local/share/itch-butler`。未安装 `butler` 时也可直接调用 `export_platform_package({ platform: "itch" })` 导出本地 ZIP。
+- **安装（卡片内一键确认）**：若缺少 `butler`，直接在对话打开 `publish_game({ platform: "itch" })` 卡片，由用户点击「一键安装 butler」确认安装到 `~/.local/share/itch-butler`（自动保留同目录动态库），或直接导出本地 HTML5 ZIP。
 - **浏览器 OAuth**：用户在卡片点击授权后由官方 `butler` 完成浏览器 OAuth 并自动回到同一张卡片。**禁止索要密码、令牌、回调 URL 或授权文件**；登录成功后只简短提示用户核对项目，不再重新开卡。
 
 ## 对话卡片发布与后台核对

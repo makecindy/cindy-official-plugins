@@ -118,6 +118,7 @@ module.exports = {
       loggedIn: true,
       account: accountName(who.json),
       accountId: who.json.user?.id ?? who.json.userId ?? who.json.account?.id ?? who.json.id ?? null,
+      termsRequired: who.json.termsAccepted === false,
       detail: who.json.termsAccepted === false ? ERRORS.terms_required : undefined,
       info: { maxBytes: who.json.package?.bytes },
     };

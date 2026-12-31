@@ -13,13 +13,11 @@
 
 - 分别运行 `verify_runtime({ platform: "douyin", layout: "feed" })` 与 `layout: "detail"`，确认 `dy.deferFeedReady()` 上报正常、无白屏/报错/404 且零安全区遮挡。
 
-## 官方 CLI、白名单与发布流程
+## 官方 CLI、云端真机预览与两步发布
 
-- **安装（先征得同意）**：官方 CLI 为 `douyin-interact-bridge-cli`（所有正式版命令**禁止传 `--lane`**）：
-  - macOS / Linux：`curl -fsSL https://creator.douyin.com/doubridge/interact_bridge_cli/install.sh | bash`
-  - Windows：`irm https://creator.douyin.com/doubridge/interact_bridge_cli/install.ps1 | iex`
-- **登录与资格核验**：登录用 `douyin-interact-bridge-cli login --json`，核验用 `auth status --require-access --json`。若返回 `40380`（未开通资格），引导填写 https://wj.toutiao.com/q/v2/7714997696545046591/tq44Q4V1/414b/#/ 申请资格，期间仍可用插件导出合规 ZIP 到 https://creator.douyin.com/doubridge 手动上传。
-- **两步发布**：
-  1. 先调用 `publish_game({ platform: "douyin", step: "upload" })`（或省略 `step` 自动走下一步）上传调试包，引导用户在抖音 App 扫码真机验收。若缺 CLI、未登录或返回 `not-whitelisted`，工具会自动导出合规 ZIP 并返回门户链接与申请问卷链接。
-  2. 验收无误后再调用 `publish_game({ platform: "douyin", step: "publish" })` 打开投稿页。**务必提前提醒用户：每个互动内容仅可投稿一次，投稿后不可覆盖更新。**
+- **安装、升级与登录（优先走对话卡片，禁止传 `--lane`）**：调用 `publish_game({ platform: "douyin" })` 时，若缺 `douyin-interact-bridge-cli`、CLI 需升级（退出码 3 持续阻塞）、未登录或返回 `40380`（未开通资格），插件会自动导出合规 ZIP 并在对话发送交互卡片（支持插件内确认一键安装/升级、直跳官方 OAuth 授权页、前往 https://wj.toutiao.com/q/v2/7714997696545046591/tq44Q4V1/414b/#/ 申请资格，或直跳 https://creator.douyin.com/doubridge 手动上传）。
+- **两步发布与真机预览码**：
+  1. 先调用 `publish_game({ platform: "douyin", step: "upload" })`（或省略 `step`）上传调试包（已绑 9:16 封面会自动附带 `--cover`）。
+  2. 上传后调用 `publish_game({ platform: "douyin", step: "status" })` 查询云端转码进度并在对话卡片直接展示 **抖音 App 真机预览二维码**，引导用户扫码验收。
+  3. 验收无误后再调用 `publish_game({ platform: "douyin", step: "publish" })` 获取官方投稿页直链。**务必提前提醒用户：每个互动内容仅可投稿一次，投稿后不可覆盖更新。**
 - **仅导出包**：可随时调用 `export_platform_package({ platform: "douyin" })`。

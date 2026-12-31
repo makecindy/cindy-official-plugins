@@ -27,4 +27,5 @@
 
 ## 官方 CLI 排障说明
 
-- 官方工具为 `redminitool`（`@skillbuilder/minitool-cli`，需 Node 22.20+ 与 Git）。项目默认关闭 Agent 托管；卡片会在用户确认后开启托管并完成扫码登录（凭据持久保存，无需每次重登）。若本机未装 CLI，先征得同意再安装，或导出合规 ZIP 交用户到 https://creator.xiaohongshu.com/ 手动导入。
+- 官方工具为 `redminitool`（`@skillbuilder/minitool-cli`，需 Node 22.20+ 与 Git）。未装 CLI 时可在发布卡片内点击「一键安装官方工具」确认安装，或直接点「导出合规 ZIP」到 https://creator.xiaohongshu.com/ 手动导入。
+- Windows 下若命中官方 CLI 的 `fchmod` 权限兼容报错，发布卡片会直接展示「导出合规 ZIP」主按钮，引导用户一键导包后到创作服务平台上传（切勿修改本机目录权限）。

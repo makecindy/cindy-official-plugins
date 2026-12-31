@@ -47,6 +47,26 @@ function openRedPublish(gameKey,embedded=null) {
     const portalNode=embedded
       ?button('打开小红书创作后台 ↗',()=>embedded.portal())
       :el('a',{class:'button',href:channelArt.xiaohongshu.url,rel:'noopener noreferrer'},'打开小红书创作后台 ↗');
+    const exportBtn=(e.code==='WINDOWS_FCHMOD'||e.code==='NO_TOOL')
+      ?button('导出合规 ZIP',async()=>{
+        show(el('h3',{},'正在打包并导出小红书合规 ZIP…'),text('完成后可直接前往小红书创作服务平台手动导入。'));
+        try{
+          let res;
+          if(embedded) res=await request('redExport',{},180000);
+          else{
+            await call('build',{platform:'xiaohongshu',gameKey},{timeout:150000});
+            res=await call('export',{platform:'xiaohongshu',gameKey});
+          }
+          if(!live())return;
+          show(el('div',{class:'red-result'},el('h3',{},'合规 ZIP 已导出到电脑'),text((res?.file?res.file+' · ':'')+'请在小红书创作服务平台手动导入并填资料提审。')));
+          footer.append(portalNode,primary('完成',()=>dialog.close()));
+          await load(true);
+        }catch(err){
+          if(!live())return;
+          retry(err);
+        }
+      },{kind:e.code==='WINDOWS_FCHMOD'?'primary':''})
+      :'';
     const actionNode=e.code==='NO_TOOL'
       ?primary('一键安装官方工具',async()=>{
         show(el('h3',{},'正在安装小红书官方工具…'),text('正在从 npm 官方源安装 @skillbuilder/minitool-cli，完成后会自动继续连接。'));
@@ -60,9 +80,11 @@ function openRedPublish(gameKey,embedded=null) {
           retry(err);
         }
       })
-      :primary('重新连接',()=>connect(false,false,true));
-    show(el('h3',{},'暂未连接'),text(e.message));
-    footer.append(button('返回',()=>dialog.close()),portalNode,actionNode);
+      :e.code==='WINDOWS_FCHMOD'
+        ?''
+        :primary('重新连接',()=>connect(false,false,true));
+    show(el('h3',{},e.code==='WINDOWS_FCHMOD'?'Windows 下建议导出 ZIP 上传':'暂未连接'),text(e.message));
+    footer.append(button('返回',()=>dialog.close()),portalNode,exportBtn,actionNode);
   }
   async function connect(switchAccount=false,editVersion=false,explicit=false){
     const seq=++generation;
