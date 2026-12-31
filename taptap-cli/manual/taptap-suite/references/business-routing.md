@@ -7,6 +7,8 @@
 - **成员权限与当前身份**：问当前登录账号可见哪些厂商或游戏，走 `taptap-identity`。问厂商有哪些成员、某人能否给指定游戏改资料或传包，以及添加、移除、改角色或查变更历史，走 [`taptap-member`](taptap-suite/references/taptap-member/MANUAL.md)。
 - **资料编辑 ≠ 创建游戏**：还没有 appId、只是要新建游戏时走 `taptap-publish-game`；已有 appId 后要改资料、换包体、提交审核或处理版本生命周期时走 `taptap-app-edit`
 - **带包发布**。用户明确要求发布游戏时，已有游戏转 `taptap-app-edit` 核对[发布范围](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#发布范围)。唯一构建和目标明确且匹配快捷流程时，用 `app +publish-game` 上传、绑定、提审并在过审后开放。未创建时先走创建流程，保留原意图。询问流程、只上传或自测不触发。
+- **H5 试玩包**。离线试玩的制包、上传、预览、扫码自测和提审走 [`taptap-trial`](taptap-suite/references/taptap-trial/MANUAL.md)。完整版包体和玩家测试计划各走原流程。
+- **题材预审 ≠ 质检验收**：发行前题材、玩法、奖励的风险自查走 [`taptap-game-content-review`](taptap-suite/references/taptap-game-content-review/MANUAL.md)，先读取证边界；预审只给风险提示与依据，不改变服务端结论，也不承诺过审。
 - **本地预览调试 ≠ 云端包体自测二维码**：改完代码尚未上传时，用 `development` 的 `development preview` 启动本机 H5/WebGL 浏览器预览（含安全区检查、日志抓取与画布截屏）或小游戏局域网扫码调试（需开发者中心真实 `miniapp_id` 且手机账号有测试权限）；已上传云端包体要查状态或生成线上自测二维码，走 `package-management` 手册
 - **准备上线与提交审核**：按用户请求推进当前准备阶段。用户明确要求提交游戏资料审核时，转 `taptap-app-edit` 处理提审
 - **发布状态 ≠ 玩家测试计划**：用户说「开公开测试 / 开放测试 / 小范围邀请测试 / 封闭测试 / 公测 / 封测 / 邀请测试 / 内测」时，一律走 `taptap-test-plan` 建玩家测试计划，**严禁改 `region_flag_*`**——把 `region_flag_*` 改成 `0`/`4` 只会让游戏直接以「正式上线」状态对玩家可见，不是测试。反过来，用户说「正式上线 / 开放试玩 / 提供游玩 / 开放下载」时才走 `taptap-app-edit` 的分发状态。H5 与关卡当前都不能建玩家测试计划，必须显式拦截并只给自测二维码

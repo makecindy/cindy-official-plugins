@@ -17,17 +17,18 @@
 
 ## 输出怎么读
 
-- `runtime` 包括 `instant`、`h5`、`spark`、`urhox`、`unknown`。普通星火和 TapTap 制造（Maker）共用 `spark` 地图包。`app analyze-status` 返回的 `app_form=spark` 指普通星火，`app_form=urhox` 指使用 UrhoX 引擎的制造游戏。只知道包体类型时也会显示 `runtime=spark`，不能据此判断引擎。
+- `runtime` 包括 `instant`、`h5`、`spark`、`urhox`、`unknown`。普通星火和 TapTap 制造（Maker）共用 `spark` 地图包。`app analyze-status` 返回的 `app_form=spark` 指普通星火，`app_form=urhox` 指使用 UrhoX 引擎的制造游戏。只知道包体类型时也会显示 `runtime=spark`，不能据此判断引擎。主槽为 APK 时按实际附加包判断是 H5 还是 Tap 小游戏，不能从可用类型推断绑定。
 - `is_level`：只在服务端明确返回时出现；缺失表示无法确认，不能当作 `false`。
 - `package_state`：
   - `declared_types` / `available_types` 来自包体类型声明接口；`conflict=true` 表示服务端判定声明与当前应用形态冲突（`empty_reason=declared_not_applicable`），先按阻塞项处理，不要继续绑定包体。
-  - `main_slot_bound`、`bound_kind`、`bound_version`、`bound_package_id` 来自同次 `listPackages` 的 `package_slots.main`；`bound_version` 优先使用候选的 `version_name`。
+  - `main_slot_bound`、`bound_kind`、`bound_version`、`bound_package_id` 沿用主包展示。V1 读取 `package_slots.main`，V2 优先展示已选 APK，未选 APK 时展示小游戏。`bound_version` 优先使用候选的 `version_name`。
+  - 已有 APK 时，`companion_kind` 和 `companion_package_id` 展示同一草稿的小游戏。H5 使用 `h5` 和版本 ID，Tap 小游戏使用 `mini_app` 和小游戏包 ID（V1 附加槽为 `tap_mini_app_play`）。写入以当次槽位快照为准。
   - `testable_candidates_count` 和 `self_test_target` 来自当前引擎的版本列表；该接口不可用时回退到 `listPackages` 中同类型的 `status=ready` 候选。`self_test_target.kind` 为 `package_id`（Instant/H5）或 `version_code`（普通星火和制造）。
   - `spark_only_package_selection=true` 表示主包只选地图版本。若已绑其他类型，会报 `spark_only_package_selection_conflict`。核对实际形态和主槽，勿自动换包。
 - `platforms.<android|ios|pc>.playable` 要求主包已绑定、类型无冲突且该端已开放。核对 `distribution_value` 和 `distribution_status`。敬请期待（`1`）和预约（`3`）均不可玩。
 - `platforms.pc.distribution_mode`：
   - `unsupported_for_instant`：TapTap PC 容器暂未启用 Instant，不能直接复用 Instant 包在 PC 游玩。独立 Windows 下载另查当前平台、声明、权限和槽位。
-  - `h5_pc_official`：H5 只能走 `PC_OFFICIAL`；`exemptions` 固定包含 `windows_slot_forbidden`，禁止使用 Windows 槽或 `PC_STEAM`。
+  - `h5_pc_official` 仅适用 `PC_OFFICIAL`。V2 无 EXE 时可直接复用 H5，已选 Windows 时保留其独立分发。V1 以实际返回的 `windows_slot_forbidden` 为准。
   - `spark_pc_managed` 表示普通星火或制造复用地图，无需另传 EXE 或配置启动器。
 - `platform-status` 整体降级时，Android/iOS 报 `*_distribution_status_unavailable`，PC 报 `*_pc_distribution_status_unavailable`，不会误报“未开启 PC 分发”。
 - `platforms.ios.ios_overrides_present`：`assets-upload` 中任一可见 `*_ios` 覆盖素材非空时为 `true`，仅表示存在覆盖素材，不代表完整。
@@ -51,7 +52,7 @@
 - `mini_app_version_missing` / `h5_version_missing`：引擎版本列表为空，先上传并创建版本。`+create-mini-app-version` 预览命令包含必填的 `--artifact-id`、`--version-name`、`--task-id` 和 `--idempotency-key`。
 - `spark_version_missing` 时查 `package-management list-spark-versions`。只在确认是制造项目时引导到 Maker 构建。
 - H5 需要增开 PC 时按[H5 开通 PC](taptap-suite/references/taptap-app-edit/references/app-edit-audit-and-history.md#h5-开通-pc-分发入口)处理。`h5_pc_official_unavailable` 和 `spark_pc_official_unavailable` 表示尚未确认可用的开放选项，先核对最新模块。
-- `h5_windows_slot_forbidden`：H5 的 `windows` 槽存在历史绑定，用 `app clear-package --dry-run` 清理。
+- 只在 V1 明确报告 `h5_windows_slot_forbidden` 且用户确认清理时预览 `app clear-package --dry-run`。V2 的 Windows 和 H5 可以共存。
 - `spark_cover_vertical_missing`：UrhoX 竖版封面缺失，在开发者后台补齐 Windows 素材。
 - `spark_only_package_selection_conflict` 表示地图主槽绑定了其他类型，按 `next_command` 核对候选或先诊断声明。
 - `*_distribution_status_unavailable`：`platform-status` 读取失败或缺少平台字段，先恢复读取，不要直接判定“未开启”。
