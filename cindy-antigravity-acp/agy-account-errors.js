@@ -44,6 +44,8 @@ const AUTH_TEXT = /\bauthentication required\b|\bnot logged into antigravity\b|\
 const QUOTA_TEXT = /you have exhausted your quota|prepaid balance is insufficient|\b(?:individual|third[- ]?party|subscription|model|daily|weekly|monthly)\s+quota\s+(?:reached|exhausted|exceeded)\b|\bexceeded\s+(?:the\s+|your\s+)?(?:individual|third[- ]?party|subscription|model|daily|weekly|monthly)\s+quota\b|\busage[\s_-]?limit[\s_-]?(?:reached|exceeded)\b|(?<![A-Z_])QUOTA_EXHAUSTED\b/i;
 const OVERLOADED_TEXT = /\bMODEL_CAPACITY_EXHAUSTED\b|\bPREFILL_QUEUE_OVERLOADED\b|\bCAPACITY_EXHAUSTED\b|\b(?:model|server|service)\s+overloaded\b|\brate[- ]?limit(?:ed| exceeded)?\b/i;
 
+const NETWORK_WARNING = 'There was a network issue connecting to the server, please try again.';
+const EXECUTOR_POST_EOF_RE = /^agent executor error: .*\bPost "[^"\r\n]+": EOF$/;
 const WARNING_CHUNK_RE = /^\r?\n⚠ ([^\r\n]+)\r?\n$/;
 /** Handled directly by Cindy host's AcpUpdateTranslator.verificationWarning() on `end_turn`. */
 const VERIFICATION_REQUIRED_TEXT = /^Verification Required$/;
@@ -270,6 +272,7 @@ function readTaskLogSize(file) {
  *  - 'confirmed'   : an E-level glog line recorded this failure during the prompt (network errors
  *                    additionally need an execution failure, so background catalog polling cannot
  *                    confirm a warning the model merely quoted);
+ *  - 'executor-eof': agy logged the raw POST failure behind its generic network warning;
  *  - 'unconfirmed' : agy actively wrote glog entries during the prompt without a matching error;
  *  - 'unavailable' : no active glog log for this prompt (fall back to wire step state).
  */
@@ -291,6 +294,9 @@ function confirmWarningInTaskLog(taskLog, startOffset, errorText, kind, now) {
     while ((match = AGY_ERROR_LOG_LINE_RE.exec(slice)) !== null) {
       const source = match[1];
       const body = match[2].trimEnd();
+      if (kind === null && errorText === NETWORK_WARNING && EXECUTOR_POST_EOF_RE.test(body)) {
+        return 'executor-eof';
+      }
       if (kind !== null) {
         // Background model-catalog polling reports the same `network-error` classification, so it must
         // never confirm a quoted `⚠` chunk on its own: only a real execution failure may fail the turn.
@@ -757,6 +763,19 @@ function accountErrorRelay(nowFn = Date.now, options) {
 
       if (held && message.result?.stopReason === 'end_turn') {
         const logVerdict = confirmWarningInTaskLog(taskLog, tracked.logOffset, held.errorText, held.info?.kind ?? null, nowFn());
+        // Only the terminal warning plus a prompt-local executor failure signals exhausted retries.
+        // Keep this out of the general classifier, which can fall back to text alone without a log.
+        if (logVerdict === 'executor-eof') {
+          return {
+            jsonrpc: '2.0',
+            id: message.id,
+            error: {
+              code: -32603,
+              message: held.errorText,
+              data: { _meta: { cindy: { kind: 'network-error' } } },
+            },
+          };
+        }
         if (held.info) {
           if (logVerdict === 'confirmed' || (logVerdict === 'unavailable' && !held.hadPriorText)) {
             const directProxy = held.info.kind === 'network-error' ? parseProxyDialFailure(held.errorText) : null;
