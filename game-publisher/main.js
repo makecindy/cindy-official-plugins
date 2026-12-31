@@ -610,7 +610,7 @@ function buildPublishStateCard(callId, { game, p, loginRes = null, blockedLogin 
   };
   const id = p.id;
   const gameKey = game.key;
-  if (cloud && id === 'douyin') {
+  if (cloud && id === 'douyin' && (cloud.state === 'ready' || cloud.state === 'error')) {
     const cur = cloud.current || {};
     const stageLine = [cloud.taskId ? `任务 ${cloud.taskId}` : '', cur.stage, cur.publishStatus].filter(Boolean).join(' · ');
     const sc = cur.styleChecks;
@@ -797,58 +797,60 @@ function buildPublishStateCard(callId, { game, p, loginRes = null, blockedLogin 
       actions,
     });
   }
-  if (p.needsUpgrade || extraResult?.code === 'NEEDS_UPGRADE') {
+  if (p.needsUpgrade || extraResult?.code === 'NEEDS_UPGRADE' || cloud?.state === 'upgrade') {
     actions.push(pubBtn(gameKey, id, 'upgrade', '一键升级官方工具', true));
-    if (p.alternate?.kind === 'export') actions.push(pubBtn(gameKey, id, 'export', cl('exportZipPc'), false));
+    if (p.next?.kind === 'export' || p.alternate?.kind === 'export') actions.push(pubBtn(gameKey, id, 'export', cl('exportZipPc'), false));
     if (p.consoleUrl) addLink(p.consoleUrl, cl('openConsole'), false);
     return renderPublishCard(callId, {
       gameTitle: game.title, platform: id,
       tone: 'warn', statusCode: 'waiting', statusLabel: '工具需升级',
       headline: p.headline || '官方工具需要升级',
-      detail: note || p.detail || '点击即可在插件内确认并升级官方工具。',
+      detail: note || cloud?.message || p.detail || '点击即可在插件内确认并升级官方工具。',
       actions,
     });
   }
-  if (p.needsTool || extraResult?.code === 'NO_TOOL') {
+  if (p.needsTool || extraResult?.code === 'NO_TOOL' || cloud?.state === 'no-tool') {
     actions.push(pubBtn(gameKey, id, 'install', '一键安装官方工具', true));
-    if (p.alternate?.kind === 'export') actions.push(pubBtn(gameKey, id, 'export', cl('exportZipPc'), false));
+    if (p.next?.kind === 'export' || p.alternate?.kind === 'export') actions.push(pubBtn(gameKey, id, 'export', cl('exportZipPc'), false));
     if (p.consoleUrl) addLink(p.consoleUrl, cl('openConsole'), false);
     return renderPublishCard(callId, {
       gameTitle: game.title, platform: id,
       tone: 'warn', statusCode: 'waiting', statusLabel: '缺少工具',
       headline: p.headline || '需要安装官方工具',
-      detail: note || p.detail || '点击即可在插件内确认并安装官方工具，无需离开当前对话。',
+      detail: note || cloud?.message || p.detail || '点击即可在插件内确认并安装官方工具，无需离开当前对话。',
       actions,
     });
   }
-  if (p.next?.kind === 'link' || (extraResult?.code === 'BLOCKED' && p.applyLink?.url)) {
-    const linkObj = p.next?.kind === 'link' ? p.next : p.applyLink;
+  if (p.next?.kind === 'link' || (extraResult?.code === 'BLOCKED' && p.applyLink?.url) || (cloud?.state === 'blocked' && (cloud.applyUrl || p.applyLink?.url))) {
+    const linkObj = p.next?.kind === 'link' ? p.next : (p.applyLink || { url: cloud?.applyUrl, label: cl('applyAccess') });
     addLink(linkObj.url, linkObj.label || cl('applyAccess'), true);
     actions.push(pubBtn(gameKey, id, 'login', '切换账号重登', false));
-    if (p.alternate?.kind === 'export' || id === 'douyin' || id === 'bilibili') actions.push(pubBtn(gameKey, id, 'export', cl('exportZipPc'), false));
+    if (p.next?.kind === 'export' || p.alternate?.kind === 'export' || id === 'douyin' || id === 'bilibili') actions.push(pubBtn(gameKey, id, 'export', cl('exportZipPc'), false));
     if (p.consoleUrl) addLink(p.consoleUrl, cl('openConsole'), false);
     return renderPublishCard(callId, {
       gameTitle: game.title, platform: id,
       tone: 'warn', statusCode: 'waiting', statusLabel: '账号还没开通',
       headline: '当前账号尚未开通权限',
-      detail: note || p.detail || '',
+      detail: note || cloud?.message || p.detail || '',
       actions,
     });
   }
-  if (p.next?.kind === 'login') {
-    actions.push(pubBtn(gameKey, id, 'login', p.next.label || `登录 ${p.name}`, true));
-    if (p.alternate?.kind === 'export') actions.push(pubBtn(gameKey, id, 'export', cl('exportZipPc'), false));
+  if (p.next?.kind === 'login' || cloud?.state === 'login' || (!p.account && p.alternate?.kind === 'login')) {
+    const loginLabel = (p.next?.kind === 'login' ? p.next.label : p.alternate?.label) || `登录 ${p.name}`;
+    actions.push(pubBtn(gameKey, id, 'login', loginLabel, true));
+    if (p.next?.kind === 'export' || p.alternate?.kind === 'export') actions.push(pubBtn(gameKey, id, 'export', cl('exportZipPc'), false));
     if (p.consoleUrl) addLink(p.consoleUrl, cl('openConsole'), false);
     return renderPublishCard(callId, {
       gameTitle: game.title, platform: id,
       tone: 'ready', statusCode: 'waiting', statusLabel: '尚未登录',
-      headline: p.headline || '还没有登录',
-      detail: note || p.detail || '',
+      headline: cloud?.state === 'login' ? '还没有登录' : (p.headline || '还没有登录'),
+      detail: note || cloud?.message || p.detail || '',
       actions,
     });
   }
   if (p.next?.kind === 'action') actions.push(pubBtn(gameKey, id, p.next.step, p.next.label, true));
   else if (p.next?.kind === 'build') actions.push(pubBtn(gameKey, id, 'build', p.next.label || cl('packageRelease'), true));
+  else if (p.next?.kind === 'export') actions.push(pubBtn(gameKey, id, 'export', p.next.label || cl('exportZipPc'), true));
   if (p.url) addLink(p.url, p.tone === 'done' ? cl('openWork') : cl('openPreview'), actions.length === 0);
   actions.push(pubBtn(gameKey, id, 'refresh', cl('refresh'), false));
   return renderPublishCard(callId, {

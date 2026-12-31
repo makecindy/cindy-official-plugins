@@ -4479,6 +4479,36 @@ test('抖音小站首屏样式复检（style-check）、open 直链兜底、草�
   assert.equal(noTaskRes.ok, false);
   assert.equal(noTaskRes.code, 'NO_TASK');
   assert.equal(noTaskRes.execution, 'not_executed');
+
+  // 6. 未登录时调抖音 step=status 渲染「登录抖音小站 + 导出 ZIP」卡片，而非误渲染「刷新进度与真机码」
+  const loginCards = [];
+  const { tool: dyLoginTool } = require('node:vm').runInNewContext(mainSrc + '\n;({tool})', {
+    cindy: {
+      onHostMessage() {},
+      send(m) { if (m.type === 'card-update') loginCards.push(m); },
+      confirm: async () => ({ ok: true, confirmed: true }),
+      request: async () => ({ ok: true, context: { uiLocale: 'zh-CN', theme: 'light' } }),
+      node: {
+        request: async ({ method }) => {
+          if (method === 'state') {
+            return { ok: true, result: { ok: true, value: { game: { key: gameKey, title: '街区甩尾', dir }, platforms: [{ id: 'douyin', name: '抖音小站', tone: 'ready', headline: '安装包已准备好', account: null, needsTool: false, consoleUrl: 'https://creator.douyin.com/doubridge', next: { kind: 'export', step: 'export', label: '导出 ZIP' }, alternate: { kind: 'login', label: '登录抖音小站' }, issues: [] }] } } };
+          }
+          if (method === 'platformStatus') {
+            return { ok: true, result: { ok: true, value: { ok: false, mode: 'status', platform: 'douyin', state: 'login', message: '还没有登录抖音小站工具。', consoleUrl: 'https://creator.douyin.com/doubridge' } } };
+          }
+          throw new Error(`Unexpected RPC: ${method}`);
+        },
+      },
+    },
+    crypto: require('node:crypto'),
+    BroadcastChannel: class { postMessage() {} },
+    setTimeout() {},
+  });
+  await dyLoginTool({ tool: 'publish_game', callId: 'dy-login-st', args: { platform: 'douyin', step: 'status', session_context: { session_id: S, workdir_is_local: true, workdir: dir } } });
+  const dyLoginHtml = loginCards.at(-1)?.html || '';
+  assert.ok(dyLoginHtml.includes(`pub:${gameKey}:douyin:login`), '未登录查抖音状态应渲染登录按钮');
+  assert.ok(dyLoginHtml.includes(`pub:${gameKey}:douyin:export`), '未登录查抖音状态应保留导出 ZIP 备选按钮');
+  assert.ok(!dyLoginHtml.includes('刷新进度与真机码'), '未登录时不应误渲染云端真机码刷新按钮');
 });
 
 test('B 站云端作品/审核回执/只读通知/绑定视频与跨平台退出登录回归', async () => {
