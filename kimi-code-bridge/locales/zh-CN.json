@@ -1,0 +1,147 @@
+{
+  "name": "Kimi Code（非官方）",
+  "description": "在 Cindy 中使用 Kimi Code CLI 运行任务、管理国内与国际多账号、查看实时额度，并可按需开启跨端 kimi web / Desktop 会话协作工具。独立非官方插件，与 Moonshot AI 无隶属关系。",
+  "whenToUse": "用户想使用 Kimi Code 运行任务、管理账号或查看额度时；跨端操作 kimi web / Desktop 持久会话的 $kimi 工具默认关闭，仅在插件设置开启且用户明确要求时使用。",
+  "tools": {
+    "kimi_usage": {
+      "description": "从本机 KAP 服务读取 Kimi Code 账号摘要、5h/7d/月度额度窗口、压力档位与规范化后的模型分派建议。只读，绝不返回令牌或凭据；跨端会话工具关闭时仍可使用，但仅探测已在运行的本机 KAP（自动启动需同时开启会话工具、开启自动启动且目标 KAP 账号目录或默认 CLI 目录存在凭据）。",
+      "parameters": {
+        "/properties/force": {
+          "title": "强制刷新",
+          "description": "传 true 跳过短缓存获取最新额度（保留 5 秒最小间隔）。"
+        }
+      }
+    },
+    "kimi_list": {
+      "description": "列出本机 Kimi Code KAP 最近会话（ID、标题、目录、活动状态、`pendingInteraction` 枚举）。使用服务端 `query` 搜索并返回 `total`、`returnedCount` 和 `hasMore`。开启自动启动时可能拉起 `kimi web`。只读。（默认关闭，需先在 Kimi Code 插件设置中开启跨端会话工具。）",
+      "parameters": {
+        "/properties/query": {
+          "title": "搜索词",
+          "description": "可选，透传给 KAP `/api/v1/sessions` 的服务端搜索词。"
+        },
+        "/properties/limit": {
+          "title": "返回数量",
+          "description": "最多返回会话数（1–50，默认 20）。"
+        }
+      }
+    },
+    "kimi_status": {
+      "description": "查看指定 Kimi Code KAP 会话的标题、目录、活动状态、`pendingInteraction` 枚举、待审批/提问项（含脱敏后的 `toolInputDisplay`；若读取交互失败会返回 `pendingError`）和最近回合摘要。只读。（默认关闭，需先在 Kimi Code 插件设置中开启跨端会话工具。）",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "会话 ID",
+          "description": "必填，要查询的 Kimi 会话 ID（如 session_xxx）。"
+        },
+        "/properties/limit": {
+          "title": "回合数",
+          "description": "返回最近多少个回合（1–20，默认 5）。"
+        }
+      }
+    },
+    "kimi_handoff": {
+      "description": "在目标本机目录新建持久 Kimi Code KAP 会话并发送初始任务。需要逐次人工确认。`permissionMode` 默认 `manual`，且不得高于插件设置中的上限（`defaultPermissionMode`）。开启自动启动时可能拉起 `kimi web`。会消耗 Kimi 额度。（默认关闭，需先在 Kimi Code 插件设置中开启跨端会话工具。）",
+      "parameters": {
+        "/properties/text": {
+          "title": "任务说明",
+          "description": "交给 Kimi Code 的完整任务描述。"
+        },
+        "/properties/cwd": {
+          "title": "工作目录",
+          "description": "新会话的本机绝对路径（除非插件设置已填 `defaultCwd`，否则必填）；拒绝相对路径和 UNC 路径。"
+        },
+        "/properties/title": {
+          "title": "会话标题",
+          "description": "可选的会话简短标题。"
+        },
+        "/properties/model": {
+          "title": "模型",
+          "description": "可选的带 provider 前缀的 Kimi 模型 ID（如 kimi-code/k3.2-flash 或 kimi-code/k3.1-pro）；省略则使用设置或 CLI 默认值。"
+        },
+        "/properties/permissionMode": {
+          "title": "权限档",
+          "description": "新会话的审批模式：manual（默认）、auto 或 yolo。超过插件设置上限会被拒绝。"
+        },
+        "/properties/wait": {
+          "title": "等待结果",
+          "description": "设为 true 时等待主回合结束（idle 或 background）或出现待处理交互（默认 false）。停止/取消等待不会取消 Kimi 会话本身。"
+        },
+        "/properties/timeoutMs": {
+          "title": "等待超时（毫秒）",
+          "description": "wait 为 true 时的最长等待时间（1000–600000，默认 120000）。"
+        }
+      }
+    },
+    "kimi_send": {
+      "description": "向指定已有 Kimi Code KAP 会话发送续聊指令。会消耗 Kimi 额度并在目标会话的目录与权限档下执行，需要逐次人工确认。（默认关闭，需先在 Kimi Code 插件设置中开启跨端会话工具。）",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "会话 ID",
+          "description": "必填，目标 Kimi 会话 ID。"
+        },
+        "/properties/text": {
+          "title": "消息内容",
+          "description": "继续发送给 Kimi Code 的指令。"
+        },
+        "/properties/wait": {
+          "title": "等待结果",
+          "description": "设为 true 时等待主回合结束（idle 或 background）或出现待处理交互（默认 false）。停止/取消等待不会取消 Kimi 会话本身。"
+        },
+        "/properties/timeoutMs": {
+          "title": "等待超时（毫秒）",
+          "description": "wait 为 true 时的最长等待时间（1000–600000，默认 120000）。"
+        }
+      }
+    },
+    "kimi_steer": {
+      "description": "向正在运行的指定 Kimi Code KAP 会话发送中段插话指令，无需等当前回合结束即可纠偏。需要逐次人工确认。（默认关闭，需先在 Kimi Code 插件设置中开启跨端会话工具。）",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "会话 ID",
+          "description": "必填，目标 Kimi 会话 ID。"
+        },
+        "/properties/text": {
+          "title": "纠偏指令",
+          "description": "要注入当前运行回合的调整说明。"
+        }
+      }
+    },
+    "kimi_approve": {
+      "description": "回答指定 Kimi Code 会话中明确的待审批请求（`kind: \"approval\"`）。必须显式传入 `sessionId`、`interactionId` 并经逐次人工确认；决定前应先通过 `kimi_status` 查看 `toolName`、`action` 和 `toolInputDisplay`。会拒绝提问类（`question`）或已失效的交互。（默认关闭，需先在 Kimi Code 插件设置中开启跨端会话工具。）",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "会话 ID",
+          "description": "必填，目标 Kimi 会话 ID。"
+        },
+        "/properties/interactionId": {
+          "title": "交互 ID",
+          "description": "必填，待审批交互 ID。"
+        },
+        "/properties/decision": {
+          "title": "决定",
+          "description": "用户给出的 KAP 1.0.0 审批决定。"
+        },
+        "/properties/scope": {
+          "title": "授权范围",
+          "description": "可选，默认 `single`；`session` 表示对当前会话后续匹配操作整会话放行，仅在 `decision` 为 `approved` 时有效。"
+        },
+        "/properties/feedback": {
+          "title": "备注",
+          "description": "可选，随批准或拒绝一并提交的说明。"
+        }
+      }
+    },
+    "kimi_cancel": {
+      "description": "取消指定 Kimi Code KAP 会话当前正在运行的回合（可选同时取消后台任务）。需要逐次人工确认。（默认关闭，需先在 Kimi Code 插件设置中开启跨端会话工具。）",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "会话 ID",
+          "description": "必填，目标 Kimi 会话 ID。"
+        },
+        "/properties/includeBackground": {
+          "title": "包含后台任务",
+          "description": "是否同时取消该会话启动的后台任务（默认 false）。"
+        }
+      }
+    }
+  }
+}

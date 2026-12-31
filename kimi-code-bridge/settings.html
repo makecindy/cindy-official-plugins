@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  /* Colours come from the tokens Cindy injects (they follow Light / Dark and custom
+     themes). Fallbacks are only for an old host. The page background and
+     color-scheme are left to the host on purpose. */
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 16px;
+    font: 13px/1.5 Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: var(--text-primary, #1a1a1a);
+  }
+  [hidden] { display: none !important; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .title { font-size: 14px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px; flex: none;
+    height: 22px; padding: 0 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 500;
+    background: var(--surface-chip, #efefec);
+    color: var(--text-secondary, #5c5c58);
+  }
+  .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .badge[data-tone="success"] { color: var(--status-success, #237444); }
+  .badge[data-tone="warning"] { color: var(--warning-fg, #a84207); }
+  .badge[data-tone="error"] { color: var(--error-fg, #b42318); }
+
+  .facts {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 10px 16px;
+    margin: 14px 0 0;
+    align-items: start;
+  }
+  .facts dt { color: var(--text-secondary, #5c5c58); padding-top: 2px; }
+  .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+
+  .cli-version { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+  .cli-refresh {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 26px; height: 26px; padding: 0; border-radius: 999px;
+    border: 1px solid var(--border-default, #deded9);
+    background: transparent; color: var(--text-secondary, #5c5c58);
+    cursor: pointer;
+  }
+  .cli-refresh:hover:not(:disabled) { background: var(--surface-chip, #efefec); color: var(--text-primary, #1a1a1a); }
+  .cli-refresh:disabled { opacity: 0.45; cursor: default; }
+  #cli-maintenance { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  #cli-status { font-size: 12px; color: var(--text-secondary, #5c5c58); overflow-wrap: anywhere; }
+  .cli-progress { width: 100%; margin-top: 4px; padding: 8px 10px; border-radius: 8px; background: var(--surface-chip, #efefec); }
+  .cli-progress-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+  .cli-progress-head { color: var(--text-primary, #1a1a1a); }
+  .cli-progress-foot { color: var(--text-secondary, #5c5c58); margin-top: 4px; }
+  .cli-num { font-variant-numeric: tabular-nums; flex: none; }
+  .cli-progress-bar { height: 5px; margin-top: 6px; border-radius: 999px; overflow: hidden; background: var(--border-default, #deded9); }
+  #cli-progress-fill { height: 100%; width: 0%; background: var(--focus-ring, #3b82f6); transition: width 160ms ease-out; }
+  .cli-log { width: 100%; margin-top: 4px; font-size: 12px; }
+  .cli-log summary { cursor: pointer; color: var(--text-secondary, #5c5c58); }
+  .cli-log pre, .diag-out {
+    margin: 6px 0 0; padding: 8px 10px; max-height: 180px; overflow: auto;
+    border-radius: 8px; border: 1px solid var(--border-default, #deded9);
+    background: var(--surface-elevated, transparent);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+
+  .custom-path-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  input[type="text"], select, textarea {
+    border: 1px solid var(--border-default, #deded9);
+    border-radius: 8px;
+    background: var(--surface-elevated, transparent);
+    color: var(--text-primary, #1a1a1a);
+    font: inherit;
+  }
+  input[type="text"], select { height: 30px; padding: 0 8px; }
+  .custom-path-row input[type="text"] { flex: 1 1 200px; min-width: 0; max-width: 100%; }
+  .env-vars textarea { width: 100%; min-width: 0; padding: 8px 10px; resize: vertical; }
+  .env-actions, .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: center; }
+  .actions-tight { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+  button {
+    height: 28px; padding: 0 12px; border-radius: 999px;
+    border: 1px solid var(--border-default, #deded9);
+    background: transparent; color: var(--text-primary, #1a1a1a);
+    font: inherit; font-weight: 500; cursor: pointer;
+    transition: background-color 120ms ease-out;
+  }
+  button:hover:not(:disabled) { background: var(--surface-chip, #efefec); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.primary {
+    border-color: var(--focus-ring, #3b82f6);
+    color: var(--focus-ring, #2563eb);
+  }
+
+  .note { margin: 6px 0 0; font-size: 12px; color: var(--text-secondary, #5c5c58); overflow-wrap: anywhere; }
+  .note[data-tone="error"] { color: var(--error-fg, #b42318); }
+  .note[data-tone="success"] { color: var(--status-success, #237444); }
+  .note[data-tone="warning"] { color: var(--warning-fg, #a84207); }
+  .help { margin: 6px 0 0; font-size: 12px; color: var(--text-tertiary, #73736e); overflow-wrap: anywhere; }
+
+  .card-section {
+    margin-top: 16px;
+    padding: 12px 14px;
+    border: 1px solid var(--border-default, #deded9);
+    border-radius: 10px;
+  }
+  .section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .section-title { font-weight: 600; }
+  .card-section p { margin: 6px 0 0; font-size: 12px; color: var(--text-secondary, #5c5c58); overflow-wrap: anywhere; }
+  .dirty-pill { font-size: 11px; color: var(--warning-fg, #a84207); padding: 1px 8px; border-radius: 999px; background: var(--surface-chip, #efefec); }
+
+  .harness-usage dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 6px 12px; margin: 10px 0 0; }
+  .harness-usage dt, .harness-usage dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .harness-usage dd { text-align: end; font-variant-numeric: tabular-nums; }
+  .harness-usage small { display: block; margin-top: 8px; color: var(--text-secondary, #5c5c58); font-size: 12px; }
+
+  .switch-row { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12px; font-weight: 500; }
+  .switch-row input[type="checkbox"] { width: 15px; height: 15px; margin: 0; cursor: pointer; }
+  .check { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; font-size: 12px; cursor: pointer; }
+  .field-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 14px; margin-top: 10px; align-items: center; }
+  .field-grid label { font-size: 12px; color: var(--text-secondary, #5c5c58); }
+  .kap-advanced { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border-default, #deded9); }
+
+  @media (max-width: 440px) {
+    .facts, .field-grid { grid-template-columns: minmax(0, 1fr); gap: 4px 0; }
+    .facts dd { margin-bottom: 6px; }
+  }
+</style>
+</head>
+<body>
+  <div class="head">
+    <div class="title" id="title">Kimi Code</div>
+    <span class="badge" id="badge" role="status" aria-live="polite"></span>
+  </div>
+
+  <dl class="facts">
+    <dt id="label-version"></dt>
+    <dd class="cli-version">
+      <span id="version"></span>
+      <button type="button" id="recheck" class="cli-refresh" disabled aria-label="Check CLI version and updates">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3a7 7 0 0 0 11.6-1"/></svg>
+      </button>
+      <div id="cli-maintenance" hidden>
+        <select id="cli-mirror" aria-label="Download mirror" hidden></select>
+        <button type="button" id="cli-action"></button>
+        <span id="cli-status" role="status" aria-live="polite"></span>
+      </div>
+      <div id="cli-progress" class="cli-progress" hidden>
+        <div class="cli-progress-row cli-progress-head"><span id="cli-progress-step" aria-live="polite"></span><span id="cli-progress-percent" class="cli-num"></span></div>
+        <div id="cli-progress-bar" class="cli-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" hidden><div id="cli-progress-fill"></div></div>
+        <div class="cli-progress-row cli-progress-foot"><span id="cli-progress-detail"></span></div>
+      </div>
+      <details id="cli-log" class="cli-log" hidden>
+        <summary id="cli-log-title"></summary>
+        <pre id="cli-log-lines"></pre>
+      </details>
+    </dd>
+    <dt id="label-path"></dt><dd id="path" class="mono"></dd>
+    <dt id="label-caps"></dt><dd id="caps"></dd>
+    <dt><label id="label-custom-path" for="custom-path-input"></label></dt>
+    <dd>
+      <form class="custom-path-row" id="path-form" autocomplete="off">
+        <input type="text" id="custom-path-input" class="mono" spellcheck="false" autocomplete="off">
+        <button type="submit" id="custom-path-save"></button>
+        <button type="button" id="custom-path-reset" hidden></button>
+      </form>
+      <p class="note" id="custom-path-note" role="status" aria-live="polite" hidden></p>
+    </dd>
+    <dt><label id="label-env" for="env-input"></label></dt>
+    <dd class="env-vars">
+      <textarea id="env-input" class="mono" rows="3" spellcheck="false" autocomplete="off"></textarea>
+      <div class="env-actions">
+        <button type="button" id="env-save"></button>
+      </div>
+      <p class="note" id="env-note" role="status" aria-live="polite" hidden></p>
+    </dd>
+  </dl>
+
+  <p class="note" id="note" hidden></p>
+
+  <section class="card-section accounts-guide" id="accounts-guide" aria-labelledby="accounts-guide-title">
+    <span class="section-title" id="accounts-guide-title"></span>
+    <p id="accounts-guide-text"></p>
+    <p class="help" id="providers-region-hint"></p>
+    <p class="help" id="providers-account-line"></p>
+    <div class="actions">
+      <button type="button" id="btn-open-providers" hidden></button>
+      <button type="button" id="btn-isolation-toggle"></button>
+    </div>
+    <div class="kap-advanced" id="isolation-panel" hidden>
+      <p class="help" id="isolation-principle"></p>
+      <p class="help" id="isolation-limits"></p>
+    </div>
+    <p class="note" id="isolation-note" role="status" aria-live="polite" hidden></p>
+    <p class="note" id="providers-note" role="status" aria-live="polite" hidden></p>
+  </section>
+
+  <section class="card-section harness-usage" id="harness-usage" data-channel="kimi-code-bridge" aria-labelledby="usage-title">
+    <div class="section-head">
+      <span class="section-title" id="usage-title"></span>
+      <div class="actions-tight">
+        <button type="button" id="btn-kap-connect" hidden></button>
+        <button type="button" id="btn-usage-refresh"></button>
+      </div>
+    </div>
+    <dl hidden></dl>
+    <small role="status"></small>
+    <p class="note" id="kap-note" role="status" aria-live="polite" hidden></p>
+  </section>
+
+  <section class="card-section" id="kap-tools-section" aria-labelledby="kap-title">
+    <div class="section-head">
+      <span class="section-title" id="kap-title"></span>
+      <div class="actions-tight">
+        <span class="dirty-pill" id="kap-dirty" hidden></span>
+        <label class="switch-row">
+          <input type="checkbox" id="kap-tools-enabled">
+          <span id="kap-tools-label"></span>
+        </label>
+      </div>
+    </div>
+    <p id="kap-tools-desc"></p>
+    <div class="field-grid" id="kap-target-row">
+      <label for="kap-account-dir" id="kap-account-dir-label"></label>
+      <div class="custom-path-row">
+        <input type="text" id="kap-account-dir" class="mono" autocomplete="off" spellcheck="false">
+        <button type="button" id="kap-account-save"></button>
+        <button type="button" id="kap-account-reset" hidden></button>
+      </div>
+    </div>
+    <p class="help" id="kap-target-help"></p>
+    <p class="note" id="kap-target-note" role="status" aria-live="polite" hidden></p>
+    <p class="note" id="kap-toggle-note" role="status" aria-live="polite" hidden></p>
+    <div class="kap-advanced" id="kap-advanced" hidden>
+      <label class="check">
+        <input type="checkbox" id="kap-autostart">
+        <span id="kap-autostart-label"></span>
+      </label>
+      <div class="field-grid">
+        <label for="kap-perm" id="kap-perm-label"></label>
+        <select id="kap-perm"></select>
+        <label for="kap-model" id="kap-model-label"></label>
+        <input type="text" id="kap-model" class="mono" autocomplete="off" spellcheck="false">
+        <label for="kap-cwd" id="kap-cwd-label"></label>
+        <input type="text" id="kap-cwd" class="mono" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="actions"><button type="button" id="kap-save"></button></div>
+      <p class="help" id="kap-help"></p>
+      <p class="note" id="kap-cfg-note" role="status" aria-live="polite" hidden></p>
+    </div>
+  </section>
+
+  <section class="card-section" id="diagnostics-section" aria-labelledby="diag-title">
+    <div class="section-head">
+      <span class="section-title" id="diag-title"></span>
+      <div class="actions-tight">
+        <button type="button" id="btn-diag-run"></button>
+        <button type="button" id="btn-diag-copy" hidden></button>
+      </div>
+    </div>
+    <p id="diag-desc"></p>
+    <pre class="diag-out" id="diag-output" hidden></pre>
+    <p class="note" id="diag-note" role="status" aria-live="polite" hidden></p>
+  </section>
+
+  <script src="cli-settings.js"></script>
+  <script src="env-settings.js"></script>
+  <script src="usage-view.js"></script>
+  <script src="settings.js"></script>
+</body>
+</html>
