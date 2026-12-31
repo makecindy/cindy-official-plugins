@@ -9,6 +9,20 @@ const trialViewport = (() => {
     if (w>h) return {top:0,bottom:21,side:47};
     return {top:device==='large'?59:47,bottom:34,side:0};
   }
+  function playSafe(mode,device,w,h,strip) {
+    const {top,bottom}=insets(device,w,h);
+    if(strip)return {top:52,bottom:device==='wide'?97:110,right:0};
+    if(device==='desktop')return {top:52,bottom:76,right:0};
+    return {top:device==='fold'?82:52+top,bottom:device==='fold'?110:76+bottom,right:mode==='ai'?60:0};
+  }
+  function playStart(mode,safe,visit,muted) {
+    return [
+      {__h:1,type:'init',mode,safe,muted,aiSkill:0.8,seed:7},
+      {__h:1,type:'run',on:true,visit},
+      {__h:1,type:'mode',mode},
+      {__h:1,type:'safe',safe},
+    ];
+  }
   function resolveLayout(id,device,w,h,selected) {
     if(id==='douyin')return selected==='detail'?'detail':'feed';
     if(id!=='bilibili')return selected;
@@ -138,5 +152,5 @@ const trialViewport = (() => {
     return regions.filter(([,box])=>box?.width>0&&box.height>0&&controls.some(c=>c&&
       Math.min(box.right,c.right)-Math.max(box.left,c.left)>2&&Math.min(box.bottom,c.bottom)-Math.max(box.top,c.top)>2)).map(([label])=>label);
   }
-  return {overlaps,type,insets,resolveLayout,windowHeight,toyBarHeight,toyFrame,bilibili,xhs,douyin,edges,buttons,readProfile};
+  return {overlaps,type,insets,playSafe,playStart,resolveLayout,windowHeight,toyBarHeight,toyFrame,bilibili,xhs,douyin,edges,buttons,readProfile};
 })();

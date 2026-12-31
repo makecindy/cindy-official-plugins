@@ -342,6 +342,46 @@ async function convertPlayCover(bytes, mime, { home, gameDir, playwrightOverride
   }
 }
 
+function attachRuntimeFrame({ src, playMessages }) {
+  const frame = document.getElementById('f');
+  const result = window.__gp = {
+    report: null, geometry: null, readyMs: null, btnVisibility: null, playProtocol: false,
+    playStateCount: 0, logs: [], layouts: [],
+  };
+  const startedAt = performance.now();
+  let running = false;
+  window.addEventListener('message', (event) => {
+    const d = event.data;
+    if (event.source !== frame.contentWindow || !d || typeof d !== 'object') return;
+    if (d.__g === 1) {
+      result.playProtocol = true;
+      if (playMessages && d.type === 'ready' && result.readyMs == null) {
+        result.readyMs = Math.round(performance.now() - startedAt);
+      }
+      if (running && d.type === 'state') result.playStateCount++;
+      return;
+    }
+    if (d.__gamePublisher !== 1) return;
+    if (d.type === 'loaded' && playMessages && !running) {
+      running = true;
+      for (const message of playMessages) frame.contentWindow.postMessage(message, '*');
+    } else if (d.type === 'report') result.report = d;
+    else if (d.type === 'geometry') result.geometry = d.data;
+    else if (d.type === 'ready' && !playMessages) result.readyMs = d.data?.ms ?? 0;
+    else if (d.type === 'btnVisibility') result.btnVisibility = Boolean(d.data);
+    else if (d.type === 'layout' && typeof d.data?.layout === 'string') result.layouts.push(d.data.layout);
+    else if (d.type === 'log' && typeof d.data === 'string' && result.logs.length < 40) result.logs.push(d.data);
+  });
+  frame.src = src;
+}
+
+function playStartup(dev) {
+  const viewport = loadViewport();
+  const device = ({ se: 'small', pro: 'large', ipad: 'tablet' })[dev.id] || dev.id;
+  const safe = viewport.playSafe('ai', device, dev.width, dev.height);
+  return viewport.playStart('ai', safe, 'agent', true);
+}
+
 async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, device = 'phone', home, playwrightOverride, timeoutMs = 15_000 }) {
   const dev = DEVICES[device] || DEVICES.phone;
   const resolvedLayout = resolveLayout(platform, layout) || DEFAULT_LAYOUT[platform] || 'none';
@@ -402,45 +442,20 @@ async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, de
       if (msg.type() === 'error') consoleErrors.push(String(msg.text()).slice(0, 300));
     });
 
-    const hostHtml = `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden}iframe{display:block;width:${dev.width}px;height:${dev.height}px;border:0}</style><body><iframe id="f" allow="autoplay; fullscreen" sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms"></iframe><script>
-      window.__gp = { report: null, geometry: null, readyMs: null, btnVisibility: null, playProtocol: false, taptapReady: false, taptapState: null, logs: [], layouts: [] };
-      window.addEventListener('message', (e) => {
-        const d = e.data;
-        if (!d || typeof d !== 'object') return;
-        if (d.__g === 1) {
-          window.__gp.playProtocol = true;
-          if (d.type === 'ready') window.__gp.taptapReady = true;
-          if (d.type === 'state') window.__gp.taptapState = d;
-          return;
-        }
-        if (d.__gamePublisher !== 1) return;
-        if (d.type === 'report') window.__gp.report = d;
-        else if (d.type === 'geometry') window.__gp.geometry = d.data;
-        else if (d.type === 'ready') window.__gp.readyMs = d.data?.ms ?? 0;
-        else if (d.type === 'btnVisibility') window.__gp.btnVisibility = Boolean(d.data);
-        else if (d.type === 'layout' && d.data?.layout) window.__gp.layouts.push(d.data.layout);
-        else if (d.type === 'log' && typeof d.data === 'string' && window.__gp.logs.length < 40) window.__gp.logs.push(d.data);
-      });
-    </script></body>`;
+    const hostHtml = `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden}iframe{display:block;width:${dev.width}px;height:${dev.height}px;border:0}</style><body><iframe id="f" allow="autoplay; fullscreen" sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-forms"></iframe></body>`;
 
     await page.route(`${preview.origin}/__runtime-host__`, (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: hostHtml }));
     await page.goto(`${preview.origin}/__runtime-host__`, { waitUntil: 'domcontentloaded' });
-    await page.evaluate((src) => {
-      const frame = document.getElementById('f');
-      frame.src = src;
-    }, checkUrl);
-
-    if (platform === 'taptap') {
-      await page.waitForTimeout(400);
-      await page.evaluate(() => {
-        const frame = document.getElementById('f');
-        frame.contentWindow?.postMessage({ __h: 1, type: 'run', run: true, mode: 'ai', muted: true }, '*');
-      });
-    }
-
+    const isPlay = platform === 'taptap';
+    await page.evaluate(attachRuntimeFrame, { src: checkUrl, playMessages: isPlay ? playStartup(dev) : null });
     try {
-      await page.waitForFunction(() => Boolean(window.__gp?.report), { timeout: Math.min(timeoutMs, 8000) });
-    } catch {}
+      await page.waitForFunction((play) => {
+        const r = window.__gp;
+        return Boolean(r?.report && (!play || (r.readyMs != null && r.playStateCount > 0)));
+      }, isPlay, { timeout: Math.min(timeoutMs, 8000) });
+    } catch (error) {
+      if (error.name !== 'TimeoutError') throw error;
+    }
 
     const collected = await page.evaluate(() => window.__gp);
     const report = collected?.report || null;
@@ -463,13 +478,17 @@ async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, de
     if (view?.overflowX > 2) warnings.push(`横向溢出 ${view.overflowX}px`);
     if (view?.overflowY > 2) warnings.push(`纵向溢出 ${view.overflowY}px`);
     if (platform === 'douyin' && resolvedLayout === 'feed' && collected?.readyMs == null) warnings.push('未检测到 dy.deferFeedReady() 就绪上报');
-    if (platform === 'taptap' && !collected?.taptapReady) warnings.push('未收到 TapTap Play ready（__g: 1）上报');
+    const playNotReady = isPlay && collected?.readyMs == null;
+    const playNoState = isPlay && !collected?.playStateCount;
+    if (playNotReady) warnings.push('未收到 TapTap Play ready（__g: 1）上报');
+    else if (playNoState) warnings.push('启动后未收到 TapTap Play state 上报');
 
     const ok = Boolean(
       report
       && !view?.blank
       && !view?.collapsed
       && !playProtocolBlocked
+      && !playNotReady && !playNoState
       && httpErrors.length === 0
       && pageErrors.length === 0
       && probeFindings.length === 0,
@@ -487,6 +506,7 @@ async function runRuntimeCheck({ preview, gameKey, gameDir, platform, layout, de
         overflowY: view?.overflowY ?? 0,
         readyMs: collected?.readyMs ?? null,
         playProtocolDetected: Boolean(collected?.playProtocol),
+        ...(isPlay ? { playStateCount: collected?.playStateCount ?? 0 } : {}),
         ...(platform === 'douyin' ? { customDetailEntryButton: collected?.btnVisibility === false } : {}),
         ...(geometry?.safeArea ? { safeArea: geometry.safeArea } : {}),
         overlaps,

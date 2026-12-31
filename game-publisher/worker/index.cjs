@@ -157,11 +157,15 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
   if (request.id === undefined) return;
   // The embedded Studio already emits complete JSON-RPC replies and heartbeats.
   if (typeof request.method==='string' && request.method.includes('/')) return studio.dispatch(request);
-  const method = Object.hasOwn(methods, request.method) ? methods[request.method] : null;
+  const method = typeof request.method === 'string' && Object.hasOwn(methods, request.method) ? methods[request.method] : null;
   if (!method) {
     reply({ id: request.id, error: { code: -32601, message: 'Method not found' } });
     return;
   }
+  const extended = (request.method.startsWith('play') && request.method !== 'playDocs')
+    || ['toolInstallRun', 'publishSession', 'platformStatus'].includes(request.method);
+  const heartbeat = extended ? setInterval(() => reply({ method: 'worker/heartbeat', params: {} }), 60_000) : null;
+  heartbeat?.unref();
   try {
     const value = await method(request.params || {});
     reply({ id: request.id, result: { ok: true, value } });
@@ -169,6 +173,8 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     const known = error.name === 'Error' && typeof error.code === 'string' && !error.syscall;
     if (!known) process.stderr.write(`${request.method}: ${error.stack}\n`);
     reply({ id: request.id, result: { ok: false, code: known ? error.code : 'INTERNAL', message: known ? error.message : `处理时出错：${error.message}`.slice(0, 300), ...(known && error.data ? { data: error.data } : {}) } });
+  } finally {
+    if (heartbeat) clearInterval(heartbeat);
   }
 }).on('close', shutdown);
 let stopping=false;

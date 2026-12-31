@@ -258,7 +258,9 @@ function hostHarness() {
   const caps={confirmed:true,failList:false};
   const cindy={onHostMessage(){},send(){},
     confirm:async input=>{events.push(['confirm',input]);return {ok:true,confirmed:caps.confirmed};},
-    node:{request:async ({method,params})=>{
+    node:{request:async ({method,params,timeoutMs,maxTotalMs})=>{
+      assert.ok(Number.isInteger(timeoutMs) && timeoutMs>=1000 && timeoutMs<=120000,method);
+      if(maxTotalMs!==undefined)assert.ok(Number.isInteger(maxTotalMs) && maxTotalMs>=timeoutMs && maxTotalMs<=900000,method);
       events.push([method,params]);
       const values={state:{game,platforms:[]},playPublishPrepare:{ticket:'p1',confirm:{body:'公开',danger:true}},
         playPublishFinish:{ok:true,state:'done'},playPrepare:{ticket:'t1',confirm:{body:'回退',danger:true}},
@@ -492,4 +494,106 @@ test('Play 首发崩溃后从本次构建找回已核实的绑定，核对前不
   assert.equal(R.binding(e.game).base,community);
   assert.equal(fs.existsSync(path.join(e.dir,R.stateName)),false);
   assert.equal(e.calls.length,0);
+});
+
+test('Cindy 请求遵守 120 秒静默上限，保留各操作的总时长和取消标识',async()=>{
+  const requests=[];
+  const cindy={onHostMessage(){},send(){},node:{request:async req=>{
+    requests.push(req);
+    return {ok:true,result:{ok:true,value:req.method}};
+  }}};
+  const file=path.join(__dirname,'../../game-publisher/main.js');
+  const worker=vm.runInNewContext(fs.readFileSync(file,'utf8')+'\n;worker',{cindy,crypto:require('node:crypto'),BroadcastChannel:class{postMessage(){}},setTimeout(){}});
+  for(const [method,timeoutMs,maxTotalMs] of [
+    ['playStatus',120000,240000],['playExecute',120000,240000],['playPublishFinish',120000,240000],
+    ['toolInstallRun',120000,240000],['publishSession',120000,130000],['platformStatus',120000,130000],
+    ['build',120000,undefined],['state',45000,undefined],['playDocs',45000,undefined],
+  ]){
+    assert.equal(await worker(method,{},'test-call'),method);
+    const request=requests.at(-1);
+    assert.equal(request.timeoutMs,timeoutMs,method);
+    assert.equal(request.maxTotalMs,maxTotalMs,method);
+    assert.equal(request.callId,'test-call',method);
+  }
+});
+
+test('发行台长请求只发空心跳，成功和失败后停止，不重复接管 Studio 心跳',async()=>{
+  const timers=new Set(),messages=[];
+  let receive;
+  const reader={on(event,fn){if(event==='line')receive=fn;return this;}};
+  class ServiceStub {
+    red={};
+    play={status:async()=>true,execute:async()=>{throw new Error('failed');}};
+  }
+  const studio={dispatch:req=>messages.push({studio:req.method})};
+  const mocks={'./play/worker.cjs':studio,'node:readline':{createInterface:()=>reader},'./service.cjs':{Service:ServiceStub},'./red-session.cjs':{},'./itch-session.cjs':{ItchSession:class{}}};
+  const entry=fs.readFileSync(path.join(__dirname,'../../game-publisher/worker/index.cjs'),'utf8');
+  vm.runInNewContext('(function(){'+entry+'\n})()',{
+    require:id=>mocks[id],process:{argv:[],once(){},stdout:{write:line=>messages.push(JSON.parse(line))},stderr:{write(){}}},
+    setInterval(fn,ms){assert.ok(ms>0 && ms<120000);const timer={fn,unref(){}};timers.add(timer);return timer;},
+    clearInterval:timer=>timers.delete(timer),
+  });
+  for(const method of ['playStatus','playExecute']){
+    const pending=receive(JSON.stringify({id:1,method,params:{session:'private'}}));
+    assert.equal(timers.size,1);
+    [...timers][0].fn();
+    assert.deepEqual(messages.at(-1),{jsonrpc:'2.0',method:'worker/heartbeat',params:{}});
+    await pending;
+    assert.equal(messages.at(-1).result.ok,method==='playStatus');
+    assert.equal(timers.size,0);
+  }
+  await receive(JSON.stringify({id:2,method:'game/verify'}));
+  assert.deepEqual(messages.at(-1),{studio:'game/verify'});
+  assert.equal(timers.size,0);
+});
+
+test('TapTap 冒烟检查与工作台同协议启动，只接受当前游戏的 ready 和启动后的 state',async t=>{
+  const file=path.join(__dirname,'../../game-publisher/worker/runtime-check.cjs');
+  const sent=[];
+  const target={postMessage:msg=>sent.push(msg)};
+  let receive,scenario,clock;
+  const frame={contentWindow:target};
+  const page={
+    setDefaultTimeout(){},on(){},route(){},goto(){},evaluate:(fn,arg)=>fn(arg),
+    waitForFunction(test,play,options){
+      assert.equal(options.timeout,8000);
+      const emit=(data,source=target)=>receive({data,source});
+      const ready={__g:1,type:'ready'},state={__g:1,type:'state'};
+      emit(ready,{});emit(state);
+      emit({__gamePublisher:1,type:'loaded',frame:'agent'});
+      emit({__gamePublisher:1,type:'loaded',frame:'agent'});
+      if(play){
+        assert.deepEqual(sent.map(m=>m.type),['init','run','mode','safe']);
+        assert.ok(sent.every(m=>m.__h===1));
+        assert.equal(sent[1].on,true);
+        assert.equal(sent[0].mode,'ai');
+        assert.deepEqual({...sent[3].safe},{top:72,bottom:76,right:60});
+        if(scenario!=='missing-ready'){clock=120;emit(ready);clock=200;emit(ready);}
+        if(scenario!=='missing-state')emit(state);
+        emit(state,{});
+      }else assert.deepEqual(sent,[]);
+      emit({__gamePublisher:1,type:'report',frame:'agent',view:{blank:false},found:[]});
+      const complete=test(play);
+      assert.equal(complete,scenario==='ok');
+      if(!complete)throw Object.assign(new Error('timed out'),{name:'TimeoutError'});
+    },
+  };
+  const browser={newContext:async()=>({newPage:async()=>page,close:async()=>{}}),close:async()=>{}};
+  const pw={chromium:{executablePath:()=>process.execPath,launch:async()=>browser}};
+  const ctx={require:id=>id===__filename?pw:require(id),module:{},__dirname:path.dirname(file),process,URLSearchParams,setTimeout,clearTimeout,
+    window:{addEventListener:(_,fn)=>{receive=fn;}},document:{getElementById:()=>frame},performance:{now:()=>clock}};
+  vm.runInNewContext(fs.readFileSync(file,'utf8'),ctx);
+  const runtime=ctx.module.exports;
+  t.after(()=>runtime.closeSharedBrowser());
+  const preview={origin:'http://127.0.0.1',token:'test',base:()=>'/test/'};
+  for(const [platform,kind] of [['taptap','ok'],['taptap','missing-ready'],['taptap','missing-state'],['original','ok']]){
+    scenario=kind;sent.length=0;clock=0;
+    const {runtime:r}=await runtime.runRuntimeCheck({preview,gameKey:'demo',platform,device:'se',playwrightOverride:__filename});
+    assert.equal(r.ok,kind==='ok');
+    if(platform==='taptap'){
+      assert.equal(r.readyMs,kind==='missing-ready'?null:120);
+      assert.equal(r.playStateCount,kind==='missing-state'?0:1);
+      if(!r.ok)assert.match(r.warnings[0],kind==='missing-ready'?/ready/:/state/);
+    }
+  }
 });

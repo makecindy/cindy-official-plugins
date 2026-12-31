@@ -11,10 +11,7 @@ const telemetry = new Map();
 const captures = new Map();
 function safeFor(mode,id) {
   const device=DEVICES.find(d=>d.id===id)||DEVICES[0];
-  const {top,bottom}=trialViewport.insets(device.id,device.w,device.h);
-  if(device.strip)return {top:52,bottom:id==='wide'?97:110,right:0};
-  if(id==='desktop')return {top:52,bottom:76,right:0};
-  return {top:id==='fold'?82:52+top,bottom:id==='fold'?110:76+bottom,right:mode==='ai'?60:0};
+  return trialViewport.playSafe(mode,device.id,device.w,device.h,device.strip);
 }
 
 function screen(variant, device, { width, checking = false, quiet = false, frameId = crypto.randomUUID() }) {
@@ -39,13 +36,11 @@ function screen(variant, device, { width, checking = false, quiet = false, frame
   return el('figure', { class: `screen ${device.w < 700 || device.h < 500 ? 'handset' : ''}` }, glass, el('figcaption', {}, `${device.name} ${device.w}×${height}`));
 }
 
-const send = (frame, message) => frame.contentWindow?.postMessage({ __h: 1, ...message }, '*');
 function startHost(frame, mode) {
   const safe = safeFor(mode, frame.dataset.device);
-  send(frame, { type: 'init', mode, safe, muted: false, aiSkill: 0.8, seed: 7 });
-  send(frame, { type: 'run', on: true, visit: frame.dataset.frame });
-  send(frame, { type: 'mode', mode });
-  send(frame, { type: 'safe', safe });
+  for (const message of trialViewport.playStart(mode,safe,frame.dataset.frame,false)) {
+    frame.contentWindow?.postMessage(message, '*');
+  }
 }
 
 const messageFrames = new WeakMap();
