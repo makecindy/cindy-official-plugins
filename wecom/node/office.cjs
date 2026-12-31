@@ -8,6 +8,7 @@ const { login, openVault, bootstrap, request, checkCode, required, expiredToken,
 
 const invalid = { ok: false, errorCode: 'INVALID_ARGUMENT' };
 const unknown = { ok: false, errorCode: 'OUTCOME_UNKNOWN' };
+const blocked = { ok: false, errorCode: 'OFFICE_RESULT_BLOCKED' };
 const isRecord = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const parse = (v) => typeof v === 'string' ? JSON.parse(v) : v;
 const PROBE_TARGETS = [
@@ -54,6 +55,16 @@ function parseIdentity(data) {
   }
   if (!botName && !userName) return null;
   return { ...(botName ? { botName } : {}), ...(userName ? { userName } : {}) };
+}
+
+// Documents can quote signed links. Mask the whole credential value so the rest of
+// the result stays readable. `body` is JSON text: a value runs until a character
+// that ends a URL query value (& # quote, angle bracket, space, non-ASCII) or a JSON
+// escape other than an escaped backslash, so the JSON stays valid. Punctuation right
+// after a link may be masked too; leaving part of a credential visible is worse.
+// scode is the share code in ordinary WeCom document links and is left alone.
+function maskLinkCredentials(body) {
+  return body.replace(/([?&](?:uaKey|apikey|access_token)=)(?:[^\s&#"<>\\\u007f-\uffff]|\\\\)+/gi, '$1[redacted]');
 }
 
 async function probeIdentity(send, token) {
@@ -216,10 +227,12 @@ async function office(request, send, chunk) {
       response = await read();
     }
     const result = operation === 'list' ? directory(response, name, tool) : response;
-    const body = JSON.stringify(result);
-    if (Buffer.byteLength(body) > MCP_RESPONSE_LIMIT || /[?&](?:uaKey|apikey|access_token|scode)=/i.test(body) ||
-        [account.secret, token].some((key) => body.includes(JSON.stringify(key).slice(1, -1)) ||
-          body.includes(encodeURIComponent(key)))) throw unavailable;
+    const raw = JSON.stringify(result);
+    // An echo of this connection's own credentials is never passed on, even masked.
+    if ([account.secret, token].some((key) => raw.includes(JSON.stringify(key).slice(1, -1)) ||
+        raw.includes(encodeURIComponent(key)))) throw blocked;
+    const body = maskLinkCredentials(raw);
+    if (Buffer.byteLength(body) > MCP_RESPONSE_LIMIT) throw unavailable;
     const packaged = chunk(body);
     return packaged.ok ? packaged : submitted ? unknown : unavailable;
   } catch (error) {
