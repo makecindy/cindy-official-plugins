@@ -2,7 +2,7 @@
 const channelArt={
   bilibili:{cover:[1200,900],icon:[500,500],url:'https://www.bilibili.com/toy/publish'},
   xiaohongshu:{cover:[900,1200],icon:[500,500],url:'https://creator.xiaohongshu.com/new/red-app'},
-  douyin:{cover:[1080,1920],icon:[500,500],url:'https://creator.douyin.com/doubridge',coverOnly:true}
+  douyin:{cover:[1080,1920],pc_cover:[1920,1080],icon:[500,500],url:'https://creator.douyin.com/doubridge',coverOnly:true}
 };
 function centerCrop(sw,sh,w,h,offset=50){
   const scale=Math.max(w/sw,h/sh);
@@ -55,7 +55,7 @@ function channelMaterials(id,game,screen,refresh){
       });
       return [panel];
     }
-    const [w,h]=spec[kind],title=kind==='icon'?'图标':'封面';
+    const [w,h]=spec[kind],title=kind==='icon'?'图标':kind==='pc_cover'?'PC 横版封面':'封面';
     const select=slot=>{
       if(crop)return toast('请先保存或取消当前裁剪。');
       if(kind===slot)return;
@@ -68,12 +68,12 @@ function channelMaterials(id,game,screen,refresh){
       if(!crop){
         box.setAttribute('role','button');
         box.tabIndex=0;
-        box.title=slot==='cover'?'选择封面':'选择图标';
+        box.title=slot==='cover'?'选择封面':slot==='pc_cover'?'选择 PC 横版封面':'选择图标';
         box.setAttribute('aria-label',box.title);
         box.onclick=()=>select(slot);
         box.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();select(slot);}};
       }
-      if(saved[slot])box.append(el('img',{src:saved[slot],alt:slot==='cover'?'本机封面':'本机图标'}));
+      if(saved[slot])box.append(el('img',{src:saved[slot],alt:slot==='cover'?'本机封面':slot==='pc_cover'?'本机 PC 封面':'本机图标'}));
       else if(slot==='icon')box.append(el('b',{},Array.from(game.title)[0]||'✦'));
       else {
         box.append(el('b',{},game.title));
@@ -89,7 +89,9 @@ function channelMaterials(id,game,screen,refresh){
     };
     const iconBox=element('icon','channel-icon');
     const cover=element('cover','channel-poster');
-    const caption=crop?'裁剪中':kind==='icon'?(saved.icon?'本机图标':'图标示意'):saved.cover?'本机封面':'试玩画面示意';
+    const pcCover=dy?element('pc_cover','channel-poster'):null;
+    const activeCover=dy&&kind==='pc_cover'?pcCover:cover;
+    const caption=crop?'裁剪中':kind==='icon'?(saved.icon?'本机图标':'图标示意'):kind==='pc_cover'?(saved.pc_cover?'本机 PC 封面':'试玩画面示意'):saved.cover?'本机封面':'试玩画面示意';
     const sceneSwitch=segmented([['note','图文笔记'],['profile','个人页作品'],['entry','挂载入口']],scene,next=>{if(next==='entry'&&crop&&kind==='cover')return toast('请先保存或取消当前封面裁剪。');scene=next;if(next==='entry')kind='icon';refresh();},'展示场景');
     const miniSvg=(d,fill='none')=>svg('svg',{viewBox:'0 0 20 20',width:13,height:13,'aria-hidden':'true',fill,stroke:'currentColor','stroke-width':1.6,'stroke-linecap':'round','stroke-linejoin':'round'},svg('path',{d}));
     const card=bili?el('div',{class:'toy-post'},
@@ -103,23 +105,23 @@ function channelMaterials(id,game,screen,refresh){
         el('span',{},miniSvg('M13 5l4 4-4 4M17 9H9a5 5 0 0 0-5 5v1'),'转发'),
         el('span',{},miniSvg('M4 5h12v8.5H9.5L6 16.5v-3H4z'),'评论'),
         el('span',{class:'bili-like'},miniSvg('M7 9.5v7H4v-7zm3 0l2.2-5a1.4 1.4 0 0 1 2.5.8V8.5h3a1.4 1.4 0 0 1 1.3 1.8l-1.2 4.8a1.5 1.5 0 0 1-1.4 1.4H10z'),'点赞'))):
-      dy?el('div',{class:'douyin-scene'},cover,row(el('div',{},el('b',{},game.title),miniText('9∶16 竖屏封面 · '+Array.from(game.title).length+'/30 字')),el('span',{class:'grow'}),el('span',{class:'channel-link'},'进入详情'))):
+      dy?el('div',{class:'douyin-scene'},activeCover,row(el('div',{},el('b',{},game.title),miniText((kind==='pc_cover'?'16∶9 PC 横版封面 · ':'9∶16 竖屏封面 · ')+Array.from(game.title).length+'/30 字')),el('span',{class:'grow'}),el('span',{class:'channel-link'},'进入详情'))):
       scene==='entry'?el('div',{class:'note-entry'},row(iconBox,el('div',{},el('b',{},game.title),miniText('小工具')),el('span',{class:'grow'}),el('span',{class:'channel-link'},'使用'))):
       el('div',{class:'red-scene '+scene},cover,scene==='note'?el('div',{class:'xhs-note-body'},
         el('div',{class:'xhs-note-title'},game.title),
         el('div',{class:'xhs-attach-bar'},iconBox,el('div',{class:'xhs-attach-meta'},el('b',{},game.title),miniText('小工具 · 点开即玩')),el('span',{class:'xhs-attach-cta'},'去体验')),
         el('div',{class:'xhs-note-foot'},el('span',{},'图文笔记展示'),el('span',{class:'xhs-heart-stat'},miniSvg('M10 16.5l-5.6-5.4a3.6 3.6 0 0 1 5.1-5.1l.5.5.5-.5a3.6 3.6 0 1 1 5.1 5.1z'),'收藏'))):el('b',{},game.title));
-    const enlarge=toolIcon('focus','放大预览',()=>inspectArtwork(kind==='cover'?cover:iconBox,game.title+' · '+title+(crop?'裁剪预览':saved[kind]?'':'示意')));
+    const enlarge=toolIcon('focus','放大预览',()=>inspectArtwork(kind==='icon'?iconBox:activeCover,game.title+' · '+title+(crop?'裁剪预览':saved[kind]?'':'示意')));
     if(kind==='icon'&&!saved.icon&&!crop)enlarge.hidden=true;
     panel.append(groupTitle(bili?'动态卡片示意':dy?'抖音小站封面示意':'小工具展示示意',miniText(caption),enlarge));
     if(!bili&&!dy)panel.append(sceneSwitch);
     panel.append(bili||dy?card:el('div',{class:'note-stage'},card));
     if(!bili&&!dy&&scene==='profile')panel.append(row(iconBox,miniText('小工具图标')));
     const targets=el('div',{class:'material-list',role:'group','aria-label':'本机素材'});
-    for(const slot of (dy?['cover']:['cover','icon'])){
-      const url=saved[slot]||(slot==='cover'?example:null);
-      const name=slot==='cover'?'封面':'图标';
-      const ratio=slot==='icon'?'1∶1':bili?'4∶3':dy?'9∶16':'3∶4';
+    for(const slot of (dy?['cover','pc_cover']:['cover','icon'])){
+      const url=saved[slot]||(slot==='cover'||slot==='pc_cover'?example:null);
+      const name=slot==='cover'?(dy?'竖屏封面':'封面'):slot==='pc_cover'?'PC 横版封面':'图标';
+      const ratio=slot==='icon'?'1∶1':slot==='pc_cover'?'16∶9':bili?'4∶3':dy?'9∶16':'3∶4';
       targets.append(el('button',{'aria-pressed':String(kind===slot),onclick:()=>select(slot),disabled:!!crop},
         el('span',{class:'material-thumb material-'+slot},url?el('img',{src:url,alt:saved[slot]?'':'试玩画面示意'}):slot==='icon'?Array.from(game.title)[0]:studioIcon('camera')),
         el('span',{class:'material-name'},el('b',{},name+' · '+ratio),miniText((bili?'建议 ':'导出 ')+spec[slot].join(' × ')+' px')),
@@ -129,13 +131,13 @@ function channelMaterials(id,game,screen,refresh){
     if(crop){
       const edit=crop;
       const canvas=el('canvas',{width:w,height:h});
-      (kind==='cover'?cover:iconBox).replaceChildren(canvas);
+      (kind==='icon'?iconBox:activeCover).replaceChildren(canvas);
       const draw=()=>canvas.getContext('2d').drawImage(edit.img,...centerCrop(edit.img.naturalWidth,edit.img.naturalHeight,w,h,edit.offset),0,0,w,h);
       draw();
       panel.append(el('label',{class:'slider-row'},'取景',el('input',{type:'range',min:0,max:100,value:edit.offset,'aria-label':'调整取景',oninput:e=>{edit.offset=Number(e.target.value);draw();}})),
         row(button('保存'+title,async()=>{
           const slot=kind;
-          const limit=dy&&slot==='cover'?3900000:1950000;
+          const limit=dy?3900000:1950000;
           let src=canvas.toDataURL('image/jpeg',.91);
           for(const q of [.84,.76,.66]){
             if(src.length<=limit)break;
@@ -152,8 +154,8 @@ function channelMaterials(id,game,screen,refresh){
       panel.append(miniText('JPG / PNG · '+(bili?'本机选图上限 16 MB':slot==='icon'?'图标上限 5 MB':'封面上限 10 MB')),picker,
         row(button('截取画面',()=>snap(slot),{image:'camera'}),button('从本机选图',()=>picker.click(),{image:'folder'})));
     }
-    if(saved.cover||saved.icon)panel.append(button('打开素材文件夹',()=>request({reveal:true}),{image:'folder'}));
-    panel.append(miniText(dy?'本机保存后，使用 CLI 上传新作品时会自动通过 --cover 附带；手动上传时也可直接从文件夹选用。':'素材只保存在本机，需到平台后台上传。'),
+    if(saved.cover||saved.icon||saved.pc_cover)panel.append(button('打开素材文件夹',()=>request({reveal:true}),{image:'folder'}));
+    panel.append(miniText(dy?'本机保存后，CLI 上传自动附带 --cover / --pc-cover；手动上传时也可直接从文件夹选用。':'素材只保存在本机，需到平台后台上传。'),
       row(el('a',{href:spec.url,rel:'noopener noreferrer'},bili?'Toy 发布平台 ↗':dy?'抖音小站门户 ↗':'小红书创作服务平台 ↗'),el('span',{class:'grow'}),trialBtn('让 Cindy 制作素材草稿',()=>askCindy(id,'cover'))));
     return [panel];
   }

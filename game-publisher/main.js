@@ -1,8 +1,8 @@
 'use strict';
 const channel = new BroadcastChannel('game-publisher');
 const seen = new Map();
-const DIRECT = new Set(['redDraft','redReviewStatus','redPoll', 'redForm', 'redResult', 'xhsCapabilities', 'materials', 'guide', 'state', 'sample', 'check', 'build', 'follow', 'export', 'reveal', 'settings', 'resolve', 'switch', 'thumb', 'data', 'history', 'douyinCloud', 'quality', 'shot', 'image', 'saveVersion', 'stopShare', 'loginStart', 'loginStatus', 'loginCancel']);
-const LONG = new Set(['itchPage','itchRetake','itchPrepare','itchStart','redLoginReceipt','redRetry','redPrepare','redConnect','redForm','redStart','build', 'follow', 'prepare', 'run', 'publishSession', 'platformStatus', 'data', 'history', 'douyinCloud', 'quality', 'loginStart', 'loginStatus', 'toolInstallRun']);
+const DIRECT = new Set(['redDraft','redReviewStatus','redPoll', 'redForm', 'redResult', 'xhsCapabilities', 'materials', 'guide', 'state', 'sample', 'check', 'build', 'follow', 'export', 'reveal', 'settings', 'resolve', 'switch', 'thumb', 'data', 'history', 'douyinCloud', 'douyinStyleCheck', 'bilibiliCloud', 'quality', 'shot', 'image', 'saveVersion', 'stopShare', 'loginStart', 'loginStatus', 'loginCancel']);
+const LONG = new Set(['itchPage','itchRetake','itchPrepare','itchStart','redLoginReceipt','redRetry','redPrepare','redConnect','redForm','redStart','build', 'follow', 'prepare', 'run', 'publishSession', 'platformStatus', 'data', 'history', 'douyinCloud', 'douyinStyleCheck', 'bilibiliCloud', 'quality', 'loginStart', 'loginStatus', 'toolInstallRun']);
 const EDIT_TOOLS = { start_platform_edit: 'startEdit', save_platform_edit: 'saveEdit' };
 
 const fail = (message, code = 'FAILED') => Object.assign(new Error(message), { code });
@@ -100,7 +100,7 @@ const platLabel = (id, short = false) => {
 };
 
 async function worker(method, params, callId) {
-  const budgetMs = method === 'playDocs' ? 45_000 : method.startsWith('play') || method === 'toolInstallRun' ? 240_000 : (method === 'publishSession' || method === 'platformStatus') ? 130_000 : LONG.has(method) ? 120_000 : 45_000;
+  const budgetMs = method === 'playDocs' ? 45_000 : method.startsWith('play') || method === 'toolInstallRun' ? 240_000 : method === 'douyinStyleCheck' ? 180_000 : (method === 'publishSession' || method === 'platformStatus') ? 130_000 : LONG.has(method) ? 120_000 : 45_000;
   const timeoutMs = Math.min(budgetMs, 120_000);
   const response = await cindy.node.request({ method, params, timeoutMs, ...(budgetMs > 120_000 ? { maxTotalMs: budgetMs } : {}), ...(callId ? { callId } : {}) });
   if (!response?.ok) throw fail(response?.message || '插件后台没有回应，请重试。', response?.errorCode || 'WORKER');
@@ -298,6 +298,14 @@ async function handle(method, params, reqId, sessionCard=false) {
     return worker('applyPlayCover',params);
   }
   if (method === 'share') return share(params);
+  if (method === 'logout') {
+    const platName = platLabel(params.platform);
+    const ans = await cindy.confirm({ body: `退出本机 ${platName} 官方工具的当前登录账号？退出后可重新扫码或切换其他账号。`, confirmText: '退出登录' });
+    if (!ans?.ok || !ans.confirmed) throw fail('已取消退出登录。', 'CANCELLED');
+    const out = await worker('logout', params);
+    channel.postMessage({ type: 'changed', session: params.session });
+    return out;
+  }
   if (method === 'ask') return ask(params, reqId);
   if (DIRECT.has(method)) return worker(method, params);
   throw fail('不支持这个操作。');
@@ -605,19 +613,81 @@ function buildPublishStateCard(callId, { game, p, loginRes = null, blockedLogin 
   if (cloud && id === 'douyin') {
     const cur = cloud.current || {};
     const stageLine = [cloud.taskId ? `任务 ${cloud.taskId}` : '', cur.stage, cur.publishStatus].filter(Boolean).join(' · ');
-    const detailText = cur.failReason ? `处理失败：${cur.failReason}` : (cloud.qrError || cloud.statusError || stageLine || '已读取抖音小站云端状态。');
+    const sc = cur.styleChecks;
+    const styleNote = sc?.screenshotError ? '首屏截图采集异常，可点「首屏样式复检」续跑审核。'
+      : sc?.status === 'pending' ? '首屏样式审核仍在等待中，可点「首屏样式复检」续跑（无需重传）。'
+        : sc?.warnings?.length ? `首屏样式提醒：${sc.warnings[0]}` : '';
+    const draftHint = !cloud.taskId && cloud.draftTaskId ? `云端发现未投稿草稿 ${cloud.draftTaskId}，可绑定续传。` : '';
+    const detailText = cur.failReason ? `处理失败：${cur.failReason}`
+      : [cloud.qrError, cloud.statusError, styleNote, draftHint].filter(Boolean).join(' ') || stageLine || '已读取抖音小站云端状态。';
     if (cur.url) addLink(cur.url, '打开作品页', true);
-    if (cloud.taskId && !cur.published) actions.push(pubBtn(gameKey, id, 'publish', '打开发布页投稿', !cur.url));
+    if (cloud.taskId && !cur.published && (sc?.status === 'pending' || sc?.screenshotError || sc?.status === 'failed')) {
+      actions.push(pubBtn(gameKey, id, 'style_check', '首屏样式复检', !cur.url));
+    }
+    if (cloud.taskId && !cur.published) actions.push(pubBtn(gameKey, id, 'publish', '打开发布页投稿', actions.length === 0));
     actions.push(pubBtn(gameKey, id, 'cloud', '刷新进度与真机码', false));
     if (cloud.consoleUrl) addLink(cloud.consoleUrl, '打开抖音小站门户', false);
     return renderPublishCard(callId, {
       gameTitle: game.title, platform: id,
-      tone: cur.failReason ? 'poor' : cloud.state === 'ready' ? 'good' : 'warn',
-      statusCode: cur.failReason ? 'failure' : cloud.state === 'ready' ? 'success' : 'waiting',
+      tone: cur.failReason ? 'poor' : (sc?.screenshotError || sc?.status === 'pending') ? 'warn' : cloud.state === 'ready' ? 'good' : 'warn',
+      statusCode: cur.failReason ? 'failure' : (sc?.screenshotError || sc?.status === 'pending') ? 'waiting' : cloud.state === 'ready' ? 'success' : 'waiting',
       statusLabel: cur.publishStatus || cur.stage || (cloud.state === 'ready' ? '云端就绪' : '待处理'),
       headline: stageLine || '抖音小站云端进度与真机预览',
       detail: note || detailText,
       qrImage: cloud.qrImage || null,
+      actions,
+    });
+  }
+  if (cloud && id === 'bilibili' && (cloud.state === 'ready' || cloud.state === 'error')) {
+    const cur = cloud.currentWork || {};
+    const rev = Array.isArray(cloud.reviewInfo) ? cloud.reviewInfo[0] : cloud.reviewInfo;
+    const notif = Array.isArray(cloud.notifications) && cloud.notifications[0];
+    const vidCount = Array.isArray(cloud.boundVideos) ? cloud.boundVideos.length : 0;
+    const rejected = Boolean(rev?.result && /驳回|拒绝|未通过|fail|reject/i.test(rev.result));
+    const head = [
+      cloud.workId ? `Toy ${cloud.workId}` : (cloud.works?.length ? `云端作品 ${cloud.works.length} 个` : 'B 站云端状态'),
+      cur.status || rev?.result || (cloud.account ? `账号 ${cloud.account}` : ''),
+    ].filter(Boolean).join(' · ');
+    const details = [
+      cloud.state === 'error' ? (cloud.message || '暂时查不到 B 站云端状态。') : '',
+      rev?.reason ? `审核回执：${rev.reason}` : (rev?.text ? `审核回执：${rev.text.slice(0, 140)}` : ''),
+      notif ? `最新通知：${[notif.title, notif.content].filter(Boolean).join(' — ')}` : '',
+      vidCount ? `已绑定视频 ${vidCount} 个` : '',
+      cloud.listError || '',
+    ].filter(Boolean).join(' · ');
+    if (cur.url) addLink(cur.url, '打开作品页', true);
+    actions.push(pubBtn(gameKey, id, 'bili_cloud', '刷新云端状态', !cur.url));
+    if (cloud.consoleUrl) addLink(cloud.consoleUrl, cl('openConsole'), false);
+    return renderPublishCard(callId, {
+      gameTitle: game.title, platform: id,
+      tone: cloud.state === 'error' || rejected ? 'poor' : 'good',
+      statusCode: cloud.state === 'error' || rejected ? 'failure' : 'success',
+      statusLabel: cur.status || rev?.result || (cloud.state === 'ready' ? '云端就绪' : '查询失败'),
+      headline: head || 'B 站云端状态',
+      detail: note || details || '已同步 B 站 Toy 作品列表、审核回执与最新通知。',
+      actions,
+    });
+  }
+  if (extraResult?.mode === 'style-check') {
+    const sc = extraResult.styleChecks;
+    const pending = sc?.status === 'pending' || Boolean(sc?.screenshotError);
+    const passed = Boolean(extraResult.ok) && !pending;
+    if (passed) {
+      actions.push(pubBtn(gameKey, id, 'publish', '打开发布页投稿', true));
+      actions.push(pubBtn(gameKey, id, 'cloud', '查看真机预览码', false));
+    } else {
+      actions.push(pubBtn(gameKey, id, 'style_check', '重新首屏复检', true));
+      actions.push(pubBtn(gameKey, id, 'cloud', '查看云端进度', false));
+      actions.push(pubBtn(gameKey, id, 'publish', '打开发布页投稿', false));
+    }
+    if (extraResult.consoleUrl) addLink(extraResult.consoleUrl, '打开抖音小站门户', false);
+    return renderPublishCard(callId, {
+      gameTitle: game.title, platform: id,
+      tone: passed ? 'good' : pending ? 'warn' : 'poor',
+      statusCode: passed ? 'success' : pending ? 'waiting' : 'failure',
+      statusLabel: passed ? '首屏校验通过' : pending ? '首屏校验待完成' : '首屏校验未通过',
+      headline: extraResult.taskId ? `抖音小站 · ${extraResult.taskId}` : '抖音小站首屏样式校验',
+      detail: note || extraResult.message || '',
       actions,
     });
   }
@@ -676,6 +746,9 @@ function buildPublishStateCard(callId, { game, p, loginRes = null, blockedLogin 
     if (isPreview && id === 'bilibili') actions.push(pubBtn(gameKey, id, 'submit', '提交审核', !extraResult.url));
     if (isDyUpload) {
       actions.push(pubBtn(gameKey, id, 'cloud', '查看真机预览码', !extraResult.url));
+      if (extraResult.styleChecks?.status === 'pending' || extraResult.styleChecks?.screenshotError) {
+        actions.push(pubBtn(gameKey, id, 'style_check', '首屏样式复检', false));
+      }
       actions.push(pubBtn(gameKey, id, 'publish', '打开发布页投稿', false));
     }
     if (extraResult.pending && id === 'taptap') actions.push(pubBtn(gameKey, id, 'refresh', '刷新公开状态', !extraResult.url));
@@ -867,6 +940,29 @@ async function publishCardAction(msg, gameKey, platform, cmd) {
     cloud = await worker('douyinCloud', { session, qr: true, refresh: true }, callId);
     const fresh = await readState(false);
     return buildPublishStateCard(callId, { ...fresh, cloud });
+  }
+  if (cmd === 'style_check' && platform === 'douyin') {
+    extraResult = await worker('douyinStyleCheck', { session }, callId);
+    const fresh = await readState(false);
+    return buildPublishStateCard(callId, { ...fresh, extraResult });
+  }
+  if (cmd === 'bili_cloud' && platform === 'bilibili') {
+    cloud = await worker('bilibiliCloud', { session, refresh: true }, callId);
+    const fresh = await readState(false);
+    return buildPublishStateCard(callId, { ...fresh, cloud });
+  }
+  if (cmd === 'logout') {
+    const cur = await readState(false);
+    const ans = await cindy.confirm({
+      body: `退出本机 ${cur.p.name} 官方工具的当前登录账号？退出后可重新扫码或切换其他账号。`,
+      confirmText: '退出登录',
+      ...(mobilePageId && { mobilePageId }),
+    });
+    if (!ans?.ok || !ans.confirmed) throw fail('已取消退出登录。', 'CANCELLED');
+    await worker('logout', { session, platform }, callId);
+    channel.postMessage({ type: 'changed', session });
+    const fresh = await readState(true);
+    return buildPublishStateCard(callId, { ...fresh, note: `已退出 ${cur.p.name} 登录，请点下方按钮登录新账号。` });
   }
   if (cmd === 'resolve_yes' || cmd === 'resolve_no') {
     const succeeded = cmd === 'resolve_yes';
@@ -1311,8 +1407,12 @@ async function tool(msg) {
     return { opened: true, previewRequested:game&&preview||null, game: game && { title: game.title, dir: game.dir } };
   }
   if (msg.tool === 'check_game') {
-    const { guideTopic } = msg.args || {};
-    const res = await worker('check', { session, platform, ...(typeof guideTopic === 'string' && guideTopic.trim() ? { guideTopic: guideTopic.trim() } : {}) }, msg.callId);
+    const { guideTopic, target } = msg.args || {};
+    const res = await worker('check', {
+      session, platform,
+      ...(typeof guideTopic === 'string' && guideTopic.trim() ? { guideTopic: guideTopic.trim() } : {}),
+      ...(typeof target === 'string' && target ? { target } : {}),
+    }, msg.callId);
     const { gameTitle, ...rest } = res;
     return { game: { title: gameTitle || game.title, dir: game.dir }, ...rest };
   }
@@ -1336,7 +1436,7 @@ async function tool(msg) {
       game: state.game,
       checking: state.checking,
       ...(platform==='taptap' && {play:await worker('playStatus',{session,gameKey:state.game?.key},msg.callId).catch(e=>({unavailable:true,message:e.message}))}),
-      platforms: state.platforms.map(({ id, name, tone, headline, detail, account, needsTool, needsUpgrade, termsRequired, agentManagement, applyLink, materials, channel: itchChannel, url, liveUrl, application, consoleUrl, workId, next, alternate, build, issues, notes }) => {
+      platforms: state.platforms.map(({ id, name, tone, headline, detail, account, needsTool, needsUpgrade, termsRequired, agentManagement, applyLink, materials, channel: itchChannel, target: dyTarget, url, liveUrl, application, consoleUrl, workId, next, alternate, build, issues, notes }) => {
         const hasErr = Array.isArray(issues) && issues.some((i) => i.level === 'error');
         const blockingNext = ['login', 'link', 'unknown', 'install', 'upgrade'].includes(next?.kind);
         const needsAccount = ['itch', 'douyin'].includes(id);
@@ -1351,6 +1451,7 @@ async function tool(msg) {
           ...(applyLink ? { applyLink } : {}),
           ...(materials ? { materials } : {}),
           ...(itchChannel ? { channel: itchChannel } : {}),
+          ...(dyTarget ? { target: dyTarget } : {}),
           url,
           ...(liveUrl ? { liveUrl } : {}),
           ...(application ? { application } : {}),
@@ -1360,7 +1461,7 @@ async function tool(msg) {
           readyToPublish,
           ...(canExport ? { canExport: true } : {}),
           nextAction,
-          build: build ? { bytes: build.bytes, createdAt: build.createdAt, direct: Boolean(build.direct), verification: build.verification || null } : null,
+          build: build ? { bytes: build.bytes, createdAt: build.createdAt, direct: Boolean(build.direct), ...(build.target ? { target: build.target } : {}), verification: build.verification || null } : null,
           issues, notes,
         };
       }),
@@ -1375,8 +1476,9 @@ async function tool(msg) {
   }
   if (msg.tool === 'build_platform_package') {
     if (context.workdir_is_read_only) throw fail('当前任务是只读的，不能打包平台版本。');
+    const { target } = msg.args || {};
     try {
-      const res = await worker('build', { session, platform }, msg.callId);
+      const res = await worker('build', { session, platform, ...(typeof target === 'string' && target ? { target } : {}) }, msg.callId);
       const { gameTitle, ...rest } = res;
       channel.postMessage({ type: 'changed', session });
       return { game: { title: gameTitle || game.title, dir: game.dir }, platform, ...rest };
@@ -1404,8 +1506,9 @@ async function tool(msg) {
   }
   if (msg.tool === 'export_platform_package') {
     if (context.workdir_is_read_only) throw fail('当前任务是只读的，不能导出安装包。');
+    const { target } = msg.args || {};
     try {
-      const result = await worker('publishSession', { session, platform, exportOnly: true }, msg.callId);
+      const result = await worker('publishSession', { session, platform, exportOnly: true, ...(typeof target === 'string' && target ? { target } : {}) }, msg.callId);
       channel.postMessage({ type: 'changed', session });
       return { game: { title: game.title, dir: game.dir }, ...result };
     } catch (error) {
@@ -1431,8 +1534,9 @@ async function tool(msg) {
     }
   }
   if (msg.tool === 'publish_game') {
-    const { step, title, visibility, workId, submitForReview } = msg.args || {};
+    const { step, title, visibility, workId, submitForReview, target, version, firstScreen } = msg.args || {};
     if (platform==='taptap' && step==='status') return worker('playStatus',{session,gameKey:game.key},msg.callId);
+    if (step === 'style-check' && platform !== 'douyin') throw fail('style-check 仅适用于抖音小站。', 'BAD_STEP');
     if (context.workdir_is_read_only && step !== 'status') throw fail('当前任务是只读的，不能上传或发布。');
     if(platform==='itch'&&step!=='export'){
       if(step && !['upload','status','publish'].includes(step))throw fail('itch.io 支持 upload、status 和 export。');
@@ -1476,13 +1580,18 @@ async function tool(msg) {
           qrDisplayedInCard:Boolean(qrImage && msg.callId),
         };
       }
+      if(msg.callId){
+        const curState=await worker('state',{session,platform:'bilibili'},msg.callId).catch(()=>null);
+        const curPlat=curState?.platforms?.find((x)=>x.id==='bilibili');
+        if(curState?.game && curPlat) await buildPublishStateCard(msg.callId,{game:curState.game,p:curPlat,cloud:st});
+      }
       return {game:{title:game.title,dir:game.dir},...st};
     }
     if(['bilibili','taptap','douyin'].includes(platform) && step!=='export'){
       const preState=await worker('state',{session,refresh:true,wait:true,platform},msg.callId);
       const prePlat=preState?.platforms?.find((x)=>x.id===platform);
       if(preState?.game && prePlat){
-        if(prePlat.next?.kind==='unknown'){
+        if(prePlat.next?.kind==='unknown' && step!=='style-check'){
           if(msg.callId) await buildPublishStateCard(msg.callId,{game:preState.game,p:prePlat});
           return {
             ok:false, state:'awaiting_user', code:'UNKNOWN_RESULT', execution:'unknown',
@@ -1492,7 +1601,8 @@ async function tool(msg) {
             next:['已在对话发送核对卡片，请先到平台后台确认是否已收到，再点击「后台已收到」或「后台未收到」。'],
           };
         }
-        const staticBlocker = prePlat.next?.kind === 'cindy'
+        const changingTarget = platform === 'douyin' && typeof target === 'string' && target && target !== (prePlat.target || 'mobile');
+        const staticBlocker = step !== 'style-check' && !changingTarget && prePlat.next?.kind === 'cindy'
           && (prePlat.next.task === 'resume' || prePlat.next.task === 'merge' || (prePlat.next.task === 'fix' && prePlat.alternate?.kind !== 'build'));
         if(staticBlocker){
           const code=prePlat.next.task==='resume'?'WORKING':prePlat.next.task==='merge'?'CONFLICT':'HAS_ERRORS';
@@ -1518,7 +1628,7 @@ async function tool(msg) {
             next:['已在对话发送条款确认卡片，请作者用发布账号在 https://play.taptap.com/works 顶部确认条款后点「我已确认，刷新」继续。'],
           };
         }
-        const enforceDirect = platform !== 'douyin' || step === 'publish';
+        const enforceDirect = platform !== 'douyin' || step === 'publish' || step === 'style-check';
         if((prePlat.needsTool || prePlat.needsUpgrade) && enforceDirect){
           const code=prePlat.needsUpgrade?'NEEDS_UPGRADE':'NO_TOOL';
           if(msg.callId) await buildPublishStateCard(msg.callId,{game:preState.game,p:prePlat});
@@ -1634,11 +1744,14 @@ async function tool(msg) {
       result = await worker('publishSession', {
         session, platform, step, title, visibility, workId,
         ...(typeof submitForReview === 'boolean' ? { submitForReview } : {}),
+        ...(typeof target === 'string' && target ? { target } : {}),
+        ...(typeof version === 'string' && version ? { version } : {}),
+        ...(typeof firstScreen === 'string' && firstScreen ? { firstScreen } : {}),
       }, msg.callId);
     }catch(error){
       const code=error.code||'WRITE_RESULT_UNKNOWN';
       const isUnknown=['UNKNOWN_RESULT','WORKER','TIMEOUT','NODE_REQUEST_TIMEOUT'].includes(code);
-      const isKnownBiz=['HAS_ERRORS','NEEDS_PREVIEW','DUPLICATE','BUSY','VISIBILITY','STALE','TERMS_REQUIRED','BLOCKED','NO_LOGIN','NO_TOOL','NEEDS_UPGRADE','WORKING','CONFLICT','UNKNOWN_RESULT','WORKER','TIMEOUT','NODE_REQUEST_TIMEOUT'].includes(code);
+      const isKnownBiz=['HAS_ERRORS','NEEDS_PREVIEW','DUPLICATE','BUSY','VISIBILITY','STALE','TERMS_REQUIRED','BLOCKED','NO_LOGIN','NO_TOOL','NEEDS_UPGRADE','NO_TASK','NO_FILE','BAD_STEP','WORKING','CONFLICT','UNKNOWN_RESULT','WORKER','TIMEOUT','NODE_REQUEST_TIMEOUT'].includes(code);
       if(!isKnownBiz) throw error;
       const finalCode = isUnknown ? 'UNKNOWN_RESULT' : code;
       let verifyUrl = null;
@@ -1665,9 +1778,10 @@ async function tool(msg) {
         ...(error.data?.conflicts?{conflicts:error.data.conflicts}:{}),
         next:[
           isUnknown?`上传结果尚未确认，请先调用 publish_game({ platform: "${platform}", step: "status" }) 或到平台后台核对后再决定是否重试。`
-            :code==='NEEDS_PREVIEW'?(platform==='douyin'?'请先调用 publish_game({ platform: "douyin", step: "upload" }) 上传调试包，再用 step: "status" 扫码真机验收后再投稿。':`请先调用 publish_game({ platform: "${platform}", step: "preview" }) 生成预览链接，作者确认后再提交审核。`)
-              :code==='HAS_ERRORS'?`根据 issues 修复阻断问题后，调用 save_platform_edit 再重新发布。`
-                :`根据 message 处理后重试 publish_game({ platform: "${platform}" })。`,
+            :code==='NO_TASK'?'请先调用 publish_game({ platform: "douyin", step: "upload" }) 上传调试包后再执行首屏样式校验。'
+              :code==='NEEDS_PREVIEW'?(platform==='douyin'?'请先调用 publish_game({ platform: "douyin", step: "upload" }) 上传调试包，再用 step: "status" 扫码真机验收后再投稿。':`请先调用 publish_game({ platform: "${platform}", step: "preview" }) 生成预览链接，作者确认后再提交审核。`)
+                :code==='HAS_ERRORS'?`根据 issues 修复阻断问题后，调用 save_platform_edit 再重新发布。`
+                  :`根据 message 处理后重试 publish_game({ platform: "${platform}" })。`,
         ],
       };
     }

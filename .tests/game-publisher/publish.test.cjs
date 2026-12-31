@@ -4279,3 +4279,291 @@ test('边界防重叠回归：TapTap 同步/评审/回退/状态与 itch 首发�
   assert.equal(itchCall?.params?.listing?.slug,'drift-frame');
   assert.equal(itchRes.structuredContent.materials.shots,2);
 });
+
+test('抖音小站 PC 与双端发布全流程：Godot 拦截、pc_cover 16:9 校验、pack-pc、upload-pc 与 PC ZIP 导出', async () => {
+  const douyin = require('../../game-publisher/platforms/douyin.cjs');
+
+  // 1. 静态规则分端检验：PC/双端拦截 Godot，PC 端不误报移动端专属 .webp 警告
+  const mkPng = (w, h) => {
+    const b = Buffer.alloc(33, 0);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b, 0);
+    b.writeUInt32BE(13, 8);
+    b.write('IHDR', 12, 'ascii');
+    b.writeUInt32BE(w, 16);
+    b.writeUInt32BE(h, 20);
+    return b;
+  };
+  const godotFiles = new Map([
+    ['index.html', Buffer.from('<!doctype html><script>const GODOT_CONFIG = {};</script>')],
+    ['game.pck', Buffer.from('GDPC')],
+    ['sprite.webp', Buffer.from('RIFF')],
+  ]);
+  assert.ok(douyin.checks(godotFiles, { target: 'pc' }).some((i) => i.id === 'pc-godot' && i.level === 'error'));
+  assert.ok(douyin.checks(godotFiles, { target: 'both' }).some((i) => i.id === 'pc-godot' && i.level === 'error'));
+  assert.ok(!douyin.checks(godotFiles, { target: 'mobile' }).some((i) => i.id === 'pc-godot'));
+  assert.ok(!douyin.checks(godotFiles, { target: 'pc' }).some((i) => i.id === 'dy-webp'));
+  assert.ok(douyin.checks(godotFiles, { target: 'mobile' }).some((i) => i.id === 'dy-webp'));
+  assert.ok(douyin.checks(godotFiles, { target: 'both' }).some((i) => i.id === 'dy-webp'));
+
+  // 2. 包体预算分端检验：PC 端允许 60 MB（< 200 MiB），移动端/双端仍严格拦截 > 50 MB
+  assert.equal(douyin.packageChecks({ unpackedBytes: 60 * 1024 * 1024, zipBytes: 60 * 1024 * 1024 }, new Map(), { target: 'pc' }).length, 0);
+  assert.ok(douyin.packageChecks({ unpackedBytes: 60 * 1024 * 1024, zipBytes: 60 * 1024 * 1024 }, new Map(), { target: 'mobile' }).some((i) => i.id === 'zip-size'));
+  assert.ok(douyin.packageChecks({ unpackedBytes: 60 * 1024 * 1024, zipBytes: 60 * 1024 * 1024 }, new Map(), { target: 'both' }).some((i) => i.id === 'zip-size'));
+
+  // 3. pc_cover 绑定与尺寸提示（竖图告警、16:9 横图无告警；非抖音平台拒绝 pc_cover）
+  const portraitFile = path.join(dir, 'portrait-cover.png');
+  const landscapeFile = path.join(dir, 'pc-landscape-cover.png');
+  fs.writeFileSync(portraitFile, mkPng(1080, 1920));
+  fs.writeFileSync(landscapeFile, mkPng(1920, 1080));
+  assert.throws(() => service.setPlatformMaterial(S, { platform: 'bilibili', kind: 'pc_cover', filePath: landscapeFile }), code('BAD_KIND'));
+  const warnPc = service.setPlatformMaterial(S, { platform: 'douyin', kind: 'pc_cover', filePath: portraitFile });
+  assert.equal(warnPc.saved, true);
+  assert.ok(warnPc.warnings.some((w) => /16:9/.test(w)));
+  const okPc = service.setPlatformMaterial(S, { platform: 'douyin', kind: 'pc_cover', filePath: landscapeFile });
+  assert.equal(okPc.warnings.length, 0);
+  const okMob = service.setPlatformMaterial(S, { platform: 'douyin', kind: 'cover', filePath: portraitFile });
+  assert.equal(okMob.warnings.length, 0);
+  const matQuery = service.setPlatformMaterial(S, { platform: 'douyin' });
+  assert.equal(matQuery.cover.saved, true);
+  assert.equal(matQuery.pcCover.saved, true);
+
+  // 工作台 UI materials() 也支持读写抖音 pc_cover
+  const fakeJpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(32, 0x11), Buffer.from([0xff, 0xd9])]);
+  const uiSaved = service.materials(S, { gameKey: service.current(S).key, platform: 'douyin', kind: 'pc_cover', image: `data:image/jpeg;base64,${fakeJpg.toString('base64')}` });
+  assert.equal(uiSaved.saved, true);
+  const uiRead = service.materials(S, { gameKey: service.current(S).key, platform: 'douyin' });
+  assert.ok(uiRead.pc_cover?.startsWith('data:image/jpeg;base64,'));
+
+  // 4. PC 单端构建（pack-pc）与上传（upload-pc），并解析 style_checks 回执与下一步指引
+  setMode({
+    'douyin-interact-bridge-cli': {
+      taskId: 'dy-pc-99',
+      version: 'v3',
+      uploadExtra: {
+        style_checks: { status: 'pending', screenshot_error: 'headless capture timeout', warnings: ['建议提高首屏对比度'] },
+      },
+    },
+  });
+  const pcBuild = await service.build(S, 'douyin', undefined, { target: 'pc' });
+  assert.equal(pcBuild.target, 'pc');
+  assert.ok(pcBuild.pcPackagePath && fs.existsSync(pcBuild.pcPackagePath));
+  assert.ok(calls().some((c) => c.name === 'douyin-interact-bridge-cli' && c.args[0] === 'pack-pc'));
+
+  const pcUp = await service.publishSession(S, { platform: 'douyin', step: 'upload', target: 'pc' });
+  assert.equal(pcUp.ok, true);
+  assert.equal(pcUp.workId, 'dy-pc-99');
+  assert.equal(pcUp.version, 'v3');
+  assert.equal(pcUp.styleChecks?.status, 'pending');
+  assert.equal(pcUp.styleChecks?.screenshotError, 'headless capture timeout');
+  assert.match(pcUp.nextStepHint || '', /style-check/);
+  const upPcCall = calls().find((c) => c.name === 'douyin-interact-bridge-cli' && c.args[0] === 'upload-pc');
+  assert.ok(upPcCall, 'PC 端上传必须调用 upload-pc');
+  assert.ok(upPcCall.args.includes('--pc-package'));
+  assert.ok(upPcCall.args.includes('--pc-cover'));
+  assert.ok(!upPcCall.args.includes('--mobile-package'));
+
+  // 5. 双端构建（pack + pack-pc）与双端上传（upload-pc 同时带 --pc-package / --mobile-package / --pc-cover / --cover）
+  fs.rmSync(path.join(fakeHome, 'calls.log'), { force: true });
+  const bothUp = await service.publishSession(S, { platform: 'douyin', step: 'upload', target: 'both' });
+  assert.equal(bothUp.ok, true);
+  const dyCalls = calls().filter((c) => c.name === 'douyin-interact-bridge-cli');
+  assert.ok(dyCalls.some((c) => c.args[0] === 'pack'));
+  assert.ok(dyCalls.some((c) => c.args[0] === 'pack-pc'));
+  const bothUploadCall = dyCalls.find((c) => c.args[0] === 'upload-pc');
+  assert.ok(bothUploadCall.args.includes('--pc-package'));
+  assert.ok(bothUploadCall.args.includes('--mobile-package'));
+  assert.ok(bothUploadCall.args.includes('--pc-cover'));
+  assert.ok(bothUploadCall.args.includes('--cover'));
+
+  // 6. 仅导出 PC ZIP（exportOnly + target=pc）走 pack-pc 导出
+  const expPc = await service.publishSession(S, { platform: 'douyin', exportOnly: true, target: 'pc' });
+  assert.equal(expPc.ok, true);
+  assert.equal(expPc.mode, 'export');
+  assert.equal(expPc.target, 'pc');
+  assert.ok(expPc.file && fs.existsSync(expPc.file));
+});
+
+test('抖音小站首屏样式复检（style-check）、open 直链兜底、草稿暴露与对话卡片联动', async () => {
+  // 1. 未绑定任务时直接调 style-check 返回 NO_TASK
+  await assert.rejects(() => service.douyinStyleCheck(S, {}), code('NO_TASK'));
+
+  // 2. 未绑定任务但云端有未投稿草稿时，douyinCloud 暴露 draftTaskId
+  setMode({
+    'douyin-interact-bridge-cli': {
+      tasks: [
+        { task_id: 'dy-draft-7', title: '未投稿草稿', stage_text: '处理成功', publish_status_text: '未投稿' },
+      ],
+    },
+  });
+  const unboundCloud = await service.douyinCloud(S, { refresh: true });
+  assert.equal(unboundCloud.state, 'ready');
+  assert.equal(unboundCloud.taskId, null);
+  assert.equal(unboundCloud.draftTaskId, 'dy-draft-7');
+
+  // 3. 绑定任务且 status 缺少 url、带 style_checks pending 时：自动调 open --no-open 补直链并解析 styleChecks
+  service.saveSettings(S, 'douyin', { workId: 'dy-task-55' });
+  setMode({
+    'douyin-interact-bridge-cli': {
+      taskId: 'dy-task-55',
+      statusOmitUrl: true,
+      openUrl: 'https://creator.douyin.com/doubridge/direct/dy-task-55',
+      styleChecks: { status: 'pending', screenshot_error: 'timeout' },
+    },
+  });
+  const boundCloud = await service.douyinCloud(S, { refresh: true });
+  assert.equal(boundCloud.current.url, 'https://creator.douyin.com/doubridge/direct/dy-task-55');
+  assert.equal(boundCloud.current.styleChecks?.status, 'pending');
+  assert.equal(boundCloud.current.styleChecks?.screenshotError, 'timeout');
+  const openCall = calls().find((c) => c.name === 'douyin-interact-bridge-cli' && c.args[0] === 'open');
+  assert.ok(openCall && openCall.args.includes('--no-open') && openCall.args.includes('dy-task-55'));
+
+  // 4. 调用 publishSession(step='style-check') 带首屏截图直接续跑（不重传包）
+  const shotFile = path.join(dir, 'first-screen.png');
+  fs.writeFileSync(shotFile, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]));
+  fs.rmSync(path.join(fakeHome, 'calls.log'), { force: true });
+  const scRes = await service.publishSession(S, { platform: 'douyin', step: 'style-check', target: 'pc', firstScreen: 'first-screen.png', version: 'v3' });
+  assert.equal(scRes.ok, true);
+  assert.equal(scRes.mode, 'style-check');
+  assert.equal(scRes.taskId, 'dy-task-55');
+  assert.equal(scRes.styleChecks?.status, 'passed');
+  const scCall = calls().find((c) => c.name === 'douyin-interact-bridge-cli' && c.args[0] === 'style-check');
+  assert.ok(scCall && scCall.args.includes('--platform') && scCall.args.includes('pc') && scCall.args.includes('--first-screen') && scCall.args.includes('--version'));
+  assert.ok(!calls().some((c) => ['upload', 'upload-pc'].includes(c.args[0])), 'style-check 不应重新上传包体');
+
+  // 5. main.js 对话卡片联动：上传待复检卡片含 style_check 按钮，点击走 douyinStyleCheck（保留 120s timeoutMs 钳制与 maxTotalMs: 180000）
+  const mainSrc = fs.readFileSync(path.join(__dirname, '../../game-publisher/main.js'), 'utf8');
+  const gameKey = '0123456789abcdef';
+  const sentCards = [];
+  const rpcCalls = [];
+  const { tool, trialAction } = require('node:vm').runInNewContext(mainSrc + '\n;({tool,trialAction})', {
+    cindy: {
+      onHostMessage() {},
+      send(m) { if (m.type === 'card-update') sentCards.push(m); },
+      confirm: async () => ({ ok: true, confirmed: true }),
+      request: async () => ({ ok: true, context: { uiLocale: 'zh-CN', theme: 'light' } }),
+      node: {
+        request: async ({ method, params, timeoutMs, maxTotalMs }) => {
+          rpcCalls.push({ method, params, timeoutMs, maxTotalMs });
+          if (method === 'state') {
+            return { ok: true, result: { ok: true, value: { game: { key: gameKey, title: '街区甩尾', dir }, platforms: [{ id: 'douyin', name: '抖音小站', tone: 'ready', headline: '可上传', account: '抖音创作者', needsTool: false, target: 'pc', consoleUrl: 'https://creator.douyin.com/doubridge', next: { kind: 'action', step: 'upload', label: '上传 PC 版到抖音小站' }, issues: [] }] } } };
+          }
+          if (method === 'publishSession' && params.step === 'upload') {
+            return { ok: true, result: { ok: true, value: { ok: true, mode: 'upload', step: 'upload', platform: 'douyin', workId: 'dy-task-55', styleChecks: { status: 'pending', screenshotError: 'timeout' }, summary: '首屏待复检' } } };
+          }
+          if (method === 'publishSession' && params.step === 'style-check') {
+            return { ok: true, result: { ok: false, code: 'NO_TASK', message: '还没有绑定抖音小站任务。' } };
+          }
+          if (method === 'douyinStyleCheck') {
+            return { ok: true, result: { ok: true, value: { ok: true, mode: 'style-check', platform: 'douyin', taskId: 'dy-task-55', styleChecks: { status: 'passed', warnings: [] }, consoleUrl: 'https://creator.douyin.com/doubridge', message: '首屏样式校验已通过' } } };
+          }
+          throw new Error(`Unexpected RPC: ${method}`);
+        },
+      },
+    },
+    crypto: require('node:crypto'),
+    BroadcastChannel: class { postMessage() {} },
+    setTimeout() {},
+  });
+
+  await tool({ tool: 'publish_game', callId: 'dy-c1', args: { platform: 'douyin', step: 'upload', target: 'pc', session_context: { session_id: S, workdir_is_local: true, workdir: dir } } });
+  assert.ok(sentCards.at(-1).html.includes(`pub:${gameKey}:douyin:style_check`), '上传待复检卡片应包含首屏样式复检按钮');
+
+  await trialAction({ sessionId: S, callId: 'dy-c1', clickId: 'clk-sc', actionId: `pub:${gameKey}:douyin:style_check` });
+  const scRpc = rpcCalls.find((c) => c.method === 'douyinStyleCheck');
+  assert.ok(scRpc);
+  assert.equal(scRpc.timeoutMs, 120_000, '须保留宿主 120s timeoutMs 钳制');
+  assert.equal(scRpc.maxTotalMs, 180_000, 'douyinStyleCheck 应通过 maxTotalMs 申请 180s 总预算');
+  assert.ok(sentCards.at(-1).html.includes('首屏校验通过'));
+
+  const noTaskRes = await tool({ tool: 'publish_game', callId: 'dy-c2', args: { platform: 'douyin', step: 'style-check', session_context: { session_id: S, workdir_is_local: true, workdir: dir } } });
+  assert.equal(noTaskRes.ok, false);
+  assert.equal(noTaskRes.code, 'NO_TASK');
+  assert.equal(noTaskRes.execution, 'not_executed');
+});
+
+test('B 站云端作品/审核回执/只读通知/绑定视频与跨平台退出登录回归', async () => {
+  // 1. B 站 bilibiliCloud / platformStatus('bilibili')：拉取 mylist + review-info + notify --peek + video list
+  service.saveSettings(S, 'bilibili', { workId: 'T100' });
+  fs.rmSync(path.join(fakeHome, 'calls.log'), { force: true });
+  const biliStatus = await service.platformStatus(S, 'bilibili');
+  assert.equal(biliStatus.state, 'ready');
+  assert.equal(biliStatus.workId, 'T100');
+  assert.equal(biliStatus.currentWork?.id, 'T100');
+  assert.equal(biliStatus.currentWork?.status, '审核中');
+  assert.equal(biliStatus.reviewInfo?.result, '已驳回');
+  assert.match(biliStatus.reviewInfo?.reason || '', /封面含外链文字/);
+  assert.equal(biliStatus.notifications?.length, 1);
+  assert.equal(biliStatus.boundVideos?.length, 1);
+  assert.equal(biliStatus.boundVideos[0].bvid, 'BV1xx411c7mD');
+
+  // 强校验：notify 必须带 --peek（绝不清空未读游标）
+  const toyCalls = calls().filter((c) => c.name === 'toy');
+  const notifyCall = toyCalls.find((c) => c.args[0] === 'notify');
+  assert.ok(notifyCall && notifyCall.args.includes('--peek'), 'toy notify 必须传 --peek 以免清空未读通知');
+  assert.ok(toyCalls.some((c) => c.args[0] === 'mylist'));
+  assert.ok(toyCalls.some((c) => c.args[0] === 'review-info' && c.args.includes('T100')));
+  assert.ok(toyCalls.some((c) => c.args[0] === 'video' && c.args[1] === 'list' && c.args[2] === 'T100'));
+
+  // 2. 跨平台 logoutPlatform（bilibili & douyin）执行 logout --json 并清理登录缓存
+  await service.status('bilibili', true, dir);
+  const outBili = await service.logoutPlatform(S, 'bilibili');
+  assert.equal(outBili.ok, true);
+  assert.equal(outBili.loggedOut, true);
+  assert.ok(calls().some((c) => c.name === 'toy' && c.args[0] === 'logout'));
+
+  const outDy = await service.logoutPlatform(S, 'douyin');
+  assert.equal(outDy.ok, true);
+  assert.ok(calls().some((c) => c.name === 'douyin-interact-bridge-cli' && c.args[0] === 'logout'));
+
+  // 3. main.js B 站 step=status 发送云端状态卡片，且 pub:...:logout 取消确认时不调用 logout
+  const mainSrc = fs.readFileSync(path.join(__dirname, '../../game-publisher/main.js'), 'utf8');
+  const gameKey = '0123456789abcdef';
+  const sentCards = [];
+  const rpcCalls = [];
+  let confirmReply = false;
+  const { tool, trialAction } = require('node:vm').runInNewContext(mainSrc + '\n;({tool,trialAction})', {
+    cindy: {
+      onHostMessage() {},
+      send(m) { if (m.type === 'card-update') sentCards.push(m); },
+      confirm: async () => ({ ok: true, confirmed: confirmReply }),
+      request: async () => ({ ok: true, context: { uiLocale: 'zh-CN', theme: 'light' } }),
+      node: {
+        request: async ({ method, params }) => {
+          rpcCalls.push({ method, params });
+          if (method === 'state') {
+            return { ok: true, result: { ok: true, value: { game: { key: gameKey, title: '街区甩尾', dir }, platforms: [{ id: 'bilibili', name: 'B 站', tone: 'ready', headline: '可发布', account: 'UP主', needsTool: false, consoleUrl: 'https://www.bilibili.com/toy/publish', next: { kind: 'action', step: 'preview', label: '生成预览' }, issues: [] }] } } };
+          }
+          if (method === 'platformStatus' || method === 'bilibiliCloud') {
+            return { ok: true, result: { ok: true, value: biliStatus } };
+          }
+          if (method === 'logout') {
+            return { ok: true, result: { ok: true, value: { ok: true, platform: params.platform, loggedOut: true } } };
+          }
+          throw new Error(`Unexpected RPC: ${method}`);
+        },
+      },
+    },
+    crypto: require('node:crypto'),
+    BroadcastChannel: class { postMessage() {} },
+    setTimeout() {},
+  });
+
+  const stRes = await tool({ tool: 'publish_game', callId: 'bili-st-1', args: { platform: 'bilibili', step: 'status', session_context: { session_id: S, workdir_is_local: true, workdir: dir } } });
+  assert.equal(stRes.state, 'ready');
+  assert.equal(stRes.reviewInfo.result, '已驳回');
+  assert.ok(sentCards.at(-1).html.includes('封面含外链文字'), 'B 站云端卡片应显示审核回执原因');
+  assert.ok(sentCards.at(-1).html.includes('已绑定视频 1 个'));
+  assert.ok(sentCards.at(-1).html.includes(`pub:${gameKey}:bilibili:bili_cloud`));
+
+  // 点击刷新按钮走 bilibiliCloud
+  await trialAction({ sessionId: S, callId: 'bili-st-1', clickId: 'clk-bc', actionId: `pub:${gameKey}:bilibili:bili_cloud` });
+  assert.ok(rpcCalls.some((c) => c.method === 'bilibiliCloud'));
+
+  // 点击 logout 取消确认不执行，确认后才执行 logout RPC
+  confirmReply = false;
+  await trialAction({ sessionId: S, callId: 'bili-st-1', clickId: 'clk-lo-no', actionId: `pub:${gameKey}:bilibili:logout` });
+  assert.ok(!rpcCalls.some((c) => c.method === 'logout'), '取消确认时不得退出登录');
+  confirmReply = true;
+  await trialAction({ sessionId: S, callId: 'bili-st-1', clickId: 'clk-lo-yes', actionId: `pub:${gameKey}:bilibili:logout` });
+  assert.ok(rpcCalls.some((c) => c.method === 'logout' && c.params.platform === 'bilibili'));
+});

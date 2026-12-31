@@ -615,12 +615,23 @@ function douyinCloudPanel({ compact = false, inDetail = false } = {}) {
       cur.publishStatus ? ['投稿状态', cur.publishStatus] : null,
       cur.version ? ['当前版本', cur.version] : null,
     ].filter(Boolean);
+    const sc = cur.styleChecks;
+    const styleLine = sc?.screenshotError ? '首屏截图采集异常，可点「首屏样式复检」续跑审核（无需重传）。'
+      : sc?.status === 'pending' ? '首屏样式审核仍在等待中，可点「首屏样式复检」续跑。'
+        : sc?.warnings?.length ? `首屏样式提醒：${sc.warnings[0]}` : '';
     nodes.push(el('div', { class: 'dy-cloud-card' },
       el('div', { class: 'dy-cloud-meta' }, ...meta.map(([k, v]) => el('span', {}, `${k}：`, el('b', {}, v)))),
       cur.failReason ? el('p', { class: 'dy-fail' }, `处理失败原因：${cur.failReason}`) : '',
+      styleLine ? el('p', { class: sc?.screenshotError ? 'dy-fail' : 'soft' }, styleLine) : '',
       c.statusError ? el('p', { class: 'soft' }, c.statusError) : '',
       el('div', { class: 'actions' },
         button(c.loadingQr ? '正在生成预览码…' : c.qrImage ? '重新生成预览码' : '生成抖音 App 真机预览码', () => loadDouyinCloud({ qr: true, notify: true }), { kind: 'primary' }),
+        !cur.published ? button('首屏样式复检', () => attempt(null, async () => {
+          const res = await call('douyinStyleCheck', {}, { timeout: 190_000 });
+          toast(res?.message || '首屏样式校验已完成。');
+          douyinCloud = null;
+          loadDouyinCloud({ refresh: true });
+        })) : '',
         cur.url ? el('a', { class: 'button', href: cur.url, rel: 'noopener noreferrer' }, '打开作品页 ↗') : ''),
       (c.qrImage || c.qrCode) ? el('div', { class: 'dy-qr-box' },
         c.qrImage ? el('img', { src: c.qrImage, alt: '抖音 App 真机预览二维码' }) : qrCode(c.qrCode),

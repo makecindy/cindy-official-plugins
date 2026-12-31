@@ -185,9 +185,10 @@ class Service {
     return platform.transform(files).files;
   }
 
-  analyse(game, id) {
+  analyse(game, id, opts = {}) {
     const platform = this.platform(id);
-    const sign = this.sign(game, id);
+    const target = id === 'douyin' ? platform.normalizeTarget?.(opts.target || V.readConfig(game).platforms?.douyin?.target) : null;
+    const sign = `${this.sign(game, id)}${target ? `:${target}` : ''}`;
     const cacheId = `${game.key}/${id}`;
     const hit = this.analyses.get(cacheId);
     if (hit?.sign === sign) return hit.value;
@@ -197,12 +198,12 @@ class Service {
     const work=V.workDir(game,id);
     const working=fs.existsSync(work);
     const transformed = platform.transform(working?F.readTree(work):composed.files);
-    const issues = [...C.commonChecks(transformed.files, { offline: platform.offline, allowExternal: platform.allowExternal }), ...platform.checks(transformed.files)];
+    const issues = [...C.commonChecks(transformed.files, { offline: platform.offline, allowExternal: platform.allowExternal }), ...platform.checks(transformed.files, target ? { target } : undefined)];
     const metrics=diagnostics.measure(transformed.files,id,issues);
     issues.push(...(platform.afterChecks?.(issues) || []));
     const value = {
       metrics, files: transformed.files, conflicts: composed.conflicts, merged: composed.merged, notes: transformed.notes,
-      working, issues, sourceHash, packageHash: F.fingerprint(transformed.files),
+      working, issues, sourceHash, packageHash: F.fingerprint(transformed.files), ...(target ? { target } : {}),
     };
     this.analyses.set(cacheId, { sign, value });
     return value;
@@ -279,7 +280,7 @@ class Service {
     const title = this.title(game, platform.id);
     const fields = platform.fields(config, title);
     const shown = config.title || title;
-    const key = F.sha(JSON.stringify([shown, config.visibility || '', config.workId || '', config.submitReview || '']));
+    const key = F.sha(JSON.stringify([shown, config.visibility || '', config.workId || '', config.submitReview || '', config.target || '']));
     return { config, title: shown, fields, key };
   }
 
@@ -307,22 +308,26 @@ class Service {
     return build.kind === 'zip' ? F.sha(fs.readFileSync(build.path)) : F.fingerprint(F.readTree(build.path));
   }
 
-  async build(session, id, gameKey) {
+  async build(session, id, gameKey, opts = {}) {
     const game = this.requireGame(session, gameKey);
     const platform = this.platform(id);
+    if (id === 'douyin' && typeof opts?.target === 'string' && opts.target.trim()) {
+      this.saveSettings(session, 'douyin', { target: opts.target.trim() });
+    }
     const lock = `${game.key}/${id}`;
     if (this.building.has(lock) || this.running.has(lock)) throw new UserError('正在处理这个平台，请稍等。', 'BUSY');
     if (id==='taptap') this.play.assertPublishable(game);
     this.building.set(lock, true);
     try {
       this.forget(game, id);
-      const plan = this.analyse(game, id);
+      const { config, title } = this.settings(game, platform);
+      const dyTarget = id === 'douyin' ? platform.normalizeTarget?.(opts?.target || config.target) : null;
+      const plan = this.analyse(game, id, dyTarget ? { target: dyTarget } : {});
       this.assertReady(platform, plan);
       const status = await this.status(id, true, game.dir);
       if (!status.installed && !platform.toolOptional) throw new UserError(`还没有安装${platform.toolName}。`, 'NO_TOOL');
       const buildId = `${new Date(this.now()).toISOString().replace(/\D/g, '').slice(0, 14)}-${crypto.randomBytes(3).toString('hex')}`;
       const dir = this.buildDir(game, id, buildId);
-      const { title } = this.settings(game, platform);
       let target;
       if (platform.packageKind === 'zip') {
         const name = title.replace(/[\\/:*?"<>|\u0000-\u001f.]/g, ' ').trim().replace(/\s+/g, '-').slice(0, 40) || 'game';
@@ -340,16 +345,18 @@ class Service {
         : platform.id === 'douyin' ? createZip(plan.files).length : null;
       const build = {
         id: buildId, kind: platform.packageKind, path: target, sourceHash: plan.sourceHash, contentHash: plan.packageHash,
-        bytes: zipBytes ?? unpackedBytes, unpackedBytes, ...(zipBytes != null ? { zipBytes } : {}), files: plan.files.size, createdAt: new Date(this.now()).toISOString(),
+        bytes: zipBytes ?? unpackedBytes, unpackedBytes, ...(zipBytes != null ? { zipBytes } : {}), ...(dyTarget ? { target: dyTarget } : {}), files: plan.files.size, createdAt: new Date(this.now()).toISOString(),
       };
       build.hash = this.packageHash(build);
-      const issues = platform.packageChecks?.(build, plan.files) || [];
+      const issues = platform.packageChecks?.(build, plan.files, dyTarget ? { target: dyTarget } : undefined) || [];
       if (!errorsIn(issues).length && platform.verify) {
-        const verified = await platform.verify({ tool: status.tool, pkg: build, cwd: game.dir });
+        const verified = await platform.verify({ tool: status.tool, pkg: build, cwd: game.dir, ...(dyTarget ? { target: dyTarget } : {}) });
         issues.push(...verified.issues);
         const verifiedDirect = platform.toolOptional ? Boolean(verified.direct) : verified.direct !== false;
         build.direct = Boolean(verifiedDirect && errorsIn(issues).length === 0 && status.installed && status.loggedIn === true && !status.blocked);
         if(id==='taptap') build.snapshot=Play.snap(verified.snapshot);
+        if (verified.pcPackagePath) build.pcPackagePath = verified.pcPackagePath;
+        if (verified.mobilePackagePath) build.mobilePackagePath = verified.mobilePackagePath;
         build.verification = verified.verification || 'unconfirmed';
         if (verified.needsUpgrade) build.needsUpgrade = true;
       } else if (!errorsIn(issues).length && !platform.toolOptional) {
@@ -371,6 +378,8 @@ class Service {
         bytes: build.bytes,
         unpackedBytes: build.unpackedBytes,
         ...(build.zipBytes != null ? { zipBytes: build.zipBytes } : {}),
+        ...(build.target ? { target: build.target } : {}),
+        ...(build.pcPackagePath ? { pcPackagePath: build.pcPackagePath } : {}),
         ...(build.needsUpgrade ? { needsUpgrade: true } : {}),
         files: build.files,
         verification: build.verification || null,
@@ -393,6 +402,7 @@ class Service {
     if(plan.working||plan.conflicts.length)return null;
     const build = this.record(game).platforms[platform.id]?.build;
     if (!build) return null;
+    if (platform.id === 'douyin' && (build.target || 'mobile') !== (plan.target || 'mobile')) return null;
     const buildErrors = errorsIn(build.issues || []);
     if (buildErrors.length && buildErrors.every(isCliUpdateError)) return null;
     return build.sourceHash === plan.sourceHash && build.contentHash === plan.packageHash ? build : null;
@@ -503,8 +513,9 @@ class Service {
     }));
     if (platform.stateFiles.length) for (const name of platform.stateFiles) V.loadState(game, id, build.path, name);
     const coverPath = this.materialFile(game, id, 'cover');
+    const pcCoverPath = this.materialFile(game, id, 'pc_cover');
     const iconPath = this.materialFile(game, id, 'icon');
-    const command = step.command({ config, pkg: build, title, info: status.info, cwd: game.dir, coverPath, iconPath });
+    const command = step.command({ config, pkg: build, title, info: status.info, cwd: game.dir, coverPath, pcCoverPath, iconPath });
     const job = this.execute({ game, platform, step, build, attemptId, command, tool: status.tool, openBrowser });
     this.running.set(lock, { step: stepId, label: step.label, since: this.now(), job });
     job.finally(() => this.running.delete(lock));
@@ -653,7 +664,7 @@ class Service {
     return { file: target, bytes: build.bytes };
   }
 
-  async publishSession(session, { platform: id, step, title, visibility, workId, submitForReview, exportOnly, gameKey } = {}, prepareOnly = false) {
+  async publishSession(session, { platform: id, step, title, visibility, workId, submitForReview, target, version, firstScreen, exportOnly, gameKey } = {}, prepareOnly = false) {
     const game = this.requireGame(session,gameKey);
     const platform = this.platform(id);
     if (id==='itch') {
@@ -664,8 +675,12 @@ class Service {
     if (typeof title === 'string' && title.trim()) patch.title = title;
     if (typeof visibility === 'string' && visibility.trim()) patch.visibility = visibility;
     if (typeof workId === 'string' && workId.trim()) patch.workId = workId;
+    if (id === 'douyin' && typeof target === 'string' && target.trim()) patch.target = target.trim();
     if (id === 'taptap' && typeof submitForReview === 'boolean') patch.submitReview = submitForReview ? 'review' : 'community';
     if (Object.keys(patch).length) this.saveSettings(session, id, patch);
+    if (id === 'douyin' && step === 'style-check') {
+      return this.douyinStyleCheck(session, { workId, target, version, firstScreen });
+    }
     if (exportOnly || step === 'export') {
       if (id === 'bilibili') {
         this.forget(game, id);
@@ -675,9 +690,46 @@ class Service {
       }
       if (id === 'douyin') {
         this.forget(game, id);
-        const plan = this.analyse(game, id);
+        const dyTarget = platform.normalizeTarget(target || V.readConfig(game).platforms?.douyin?.target);
+        const plan = this.analyse(game, id, { target: dyTarget });
+        if (dyTarget === 'pc' || dyTarget === 'both') {
+          this.assertReady(platform, plan);
+          let b = this.freshBuild(game, platform, plan);
+          const st = await this.status('douyin', true, game.dir);
+          if (st.installed && (!b || !b.pcPackagePath || !fs.existsSync(b.pcPackagePath))) {
+            const built = await this.build(session, 'douyin', game.key, { target: dyTarget });
+            if (!built.ok) throw Object.assign(new UserError(`打包检查未通过：${errorsIn(built.issues).map((i) => i.title).join('；')}`, 'HAS_ERRORS'), { data: { issues: built.issues } });
+            b = this.freshBuild(game, platform, this.analyse(game, id, { target: dyTarget }));
+          }
+          if (b?.pcPackagePath && fs.existsSync(b.pcPackagePath)) {
+            const folder = path.join(V.publishDir(game), 'exports');
+            fs.mkdirSync(folder, { recursive: true });
+            const safeTitle = this.settings(game, platform).title.replace(/[\\/:*?"<>|\u0000-\u001f.]/g, ' ').trim().replace(/\s+/g, '-').slice(0, 40) || 'game';
+            const pcOut = path.join(folder, `Douyin-PC-${safeTitle}.zip`);
+            fs.copyFileSync(b.pcPackagePath, pcOut);
+            let mobileOut = null;
+            if (dyTarget === 'both') {
+              if (b.mobilePackagePath && fs.existsSync(b.mobilePackagePath)) {
+                mobileOut = path.join(folder, `Douyin-${safeTitle}.zip`);
+                fs.copyFileSync(b.mobilePackagePath, mobileOut);
+              } else {
+                mobileOut = this.exportLocalZip(session, 'douyin', game.key, plan.packageHash).file;
+              }
+            }
+            this.open(pcOut);
+            return {
+              ok: true, mode: 'export', platform: id, target: dyTarget,
+              file: pcOut, bytes: fs.statSync(pcOut).size,
+              ...(mobileOut ? { mobileFile: mobileOut } : {}),
+              consoleUrl: platform.consoleUrl,
+              message: dyTarget === 'both'
+                ? '已导出抖音小站 PC 源包与移动端 ZIP 到本机，可直接前往抖音小站门户手动上传。'
+                : '已通过官方 pack-pc 校验并导出抖音小站 PC 源包 ZIP 到本机，可直接前往抖音小站门户手动上传。',
+            };
+          }
+        }
         const exported = this.exportLocalZip(session, 'douyin', game.key, plan.packageHash);
-        return { ok: true, mode: 'export', platform: id, ...exported, consoleUrl: platform.consoleUrl, message: '已导出抖音小站合规 ZIP 到本机，可直接前往抖音小站门户手动上传。' };
+        return { ok: true, mode: 'export', platform: id, target: dyTarget, ...exported, consoleUrl: platform.consoleUrl, message: '已导出抖音小站合规 ZIP 到本机，可直接前往抖音小站门户手动上传。' };
       }
       if (id !== 'xiaohongshu') throw new UserError(`${platform.name}不支持导出本地 ZIP。`, 'BAD_STEP');
       this.forget(game, id);
@@ -800,6 +852,8 @@ class Service {
     if (!outcome) {
       return { ok: true, mode: 'upload', platform: id, step: stepId, state: 'running', execution: 'unknown', message: '仍在上传中，稍后调用 get_publish_status 查看结果。', consoleUrl: platform.consoleUrl || null, next: currentView.next };
     }
+    const dyStyle = outcome.receipt?.styleChecks || null;
+    const dyNeedStyle = Boolean(id === 'douyin' && stepId === 'upload' && outcome.state === 'done' && (dyStyle?.status === 'pending' || dyStyle?.screenshotError));
     return {
       ok: outcome.state === 'done',
       mode: 'upload',
@@ -814,13 +868,21 @@ class Service {
       ...(outcome.receipt?.application ? { application: outcome.receipt.application } : {}),
       ...(outcome.receipt?.submittedForReview ? { submittedForReview: true } : {}),
       workId: outcome.receipt?.workId || currentView.workId || null,
+      ...(outcome.receipt?.version ? { version: outcome.receipt.version } : {}),
+      ...(dyStyle ? { styleChecks: dyStyle } : {}),
+      ...(outcome.receipt?.coverUri ? { coverUri: outcome.receipt.coverUri } : {}),
+      ...(outcome.receipt?.pcCoverUri ? { pcCoverUri: outcome.receipt.pcCoverUri } : {}),
       ...(outcome.receipt?.fileId ? { fileId: outcome.receipt.fileId } : {}),
       pending: Boolean(outcome.receipt?.pending),
       summary: outcome.receipt?.summary || null,
       message: outcome.message || null,
       consoleUrl: platform.consoleUrl || null,
       ...(id === 'douyin' && stepId === 'upload' && outcome.state === 'done'
-        ? { nextStepHint: '可调用 publish_game({ platform: "douyin", step: "status" }) 获取云端处理进度与抖音 App 真机预览二维码；验收后调用 step: "publish" 打开投稿页。' }
+        ? {
+          nextStepHint: dyNeedStyle
+            ? '首屏样式审核仍在处理或自动截图未完成，可调用 publish_game({ platform: "douyin", step: "style-check" }) 续审（不重传包），或直接调 step: "status" 获取真机码并在投稿页补图。'
+            : '可调用 publish_game({ platform: "douyin", step: "status" }) 获取云端处理进度与抖音 App 真机预览二维码；验收后调用 step: "publish" 打开投稿页。',
+        }
         : {}),
       next: currentView.next,
     };
@@ -845,20 +907,21 @@ class Service {
       };
     }
     if (id === 'bilibili') {
-      await this.status('bilibili', true, game.dir);
+      const cloud = await this.bilibiliCloud(session, { refresh: true });
       const v = this.view(game, platform);
       const latest = this.attempts(game, 'bilibili').at(-1) || null;
       return {
-        ok: true,
+        ok: cloud.state === 'ready',
         mode: 'status',
         platform: 'bilibili',
+        ...cloud,
         headline: v.headline,
-        detail: v.detail || null,
-        account: v.account,
+        detail: v.detail || cloud.message || null,
+        account: v.account || cloud.account || null,
         needsTool: v.needsTool,
         needsUpgrade: v.needsUpgrade,
-        workId: v.workId,
-        url: v.url || null,
+        workId: v.workId || cloud.workId || null,
+        url: cloud.currentWork?.url || v.url || null,
         materials: v.materials,
         latestAttempt: latest ? {
           step: latest.step,
@@ -933,7 +996,7 @@ class Service {
     return { ...result, issues: this.analyse(game, id).issues };
   }
 
-  check(session, id) {
+  check(session, id, opts = {}) {
     const game = this.requireGame(session);
     this.forget(game, id || 'original');
     if (!id || id === 'original') {
@@ -941,14 +1004,15 @@ class Service {
       return { gameTitle: this.title(game), issues: C.commonChecks(files), bytes: C.totalBytes(files), files: files.size };
     }
     const platform = this.platform(id);
-    const plan = this.analyse(game, id);
+    const dyTarget = id === 'douyin' && typeof opts?.target === 'string' && opts.target.trim() ? platform.normalizeTarget(opts.target.trim()) : null;
+    const plan = this.analyse(game, id, dyTarget ? { target: dyTarget } : {});
     const build=this.freshBuild(game,platform,plan);
     const issues=[...(build?.issues||[]),...plan.issues];
     const gameTitle = this.title(game, id);
-    if(plan.working)return {gameTitle,issues,notes:plan.notes,bytes:C.totalBytes(plan.files),files:plan.files.size,unsaved:true};
+    if(plan.working)return {gameTitle,issues,notes:plan.notes,bytes:C.totalBytes(plan.files),files:plan.files.size,unsaved:true,...(plan.target?{target:plan.target}:{})};
     if (plan.conflicts.length) issues.unshift(C.issue('error', 'conflict', '游戏更新和平台改动有冲突', plan.conflicts.join('、')));
     const listingBrief=id==='itch'?require('./itch-listing.cjs').listingBrief(this.previewOriginal(game)):undefined;
-    return { gameTitle, issues, notes: plan.notes, bytes: C.totalBytes(plan.files), files: plan.files.size, ...(listingBrief?{listingBrief}:{}) };
+    return { gameTitle, issues, notes: plan.notes, bytes: C.totalBytes(plan.files), files: plan.files.size, ...(plan.target?{target:plan.target}:{}), ...(listingBrief?{listingBrief}:{}) };
   }
 
   prompt(session, id, task, issues) {
@@ -993,12 +1057,13 @@ class Service {
     const materials = platform.id === 'taptap'
       ? { cover: Boolean(playCover) }
       : platform.id === 'douyin'
-        ? { cover: Boolean(this.materialFile(game, 'douyin', 'cover')) }
+        ? { cover: Boolean(this.materialFile(game, 'douyin', 'cover')), pcCover: Boolean(this.materialFile(game, 'douyin', 'pc_cover')) }
         : ['bilibili', 'xiaohongshu'].includes(platform.id)
           ? { cover: Boolean(this.materialFile(game, platform.id, 'cover')), icon: Boolean(this.materialFile(game, platform.id, 'icon')) }
           : undefined;
     const base = {
       ...(platform.id==='taptap'?{studioEditing:plan.working && F.readJson(path.join(V.workDir(game,'taptap'),'.publisher-studio.json'),null)?.owner===game.key,coverThumb:playCover?`${game.key}/play-cover/${F.sha(playCover).slice(0,12)}`:null}:{}),
+      ...(platform.id==='douyin'?{target:platform.normalizeTarget(config.target)}:{}),
       ...(materials ? { materials } : {}),
       metrics:plan.metrics, digest:plan.packageHash, audit:[...(plan.conflicts.length?[C.issue('error','conflict','平台版本存在合并冲突',plan.conflicts.slice(0,6).join('、'))]:[]),...(build?.issues||[]),...plan.issues],
       stages, size: C.totalBytes(plan.files), files: plan.files.size, workId: config.workId || playWork?.id || null, ...(platformUrl ? { url: platformUrl } : {}), ...(liveUrl ? { liveUrl } : {}), ...(application ? { application } : {}), needsTool: Boolean(status && !status.installed), needsUpgrade: Boolean(status?.needsUpgrade || build?.needsUpgrade), ...(status?.termsRequired ? { termsRequired: true } : {}),
@@ -1259,10 +1324,11 @@ class Service {
     if(!gameKey || !['bilibili','xiaohongshu','douyin'].includes(platform))throw new UserError('请选择当前作品和平台。');
     const g=this.requireGame(session,gameKey);
     const folder=path.join(this.home,'materials',g.key,platform);
+    const slots=platform==='douyin'?['cover','pc_cover']:['cover','icon'];
     const file=slot=>path.join(folder,slot+'.jpg');
     if(image!==undefined){
-      const maxLen=platform==='douyin'&&kind==='cover'?4000000:2000000;
-      if(!['cover','icon'].includes(kind) || typeof image!=='string'||image.length>maxLen)throw new UserError('请检查素材类型和大小。');
+      const maxLen=platform==='douyin'?4000000:2000000;
+      if(!slots.includes(kind) || typeof image!=='string'||image.length>maxLen)throw new UserError('请检查素材类型和大小。');
       const bytes=Buffer.from(/^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(image)?.[1]||'','base64');
       if(bytes.length<16 || bytes.readUInt16BE(0)!==0xffd8 || bytes.readUInt16BE(bytes.length-2)!==0xffd9 || (platform==='bilibili'&&kind==='icon'&&bytes.length>512*1024))throw new UserError('请检查 JPEG 图片大小和格式。');
       fs.mkdirSync(folder,{recursive:true});
@@ -1271,12 +1337,12 @@ class Service {
       return {saved:true};
     }
     if(reveal){
-      const target=['cover','icon'].map(k=>this.materialFile(g,platform,k)).find(Boolean);
+      const target=slots.map(k=>this.materialFile(g,platform,k)).find(Boolean);
       if(!target)throw new UserError('请先保存封面或图标。');
       this.open(target);
       return {ok:true};
     }
-    return Object.fromEntries(['cover','icon'].map(k=>{
+    return Object.fromEntries(slots.map(k=>{
       const target=this.materialFile(g,platform,k);
       if(!target)return [k,null];
       const bytes=fs.readFileSync(target);
@@ -1288,8 +1354,9 @@ class Service {
   setPlatformMaterial(session, { platform, kind = 'cover', filePath, workdir } = {}) {
     const p = this.platform(platform);
     const slot = kind || 'cover';
-    if (!['cover', 'icon'].includes(slot)) throw new UserError('素材类型只支持 cover 或 icon。', 'BAD_KIND');
-    if (slot === 'icon' && (p.id === 'douyin' || p.id === 'taptap')) throw new UserError(`${p.name}只需要封面（cover），不支持单独设置图标。`, 'BAD_KIND');
+    if (!['cover', 'icon', 'pc_cover'].includes(slot)) throw new UserError('素材类型只支持 cover、icon 或 pc_cover。', 'BAD_KIND');
+    if (slot === 'pc_cover' && p.id !== 'douyin') throw new UserError('pc_cover（PC 横版封面）仅抖音小站支持。', 'BAD_KIND');
+    if (slot === 'icon' && (p.id === 'douyin' || p.id === 'taptap')) throw new UserError(`${p.name}不支持单独设置图标。`, 'BAD_KIND');
     const game = this.requireGame(session);
 
     if (!filePath) {
@@ -1306,7 +1373,11 @@ class Service {
         const bytes = fs.readFileSync(target);
         return { saved: true, file: target, bytes: bytes.length, mime: imageType(bytes), ...imageDimensions(bytes) };
       };
-      return { platform: p.id, cover: inspectSlot('cover'), ...(p.id === 'douyin' ? {} : { icon: inspectSlot('icon') }) };
+      return {
+        platform: p.id,
+        cover: inspectSlot('cover'),
+        ...(p.id === 'douyin' ? { pcCover: inspectSlot('pc_cover') } : { icon: inspectSlot('icon') }),
+      };
     }
 
     if (typeof filePath !== 'string' || !filePath.trim()) throw new UserError('请提供有效的图片文件路径。', 'BAD_PATH');
@@ -1344,7 +1415,8 @@ class Service {
     const dims = imageDimensions(bytes);
     const warnings = [];
     if (dims?.width && dims?.height) {
-      if (p.id === 'douyin' && slot === 'cover' && dims.width >= dims.height) warnings.push(`当前图片为 ${dims.width}×${dims.height}，抖音小站封面建议使用 9:16 竖屏图（推荐 1080×1920）。`);
+      if (p.id === 'douyin' && slot === 'cover' && dims.width >= dims.height) warnings.push(`当前图片为 ${dims.width}×${dims.height}，抖音小站移动端封面建议使用 9:16 竖屏图（推荐 1080×1920）。`);
+      if (p.id === 'douyin' && slot === 'pc_cover' && dims.height >= dims.width) warnings.push(`当前图片为 ${dims.width}×${dims.height}，抖音小站 PC 端封面建议使用 16:9 横屏图（推荐 1920×1080）。`);
       if (p.id === 'bilibili' && slot === 'cover' && dims.height > dims.width) warnings.push(`当前图片为 ${dims.width}×${dims.height}，B 站封面建议使用 4:3 横屏图（推荐 1200×900）。`);
       if (slot === 'icon' && Math.abs(dims.width - dims.height) > Math.max(dims.width, dims.height) * 0.08) warnings.push(`当前图标为 ${dims.width}×${dims.height}，建议使用 1:1 方形图（推荐 500×500）。`);
     }
@@ -1672,6 +1744,7 @@ class Service {
         const d = statusRes.json.data || statusRes.json;
         const t = d.task && typeof d.task === 'object' ? d.task : d;
         const publishStatus = String(t.publish_status_text || d.publish_status_text || t.publishStatusText || d.publishStatusText || '').slice(0, 40) || null;
+        const styleChecks = platform.parseStyleChecks?.(statusRes.json) || null;
         current = {
           taskId: validId(String(t.task_id ?? d.task_id ?? taskId)) || taskId,
           url: safeLink(d.url || t.url || d.preview_url || d.publish_url),
@@ -1681,7 +1754,12 @@ class Service {
           published: d.published === true || t.published === true || /已投稿|已发布/.test(publishStatus || ''),
           version: (t.version ?? d.version) != null ? String(t.version ?? d.version).slice(0, 32) : null,
           updatedAt: t.updated_at || d.updated_at || null,
+          ...(styleChecks ? { styleChecks } : {}),
         };
+        if (!current.url && current.taskId && platform.openTask) {
+          const openedUrl = await platform.openTask(status.tool, buildDir, current.taskId).catch(() => null);
+          if (openedUrl) current.url = openedUrl;
+        }
       } else {
         statusError = T.messageOf(statusRes) || '暂时读不到这个任务的云端进度。';
       }
@@ -1718,10 +1796,15 @@ class Service {
         qrError = T.messageOf(qrRes) || '暂时没能生成真机预览码，请确认作品已处理完成。';
       }
     }
+    const savedTaskId = validId(String(savedState.task_id ?? savedState.taskId ?? ''));
+    const cloudDraftId = !taskId ? (tasks.find((t) => !t.published)?.id || null) : null;
+    const draftTaskId = !config.workId ? (savedTaskId || cloudDraftId) : null;
     return {
       state: 'ready',
       account: status.account || null,
       taskId,
+      target: platform.normalizeTarget(config.target),
+      ...(draftTaskId ? { draftTaskId } : {}),
       consoleUrl: platform.consoleUrl,
       current,
       statusError,
@@ -1731,6 +1814,183 @@ class Service {
       qrCode,
       qrError,
     };
+  }
+
+  async douyinStyleCheck(session, { workId, target, version, firstScreen } = {}) {
+    const game = this.requireGame(session);
+    const platform = this.platform('douyin');
+    const status = await this.status('douyin', true, game.dir);
+    if (!status.installed) throw new UserError(`还没有安装${platform.toolName}。`, 'NO_TOOL');
+    if (status.needsUpgrade) throw new UserError(status.detail || '抖音小站官方工具需要升级。', 'NEEDS_UPGRADE');
+    if (status.blocked) throw new UserError(status.blocked.text, 'BLOCKED');
+    if (status.loggedIn !== true) throw new UserError(status.loggedIn === false ? '还没有登录抖音小站。' : (status.detail || '查不到抖音小站登录状态。'), 'NO_LOGIN');
+    const config = V.readConfig(game).platforms?.douyin || {};
+    const stateFile = path.join(V.platformDir(game, 'douyin'), 'state', '.douyin-interact-bridge-cli', 'state.json');
+    const savedState = fs.existsSync(stateFile) ? F.readJson(stateFile, {}) : {};
+    const validId = (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v.trim()) ? v.trim() : null);
+    const taskId = validId(workId) || validId(config.workId) || validId(String(savedState.task_id ?? savedState.taskId ?? ''));
+    if (!taskId) throw new UserError('还没有绑定抖音小站任务，请先上传调试包再执行首屏样式校验。', 'NO_TASK');
+    const buildPath = this.record(game).platforms?.douyin?.build?.path;
+    const buildDir = buildPath && fs.existsSync(buildPath) && fs.statSync(buildPath).isDirectory() ? buildPath : null;
+    const checkPlatform = target === 'pc' || (!target && config.target === 'pc') ? 'pc' : 'mobile';
+    const cleanVer = typeof version === 'string' && /^[A-Za-z0-9._-]{1,32}$/.test(version.trim()) ? version.trim() : null;
+    let cleanShot = null;
+    if (typeof firstScreen === 'string' && firstScreen.trim()) {
+      const resolved = path.isAbsolute(firstScreen) ? firstScreen : path.resolve(game.dir, firstScreen);
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) throw new UserError(`找不到首屏截图文件：${firstScreen}`, 'NO_FILE');
+      cleanShot = resolved;
+    }
+    const args = [
+      'style-check',
+      ...(buildDir ? [buildDir] : []),
+      '--task', taskId,
+      '--platform', checkPlatform,
+      ...(cleanVer ? ['--version', cleanVer] : []),
+      ...(cleanShot ? ['--first-screen', cleanShot] : []),
+      '--json',
+    ];
+    const execDy = platform.runCli || T.run;
+    const res = await execDy(status.tool, args, { timeoutMs: 180_000 });
+    if (platform.isUpdateStalled?.(res)) throw new UserError('抖音小站官方工具刚触发自更新，请先升级后重试。', 'NEEDS_UPGRADE');
+    if (res.code === 4 || platform.loginPattern.test(T.messageOf(res))) {
+      this.statuses.delete(this.statusKey('douyin', game.dir));
+      throw new UserError('抖音小站登录已失效，请重新登录。', 'NO_LOGIN');
+    }
+    const data = res.json?.data || res.json || {};
+    const styleChecks = platform.parseStyleChecks?.(res.json) || null;
+    const ok = res.code === 0 && res.json?.ok !== false && data.ok !== false;
+    const ver = (data.version ?? cleanVer) != null ? String(data.version ?? cleanVer).slice(0, 32) : null;
+    return {
+      ok,
+      mode: 'style-check',
+      platform: 'douyin',
+      taskId,
+      target: checkPlatform,
+      ...(ver ? { version: ver } : {}),
+      ...(styleChecks ? { styleChecks } : {}),
+      consoleUrl: platform.consoleUrl,
+      message: ok
+        ? (styleChecks?.warnings?.length
+          ? `首屏样式校验已通过（含提醒：${styleChecks.warnings[0]}）。可继续确认投稿。`
+          : styleChecks?.status === 'pending'
+            ? '首屏样式校验仍在排队或等待补图，稍后可再次查询或在投稿页补齐。'
+            : '首屏样式校验已通过，可继续调用 step: "publish" 打开投稿页。')
+        : (T.messageOf(res) || '首屏样式校验未通过，请按提示修复后重新上传。'),
+    };
+  }
+
+  async bilibiliCloud(session, { refresh = false } = {}) {
+    const game = this.requireGame(session);
+    const platform = this.platform('bilibili');
+    const status = await this.status('bilibili', refresh, game.dir);
+    if (!status.installed) return { state: 'no-tool', consoleUrl: platform.consoleUrl };
+    if (status.blocked) return { state: 'blocked', message: status.blocked.text, consoleUrl: platform.consoleUrl, applyUrl: status.blocked.url };
+    if (status.loggedIn === false) return { state: 'login', message: '还没有登录 B 站 Toy 工具。', consoleUrl: platform.consoleUrl };
+    if (status.loggedIn !== true) return { state: 'error', message: status.detail || '暂时查不到 B 站登录状态。', consoleUrl: platform.consoleUrl };
+    const safeLink = (v) => {
+      if (typeof v !== 'string') return null;
+      try {
+        const u = new URL(v);
+        return u.protocol === 'https:' && !u.username && !u.password ? u.href : null;
+      } catch {
+        return null;
+      }
+    };
+    const config = V.readConfig(game).platforms?.bilibili || {};
+    const workId = typeof config.workId === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(config.workId.trim()) ? config.workId.trim() : null;
+    const [listRes, reviewRes, notifyRes, videoRes] = await Promise.all([
+      T.run(status.tool, ['mylist', '--page', '1', '--size', '20', '--json'], { timeoutMs: 45_000 }),
+      T.run(status.tool, ['review-info', ...(workId ? [workId] : []), '--json'], { timeoutMs: 45_000 }),
+      T.run(status.tool, ['notify', '--peek', '--size', '10', '--json'], { timeoutMs: 45_000 }),
+      workId ? T.run(status.tool, ['video', 'list', workId, '--json'], { timeoutMs: 45_000 }) : Promise.resolve(null),
+    ]);
+    const expired = [listRes, reviewRes, notifyRes, videoRes].some((r) => r && r.code !== 0 && platform.loginPattern.test(T.messageOf(r)));
+    if (expired) {
+      this.statuses.delete(this.statusKey('bilibili', game.dir));
+      return { state: 'login', message: 'B 站登录状态已失效，请重新登录。', consoleUrl: platform.consoleUrl };
+    }
+    const rawList = listRes.json?.items || listRes.json?.list || listRes.json?.toys || listRes.json?.data?.items || listRes.json?.data?.list || (Array.isArray(listRes.json?.data) ? listRes.json.data : Array.isArray(listRes.json) ? listRes.json : []);
+    const works = [];
+    if (listRes.code === 0 && Array.isArray(rawList)) {
+      for (const item of rawList.slice(0, 20)) {
+        if (!item || typeof item !== 'object') continue;
+        const id = String(item.id ?? item.toy_id ?? item.toyId ?? '').trim();
+        if (!id) continue;
+        works.push({
+          id: id.slice(0, 40),
+          title: String(item.title || item.name || `Toy ${id}`).slice(0, 48),
+          status: String(item.status_text || item.audit_status_text || item.status || item.state || '').slice(0, 40) || null,
+          visibility: item.visibility ? String(item.visibility).slice(0, 24) : null,
+          url: safeLink(item.url || item.play_url || item.preview_url || item.link),
+          updatedAt: item.updated_at || item.updatedAt || item.mtime || null,
+        });
+      }
+    }
+    const currentWork = workId ? (works.find((w) => w.id === workId) || null) : null;
+    let reviewInfo = null;
+    if (reviewRes && reviewRes.code === 0) {
+      const rd = reviewRes.json?.data ?? reviewRes.json;
+      const list = Array.isArray(rd) ? rd : Array.isArray(rd?.items) ? rd.items : rd && typeof rd === 'object' ? [rd] : [];
+      const parsed = list.slice(0, 5).map((r) => ({
+        id: String(r.id ?? r.toy_id ?? r.toyId ?? workId ?? '').slice(0, 40) || null,
+        title: String(r.title || r.name || '').slice(0, 48) || null,
+        version: r.version != null ? String(r.version).slice(0, 32) : null,
+        result: String(r.result || r.audit_result || r.status || '').slice(0, 48) || null,
+        reason: T.redact(String(r.reason || r.receipt || r.message || r.reject_reason || '')).slice(0, 300) || null,
+        url: safeLink(r.url || r.link),
+      })).filter((r) => r.id || r.result || r.reason);
+      if (parsed.length) reviewInfo = workId ? (parsed.find((r) => r.id === workId) || parsed[0]) : parsed;
+      else if (reviewRes.stdout && reviewRes.stdout.trim() && !reviewRes.json) {
+        reviewInfo = { text: T.redact(reviewRes.stdout.trim()).slice(0, 600) };
+      }
+    }
+    const rawNotifs = notifyRes.json?.items || notifyRes.json?.notifications || notifyRes.json?.list || notifyRes.json?.data?.items || (Array.isArray(notifyRes.json?.data) ? notifyRes.json.data : []);
+    const notifications = notifyRes.code === 0 && Array.isArray(rawNotifs)
+      ? rawNotifs.slice(0, 8).map((n) => ({
+        id: n.id != null ? String(n.id).slice(0, 40) : null,
+        category: n.category_name || n.category || null,
+        title: T.redact(String(n.title || n.subject || '')).slice(0, 80) || null,
+        content: T.redact(String(n.content || n.message || n.summary || '')).slice(0, 180) || null,
+        at: n.created_at || n.createdAt || n.time || null,
+      })).filter((n) => n.title || n.content)
+      : [];
+    const rawVideos = videoRes?.json?.items || videoRes?.json?.videos || videoRes?.json?.data?.items || (Array.isArray(videoRes?.json?.data) ? videoRes.json.data : []);
+    const boundVideos = videoRes && videoRes.code === 0 && Array.isArray(rawVideos)
+      ? rawVideos.slice(0, 10).map((v) => ({
+        bvid: String(v.bvid || v.bv_id || v.id || '').slice(0, 32) || null,
+        title: String(v.title || '').slice(0, 60) || null,
+        url: safeLink(v.url || (v.bvid ? `https://www.bilibili.com/video/${v.bvid}` : null)),
+      })).filter((v) => v.bvid || v.title)
+      : [];
+    return {
+      state: 'ready',
+      account: status.account || null,
+      workId,
+      consoleUrl: platform.consoleUrl,
+      currentWork,
+      works,
+      listError: listRes.code === 0 ? null : (T.messageOf(listRes) || null),
+      reviewInfo,
+      notifications,
+      ...(workId ? { boundVideos } : {}),
+    };
+  }
+
+  async logoutPlatform(session, id) {
+    const game = this.requireGame(session);
+    const platform = this.platform(id);
+    if (!['bilibili', 'douyin', 'taptap', 'xiaohongshu'].includes(id)) {
+      throw new UserError(`${platform.name}请在其专属卡片中切换账号。`, 'BAD_STEP');
+    }
+    const tool = platform.find();
+    if (!tool) throw new UserError(`还没有安装${platform.toolName}。`, 'NO_TOOL');
+    const exec = id === 'douyin' && platform.runCli ? platform.runCli : T.run;
+    const res = await exec(tool, ['logout', '--json'], { cwd: game.dir, timeoutMs: 30_000 });
+    this.statuses.delete(this.statusKey(id, game.dir));
+    if (res.code !== 0 && !/未登录|not logged|not signed|anonymous/i.test(T.messageOf(res))) {
+      throw new UserError(T.messageOf(res) || `退出${platform.name}登录失败。`, 'LOGOUT_FAILED');
+    }
+    return { ok: true, platform: id, loggedOut: true, message: `已退出${platform.name}登录。` };
   }
 
   qualityDir(key) { return path.join(this.home, 'quality', key); }

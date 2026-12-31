@@ -31,15 +31,15 @@ description: 当用户说要把网页游戏上架、发布、迁移或适配到 
    - itch.io（`itch`）→ [references/itch.md](references/itch.md)
 3. **最小化适配、绑定素材与本地双检**：
    - 仅在 `dir` 内完成最小改动。若存在 `.conflicts.json`，按 `conflictDetails` / `.conflicts/summary.json` 合并（内容冲突原平台版在 `.conflicts/platform/`；删除冲突保持删除，更新后的原版放 `.conflicts/source/` 供参考）。
-   - 需要封面或图标时调 `set_platform_material({ platform, kind, path })`（B 站/小红书/抖音支持 JPG/PNG，抖音上传自动附带 `--cover`；TapTap Play 支持 PNG/JPG/WebP，会自动居中裁切并压缩为 `600×800 WebP ≤ 300 KiB` 写入平台版本）。
-   - 调 `check_game({ platform })` 确认 `error` 清零，再调 `verify_runtime({ platform })` 直接用内置预览服务（含平台 CSP、安全区与 SDK 模拟）无头实测当前修改（支持直接实测未保存的 `work/` 改动，**不必自己手写平台 mock 页**）。通过后调 `save_platform_edit({ platform })` 保存。
+   - 需要封面或图标时调 `set_platform_material({ platform, kind, path })`（B 站/小红书/抖音支持 JPG/PNG，抖音 `cover` 9:16、`pc_cover` 16:9 自动附带 `--cover`/`--pc-cover`；TapTap Play 自动转为 `600×800 WebP ≤ 300 KiB`）。
+   - 调 `check_game({ platform })` 确认 `error` 清零，再调 `verify_runtime({ platform })` 用内置预览服务无头实测（支持未保存的 `work/` 改动，无需手写 mock 页）。通过后 `save_platform_edit({ platform })`。
 4. **直接发布或按需打包**：
-   - 用户已明确要上传、预览、提审或发布时，直接调用 `publish_game({ platform, ... })`（内部自动打包预检；遇缺工具、需升级、未登录、白名单/条款未确认或结果未知时会自动在对话发交互卡片处理并给出结构化指引，`awaiting_user` 绝非已上传）：
-     - **B 站**：先 `step: "preview"` 生成预览链接，用户确认后再 `step: "submit"` 送审；随时可调 `step: "status"` 查状态。
-     - **TapTap Play**：先提醒无草稿、发布即公开，再 `step: "publish"`（需要推荐评审传 `submitForReview: true`）；如需离线查官方指南用 `check_game({ platform: "taptap", guideTopic })`。
-     - **小红书**：直接 `publish_game({ platform: "xiaohongshu" })` 在当前对话展示发布卡片（不先开工作台）；仅查进度传 `step: "status"`；仅传包传 `step: "upload"`；Windows 遇 `fchmod` 报错可在卡片内一键导出合规 ZIP。
-     - **抖音小站**：先 `step: "upload"` 上传调试包，再调 `step: "status"` 在对话卡片展示云端进度与 **抖音 App 真机预览二维码**，验收后再 `step: "publish"`（提醒仅可投稿一次不可覆盖）；未装 CLI、未登录或未开通白名单会自动导出合规 ZIP 并附卡片操作。
-     - **itch.io**：新作先按 [首发资料说明](references/itch.md) 生成英文 listing。调用 `publish_game({ platform: "itch" })` 在对话打开发布卡片由用户核对项目与频道后上传（不自动上传）；只读查频道进度传 `step: "status"`。
+   - 明确要上传、预览、提审或发布时直接调用 `publish_game({ platform, ... })`（内部自动打包预检；缺工具、需升级、未登录、白名单/条款未确认或结果未知时发交互卡片，`awaiting_user` 绝非已上传）：
+     - **B 站**：先 `step: "preview"` 再 `step: "submit"`；`step: "status"` 查云端作品列表、审核回执、通知与绑定视频并展示卡片。
+     - **TapTap Play**：先提醒无草稿、发布即公开，再 `step: "publish"`（推荐评审传 `submitForReview: true`）；查官方指南用 `check_game({ platform: "taptap", guideTopic })`。
+     - **小红书**：直接 `publish_game({ platform: "xiaohongshu" })` 在对话打开卡片（不先开工作台）；查进度传 `step: "status"`；仅传包传 `step: "upload"`；Windows 遇 `fchmod` 报错可在卡片内一键导出合规 ZIP。
+     - **抖音小站**：支持 `target: "mobile" | "pc" | "both"`（PC 需 16:9 `pc_cover`、不支持 Godot）。先 `step: "upload"`，再 `step: "status"` 看云端进度与**真机预览二维码**；若首屏审核待续或截图异常，调 `step: "style-check"` 复检（无需重传），验收后再 `step: "publish"`（提醒仅可投稿一次不可覆盖）。未装 CLI/未登录/未开通自动导出合规 ZIP 并附卡片。
+     - **itch.io**：新作先按 [首发资料说明](references/itch.md) 生成英文 listing，调 `publish_game({ platform: "itch" })` 在对话开卡片由用户确认上传；查频道进度传 `step: "status"`。
    - 若用户只说「先适配一下 / 先打个包」或只要安装包，调用 `build_platform_package({ platform })` 或 `export_platform_package({ platform })`，汇报改动与检查结果，再询问是否发布。
 
 ## TapTap Play 已发布作品与 Play Studio

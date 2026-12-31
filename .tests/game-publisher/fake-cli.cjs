@@ -33,6 +33,18 @@ if (name === 'toy') {
   } else if (args[0] === '--help-json') {
     const flags = mode.hideVisibility?[]:[{ name: '--title' }, { name: '--visibility', choices: ['link-only', 'public'] }, { name: '--poster' }, { name: '--icon' }];
     out({ commands: [{ path: ['create'], flags: [...flags, { name: '--category', choices: ['GAME'] }] }, { path: ['update'], flags }] });
+  } else if (args[0] === 'mylist') {
+    if (mode.listExpired) err('登录态已失效，请执行 `toy login`');
+    else out({ ok: true, items: mode.mylist || [{ id: 'T100', title: '小测试', status_text: '审核中', visibility: 'public', url: 'https://www.bilibili.com/toy/T100' }] });
+  } else if (args[0] === 'review-info') {
+    if (mode.reviewFail) err('查询审核信息失败');
+    else out(mode.reviewInfo || { id: 'T100', version: '1.0.0', result: '已驳回', reason: '封面含外链文字，请修改后重提' });
+  } else if (args[0] === 'notify') {
+    out(mode.notifications || { items: [{ id: 'n1', category_name: '审核通知', title: '作品审核结果', content: '请调整封面后重试', created_at: '2026-12-31' }] });
+  } else if (args[0] === 'video') {
+    out(mode.videos || { items: [{ bvid: 'BV1xx411c7mD', title: '街区甩尾实机演示' }] });
+  } else if (args[0] === 'logout') {
+    out({ ok: true, logged_out: true });
   } else if (has('--yes')) effect('submit', () => out({ id: 'T100', status: 'reviewing', preview_url: 'https://example.test/preview/index.html' }));
   else effect('preview', () => out({ preview_url: 'https://example.test/preview/index.html' }));
 } else if (name === 'taptap-play') {
@@ -146,14 +158,53 @@ if (name === 'toy') {
     else if (mode.denied) out({ ok: false, status_code: '40380', message: '尚未开通资格' }, 1);
     else if (mode.block) out({ ok: false, errors: [{ rule: 'h5.external-url', file: 'index.html', line: 12, message: '禁止加载外部资源', fix: '将外链资源打包到本地' }], warnings: mode.warnings || [] }, 5);
     else out({ ok: true, errors: [], warnings: mode.warnings || [] });
+  } else if (args[0] === 'pack' || args[0] === 'pack-pc') {
+    if (mode.packFail) out({ ok: false, error: 'PC 打包校验失败：检测到不支持的 Godot 引擎' }, 5);
+    else {
+      const outIdx = args.indexOf('--out');
+      const zipFile = outIdx >= 0 ? args[outIdx + 1] : path.join(home, `${args[0]}.zip`);
+      fs.mkdirSync(path.dirname(zipFile), { recursive: true });
+      fs.writeFileSync(zipFile, Buffer.from('PK\x05\x06' + '\0'.repeat(18), 'binary'));
+      out({ ok: true, zip_path: zipFile, size: 22 });
+    }
   } else if (args[0] === 'upload') {
     effect('upload', () => {
       if (mode.alreadyPublished) return out({ ok: false, error: '作品 dy-task-88 已经投稿，投稿后不能再换包' }, 2);
       const stateDir = path.join(args[1], '.douyin-interact-bridge-cli');
       fs.mkdirSync(stateDir, { recursive: true });
       fs.writeFileSync(path.join(stateDir, 'state.json'), JSON.stringify({ task_id: mode.taskId || 'dy-task-1' }));
-      out({ ok: true, task_id: mode.taskId || 'dy-task-1', preview_url: 'https://creator.douyin.com/doubridge/preview/dy-task-1' });
+      out({ ok: true, task_id: mode.taskId || 'dy-task-1', preview_url: 'https://creator.douyin.com/doubridge/preview/dy-task-1', ...(mode.uploadExtra || {}) });
     });
+  } else if (args[0] === 'upload-pc') {
+    effect('upload', () => {
+      if (mode.alreadyPublished) return out({ ok: false, error: '作品 dy-pc-88 已经投稿，投稿后不能再换包' }, 2);
+      if (args[1] && !args[1].startsWith('--') && fs.existsSync(args[1]) && fs.statSync(args[1]).isDirectory()) {
+        const stateDir = path.join(args[1], '.douyin-interact-bridge-cli');
+        fs.mkdirSync(stateDir, { recursive: true });
+        fs.writeFileSync(path.join(stateDir, 'state.json'), JSON.stringify({ task_id: mode.taskId || 'dy-pc-1' }));
+      }
+      out({
+        ok: true,
+        task_id: mode.taskId || 'dy-pc-1',
+        version: mode.version || 'v2',
+        preview_url: `https://creator.douyin.com/doubridge/preview/${mode.taskId || 'dy-pc-1'}`,
+        pc_cover_uri: 'tos-pc-cover-1',
+        ...(mode.uploadExtra || {}),
+      });
+    });
+  } else if (args[0] === 'style-check') {
+    if (mode.styleCheckFail) out({ ok: false, error: '首屏文字过密，请精简按钮', style_checks: { status: 'failed', warnings: ['首屏文字过密'] } }, 5);
+    else {
+      const idx = args.indexOf('--task');
+      const id = idx >= 0 ? args[idx + 1] : (mode.taskId || 'dy-task-1');
+      out({ ok: true, task_id: id, version: mode.version || 'v2', style_checks: mode.styleCheckResult || { status: 'passed', warnings: [] } });
+    }
+  } else if (args[0] === 'open') {
+    const idx = args.indexOf('--task');
+    const id = idx >= 0 ? args[idx + 1] : (mode.taskId || 'dy-task-1');
+    out({ ok: true, url: mode.openUrl || `https://creator.douyin.com/doubridge/open/${id}` });
+  } else if (args[0] === 'logout') {
+    out({ ok: true, logged_out: true });
   } else if (args[0] === 'publish') {
     effect('publish', () => {
       const code = mode.publishCode ?? 0;
@@ -175,9 +226,10 @@ if (name === 'toy') {
       const id = idx >= 0 ? args[idx + 1] : (mode.taskId || 'dy-task-1');
       out({
         ok: true,
-        url: `https://creator.douyin.com/doubridge/task/${id}`,
+        ...(mode.statusOmitUrl ? {} : { url: `https://creator.douyin.com/doubridge/task/${id}` }),
         publish_status_text: mode.publishStatusText || '未投稿',
         fail_reason: mode.failReason || '',
+        ...(mode.styleChecks ? { style_checks: mode.styleChecks } : {}),
         task: {
           task_id: id,
           stage_text: mode.stageText || '处理成功',

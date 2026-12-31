@@ -16,5 +16,5 @@
 
 - **工具安装、登录与白名单（优先走对话卡片）**：调用 `publish_game({ platform: "bilibili" })` 时，若未装 `toy`、未登录或账号未在 Toy CLI 白名单内（`TOY_AUTH_DENIED`），插件会自动在对话发送交互卡片（支持插件内确认一键安装、直跳官方 OAuth 授权页、前往 https://www.bilibili.com/toy/intro 申请权限或直接离线导出 Toy ZIP），无需优先让用户手敲 `curl` 或 `toy login`。
 - **素材检查**：`get_publish_status({ platform: "bilibili" })` 返回 `materials: { cover, icon }`；绑定后 `preview` / `submit` 会自动附带 `--poster` 与 `--icon`。
-- **发布与状态回查**：先 `publish_game({ platform: "bilibili", step: "preview" })` 生成预览链接，待用户确认后再 `publish_game({ platform: "bilibili", step: "submit" })` 送审；随时可调 `publish_game({ platform: "bilibili", step: "status" })` 查状态，或 `export_platform_package({ platform: "bilibili" })` 离线导出 Toy ZIP。更新旧作品传 `workId`；可见性支持 `visibility: "link-only" | "public"`。
+- **发布与云端状态回查**：先 `publish_game({ platform: "bilibili", step: "preview" })` 生成预览链接，待用户确认后再 `publish_game({ platform: "bilibili", step: "submit" })` 送审；随时可调 `publish_game({ platform: "bilibili", step: "status" })` 拉取真实云端作品列表（`mylist`）、审核回执与驳回原因（`review-info`）、最新通知（`notify --peek`，只读不清空未读）和已绑定稿件视频（`video list`），并在对话发送云端状态卡片；也可调用 `export_platform_package({ platform: "bilibili" })` 离线导出 Toy ZIP。更新旧作品传 `workId`；可见性支持 `visibility: "link-only" | "public"`。
 - **运营数据**：`get_game_data({ platform: "bilibili", days })` 读取每日 PV、UV、次日留存与互动量（数据截至昨天，次日留存晚 2 天结算）。

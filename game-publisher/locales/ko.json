@@ -19,7 +19,7 @@
       "description": "내장 미리보기 서버(플랫폼 CSP·안전영역·SDK 모의 포함)로 읽기 전용 런타임 스모크 점검을 실행하고 previewUrl, 백지/오류/404/CSP, 컨트롤 겹침 및 SDK 로그를 반환합니다."
     },
     "set_platform_material": {
-      "description": "지정 플랫폼에 로컬 커버 또는 아이콘 이미지를 연결하거나 path 생략 시 현재 연결된 소재 상태를 조회합니다. Bilibili·Xiaohongshu·Douyin Xiaozhan은 JPG/PNG, TapTap Play는 PNG/JPG/WebP를 자동으로 600×800 WebP(300 KiB 이하)로 변환합니다."
+      "description": "지정 플랫폼에 로컬 커버 또는 아이콘 이미지를 연결하거나 path 생략 시 현재 연결된 소재 상태를 조회합니다. Bilibili·Xiaohongshu·Douyin Xiaozhan은 JPG/PNG(Douyin은 9:16 cover와 16:9 pc_cover 지원 및 자동 첨부), TapTap Play는 PNG/JPG/WebP를 자동으로 600×800 WebP(300 KiB 이하)로 변환합니다."
     },
     "get_game_data": {
       "description": "현재 게임의 운영 지표를 읽기 전용으로 조회합니다. TapTap Play와 Bilibili를 지원하며 Xiaohongshu와 Douyin Xiaozhan은 지원하지 않습니다."
@@ -37,7 +37,7 @@
       "description": "Bilibili, Xiaohongshu 또는 Douyin Xiaozhan용 로컬 규격 ZIP 패키지를 대화창에서 바로 내보냅니다(업로드 없음). itch.io HTML5도 지원합니다."
     },
     "publish_game": {
-      "description": "Bilibili, TapTap Play(선택적 submitForReview 지원), 샤오홍슈, Douyin, itch.io에 배포합니다. CLI 미설치·업데이트·미로그인·권한/약관 대기·결과 미확정 시 구조화 안내와 채팅 카드를 반환합니다(awaiting_user는 미제출). step=status는 5개 플랫폼 전체의 읽기 전용 상태 조회(Douyin 클라우드 진행/QR, Bilibili·TapTap·샤오홍슈·itch 상태)를 지원합니다. 샤오홍슈는 카드에서 승인·QR 로그인·미리보기·심사 제출을 진행합니다. itch.io 신작은 check_game의 listingBrief로 영어 listing(title, slug, shortDescription, description)을 작성하고 로컬 표지·스크린샷 생성 및 확인 후 butler로 업로드합니다(공개 여부는 별도 확인)."
+      "description": "Bilibili, TapTap Play(선택적 submitForReview 지원), 샤오홍슈, Douyin(target=mobile/pc/both 및 step=style-check 지원), itch.io에 배포합니다. CLI 미설치·업데이트·미로그인·권한/약관 대기·결과 미확정 시 구조화 안내와 채팅 카드를 반환합니다(awaiting_user는 미제출). step=status는 5개 플랫폼 전체의 읽기 전용 상태 조회(Douyin 클라우드 진행/QR, Bilibili 작품·심사·알림·연결 영상, TapTap·샤오홍슈·itch 상태)를 지원합니다. 샤오홍슈는 카드에서 승인·QR 로그인·미리보기·심사 제출을 진행합니다. itch.io 신작은 check_game의 listingBrief로 영어 listing(title, slug, shortDescription, description)을 작성하고 로컬 표지·스크린샷 생성 및 확인 후 butler로 업로드합니다(공개 여부는 별도 확인)."
     },
     "red_session_read": {
       "description": "배포 카드에서 이 프로젝트의 샤오홍슈 로그인 상태, 작품, 이미지 및 심사 진행 상황을 확인합니다."

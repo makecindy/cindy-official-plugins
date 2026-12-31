@@ -75,7 +75,7 @@ const methods = {
     return { dir: g.dir, title: service.title(g), ...(tracked ? { prevCardId: tracked.prev, prevCardIds: tracked.prevList } : {}) };
   },
   check: async (p) => {
-    const res = service.check(p.session, p.platform);
+    const res = service.check(p.session, p.platform, { target: p.target });
     if (p.platform === 'taptap' && typeof p.guideTopic === 'string' && p.guideTopic.trim()) {
       const topic = p.guideTopic.trim();
       try {
@@ -87,12 +87,15 @@ const methods = {
     }
     return res;
   },
-  build: (p) => service.build(p.session, p.platform, p.gameKey),
+  build: (p) => service.build(p.session, p.platform, p.gameKey, { target: p.target }),
   prepare: (p) => service.prepareAction(p.session, p.platform, p.step, p.gameKey),
   run: (p) => service.runAction(p.session, p.ticket, { openBrowser: Boolean(p.openBrowser) }),
   resolve: (p) => service.resolveUnknown(p.session, p.platform, p.succeeded === true, p.gameKey),
   follow: (p) => service.followUp(p.session, p.platform),
   platformStatus: (p) => service.platformStatus(p.session, p.platform),
+  douyinStyleCheck: (p) => service.douyinStyleCheck(p.session, p),
+  bilibiliCloud: (p) => service.bilibiliCloud(p.session, { refresh: p.refresh === true }),
+  logout: (p) => service.logoutPlatform(p.session, p.platform),
   export: (p) => service.exportPackage(p.session, p.platform, p.gameKey, p.digest),
   reveal: (p) => service.reveal(p.session, p.platform),
   settings: (p) => service.saveSettings(p.session, p.platform, p.values),
@@ -163,7 +166,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     return;
   }
   const extended = (request.method.startsWith('play') && request.method !== 'playDocs')
-    || ['toolInstallRun', 'publishSession', 'platformStatus'].includes(request.method);
+    || ['toolInstallRun', 'publishSession', 'platformStatus', 'douyinStyleCheck'].includes(request.method);
   const heartbeat = extended ? setInterval(() => reply({ method: 'worker/heartbeat', params: {} }), 60_000) : null;
   heartbeat?.unref();
   try {
