@@ -3,10 +3,10 @@
   "id": "game-publisher",
   "name": "游戏发行台",
   "icon": "assets/icon.png",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "author": "xuzini-xzn",
   "minCindyVersion": "0.1.212",
-  "releaseNotes": "新增 itch.io 对话发布（butler 授权、HTML5 预检、频道增量上传与离线导出 ZIP）与小红书对话内扫码提审卡片；同时完善五端浅色/深色动态主题、四语界面（简中/English/日本語/한국어）、运行时冒烟检查（verify_runtime）、素材绑定及 TapTap Play 推荐评审提交。",
+  "releaseNotes": "itch.io 新作品可在对话中复制英文名称、简介和详情，生成封面与实机截图，打开本地素材文件夹。已有作品沿用原上传流程。 新增 itch.io 对话发布（butler 授权、HTML5 预检、频道增量上传与离线导出 ZIP）与小红书对话内扫码提审卡片；同时完善五端浅色/深色动态主题、四语界面（简中/English/日本語/한국어）、运行时冒烟检查（verify_runtime）、素材绑定及 TapTap Play 推荐评审提交。",
   "description": "试玩、适配和发布网页游戏。",
   "whenToUse": "用户想试玩、检查网页小游戏，或说要把游戏上架、发布、上传、提交审核、迁移、适配到 B 站、TapTap Play、小红书、抖音小站、itch.io 时；想直接在对话里完成适配、打包、导出和上传发布，查看发布状态，或分析 B 站、TapTap Play 的玩家数据和评论时。",
   "readme": {
@@ -318,7 +318,7 @@
     },
     {
       "name": "publish_game",
-      "description": "发布游戏到 B 站、TapTap Play（支持 submitForReview）、小红书、抖音小站和 itch.io。小红书默认在当前对话展示发布卡片，无需打开工作台，登录有效则复用，否则在卡片扫码。step=status 打开进度卡片，不启动登录。用户确认项目管理、扫码并核对资料后由官方 CLI 提审。awaiting_user 仅代表等待用户操作。显式 upload 仅上传包，export 仅导出。小红书 retry 仅限原样重试一次 30 分钟内明确被拒的已确认新作。itch.io 通过 butler 在对话核对授权、网址及频道，确认后上传，status 仅查询。上传不代表公开。",
+      "description": "发布游戏到 B 站、TapTap Play（支持 submitForReview）、小红书、抖音小站和 itch.io。小红书默认在当前对话展示发布卡片，无需打开工作台，登录有效则复用，否则在卡片扫码。step=status 打开进度卡片，不启动登录。用户确认项目管理、扫码并核对资料后由官方 CLI 提审。awaiting_user 仅代表等待用户操作。显式 upload 仅上传包，export 仅导出。小红书 retry 仅限原样重试一次 30 分钟内明确被拒的已确认新作。itch.io 通过 butler 在对话核对授权、网址及频道，确认后上传，status 仅查询。上传不代表公开。 itch.io 新作根据 check_game 的 listingBrief 自动撰写英文 listing（title、slug、shortDescription、description），卡片在本地生成封面和实机截图。",
       "approval": "each-call",
       "parameters": {
         "type": "object",
@@ -419,6 +419,28 @@
           "version": {
             "type": "string",
             "description": "itch.io 可选版本号，如 1.0.0。"
+          },
+          "listing": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "slug": {
+                "type": "string",
+                "maxLength": 120
+              },
+              "shortDescription": {
+                "type": "string",
+                "maxLength": 120
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 2000
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": [
@@ -582,7 +604,7 @@
     },
     {
       "name": "itch_session_read",
-      "description": "读取本机 butler 授权状态和 itch.io 频道进度。",
+      "description": "读取本机 butler 授权、频道进度或当前首发卡片的原图。",
       "approval": "auto",
       "parameters": {
         "type": "object",
@@ -606,8 +628,14 @@
             "type": "string",
             "enum": [
               "state",
-              "status"
+              "status",
+              "image"
             ]
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
           }
         },
         "required": [
@@ -620,7 +648,7 @@
     },
     {
       "name": "itch_session_action",
-      "description": "在对话卡片授权、导出、确认上传到 itch.io 或核对上次回执。",
+      "description": "在对话卡片重新取景、复制原图、显示本机素材、授权、导出、确认上传到 itch.io 或核对回执。",
       "approval": "each-call",
       "parameters": {
         "type": "object",
@@ -652,8 +680,38 @@
               "upload",
               "export",
               "received",
-              "missing"
+              "missing",
+              "retake",
+              "reveal",
+              "copyImage"
             ]
+          },
+          "listing": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "slug": {
+                "type": "string",
+                "maxLength": 120
+              },
+              "shortDescription": {
+                "type": "string",
+                "maxLength": 120
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 2000
+              }
+            },
+            "additionalProperties": false
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3
           }
         },
         "required": [
@@ -743,5 +801,6 @@
         }
       }
     }
-  }
+  },
+  "library": true
 }

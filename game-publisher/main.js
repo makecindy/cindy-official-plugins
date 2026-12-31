@@ -2,7 +2,7 @@
 const channel = new BroadcastChannel('game-publisher');
 const seen = new Map();
 const DIRECT = new Set(['redDraft','redReviewStatus','redPoll', 'redForm', 'redResult', 'xhsCapabilities', 'materials', 'guide', 'state', 'sample', 'check', 'build', 'follow', 'export', 'reveal', 'settings', 'resolve', 'switch', 'thumb', 'data', 'history', 'douyinCloud', 'quality', 'shot', 'image', 'saveVersion', 'stopShare', 'loginStart', 'loginStatus', 'loginCancel']);
-const LONG = new Set(['itchPrepare','itchStart','redLoginReceipt','redRetry','redPrepare','redConnect','redForm','redStart','build', 'follow', 'prepare', 'run', 'publishSession', 'data', 'history', 'douyinCloud', 'quality', 'loginStart', 'loginStatus', 'toolInstallRun']);
+const LONG = new Set(['itchPage','itchRetake','itchPrepare','itchStart','redLoginReceipt','redRetry','redPrepare','redConnect','redForm','redStart','build', 'follow', 'prepare', 'run', 'publishSession', 'data', 'history', 'douyinCloud', 'quality', 'loginStart', 'loginStatus', 'toolInstallRun']);
 const EDIT_TOOLS = { start_platform_edit: 'startEdit', save_platform_edit: 'saveEdit' };
 
 const fail = (message, code = 'FAILED') => Object.assign(new Error(message), { code });
@@ -816,9 +816,9 @@ async function tool(msg) {
       const currentState=await worker('state',{session},msg.callId);
       if(currentState.game?.dir!==game.dir)throw fail('游戏已切换，请重新选择。');
       const status=step==='status', flow=crypto.randomUUID();
-      const {html}=await worker('itchPage',{session,gameKey:currentState.game.key,flow,status,project:workId,channel:msg.args.channel,version:msg.args.version},msg.callId);
+      const {html,materials}=await worker('itchPage',{session,listing:msg.args.listing,gameKey:currentState.game.key,flow,status,project:workId,channel:msg.args.channel,version:msg.args.version},msg.callId);
       const message='《'+game.title+'》itch.io '+(status?'频道进度':'发布')+'卡片已打开，尚未上传。';
-      return {content:[{type:'text',text:message}],structuredContent:{ok:true,platform,state:'awaiting_user',message},_meta:{view:{html}}};
+      return {content:[{type:'text',text:message}],structuredContent:{ok:true,platform,state:'awaiting_user',message,materials},_meta:{view:{html}}};
     }
     if(step==='status'&&platform!=='xiaohongshu')throw fail('请使用查询发布状态工具查看其他平台。');
     if(step==='retry'){
@@ -946,11 +946,11 @@ async function sessionAction(msg,session,context){
 async function followItch({session,gameKey,flow}={}) {
   if(!session || !gameKey || !flow || !cindy.targets?.send)return;
   try{
-    const {ref}=await worker('itchReceipt',{session,gameKey,flow});
+    const {ref,problem}=await worker('itchReceipt',{session,gameKey,flow});
     if(!ref)return;
     channel.postMessage({type:'changed',session});
     await cindy.targets.send({target:{kind:'task',id:session},requestKey:'itch-login-'+ref,delivery:'steer',
-      text:'【游戏发行台自动跟进】itch.io 官方授权成功，原卡片可以核对项目和频道。请简短告知作者，尚未上传，无需重复开卡。'});
+      text:problem?'【游戏发行台自动跟进】itch.io 连接未完成。'+problem+' 请简短说明，尚未上传，不要自动重新授权或重复开卡。':'【游戏发行台自动跟进】itch.io 官方授权成功，原卡片可以核对项目和频道。请简短告知作者，尚未上传，无需重复开卡。'});
   }catch{ /* The card also observes the local authorization. */ }
 }
 async function itchAction(msg,session,context) {
@@ -961,14 +961,22 @@ async function itchAction(msg,session,context) {
   const run=(method,params={})=>worker(method,{...p,...params},msg.callId);
   let data;
   if(msg.tool==='itch_session_read'){
-    if(action==='status') data=await run('itchRemote',dest);
+    if(action==='image') data=await run('itchMaterial',{slot:msg.args.slot});
+    else if(action==='status') data=await run('itchRemote',dest);
     else if(action==='state'){
       data=await run('itchState');
-      if(data.connected)void followItch(p);
+      if(data.connected||data.loginError)void followItch(p);
     }else throw fail('请使用有效的查询。');
   }else{
     if(context.workdir_is_read_only)throw fail('当前任务是只读的。');
     if(action==='install') data=await installTool({session,platform:'itch'},null,msg.callId);
+    else if(action==='copyImage'){
+      const {png}=await run('itchMaterial',{slot:msg.args.slot,clipboard:true});
+      const copied=await cindy.library({op:'clipboardWrite',encoding:'base64',content:png});
+      if(!copied?.ok)throw fail(copied?.errorCode==='RATE_LIMITED'?'请间隔 3 秒再复制图片。':'无法写入剪贴板，请打开素材文件夹选取原图。');
+      data={copied:true};
+    }else if(action==='reveal')data=await run('itchMaterial',{reveal:true});
+    else if(action==='retake')data=await run('itchRetake',{listing:msg.args.listing});
     else if(action==='login') data=await run('itchConnect');
     else if(action==='cancel') data=await run('itchCancel');
     else if(action==='export') data=await run('itchExport');

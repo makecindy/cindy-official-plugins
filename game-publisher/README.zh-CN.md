@@ -35,6 +35,8 @@ node --test .tests/game-publisher.test.mjs
 
 在对话中说「发布到 itch.io」，卡片会复用本机 [butler](https://itch.io/docs/butler/) 授权。首次点击授权后，在官网同意，卡片会自动继续。macOS 和 Linux 的集成登录需要 Python 3 或 Expect，也可在终端执行 `butler login` 后刷新。无需向对话发送任何凭据。
 
+新作品的卡片会准备英文名称、网址后缀、短简介和详情，可修改后逐项复制。卡片使用本机 Chrome 或 Edge 和 Playwright 在隔离环境中运行游戏，按现有封面或游戏画面制作封面，挑选最多三张不同的实机截图。点击缩略图看原图。若网页或剪贴板不支持粘贴图片，点“打开素材文件夹”选取 PNG。缺少取景工具时仍可使用文案。已有作品直接填网址即可。
+
 1. 在[新建作品页](https://itch.io/game/new)选择 HTML，保存草稿，将作品网址填入卡片。默认频道为 `html5`。
 2. 核对频道与版本，等待本地预检，再确认增量上传。更新已公开的频道可能立即影响玩家。如果未拿到回执，先核对后台再决定是否重试。
 3. 在[创作后台](https://itch.io/dashboard)勾选文件可在浏览器中运行，试玩后选择公开范围。上传回执仅证明文件提交结果。参见[官方网页游戏要求](https://itch.io/docs/creators/html5)。

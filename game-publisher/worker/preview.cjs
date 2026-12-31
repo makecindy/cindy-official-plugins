@@ -321,4 +321,4 @@ class Preview {
   }
 }
 
-module.exports = { Preview };
+module.exports = { Preview, TYPES };

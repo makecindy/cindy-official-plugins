@@ -3,9 +3,10 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const {UserError,readJson,writeJson} = require('./files.cjs');
+const listing = require('./itch-listing.cjs');
 const cli = require('../platforms/itch.cjs');
 const {run} = require('./tools.cjs');
-const {login} = require('./itch-login.cjs');
+const {login,failures} = require('./itch-login.cjs');
 const asset = name => fs.readFileSync(path.join(__dirname,'../ui',name),'utf8');
 const error = (message, code='INVALID') => { throw new UserError(message,code); };
 
@@ -53,22 +54,68 @@ class ItchSession {
         const [id,binding]=entry;
         if(typeof id!=='string'||typeof binding?.status!=='boolean'||!(binding.expires>service.now()))continue;
         const {gameKey,session,status,expires}=binding;
-        this.flows.set(id,{gameKey,session,status,expires});
+        const cause=binding.cause==='waiting'?'interrupted':Object.hasOwn(failures,binding.cause)?binding.cause:'';
+        this.flows.set(id,{gameKey,session,status,expires,cause,kit:binding.kit});
       }
     } catch { /* A damaged cache invalidates old cards, not the other platforms. */ }
     this.locks=new Set();
   }
-  open(p) {
+  async openWithListing(p) {
+    const g=this.s.requireGame(p.session,p.gameKey);
+    if(p.status || p.project || latest(this.s,g)?.dest)return this.open(p);
+    const kit=await listing.prepare(this.s,g,p.listing);
+    return this.open(p,kit);
+  }
+  material(p) {
+    const {g,f}=this.get(p,true);
+    if(!f.kit)error('请在首发卡片查看素材。');
+    if(p.reveal){
+      this.s.open(path.join(listing.folder(this.s,g,f.kit),'listing.txt'));
+      return {ok:true};
+    }
+    const file=listing.imageFile(this.s,g,f.kit,p.slot);
+    const bytes=fs.readFileSync(file);
+    if(bytes.length<24 || bytes.toString('hex',0,8)!=='89504e470d0a1a0a')error('原图已变化，请重新取景。');
+    if(p.clipboard)return {png:bytes.toString('base64')};
+    return {src:'data:image/png;base64,'+bytes.toString('base64')};
+  }
+  async retake(p) {
+    const {g,f}=this.get(p,true);
+    if(!f.kit)error('请在首发卡片重新取景。');
+    const key='listing/'+g.key;
+    if(this.locks.has(key))error('正在取景，请稍候。');
+    this.locks.add(key);
+    try {
+      const kit=await listing.prepare(this.s,g,p.listing,true);
+      this.get(p,true);
+      f.kit=kit.id;
+      this.saveBindings();
+      return {images:kit.images,warning:kit.warning};
+    } finally { this.locks.delete(key); }
+  }
+  open(p,kit) {
     const g=this.s.requireGame(p.session,p.gameKey);
     const last=latest(this.s,g);
     const dest=p.project ? target(p) : last?.dest;
     for (const [k,f] of this.flows) if (f.expires<this.s.now()) this.flows.delete(k);
     const cfg={gameKey:g.key,flow:p.flow,status:Boolean(p.status),title:this.s.title(g),project:dest?.project||'',channel:p.channel||dest?.channel||'html5',version:p.version||''};
-    this.flows.set(p.flow,{gameKey:g.key,session:p.session,status:cfg.status,expires:this.s.now()+7*86400000});
+    if(kit)cfg.listing={copy:kit.copy,images:kit.images,warning:kit.warning};
+    this.flows.set(p.flow,{gameKey:g.key,session:p.session,status:cfg.status,kit:kit?.id,expires:this.s.now()+7*86400000});
     while(this.flows.size>200)this.flows.delete(this.flows.keys().next().value);
-    writeJson(this.cardsFile,Array.from(this.flows,([id,{gameKey,session,status,expires}])=>
-      [id,{gameKey,session,status,expires}]));
-    return {html:page(cfg)};
+    this.saveBindings();
+    const materials=kit && {dir:kit.dir,files:kit.images.map(i=>listing.names[i.slot]),warning:kit.warning};
+    return {html:page(cfg),materials};
+  }
+  saveBindings() {
+    writeJson(this.cardsFile,Array.from(this.flows,([id,{gameKey,session,status,expires,cause,kit}])=>
+      [id,{gameKey,session,status,expires,cause,kit}]));
+  }
+  connectionHint(session,gameKey) {
+    if(this.identity())return null;
+    const f=Array.from(this.flows.values()).findLast(x=>x.session===session && x.gameKey===gameKey && x.expires>this.s.now() && x.cause);
+    if(!f)return null;
+    if(f.cause==='waiting')return {headline:'等待官网授权',detail:'请在本机浏览器确认，等待 butler 校验并保存。'};
+    return {headline:'itch.io 尚未连接',detail:failures[f.cause]};
   }
   get(p,write=false) {
     const f=this.flows.get(p.flow);
@@ -82,7 +129,7 @@ class ItchSession {
     const plan=this.s.analyse(g,'itch');
     const installed=Boolean(cli.find());
     return { installed, connected:installed && Boolean(this.identity()), authorizing:this.active?.flow===p.flow,
-      loginError:f.loginError, busy:this.s.running.has(g.key+'/itch'), files:plan.files.size,
+      loginError:failures[f.cause]||'', busy:this.s.running.has(g.key+'/itch'), files:plan.files.size,
       issues:plan.issues.filter(i=>i.level==='error').map(i=>i.title).slice(0,3),
       last:a && {id:a.id,dest:a.dest,state:a.state,message:a.message,buildId:a.receipt?.buildId,current:a.digest===plan.packageHash} };
   }
@@ -94,17 +141,20 @@ class ItchSession {
     }
     const tool=cli.find();
     if (!tool) error('请先安装 butler。','NO_TOOL');
-    f.loginError=false;
-    const job=this.login(tool,success=>{
+    const job=this.login(tool,(success,cause)=>{
       this.active=null;
-      f.loginError=!success;
-      if (success) {
-        this.s.statuses.delete('itch');
+      f.cause=success?'':Object.hasOwn(failures,cause)?cause:'incomplete';
+      try { this.saveBindings(); } catch { /* The active card still has the result. */ }
+      this.s.statuses.delete('itch');
+      if (success || f.cause!=='cancelled') {
         f.receipt=crypto.randomUUID();
         this.notify?.({session:p.session,gameKey:p.gameKey,flow:p.flow});
       }
     });
+    for(const x of this.flows.values())if(x.session===p.session && x.gameKey===p.gameKey)x.cause='';
+    f.cause='waiting';
     this.active={flow:p.flow,job};
+    try { this.saveBindings(); } catch { /* Keep the in-memory card usable. */ }
     return job.started;
   }
   cancel(p) {
@@ -116,7 +166,7 @@ class ItchSession {
     const {f}=this.get(p);
     const ref=f.receipt;
     delete f.receipt;
-    return {ref};
+    return {ref,problem:failures[f.cause]||''};
   }
   async remote(p) {
     this.get(p);

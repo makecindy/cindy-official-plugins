@@ -37,7 +37,7 @@
       "description": "Bilibili, Xiaohongshu 또는 Douyin Xiaozhan용 로컬 규격 ZIP 패키지를 대화창에서 바로 내보냅니다(업로드 없음). itch.io HTML5도 지원합니다."
     },
     "publish_game": {
-      "description": "Bilibili, TapTap Play(선택적 submitForReview 지원), 샤오홍슈, Douyin, itch.io에 배포합니다. 샤오홍슈는 채팅 카드에서 프로젝트 승인, QR 로그인, 미리보기 및 심사 제출을 진행합니다. awaiting_user 상태는 제출 전이며 upload는 파일만 업로드합니다. itch.io는 채팅에서 프로젝트와 채널 확인 후 butler로 업로드합니다. status는 조회만 합니다. 공개 여부는 별도로 확인하세요."
+      "description": "Bilibili, TapTap Play(선택적 submitForReview 지원), 샤오홍슈, Douyin, itch.io에 배포합니다. 샤오홍슈는 채팅 카드에서 프로젝트 승인, QR 로그인, 미리보기 및 심사 제출을 진행합니다. awaiting_user 상태는 제출 전이며 upload는 파일만 업로드합니다. itch.io는 채팅에서 프로젝트와 채널 확인 후 butler로 업로드합니다. status는 조회만 합니다. 공개 여부는 별도로 확인하세요. itch.io 신작은 check_game의 listingBrief로 영어 listing(title, slug, shortDescription, description)을 작성합니다. 표지와 스크린샷은 로컬에서 생성됩니다."
     },
     "red_session_read": {
       "description": "배포 카드에서 이 프로젝트의 샤오홍슈 로그인 상태, 작품, 이미지 및 심사 진행 상황을 확인합니다."
@@ -46,10 +46,10 @@
       "description": "배포 카드에서 로그인 및 취소, 초안 저장, 미리보기 또는 심사 제출 확인, 워크벤치 열기를 진행합니다."
     },
     "itch_session_read": {
-      "description": "butler 인증 및 itch.io 채널 상태를 확인합니다."
+      "description": "butler 인증, 채널 상태 또는 현재 첫 출시 카드의 원본 이미지를 확인합니다."
     },
     "itch_session_action": {
-      "description": "채팅에서 itch.io 인증, 내보내기, 업로드 확인 및 결과 대조를 수행합니다."
+      "description": "카드에서 다시 촬영, 원본 복사, 자료 열기, 인증, 내보내기, itch.io 업로드 확인 또는 결과 검증을 진행합니다."
     }
   }
 }

@@ -803,7 +803,8 @@ class Service {
     const gameTitle = this.title(game, id);
     if(plan.working)return {gameTitle,issues,notes:plan.notes,bytes:C.totalBytes(plan.files),files:plan.files.size,unsaved:true};
     if (plan.conflicts.length) issues.unshift(C.issue('error', 'conflict', '游戏更新和平台改动有冲突', plan.conflicts.join('、')));
-    return { gameTitle, issues, notes: plan.notes, bytes: C.totalBytes(plan.files), files: plan.files.size };
+    const listingBrief=id==='itch'?require('./itch-listing.cjs').listingBrief(this.previewOriginal(game)):undefined;
+    return { gameTitle, issues, notes: plan.notes, bytes: C.totalBytes(plan.files), files: plan.files.size, ...(listingBrief?{listingBrief}:{}) };
   }
 
   prompt(session, id, task, issues) {

@@ -3592,3 +3592,124 @@ test('B 站 OAuth 登录遇到 TOY_AUTH_DENIED 时准确识别白名单未开通
     fs.rmSync(binDir,{recursive:true,force:true});
   }
 });
+
+test('itch.io 授权失败说明具体阶段，回执仅触发一次且不暴露原始输出',async t=>{
+  const {app,p,fake}=itchSetup(t);
+  const {loginFailure,failures}=require('../../game-publisher/worker/itch-login.cjs');
+  fake.identity=null;
+  let finish,notifications=0;
+  app.notify=()=>notifications++;
+  app.login=(tool,done)=>{finish=done;return {started:Promise.resolve({url:'https://itch.io/user/oauth'})};};
+  for(const [line,cause] of [
+    ['retrieving wharf status: HTTP 401 unauthorized','denied'],
+    ['retrieving wharf status: context deadline exceeded','network'],
+    ['Could not save API key: permission denied','storage'],
+    ['Could not create directory for storing API key','storage'],
+    ['retrieving wharf status: unexpected response','verify'],
+  ]){
+    const raw=line+' example-private-value';
+    await app.connect(p);
+    assert.equal(app.connectionHint(S,p.gameKey).headline,'等待官网授权');
+    assert.equal(loginFailure(raw),cause);
+    finish(false,loginFailure(raw));
+    const r=app.receipt(p);
+    assert.ok(r.ref);
+    assert.equal(r.problem,failures[cause]);
+    assert.equal(app.receipt(p).ref,undefined);
+    assert.equal(app.state(p).loginError,r.problem);
+    assert.equal(app.connectionHint(S,p.gameKey).detail,r.problem);
+    assert.equal(app.connectionHint('other',p.gameKey),null);
+    assert.ok(!fs.readFileSync(app.cardsFile,'utf8').includes('example-private-value'));
+  }
+  assert.equal(notifications,5);
+  await app.connect(p);
+  finish(false,'cancelled');
+  assert.equal(notifications,5);
+  assert.equal(app.state(p).loginError,failures.cancelled);
+  await app.connect(p);
+  const restored=new ItchSession(newService(),{identity:()=>null});
+  assert.equal(restored.state(p).loginError,failures.interrupted);
+  fake.identity='B';finish(true);
+  assert.equal(app.connectionHint(S,p.gameKey),null);
+  assert.equal(app.state(p).loginError,'');
+  assert.equal(notifications,6);
+});
+
+test('itch.io 首发英文资料取自游戏和英文包，允许传入润色文案，限制短描述长度',()=>{
+  const {copyFor}=require('../../game-publisher/worker/itch-listing.cjs');
+  const m=new Map([['game.json',Buffer.from(JSON.stringify({title:'测试',id:'night-ride',tags:['竞速'],inputs:['tap','keyboard']}))]]);
+  const draft=copyFor(m,'测试');
+  assert.equal(draft.title,'Night Ride');
+  assert.match(draft.shortDescription,/racing/);
+  assert.match(draft.description,/keyboard, touch/);
+  m.set('locales/en.json',Buffer.from(JSON.stringify({title:'Moon Ride',desc:'Reach the moon.',howto:['Tap to steer.']})));
+  const localized=copyFor(m,'测试');
+  assert.equal(localized.title,'Moon Ride');
+  assert.match(localized.description,/Reach the moon\.\n\nHow to play\nTap to steer/);
+  const custom=copyFor(m,'测试',{slug:' ../MOON ride ',shortDescription:'a'.repeat(130)});
+  assert.equal(custom.shortDescription.length,120);
+  assert.equal(custom.slug,'moon-ride');
+});
+test('itch.io 首发资料不上传，进度、旧项目、跨会话均不能读取原图或重新取景',async t=>{
+  const {app,p,fake}=itchSetup(t);
+  service.playwrightOverride=false;
+  const q={...p,project:'',listing:{title:'A </script> Game',description:'Jump just in time.'}};
+  put('game.json',JSON.stringify({id:'new-game',title:'测试',howto:['跳跃']}));
+  const before=service.check(S,'itch');
+  assert.deepEqual(before.listingBrief.howto,['跳跃']);
+  const {html,materials}=await app.openWithListing(q);
+  assert.ok(!html.includes('A </script> Game'));
+  assert.ok(html.includes('Jump just in time.'));
+  assert.match(materials.warning,/Playwright/);
+  assert.deepEqual(materials.files,[]);
+  assert.ok(fs.existsSync(path.join(materials.dir,'listing.txt')));
+  app.material({...q,reveal:true});
+  assert.equal(opened.at(-1),path.join(materials.dir,'listing.txt'));
+  assert.throws(()=>app.material({...q,slot:'../listing.txt'}));
+  fs.writeFileSync(path.join(materials.dir,'01-cover.png'),Buffer.from('89504e470d0a1a0a'+'00'.repeat(16),'hex'));
+  assert.ok(app.material({...q,slot:0,clipboard:true}).png);
+  assert.match(app.material({...q,slot:0}).src,/^data:image\/png;base64,/);
+  assert.throws(()=>app.material({...q,session:'other',slot:0}),code('STALE'));
+  const recovered=new ItchSession(service);
+  assert.equal(recovered.material({...q,slot:0}).src,app.material({...q,slot:0}).src);
+  const status={...q,status:true,flow:'progress'};
+  assert.equal((await app.openWithListing(status)).materials,undefined);
+  assert.throws(()=>app.material({...status,slot:0}),code('READ_ONLY'));
+  await assert.rejects(app.retake(status),code('READ_ONLY'));
+  assert.equal((await app.openWithListing(p)).materials,undefined);
+  assert.throws(()=>app.material({...p,slot:0}));
+  assert.equal(fake.writes.length,0);
+  assert.equal(service.check(S,'itch').files,before.files);
+});
+
+test('itch.io 卡片只复制当前会话指定的原图，宿主限流时不报告成功',async()=>{
+  const calls=[];
+  const cindy={
+    onHostMessage(){},
+    node:{request:async req=>{
+      calls.push(req);
+      return {ok:true,result:{ok:true,value:{png:'iVBORw0KGgo='}}};
+    }},
+    library:async req=>{calls.push(req);return {ok:true,bytes:8};}
+  };
+  const handle=require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8')+'\n;tool',{
+    cindy,BroadcastChannel:class{postMessage(){}}
+  });
+  const args={session_context:{session_id:S,workdir_is_local:true},action:'copyImage',slot:2,
+    gameKey:'1234567890abcdef',flow:require('node:crypto').randomUUID(),png:'fake',path:'/elsewhere'};
+  const msg={tool:'itch_session_action',args};
+  const result=await handle(msg);
+  assert.equal(result._meta.data.copied,true);
+  assert.equal(calls[0].method,'itchMaterial');
+  assert.equal(calls[0].params.session,S);
+  assert.equal(calls[0].params.slot,2);
+  assert.equal(calls[0].params.path,undefined);
+  assert.equal(calls[1].op,'clipboardWrite');
+  assert.equal(calls[1].content,'iVBORw0KGgo=');
+  assert.equal(JSON.stringify(result).includes('iVBOR'),false);
+  cindy.library=async()=>({ok:false,errorCode:'RATE_LIMITED'});
+  await assert.rejects(handle(msg),/3 秒/);
+  args.session_context.workdir_is_read_only=true;
+  await assert.rejects(handle(msg),/只读/);
+  assert.equal(calls.length,3);
+});

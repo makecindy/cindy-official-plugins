@@ -31,6 +31,8 @@ node --test .tests/game-publisher.test.mjs
 
 Ask Cindy to publish to itch.io. The chat card uses [butler](https://itch.io/docs/butler/) on this computer. It reuses local authorization or lets you approve access in your browser. On Unix, the integrated login uses Python 3 or Expect for a terminal. You can also run `butler login` manually and refresh. No credentials go into chat.
 
+For a new project, edit and copy the suggested English title, URL slug, short description and full description in the card. Playwright and local Chrome or Edge run the game in isolation to create a cover and up to three distinct screenshots. Click a thumbnail to inspect the full image. If pasting is unavailable, reveal the folder and select the PNGs. Text remains available without the capture tools. Existing projects skip this step.
+
 1. [Save an HTML project draft](https://itch.io/game/new) and enter its project URL in the card. The default channel is `html5`.
 2. Check the project and channel, then confirm the upload. The plugin runs a local dry run, checks the remote channel again and uploads only changes. An update to an existing public channel can reach players immediately. If the result is uncertain, check the dashboard before trying again.
 3. In the [dashboard](https://itch.io/dashboard), mark the uploaded file as playable in the browser, test the page and choose visibility. An upload receipt alone does not establish public access. See [HTML5 requirements](https://itch.io/docs/creators/html5).

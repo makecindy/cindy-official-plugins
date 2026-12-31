@@ -8,7 +8,9 @@ service.red.onSessionLogin=params=>reply({method:'red.session.login',params});
 const itch = new (require('./itch-session.cjs').ItchSession)(service);
 itch.notify=params=>reply({method:'itch.session.login',params});
 const methods = {
-  itchPage:p=>itch.open(p),
+  itchPage:p=>itch.openWithListing(p),
+  itchMaterial:p=>itch.material(p),
+  itchRetake:p=>itch.retake(p),
   itchState:p=>itch.state(p),
   itchRemote:p=>itch.remote(p),
   itchConnect:p=>itch.connect(p),
@@ -45,6 +47,11 @@ const methods = {
       ...(typeof p.waitMs === 'number' ? { waitMs: p.waitMs } : {}),
       ...(p.platform ? { platform: p.platform } : {}),
     });
+    const platform=res?.platforms?.find(x=>x.id==='itch');
+    if(platform && !platform.needsTool && !platform.workId && platform.next?.task==='itch'){
+      const hint=itch.connectionHint(p.session,res.game?.key);
+      if(hint)Object.assign(platform,hint);
+    }
     if (p.cardId && res && typeof res === 'object') {
       const tracked = service.trackSessionCard(p.session, p.cardId);
       res.prevCardId = tracked.prev;
@@ -128,6 +135,6 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
     reply({ id: request.id, result: { ok: false, code: known ? error.code : 'INTERNAL', message: known ? error.message : `处理时出错：${error.message}`.slice(0, 300) } });
   }
 }).on('close', () => {
-  itch.active?.job.cancel();
+  itch.active?.job.cancel('interrupted');
   Promise.resolve(service.close()).finally(() => process.exit(0));
 });

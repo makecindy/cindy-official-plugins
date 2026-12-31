@@ -85,7 +85,7 @@ async function boot(){
   opening.textContent='正在连接小红书发布服务…';
   await app?.close().catch(()=>{});
   controller=new AbortController();
-  app=new App({name:'游戏发行台 · 小红书',version:'0.20.0'});
+  app=new App({name:'游戏发行台 · 小红书',version:'0.21.0'});
   app.onhostcontextchanged=theme;
   app.onteardown=async()=>{dispose();return {};};
   try{

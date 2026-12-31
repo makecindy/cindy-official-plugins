@@ -38,7 +38,7 @@ description: 当用户说要把网页游戏上架、发布、迁移或适配到 
      - **TapTap Play**：先提醒无草稿、发布即公开，再 `step: "publish"`（需要推荐评审传 `submitForReview: true`）。
      - **小红书**：直接 `publish_game({ platform: "xiaohongshu" })` 在当前对话展示发布卡片（不先开工作台）；仅查进度传 `step: "status"`；仅传包传 `step: "upload"`；返回 `awaiting_user` 仅表示等用户操作，不得声称已提审。
      - **抖音小站**：先 `step: "upload"`（或省略 `step`）上传调试包扫码验收，确认后再 `step: "publish"`（提醒仅可投稿一次不可覆盖）；未装 CLI、未登录或未开通白名单会自动导出合规 ZIP。
-     - **itch.io**：调用 `publish_game({ platform: "itch" })` 在对话打开发布卡片由用户核对项目与频道后上传（不自动上传）；只读查频道进度传 `step: "status"`。
+     - **itch.io**：新作先按 [首发资料说明](references/itch.md) 生成英文 listing。调用 `publish_game({ platform: "itch" })` 在对话打开发布卡片由用户核对项目与频道后上传（不自动上传）；只读查频道进度传 `step: "status"`。
    - 若用户只说「先适配一下 / 先打个包」或只要安装包，调用 `build_platform_package({ platform })` 或 `export_platform_package({ platform })`，汇报改动与检查结果，再询问是否发布。
 
 ## 从 TapTap Play 迁移到其他平台（3 项必查）

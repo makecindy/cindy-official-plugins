@@ -10,7 +10,7 @@ const notify=(text,error=false)=>{ $('notice').textContent=text; $('notice').dat
 const link=url=>app.openLink({url}).then(r=>{if(r?.isError)throw new Error('无法打开官网，请重试。');});
 function dest(){return {project:$('project').value.trim(),channel:$('channel').value.trim(),version:$('version').value.trim()};}
 async function call(action,extra={}){
-  const write=!['state','status'].includes(action);
+  const write=!['state','status','image'].includes(action);
   const ms=write?1800000:90000;
   const r=await app.callServerTool({name:write?'itch_session_action':'itch_session_read',
     arguments:{gameKey:config.gameKey,flow:config.flow,action,...extra}},{timeout:ms,maxTotalTimeout:ms});
@@ -38,12 +38,13 @@ function render(m){
   $('export').hidden=config.status||unknown||m.busy;
   $('upload').hidden=config.status||!connected||unknown||m.busy||!!m.issues?.length;
   $('resolve').hidden=config.status||!unknown;
+  if(config.listing && (m.busy || last?.state==='done'))$('kit').open=false;
   if(last){
     show((last.current?'':'历史版本 · ')+(m.busy?'正在上传':last.state==='done'?'上传回执':last.state==='unknown'?'需要核对上次上传':'未上传'),
       last.dest.project+':'+last.dest.channel+' · '+(last.message||'等待 butler 返回结果。'),last.dest.url);
   }
   if(m.issues?.length)notify('打包前请处理 '+m.issues.join('、'),true);
-  else if(m.loginError && !connected)notify('授权已取消或过期。可以重新连接。');
+  else if(m.loginError && !connected)notify(m.loginError,true);
 }
 const guidance='首次上传后，在创作后台勾选 This file will be played in the browser，试玩后再决定是否设为 Public。';
 async function status(){
@@ -77,6 +78,7 @@ async function refresh(remote=false){
   render(m);
   if(m.authorizing || m.busy){schedule(1800);return;}
   if(prev.authorizing && m.connected)notify('已完成授权，继续核对作品。');
+  if(prev.installed && m.installed && !m.connected && !m.loginError && !m.issues?.length)notify('本机还没有 butler 登录记录。刷新只检查状态，请通过“授权登录”完成连接。');
   if(prev.busy && m.last)notify('');
   // Reconciliation controls must always refer to the visible attempt.
   if(!config.status && m.last?.state==='unknown')return;
@@ -85,9 +87,9 @@ async function refresh(remote=false){
 async function perform(fn){
   if(disposed||busy)return;
   busy=true;
-  for(const el of document.querySelectorAll('button,input'))el.disabled=true;
+  for(const el of document.querySelectorAll('button:not(#kit *),input:not(#kit *)'))el.disabled=true;
   try{await fn();}catch(e){notify(e.message||'未能完成，请刷新状态。',true);}
-  finally{busy=false;for(const el of document.querySelectorAll('button,input'))el.disabled=false;}
+  finally{busy=false;for(const el of document.querySelectorAll('button:not(#kit *),input:not(#kit *)'))el.disabled=false;}
 }
 function click(id,fn){$(id).onclick=()=>perform(async()=>{notify('');await fn();});}
 click('connect',async()=>{
@@ -126,11 +128,92 @@ function theme(ctx){if(ctx?.theme)document.documentElement.style.colorScheme=ctx
 async function connect(){
   if(app)await app.close().catch(()=>{});
   disposed=false;
-  app=new App({name:'游戏发行台 · itch.io',version:'0.20.0'});
+  app=new App({name:'游戏发行台 · itch.io',version:'0.21.0'});
   app.onhostcontextchanged=theme;
   app.onteardown=async()=>{disposed=true;clearTimeout(timer);return {};};
   await app.connect(undefined,{timeout:10000,maxTotalTimeout:10000});
   theme(app.getHostContext?.());
   await refresh(true);
 }
+
+function initListing({copy,images,warning}){
+  $('kit').hidden=false;
+  $('createSlot').append($('create'));
+  const fields=[['title','Title · 名称',1,80],['slug','Project URL · 后缀',1,120],['shortDescription','Short description · 英文短简介',2,120],['description','Description · 详细介绍',4,2000]];
+  const feedback=text=>{$('kitNote').textContent=text;};
+  function button(label,fn){
+    const b=document.createElement('button');
+    b.type='button';b.className='link';b.textContent=label;
+    b.onclick=async()=>{
+      if(b.disabled)return;
+      b.disabled=true;feedback('');
+      try{await fn(b);}catch(e){feedback(e.message||'操作未完成，请重试。');}
+      finally{b.disabled=false;}
+    };
+    return b;
+  }
+  const done=b=>{
+    clearTimeout(b.reset);
+    b.textContent='已复制';
+    b.reset=setTimeout(()=>{b.textContent='复制';},1600);
+  };
+  for(const [key,label,rows,max] of fields){
+    const box=document.createElement('div'),line=document.createElement('div'),name=document.createElement('label');
+    const el=document.createElement(rows===1?'input':'textarea');
+    el.id='copy-'+key;el.value=copy[key];el.maxLength=max;el.lang='en';el.spellcheck=false;
+    if(rows>1)el.rows=rows;
+    line.className='row';name.htmlFor=el.id;name.textContent=label;
+    const b=button('复制',async b=>{
+      el.focus();el.select();
+      try{
+        if(!document.execCommand('copy'))await navigator.clipboard.writeText(el.value);
+      }catch{
+        try{await navigator.clipboard.writeText(el.value);}
+        catch{el.focus();el.select();b.textContent='请按 ⌘/Ctrl+C';return;}
+      }
+      done(b);
+    });
+    b.setAttribute('aria-label','复制 '+label);
+    line.append(name,b);box.append(line,el);$('fields').append(box);
+  }
+  function draw(pics,problem){
+    $('gallery').replaceChildren();
+    $('artNote').textContent=problem||'';
+    for(const {slot,thumb} of pics){
+      const label=slot?'截图 '+slot:'封面';
+      const figure=document.createElement('figure'),cap=document.createElement('figcaption'),img=new Image();
+      let src;
+      async function original(){return src ||= (await call('image',{slot})).src;}
+      const zoom=button('',async()=>{
+        $('full').src=await original();
+        $('full').alt=label;
+        $('picTitle').textContent=label+(slot?' · 1280 × 720':' · 1260 × 1000');
+        $('lightbox').showModal();
+      });
+      zoom.className='preview';img.src=thumb;img.alt='查看'+label+'原图';img.draggable=false;zoom.append(img);
+      const copyImage=button('复制',async b=>{
+        const result=await call('copyImage',{slot});
+        if(!result?.copied)throw new Error('未能复制图片，请打开素材文件夹选取原图。');
+        done(b);
+      });
+      copyImage.setAttribute('aria-label','复制'+label+'原图');
+      cap.append(label,copyImage);figure.append(zoom,cap);$('gallery').append(figure);
+    }
+  }
+  draw(images,warning);
+  $('closePic').onclick=()=>$('lightbox').close();
+  $('reveal').onclick=()=>call('reveal').catch(e=>feedback(e.message));
+  $('retake').onclick=async()=>{
+    const listing=Object.fromEntries(fields.map(([k])=>[k,$('copy-'+k).value]));
+    $('retake').disabled=true;
+    feedback('正在本机运行游戏并重新取景…');
+    try{
+      const data=await call('retake',{listing});
+      draw(data.images,data.warning);
+      feedback('');
+    }catch(e){feedback(e.message);}
+    finally{$('retake').disabled=false;}
+  };
+}
+if(config.listing && !config.status)initListing(config.listing);
 perform(connect);

@@ -37,7 +37,7 @@
       "description": "在对话里直接导出指定平台的本机 ZIP 安装包（不上传），适用于小红书后台导入、抖音小站门户上传或 B 站手动上传。 也支持 itch.io HTML5。"
     },
     "publish_game": {
-      "description": "发布游戏到 B 站、TapTap Play（支持 submitForReview）、小红书、抖音小站和 itch.io。小红书默认在当前对话展示发布卡片，无需打开工作台，登录有效则复用，否则在卡片扫码。step=status 打开进度卡片，不启动登录。用户确认项目管理、扫码并核对资料后由官方 CLI 提审。awaiting_user 仅代表等待用户操作。显式 upload 仅上传包，export 仅导出。小红书 retry 仅限原样重试一次 30 分钟内明确被拒的已确认新作。itch.io 通过 butler 在对话核对授权、网址及频道，确认后上传，status 仅查询。上传不代表公开。"
+      "description": "发布游戏到 B 站、TapTap Play（支持 submitForReview）、小红书、抖音小站和 itch.io。小红书默认在当前对话展示发布卡片，无需打开工作台，登录有效则复用，否则在卡片扫码。step=status 打开进度卡片，不启动登录。用户确认项目管理、扫码并核对资料后由官方 CLI 提审。awaiting_user 仅代表等待用户操作。显式 upload 仅上传包，export 仅导出。小红书 retry 仅限原样重试一次 30 分钟内明确被拒的已确认新作。itch.io 通过 butler 在对话核对授权、网址及频道，确认后上传，status 仅查询。上传不代表公开。 itch.io 新作根据 check_game 的 listingBrief 自动撰写英文 listing（title、slug、shortDescription、description），卡片在本地生成封面和实机截图。"
     },
     "red_session_read": {
       "description": "发布卡片查询本项目的登录、作品、素材和审核进度。"
@@ -46,10 +46,10 @@
       "description": "仅由当前发布卡片操作连接、取消扫码、保存资料、确认试玩或提审、打开工作台。"
     },
     "itch_session_read": {
-      "description": "读取本机 butler 授权状态和 itch.io 频道进度。"
+      "description": "读取本机 butler 授权、频道进度或当前首发卡片的原图。"
     },
     "itch_session_action": {
-      "description": "在对话卡片授权、导出、确认上传到 itch.io 或核对上次回执。"
+      "description": "在对话卡片重新取景、复制原图、显示本机素材、授权、导出、确认上传到 itch.io 或核对回执。"
     }
   }
 }
