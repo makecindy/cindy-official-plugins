@@ -8,7 +8,7 @@ function createViewer({root,run,devices,wda,agent,children,live}){
   live ||= require('./realtime.cjs').createRealtime({root,run,devices,children});
   const url=(id,locale)=>`${base}/control?udid=${id}&lang=${locale==='zh-CN'?'zh-CN':'en'}#cindyClipboard=${new URL(base).port}.${token}`;
   const assets={'/control.js':['../control.js','text/javascript'],'/control-model.js':['../control-model.js','text/javascript'],'/control.css':['../control.css','text/css'],
-    '/physical.js':['screen.js','text/javascript'],'/physical-live.js':['realtime.js','text/javascript'],'/physical.css':['screen.css','text/css'],'/physical-shell.js':['shell.js','text/javascript'],
+    '/physical.js':['screen.js','text/javascript'],'/physical-live.js':['realtime.js','text/javascript'],'/physical-geometry.js':['geometry.js','text/javascript'],'/physical.css':['screen.css','text/css'],'/physical-shell.js':['shell.js','text/javascript'],
     '/bezel.js':['../../vendor/baguette/Baguette_Baguette.bundle/Web/baguette/parts/bezel.js','text/javascript'],
     '/gesture-overlay.js':['../../vendor/baguette/Baguette_Baguette.bundle/Web/baguette/gestures/pinch-overlay.js','text/javascript']};
   async function control(p){

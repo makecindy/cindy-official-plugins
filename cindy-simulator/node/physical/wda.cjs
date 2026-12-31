@@ -5,14 +5,21 @@ const {createHash,randomInt,randomUUID}=require('node:crypto');
 const {fail}=require('./devices.cjs');
 const SHA='98c8f7102768aa10530c9b124be39d66a06a146631708416348b88f2db1a56c3';
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
-async function runnerLocked(log){
+async function runnerIssue(log){
   let file;
   try{
     file=await fs.open(log,'r');const {size}=await file.stat(),tail=Buffer.alloc(Math.min(size,16384));
     await file.read(tail,0,tail.length,Math.max(0,size-tail.length));
-    return /device is locked|Unlock .+ to Continue|DeviceLocked/i.test(tail.toString());
-  }catch{return false;}finally{await file?.close();}
+    const text=tail.toString();
+    if(/timed out while enabling automation mode/i.test(text))return {
+      code:'UI_AUTOMATION_AUTH_REQUIRED',
+      message:'请在 iPhone 上查看「Enable UI Automation」提示，并由本人使用 Touch ID、Face ID 或系统要求的方式授权 XCTest。授权后重新连接；截图与实时触摸仍可使用。',
+    };
+    if(/device is locked|Unlock .+ to Continue|DeviceLocked/i.test(text))return {code:'PHONE_LOCKED',message:'手机锁屏导致控制未能启动。请解锁并保持亮屏，再连接控制。'};
+    return null;
+  }catch{return null;}finally{await file?.close();}
 }
+async function runnerLocked(log){return (await runnerIssue(log))?.code==='PHONE_LOCKED';}
 function request(base,route,{body,deadline=Date.now()+15000,mutation=false}={}){
   if(deadline<=Date.now())return Promise.reject(fail('TIME_BUDGET_EXHAUSTED','操作时间已用尽，请先检查手机状态。'));
   return new Promise((resolve,reject)=>{
@@ -107,12 +114,19 @@ function createWda({root,devices,run,children,spawnImpl=spawn}){
         await request(base,`/session/${id}/appium/settings`,{body:{settings:{animationCoolOffTimeout:0}},mutation:true,deadline:Date.now()+5000});
         if(e.cancelled)return;
         e.session=id;e.state='ready';e.phase='ready';return;
-      }catch(error){if(error.execution==='unknown')throw error;if(await runnerLocked(e.log))e.phase='waiting_unlock';}
+      }catch(error){
+        if(error.execution==='unknown')throw error;
+        const issue=await runnerIssue(e.log);
+        if(issue?.code==='UI_AUTOMATION_AUTH_REQUIRED')throw fail(issue.code,issue.message,'unknown');
+        if(issue?.code==='PHONE_LOCKED')e.phase='waiting_unlock';
+      }
       await pause(1000);
     }
-    if(!e.cancelled)throw e.phase==='waiting_unlock'
-      ?fail('PHONE_LOCKED','手机锁屏导致控制未能启动。请解锁并保持亮屏，再点击手机画面连接控制。','not_executed')
-      :fail('RUNNER_NOT_READY','真机控制未就绪。请解锁手机、信任开发者证书，并检查 runner.log。','unknown');
+    if(!e.cancelled){
+      const issue=await runnerIssue(e.log);
+      if(issue)throw fail(issue.code,issue.message,issue.code==='PHONE_LOCKED'?'not_executed':'unknown');
+      throw fail('RUNNER_NOT_READY','真机控制未就绪。请检查手机是否显示「Enable UI Automation」授权提示；需本人完成 Touch ID、Face ID 或系统认证。否则请确认解锁、开发者证书，并检查 runner.log。','unknown');
+    }
   }
   async function call(d,route,p={},body){
     const e=entries.get(d.udid);if(e?.state!=='ready')throw fail('DEVICE_CONTROL_NOT_CONNECTED','请操作手机画面以准备控制，或调用 device action=connect 并等待 connect_status 就绪。');
@@ -126,4 +140,4 @@ function createWda({root,devices,run,children,spawnImpl=spawn}){
   return {start,state,call,disconnect,pending:id=>id?(entries.get(id)?.cancelled?null:entries.get(id)?.pending):[...entries.values()].find(e=>!e.cancelled&&e.pending)?.pending,
     async close(){await Promise.all([...entries.keys()].map(disconnect));}};
 }
-module.exports={createWda,request,runnerLocked};
+module.exports={createWda,request,runnerLocked,runnerIssue};

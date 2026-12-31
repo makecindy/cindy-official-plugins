@@ -27,6 +27,32 @@ from pymobiledevice3.remote.core_device.device_info import DeviceInfoService
 from pymobiledevice3.services.power_assertion import PowerAssertionService
 
 
+def display_screen(display):
+    width, height = (n / display['pointScale'] for n in display['bounds'][1])
+    rotation = display['currentOrientation']
+    if rotation in ('rot90', 'rot270'):
+        width, height = height, width
+    return {'displayId': display['displayId'], 'width': width, 'height': height, 'rotation': rotation}
+
+
+def select_touchscreen(displays, services, screen):
+    integrated = [d for d in displays if 'integrated' in d.get('type', {})]
+    active = [d for d in integrated if d.get('active', len(integrated) == 1)]
+    display = next((d for d in active if d.get('primary')), active[0] if len(active) == 1 else None)
+    if display is None or display_screen(display) != screen:
+        raise ValueError('SCREEN_CHANGED')
+    touchscreens = [s for s in services if s.get('PrimaryUsagePage') == 13 and s.get('PrimaryUsage') == 4]
+    identity = display.get('uniqueId')
+    matches = [s for s in touchscreens if identity and s.get('displayUUID') == identity]
+    # Older single-panel devices omit display IDs. Never apply that fallback
+    # to a foldable, where the default mainTouchscreen belongs to the cover.
+    if not matches and len(integrated) == 1 and len(touchscreens) == 1 and (not identity or not touchscreens[0].get('displayUUID')):
+        matches = touchscreens
+    if len(matches) != 1 or type(matches[0].get('_ServiceID')) is not int or matches[0]['_ServiceID'] <= 0:
+        raise ValueError('TOUCHSCREEN_UNAVAILABLE')
+    return matches[0]['_ServiceID']
+
+
 async def main():
     loop = asyncio.get_running_loop()
     if not hasattr(loop, 'sock_sendto'):
@@ -88,12 +114,13 @@ async def main():
         latest_frame = None
         latest_metadata = None
         frame_sequence = 0
+        touch_service_id = None
 
         async def release():
             nonlocal contacts, gesture
             previous, contacts, gesture = contacts, [], None
             if previous:
-                await hid.send_multitouch([p._replace(touching=False) for p in previous])
+                await hid.send_multitouch([p._replace(touching=False) for p in previous], service_id=touch_service_id)
 
         async def video():
             nonlocal latest_frame, latest_metadata, frame_sequence
@@ -195,7 +222,7 @@ async def main():
                             if op == 'end':
                                 await release()
                             else:
-                                await hid.send_multitouch(contacts)
+                                await hid.send_multitouch(contacts, service_id=touch_service_id)
                             last_input = loop.time()
                         else:
                             raise ValueError('INVALID_OPERATION')
@@ -243,8 +270,7 @@ async def main():
                     d = next((d for d in active if d.get('primary')), active[0] if len(active) == 1 else None)
                     if d is None or d.get('backlightState') == 'off':
                         raise RuntimeError('DISPLAY_ASLEEP')
-                    current = {'displayId': d['displayId'], 'width': d['bounds'][1][0] / d['pointScale'],
-                               'height': d['bounds'][1][1] / d['pointScale'], 'rotation': d['currentOrientation']}
+                    current = display_screen(d)
                     if current != screen:
                         raise RuntimeError('SCREEN_CHANGED')
 
@@ -260,6 +286,10 @@ async def main():
         try:
             await asyncio.wait_for(server._ensure_fresh_stream(), 20)
             await asyncio.wait_for(hid.connect(), 5)
+            async with DeviceInfoService(rsd) as info:
+                displays = (await asyncio.wait_for(info.get_display_info(), 3))['displays']
+            services = (await asyncio.wait_for(hid.list_connected_services(), 3))['connectedServices']
+            touch_service_id = select_touchscreen(displays, services, screen)
             tasks = [asyncio.create_task(f()) for f in (video, commands, watchdog, geometry, keep_awake, server._rctl_feedback_loop)]
             stop_task = asyncio.create_task(stopped.wait())
             tasks.append(stop_task)
