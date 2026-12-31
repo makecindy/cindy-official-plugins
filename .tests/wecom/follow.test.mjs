@@ -58,6 +58,10 @@ test('open_url routes official WeCom doc, sheet, smartsheet, mind, flowchart and
     ['https://doc.weixin.qq.com/smartsheet/e3_ss1', 'smartsheet', '/cli/smartsheet/get', { docid: 'https://doc.weixin.qq.com/smartsheet/e3_ss1' }, {}],
     ['https://doc.weixin.qq.com/mind/m3_1', 'mind', '/cli/doc/minds/get', { docid: 'https://doc.weixin.qq.com/mind/m3_1' }, {}],
     ['https://doc.weixin.qq.com/flowchart/f3_1', 'flowchart', '/cli/doc/flowcharts/pages/list', { docid: 'https://doc.weixin.qq.com/flowchart/f3_1' }, {}],
+    // Links copied from WeCom carry a share code; other parameters are kept.
+    ['https://doc.weixin.qq.com/doc/w3_abc123?scode=FIXTURE', 'doc', '/cli/doc/contents/get', { docid: 'https://doc.weixin.qq.com/doc/w3_abc123' }, {}],
+    ['https://doc.weixin.qq.com/sheet/e3_s1?scode=FIXTURE&tab=BB08J2', 'sheet', '/cli/sheet/get', { docid: 'https://doc.weixin.qq.com/sheet/e3_s1?tab=BB08J2' }, {}],
+    ['https://doc.weixin.qq.com/smartsheet/e3_ss1?tab=t1&SCODE=a&scode=b', 'smartsheet', '/cli/smartsheet/get', { docid: 'https://doc.weixin.qq.com/smartsheet/e3_ss1?tab=t1' }, {}],
     ['https://drive.weixin.qq.com/s?k=AbC_123', 'disk', '/cli/disk/files/get', { url: 'https://drive.weixin.qq.com/s?k=AbC_123' }, {}],
     ['https://drive.weixin.qq.com/s?k=Fold_9', 'disk', '/cli/disk/files/list', { scope: 'folder_children', url: 'https://drive.weixin.qq.com/s?k=Fold_9', limit: 20 }, { scope: 'folder_children', limit: 20 }],
   ];
@@ -74,6 +78,7 @@ test('open_url routes official WeCom doc, sheet, smartsheet, mind, flowchart and
     'https://user@doc.weixin.qq.com/doc/w3_abc',
     'https://doc.weixin.qq.com/doc/w3_abc?uaKey=secret',
     'https://drive.weixin.qq.com/s?k=1&apikey=secret',
+    'https://doc.weixin.qq.com/doc/w3_abc?scode=FIXTURE&access_token=secret',
   ]) {
     assert.equal((await app.operation('open_url', { url: bad })).errorCode, 'INVALID_ARGUMENT');
   }

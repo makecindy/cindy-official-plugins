@@ -395,3 +395,48 @@ test('office probe treats a contacts refusal (850002) as needing an administrato
   assert.deepEqual(byModule.calendar, { module: 'calendar', state: 'restricted', code: 850002 });
   assert.doesNotMatch(JSON.stringify([probed, app.messages]), /SECRET_CONTACT|SECRET_CAL/);
 });
+
+test('WeCom share links in results stay readable and never hide a search, document, sheet or write receipt', async () => {
+  const { state, call } = await connected();
+  const link = 'https://doc.weixin.qq.com/doc/w3_FIXTURE?scode=FIXTURE';
+  for (const [tool, reply] of [
+    ['doc/search', { docs: [{ title: '周报', url: link }] }],
+    ['doc/contents/get', { content: '见 [方案](' + link + ')，下周评审。' }],
+    ['sheet/ranges/get', { rows: [[link, '完成']] }],
+  ]) {
+    state.action = () => ok(reply);
+    assert.deepEqual((await call(tool, { docid: 'd1' })).data, reply);
+  }
+  state.action = () => ok({ docid: 'd2', url: link });
+  const created = await call('doc/create', { title: 'example' });
+  assert.deepEqual(created.data, { outcome: 'executed', result: { docid: 'd2', url: link } });
+});
+
+test('credentials quoted in a document link are masked without losing the surrounding text', async () => {
+  const { app, state, call } = await connected();
+  const content = '接口 [示例](https://example.test/a?x=1&access_token=leak-one%2B/=)，后文保留\n' +
+    '"https://example.test/b?uaKey=leak-two" 与 https://example.test/c?APIKEY=leak-three&y=2，结尾。';
+  state.action = () => ok({ content });
+  const result = await call('doc/contents/get', { docid: 'd1' });
+  assert.equal(result.data.content, '接口 [示例](https://example.test/a?x=1&access_token=[redacted])，后文保留\n' +
+    '"https://example.test/b?uaKey=[redacted]" 与 https://example.test/c?APIKEY=[redacted]&y=2，结尾。');
+  assert.doesNotMatch(JSON.stringify([app.messages, result]), /leak-/);
+  // Writing masked text back would destroy the original link.
+  const before = state.paths.length;
+  const refused = await call('doc/contents/overwrite', { docid: 'd1', content: result.data.content });
+  assert.equal(refused.errorCode, 'INVALID_ARGUMENT');
+  assert.equal(refused.outcome, 'not_executed');
+  assert.match(refused.message, /覆盖原链接/);
+  assert.equal(state.paths.length, before);
+});
+
+test('an echo of the connection credentials is blocked with its own error, not reported as an authorization problem', async () => {
+  const { app, state, call } = await connected();
+  for (const echo of [bot.secret, token, 'https://example.test/?access_token=' + token]) {
+    state.action = () => ok({ content: echo });
+    const result = await call('doc/contents/get', { docid: 'd1' });
+    assert.equal(result.errorCode, 'OFFICE_RESULT_BLOCKED');
+    assert.match(result.message, /不是授权问题/);
+    assert.doesNotMatch(JSON.stringify([app.messages, result]), /fixture-bot-secret|fixture-session-token/);
+  }
+});
