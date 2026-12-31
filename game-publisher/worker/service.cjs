@@ -15,6 +15,7 @@ const { cindyPrompt } = require('./prompts.cjs');
 const { analyseFiles, Versions } = require('./library.cjs');
 const { normalizeStats, sampleStats, normalizeToyStats, sampleToyStats, normalizeQuality } = require('./insight.cjs');
 const { qr } = require('./qr.cjs');
+const { startPlatformLogin, openUrlInSystem } = require('./oauth-login.cjs');
 
 const PLATFORMS = ['bilibili', 'taptap', 'xiaohongshu', 'douyin', 'itch'].map((id) => require(`../platforms/${id}.cjs`));
 const byId = new Map(PLATFORMS.map((p) => [p.id, p]));
@@ -40,14 +41,16 @@ function validPlayCover(data) {
 }
 
 class Service {
-  constructor({ now = Date.now, open = openInSystem, playwright } = {}) {
+  constructor({ now = Date.now, open = openInSystem, openUrl = openUrlInSystem, playwright } = {}) {
     this.now = now;
     this.open = open;
+    this.openUrl = openUrl;
     this.playwrightOverride = playwright;
     this.home = T.dataHome();
     this.games = new Map();
     this.red = new (require('./red-publish.cjs').RedPublish)(this);
     this.statuses = new Map();
+    this.logins = new Map();
     this.analyses = new Map();
     this.signatures = new Map();
     this.tickets = new Map();
@@ -73,14 +76,17 @@ class Service {
   cardsFile() { return path.join(this.home, 'cards.json'); }
 
   trackSessionCard(session, callId) {
-    if (typeof session !== 'string' || !session || typeof callId !== 'string' || !callId) return { prev: null };
+    if (typeof session !== 'string' || !session || typeof callId !== 'string' || !callId) return { prev: null, prevList: [] };
     const cards = F.readJson(this.cardsFile(), {});
-    const prev = typeof cards[session] === 'string' && cards[session] !== callId ? cards[session] : null;
+    const raw = cards[session];
+    const history = Array.isArray(raw) ? raw.filter((id) => typeof id === 'string' && id) : typeof raw === 'string' && raw ? [raw] : [];
+    const prevList = [...new Set(history.filter((id) => id !== callId))];
+    const prev = prevList.at(-1) || null;
     delete cards[session];
-    cards[session] = callId;
+    cards[session] = [...prevList.slice(-19), callId];
     const entries = Object.entries(cards).slice(-200);
     F.writeJson(this.cardsFile(), Object.fromEntries(entries));
-    return { prev };
+    return { prev, prevList };
   }
 
   openGame(dir) {
@@ -879,7 +885,13 @@ class Service {
     if (needTool) return { ...install(), issues: plan.issues };
     if (status.blocked && !platform.toolOptional) return result('warn', '账号还没开通', { kind: 'link', url: status.blocked.url, label: status.blocked.label }, { detail: status.blocked.text, issues: plan.issues });
     const loginNeeded = !platform.toolOptional || status.loggedIn;
-    if (loginNeeded && status.loggedIn === false) return result('todo', '还没有登录', cindy('login', '让 Cindy 打开登录页'), { detail: '在官方页面里登录，密码不会经过这个插件。', issues: plan.issues });
+    const canDirectLogin = ['bilibili', 'taptap', 'douyin'].includes(platform.id) && status.installed && status.loggedIn === false && !status.blocked;
+    if (loginNeeded && status.loggedIn === false) {
+      return result('todo', '还没有登录', canDirectLogin ? { kind: 'login', label: `登录 ${platform.name}` } : cindy('login', '让 Cindy 打开登录页'), { detail: '点击直接打开官方授权页（支持浏览器直登或手机扫码），密码不会经过这个插件。', issues: plan.issues });
+    }
+    if (canDirectLogin && !build) {
+      return result('todo', '还没有登录', { kind: 'login', label: `登录${platform.name}` }, { detail: '点击直接打开官方授权页（支持浏览器直登或手机扫码），登录后可一键直传与生成真机预览码；也可先导出 ZIP 到后台手动上传。', issues: plan.issues, alternate: platform.supportsExport ? { kind: 'export', step: 'export', label: '导出 ZIP' } : null });
+    }
     if (loginNeeded && !platform.toolOptional && status.loggedIn === null) return result('warn', '查不到登录状态', { kind: 'refresh', label: '再查一次' }, { detail: status.detail, issues: plan.issues });
     const upgradeDirect = Boolean(build && platform.toolOptional && !build.direct && status.installed && status.loggedIn === true && !status.blocked && build.verification !== 'failed');
     if (!build || upgradeDirect) return result('ready', upgradeDirect ? '官方工具已就绪，可重新打包直传' : this.record(game).platforms[platform.id]?.build ? '有新改动，需要重新打包' : '可以打包了', { kind: 'build', label: '打包并检查' }, { issues: plan.issues, detail: status.blocked?.text || status.detail });
@@ -893,10 +905,15 @@ class Service {
       const done = this.doneStep(game, platform.id, step.id, build, key);
       if (done) { previous = { step, done }; continue; }
       if (step.id === 'upload' && previous?.step.id === 'export') break;
+      const alt = step.local && effectiveBuild.direct
+        ? { kind: 'action', step: 'upload', label: '直接上传' }
+        : step.local && canDirectLogin
+          ? { kind: 'login', label: `登录${platform.name}` }
+          : null;
       return result(failed ? 'warn' : 'ready', failed ? '上次没有成功' : previous ? previous.step.done : '安装包已准备好',
         { kind: step.local ? 'export' : 'action', step: step.id, label: step.label },
         { detail: failed ? failed.message : previous?.done.receipt?.summary || (platform.toolOptional && !effectiveBuild.direct ? (status.blocked?.text || status.detail) : undefined), url: previous?.done.receipt?.url, issues: all,
-          alternate: step.local && effectiveBuild.direct ? { kind: 'action', step: 'upload', label: '直接上传' } : null });
+          alternate: alt });
     }
     const receipt = previous.done.receipt || {};
     if (receipt.pending) return result('busy', '平台正在检查', { kind: 'follow', label: '看看是否已公开' }, { detail: receipt.summary });
@@ -1558,7 +1575,107 @@ class Service {
 
   stopShare() { this.preview.stopShare(); return { ok: true }; }
 
-  close() { this.red.close(); this.preview.stop(); return closeSharedBrowser().catch(() => {}); }
+  loginView(platform, job, extra = {}) {
+    if (!job) return { state: 'idle', platform, ...extra };
+    let code = null;
+    if (job.url) {
+      try { code = qr(job.url); } catch {}
+    }
+    return {
+      state: job.state,
+      platform,
+      url: job.url || null,
+      userCode: job.userCode || null,
+      qr: code,
+      expiresAt: job.expiresAt || null,
+      error: job.error || null,
+      ...extra,
+    };
+  }
+
+  async startLogin(session, { platform, openBrowser = false, force = false } = {}) {
+    if (!['bilibili', 'douyin', 'taptap'].includes(platform)) throw new UserError('该平台请使用专属发布卡片连接。', 'BAD_PLATFORM');
+    const p = this.platform(platform);
+    const tool = p.find();
+    if (!tool) throw new UserError(`还没有安装${p.toolName}。`, 'NO_TOOL');
+    const game = this.current(session);
+    const existing = this.logins.get(platform);
+    if (!force && existing && existing.state === 'pending' && existing.url && (!existing.expiresAt || existing.expiresAt > Date.now() + 15_000)) {
+      if (openBrowser) this.openUrl(existing.url);
+      return this.loginView(platform, existing);
+    }
+    existing?.cancel?.();
+    this.logins.delete(platform);
+    const job = startPlatformLogin(platform, tool, {
+      force,
+      onStateChange: (nextState) => {
+        const g = this.current(session);
+        if (nextState === 'done') {
+          this.statuses.delete(this.statusKey(platform, g?.dir));
+          this.status(platform, true, g?.dir).catch(() => {});
+        }
+      },
+    });
+    this.logins.set(platform, job);
+    try {
+      await job.started;
+    } catch (error) {
+      if (this.logins.get(platform) === job) this.logins.delete(platform);
+      throw error;
+    }
+    if (job.state === 'done') {
+      if (this.logins.get(platform) === job) this.logins.delete(platform);
+      const st = await this.status(platform, true, game?.dir);
+      return { state: 'done', platform, account: st.account || null, blocked: Boolean(st.blocked) };
+    }
+    if (openBrowser && job.url) this.openUrl(job.url);
+    return this.loginView(platform, job);
+  }
+
+  async loginStatus(session, { platform, checkNow = false } = {}) {
+    if (!['bilibili', 'douyin', 'taptap'].includes(platform)) throw new UserError('该平台暂不支持此登录状态查询。', 'BAD_PLATFORM');
+    this.platform(platform);
+    const game = this.current(session);
+    const job = this.logins.get(platform);
+    if (checkNow || job?.state === 'done') {
+      const st = await this.status(platform, true, game?.dir);
+      if (st.loggedIn === true || st.blocked) {
+        if (job) {
+          job.cancel?.();
+          this.logins.delete(platform);
+        }
+        return { state: 'done', platform, account: st.account || null, blocked: Boolean(st.blocked) };
+      }
+      if (job?.state === 'done') {
+        this.logins.delete(platform);
+        return { state: 'failed', platform, error: st.detail || '授权尚未生效，请重试。' };
+      }
+    }
+    if (!job) return { state: 'idle', platform };
+    if (job.state === 'failed') {
+      this.logins.delete(platform);
+      return this.loginView(platform, job);
+    }
+    return this.loginView(platform, job);
+  }
+
+  cancelLogin(session, { platform } = {}) {
+    if (!['bilibili', 'douyin', 'taptap'].includes(platform)) return { ok: true, state: 'idle', platform };
+    const job = this.logins.get(platform);
+    if (job) {
+      job.cancel?.();
+      this.logins.delete(platform);
+    }
+    return { ok: true, state: 'idle', platform };
+  }
+
+  close() {
+    for (const job of this.logins.values()) job.cancel?.();
+    this.logins.clear();
+    this.red.close();
+    this.preview.stop();
+    return closeSharedBrowser().catch(() => {});
+  }
 }
 
 function imageType(data) {

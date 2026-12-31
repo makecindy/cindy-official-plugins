@@ -98,7 +98,7 @@
   --play-dot:#889bb624;
 }
 #work:has(.play-studio)>.top {margin:0;padding:5px 14px;min-height:42px;background:var(--card);border-bottom:1px solid var(--line);backdrop-filter:none}
-#work:has(.play-studio) #tabs button {padding:4px 10px;min-height:30px;font-size:12px}
+#work:has(.play-studio) #tabs>button[data-tab] {padding:7px 10px;min-height:34px;font-size:13px}
 #work:has(.play-studio) .switcher {padding-block:0;min-height:30px;font-size:13px}
 #page:has(.play-studio) {display:flex;flex-direction:column;height:calc(100dvh - 42px);min-height:480px}
 #page:has(.play-studio)>.sec {animation:none}
@@ -183,7 +183,7 @@
 @media(max-width:760px) {
   #page:has(.play-studio) {height:auto;min-height:0}
   #work:has(.play-studio)>.top {padding:4px 10px;gap:4px}
-  #work:has(.play-studio) #tabs button {padding:4px 6px}
+  #work:has(.play-studio) #tabs>button[data-tab] {padding:7px 10px}
   .play-studio {grid-template-columns:1fr;height:auto}
   .play-studio .trial-work {height:clamp(440px,77dvh,900px)}
   .play-studio .trial-panel {border-left:none;border-top:1px solid var(--line);max-height:none}

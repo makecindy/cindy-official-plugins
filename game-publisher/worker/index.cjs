@@ -45,16 +45,22 @@ const methods = {
       ...(typeof p.waitMs === 'number' ? { waitMs: p.waitMs } : {}),
       ...(p.platform ? { platform: p.platform } : {}),
     });
-    if (p.cardId && res && typeof res === 'object') res.prevCardId = service.trackSessionCard(p.session, p.cardId).prev;
+    if (p.cardId && res && typeof res === 'object') {
+      const tracked = service.trackSessionCard(p.session, p.cardId);
+      res.prevCardId = tracked.prev;
+      res.prevCardIds = tracked.prevList;
+    }
     return res;
   },
   bind: (p) => {
     const g = service.bind(p.session, p.dir);
-    return { dir: g.dir, title: service.title(g), ...(p.cardId ? { prevCardId: service.trackSessionCard(p.session, p.cardId).prev } : {}) };
+    const tracked = p.cardId ? service.trackSessionCard(p.session, p.cardId) : null;
+    return { dir: g.dir, title: service.title(g), ...(tracked ? { prevCardId: tracked.prev, prevCardIds: tracked.prevList } : {}) };
   },
   sample: (p) => {
     const g = service.useSample(p.session);
-    return { dir: g.dir, title: service.title(g), ...(p.cardId ? { prevCardId: service.trackSessionCard(p.session, p.cardId).prev } : {}) };
+    const tracked = p.cardId ? service.trackSessionCard(p.session, p.cardId) : null;
+    return { dir: g.dir, title: service.title(g), ...(tracked ? { prevCardId: tracked.prev, prevCardIds: tracked.prevList } : {}) };
   },
   check: (p) => service.check(p.session, p.platform),
   build: (p) => service.build(p.session, p.platform, p.gameKey),
@@ -95,6 +101,9 @@ const methods = {
   publishSession: (p) => service.publishSession(p.session, p),
   verifyRuntime: (p) => service.verifyRuntime(p.session, p),
   setMaterial: (p) => service.setPlatformMaterialAsync(p.session, p),
+  loginStart: (p) => service.startLogin(p.session, p),
+  loginStatus: (p) => service.loginStatus(p.session, p),
+  loginCancel: (p) => service.cancelLogin(p.session, p),
 };
 
 const reply = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);

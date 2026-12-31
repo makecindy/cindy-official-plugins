@@ -172,7 +172,6 @@ details summary { cursor: pointer; color: var(--mute); } details[open] summary {
 @media (max-width: 620px) { .split { grid-template-columns: 1fr; } }
 @media (max-width: 560px) {
   main { padding: 0 14px 36px; } .top { margin: 0 -14px 14px; padding: 8px 14px; }
-  #tabs { width: 100%; } #tabs button { flex: 1; padding: 6px 4px; } #tabs .icon { display: none; }
   .cards { grid-template-columns: 1fr 1fr; gap: 10px; } .card { padding: 13px; } .gauges { grid-template-columns: 1fr 1fr; } .detail { padding: 18px 16px; } .art.medium { width: 64px; } h1 { font-size: 20px; }
 }
 

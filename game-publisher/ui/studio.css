@@ -30,19 +30,19 @@
 .play-symbol .icon {fill:currentColor;stroke:none;width:14px;height:14px}
 #platform-list,#tabs {position:fixed;inset:42px auto auto 9px;padding:5px;margin:0;background:var(--card);border:1px solid var(--edge);border-radius:14px;box-shadow:0 12px 40px #07182426,0 2px 6px #0a123512;color:var(--text);max-height:calc(100dvh - 52px);overflow:auto}
 #platform-list {width:min(258px,calc(100vw - 18px))}
-#platform-list button,#work #tabs button {background:none;border-radius:9px;width:100%;justify-content:start;text-align:left;gap:12px;padding:10px;font-size:13px}
-#platform-list button:hover,#work #tabs button:hover {background:var(--fill)}
+#platform-list button,#work #tabs>button {background:none;border-radius:9px;width:100%;justify-content:start;text-align:left;gap:12px;padding:10px;font-size:13px}
+#platform-list button:hover,#work #tabs>button:hover {background:var(--fill)}
 #platform-list button:focus-visible {outline-offset:-2px}
 #platform-list button[aria-pressed=true] {background:var(--tint);color:var(--play)}
 #platform-list button span:nth-child(2) {display:grid;flex:1;gap:2px}
 #platform-list button small {font-size:11px}
 #platform-list button:last-child {border-top:1px solid var(--edge)}
-#tabs {inset:42px 10px auto auto;width:180px}
+#tabs {inset:44px 10px auto auto;width:min(264px,calc(100vw - 20px));box-sizing:border-box;overflow-x:hidden;overflow-y:auto}
 #tabs:not(:popover-open) {display:none}
-#tabs:popover-open {display:grid}
-#work #tabs button {padding:8px 12px;font-weight:500;color:var(--text)}
-#tabs kbd {margin-left:auto;color:var(--mute);font:12px var(--digits)}
-#work #tabs button[aria-current=true] {color:var(--play);background:var(--tint)}
+#tabs:popover-open {display:flex;flex-direction:column;gap:2px}
+#work #tabs>button {display:flex;align-items:center;gap:10px;padding:8px 10px;font-weight:500;color:var(--text);box-sizing:border-box}
+#tabs kbd {margin-left:auto;flex:none;color:var(--mute);font:12px var(--digits)}
+#work #tabs>button[aria-current=true] {color:var(--play);background:var(--tint)}
 #maker-tools {flex:1;min-width:0;padding-left:11px;border-left:1px solid var(--edge)}
 #maker-tools .sec-tools {display:flex;align-items:center;gap:8px;margin:0}
 #maker-tools .trial-row {flex-wrap:nowrap;gap:5px}

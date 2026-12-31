@@ -99,6 +99,7 @@ module.exports = {
   id: 'taptap',
   name: 'TapTap Play',
   offline: true,
+  consoleUrl: 'https://play.taptap.com/create',
   host: 'taptap',
   sandbox: 'allow-scripts',
   stateFiles: ['.taptap-play.json'],

@@ -1657,7 +1657,8 @@ function attachRelease(root,dock,variant,gameKey) {
     if(!sheet.open)return;
     const p=target&&platformOf(target);
     if(p)sheet.dataset.side=p.id; else delete sheet.dataset.side;
-    const next=JSON.stringify([p||state.platforms.map(x=>[x.headline,x.tone]),message,busy]);
+    const loginFlow=p&&typeof loginFlows!=='undefined'?loginFlows.get(p.id)||null:null;
+    const next=JSON.stringify([p||state.platforms.map(x=>[x.headline,x.tone]),message,busy,loginFlow]);
     if(next===stamp)return;
     stamp=next;
     more.hidden=!p;
@@ -1674,9 +1675,11 @@ function attachRelease(root,dock,variant,gameKey) {
     const errors=p.issues.filter(i=>i.level==='error');
     const facts=[p.account,p.build&&sizeText(p.build.bytes),p.workId&&(p.id==='douyin'?'任务 ':'作品 ')+p.workId].filter(Boolean);
     const actions=busy?[]:platformActions(p,run,gameKey);
+    const loginPanel=typeof oauthLoginBox==='function'?oauthLoginBox(p):'';
     body.replaceChildren(head,el('div',{class:'release-status','aria-live':'polite'},
       el('h3',{},el('i',{class:'lamp '+p.tone}),message||p.headline),
       p.detail?el('p',{},p.detail):'',facts.length?el('small',{},facts.join(' · ')):''),
+      loginPanel,
       note?el('p',{class:'release-note'},note):'',
       channelArt[p.id]?el('p',{class:'release-note'},p.id==='bilibili'?'另备 4∶3 封面与方形图标。本机素材需在 Toy 后台单独上传。':p.id==='douyin'?'另备 9∶16 竖屏封面（1080 × 1920，≤ 10 MB）。本机保存后上传新作品会自动带上。':'连接账号后可在发行台内选择图标和封面、生成试玩码并提审。'):'',
       errors.length?issueList(errors.slice(0,3)):'',

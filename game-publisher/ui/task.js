@@ -12,7 +12,125 @@ let douyinCloud = null;
 let shareCode = null;
 let checkRun = 0;
 let pollTimer = 0;
+const loginFlows = new Map();
+let loginPollTimer = 0;
 let hostTheme = null;
+
+function syncAllReleases() {
+  $('trial')?.syncRelease?.();
+  $('overview-release')?.syncRelease?.();
+  if (view.tab === 'publish' || view.tab === 'data' || view.tab === 'home') render();
+}
+
+function scheduleLoginPoll() {
+  clearTimeout(loginPollTimer);
+  const active = [...loginFlows.entries()].filter(([, v]) => v?.state === 'pending');
+  if (!active.length) return;
+  loginPollTimer = setTimeout(async () => {
+    let changed = false;
+    for (const [plat] of active) {
+      try {
+        const r = await call('loginStatus', { platform: plat });
+        if (r.state === 'done') {
+          loginFlows.delete(plat);
+          changed = true;
+          toast(`${platformOf(plat)?.name || plat} 登录成功`);
+        } else if (r.state === 'failed' || r.state === 'idle') {
+          if (r.error) loginFlows.set(plat, { state: 'failed', error: r.error });
+          else loginFlows.delete(plat);
+          changed = true;
+        } else {
+          loginFlows.set(plat, r);
+        }
+      } catch {}
+    }
+    if (changed) {
+      await load(true);
+      douyinCloud = null;
+      if (view.platform === 'douyin' || view.variant === 'douyin') loadDouyinCloud({ refresh: true });
+    }
+    syncAllReleases();
+    scheduleLoginPoll();
+  }, 2000);
+}
+
+async function beginDirectLogin(plat, { force = false } = {}) {
+  loginFlows.set(plat, { state: 'starting' });
+  syncAllReleases();
+  try {
+    const res = await call('loginStart', { platform: plat, openBrowser: true, force }, { timeout: 35_000 });
+    if (res.state === 'done') {
+      loginFlows.delete(plat);
+      toast(`${platformOf(plat)?.name || plat} 已完成登录`);
+      await load(true);
+      if (plat === 'douyin') { douyinCloud = null; loadDouyinCloud({ refresh: true }); }
+    } else {
+      loginFlows.set(plat, res);
+      toast(`已在浏览器打开 ${platformOf(plat)?.name || plat} 授权页，也可直接手机扫码`);
+      scheduleLoginPoll();
+    }
+  } catch (err) {
+    loginFlows.set(plat, { state: 'failed', error: err.message || '未能发起登录，请重试。' });
+    toast(err.message || '未能发起登录');
+  }
+  syncAllReleases();
+}
+
+async function checkDirectLogin(plat) {
+  try {
+    const res = await call('loginStatus', { platform: plat, checkNow: true }, { timeout: 25_000 });
+    if (res.state === 'done') {
+      loginFlows.delete(plat);
+      toast(`${platformOf(plat)?.name || plat} 登录成功`);
+      await load(true);
+      if (plat === 'douyin') { douyinCloud = null; loadDouyinCloud({ refresh: true }); }
+    } else if (res.state === 'failed') {
+      loginFlows.set(plat, res);
+      toast(res.error || '授权未完成，请重试');
+    } else {
+      if (res.state === 'pending') loginFlows.set(plat, res);
+      toast('尚未收到授权确认，请在浏览器或手机上确认后再点刷新');
+    }
+  } catch (err) {
+    toast(err.message || '刷新失败');
+  }
+  syncAllReleases();
+}
+
+async function stopDirectLogin(plat) {
+  loginFlows.delete(plat);
+  try { await call('loginCancel', { platform: plat }); } catch {}
+  syncAllReleases();
+}
+
+function oauthLoginBox(p) {
+  const flow = loginFlows.get(p.id);
+  if (!flow) return '';
+  if (flow.state === 'starting') {
+    return el('div', { class: 'oauth-login-box' },
+      el('div', { class: 'oauth-login-head' }, el('span', {}, '正在获取官方授权链接…'), el('small', {}, p.name)));
+  }
+  if (flow.state === 'failed') {
+    return el('div', { class: 'oauth-login-box' },
+      el('div', { class: 'oauth-login-head' }, flow.error || '登录未完成'),
+      el('div', { class: 'actions' },
+        button('重新登录', () => beginDirectLogin(p.id, { force: true }), { kind: 'primary' }),
+        button('关闭', () => stopDirectLogin(p.id))));
+  }
+  if (flow.state === 'pending' && flow.url) {
+    return el('div', { class: 'oauth-login-box' },
+      el('div', { class: 'oauth-login-head' }, el('span', {}, '等待官方授权确认…'), el('small', {}, p.name)),
+      flow.userCode ? el('div', { class: 'oauth-login-code' }, el('span', {}, '核对码'), el('code', {}, flow.userCode)) : '',
+      el('div', { class: 'oauth-login-qr' },
+        flow.qr ? qrCode(flow.qr) : '',
+        el('p', {}, '已尝试在电脑默认浏览器打开授权页；也可以用手机直接扫码完成登录。确认后这里会自动继续。')),
+      el('div', { class: 'actions' },
+        el('a', { class: 'button primary', href: flow.url, target: '_blank', rel: 'noopener noreferrer' }, '打开官方登录页 ↗'),
+        button('我已登录，刷新', () => checkDirectLogin(p.id)),
+        button('取消', () => stopDirectLogin(p.id))));
+  }
+  return '';
+}
 const THEME_KEY = 'gp-theme';
 let themePref = 'light';
 try {
@@ -414,7 +532,10 @@ function douyinCloudPanel({ compact = false } = {}) {
   if (c.state === 'login') {
     return wrap([
       el('p', { class: 'soft' }, '登录抖音小站工具后，可以直接查看云端处理进度、生成抖音 App 真机预览码，或绑定已上传的草稿。'),
-      el('div', { class: 'actions' }, button('让 Cindy 打开登录页', () => askCindy('douyin', 'login'), { kind: 'primary' })),
+      oauthLoginBox({ id: 'douyin', name: '抖音小站' }),
+      el('div', { class: 'actions' },
+        button('登录抖音小站', () => beginDirectLogin('douyin'), { kind: 'primary' }),
+        c.consoleUrl ? el('a', { class: 'button', href: c.consoleUrl, target: '_blank', rel: 'noopener noreferrer' }, '打开抖音小站门户 ↗') : ''),
     ]);
   }
   if (c.state !== 'ready') {
@@ -540,7 +661,7 @@ function projectRoute(p){
   const blockers=issues.filter(i=>i.level==='error').length;
   const warnings=issues.filter(i=>i.level!=='error').length;
   const step=blockers?blockers+' 项需修复':
-    p.next?.task==='login'?'登录账号':p.next?.task==='install'?'安装工具':
+    p.next?.kind==='login'||p.next?.task==='login'?'登录账号':p.next?.task==='install'?'安装工具':
     p.next?.kind==='cindy'?p.next.label:releaseLabel(p);
   const current=p.stages.findIndex(s=>!s.done);
   const badgeTone=blockers?'poor':p.tone==='done'?'done':warnings?'warn':'';
@@ -738,8 +859,16 @@ function platformActions(p, run = async work=>{await work();await load();}, game
   const id = p.id;
   const upload = (step) => () => call('publish', { platform: id, step, gameKey }, { timeout: 180_000 });
   const out = [];
+  const linked = new Set();
+  const addLink = (url, label, primary = false) => {
+    if (!url || linked.has(url)) return;
+    linked.add(url);
+    out.push(el('a', { class: primary ? 'button primary' : 'button', href: url, target: '_blank', rel: 'noopener noreferrer' }, label));
+  };
+  const loginActive = loginFlows.get(id)?.state === 'pending' || loginFlows.get(id)?.state === 'starting';
   if (n?.kind === 'red') out.push(button(n.label,()=>openRedPublish(gameKey),{kind:'primary'}));
   if (id==='xiaohongshu' && p.agentManagement==='on' && p.tone!=='busy') out.push(act('关闭项目管理',()=>call('redDisable',{gameKey}),''));
+  if (n?.kind === 'login' && !loginActive) out.push(button(n.label, () => beginDirectLogin(id), { kind: 'primary' }));
   if (n?.kind === 'cindy') out.push(button(n.label, () => askCindy(id, n.task, n.task === 'fix' ? p.issues : undefined), { kind: 'primary' }));
   if (n?.kind === 'build') out.push(act(n.label, () => call('build', { platform: id, gameKey }, { timeout: 150_000 })));
   if (n?.kind === 'export') out.push(act(n.label, () => call('export', { platform: id, gameKey })));
@@ -747,15 +876,22 @@ function platformActions(p, run = async work=>{await work();await load();}, game
   if (n?.kind === 'action') out.push(act(n.label, upload(n.step)));
   if (n?.kind === 'follow') out.push(act(n.label, () => call('follow', { platform: id }, { timeout: 90_000 })));
   if (n?.kind === 'refresh') out.push(button(n.label, () => load(true), { kind: 'primary' }));
-  if (n?.kind === 'link') out.push(el('a', { class: 'button primary', href: n.url }, n.label));
+  if (n?.kind === 'link') addLink(n.url, `${n.label} ↗`, true);
   if (n?.kind === 'unknown') {
-    if (p.consoleUrl) out.push(el('a', { class: 'button primary', href: p.consoleUrl }, '打开平台后台'));
+    if (p.consoleUrl) addLink(p.consoleUrl, '打开平台后台 ↗', true);
     out.push(act('后台有，已成功', () => call('resolve', { platform: id, succeeded: true }), ''), act('后台没有', () => call('resolve', { platform: id, succeeded: false }), ''));
   }
-  if (p.alternate?.kind==='export') out.push(act('导出 ZIP',async()=>{await call('build',{platform:id,gameKey},{timeout:150000});return call('export',{platform:id,gameKey});},''));
+  if (p.alternate?.kind === 'login' && !loginActive) out.push(button(p.alternate.label, () => beginDirectLogin(id), ''));
+  else if (p.alternate?.kind==='export') out.push(act('导出 ZIP',async()=>{await call('build',{platform:id,gameKey},{timeout:150000});return call('export',{platform:id,gameKey});},''));
   else if (p.alternate) out.push(act(p.alternate.label, upload(p.alternate.step), ''));
-  if (p.applyLink?.url) out.push(el('a', { class: 'button', href: p.applyLink.url, target: '_blank', rel: 'noopener noreferrer' }, p.applyLink.label || '申请资格'));
-  if (p.url) out[n?.kind === 'action' ? 'unshift' : 'push'](el('a', { class: 'button', href: p.url }, p.tone === 'done' ? '打开' : '打开预览'));
+  if (p.applyLink?.url) addLink(p.applyLink.url, `${p.applyLink.label || '申请资格'} ↗`, false);
+  if (p.url) {
+    linked.add(p.url);
+    out[n?.kind === 'action' ? 'unshift' : 'push'](el('a', { class: 'button', href: p.url, target: '_blank', rel: 'noopener noreferrer' }, p.tone === 'done' ? '打开 ↗' : '打开预览 ↗'));
+  }
+  if (p.consoleUrl && (p.needsTool || n?.kind === 'export' || n?.kind === 'login' || n?.kind === 'link' || p.applyLink)) {
+    addLink(p.consoleUrl, '打开平台后台 ↗', false);
+  }
   return out;
 }
 
@@ -773,6 +909,7 @@ function platformDetail(p) {
   return el('article', { class: 'detail' },
     el('header', {}, channelArt[p.id]?channelCover(p.id,state.game):overviewCover(state.game,'medium'), el('div', {}, el('span', { class: 'detail-name' }, glyph(p.id), p.name), el('h1', {}, p.headline), p.detail ? el('p', { class: 'soft' }, p.detail) : '')),
     lane(p),
+    oauthLoginBox(p),
     el('div', { class: 'actions' }, ...platformActions(p),
       channelArt[p.id] && !p.issues.some((i) => i.level === 'error') ? button(`让 Cindy 适配${p.name}`, () => askCindy(p.id, 'adapt', p.audit || p.issues)) : '',
       button('试玩这一版', async () => go('play', { variant: p.id }), { image: 'play' }),channelArt[p.id]?button('编辑发布素材',()=>{
@@ -799,9 +936,9 @@ function insightGate(compact) {
   if(source==='itch')return el('section',{class:'gate'},el('b',{},'在 itch.io 创作后台查看访问与下载数据'),el('a',{class:'button primary',href:'https://itch.io/dashboard',target:'_blank',rel:'noopener noreferrer'},'打开创作后台 ↗'));
   if(source==='xiaohongshu')return el('section',{class:'gate'},el('div',{},el('b',{},'小红书小工具暂不提供接口化玩家数据'),el('p',{class:'soft'},'小红书通过官方工具上传和提审，作品访问和互动数据需前往创作服务平台查看。')),el('div',{class:'actions'},el('a',{class:'button primary',href:channelArt[source].url,target:'_blank',rel:'noopener noreferrer'},'打开创作服务平台 ↗'),button('查看发布进度',()=>go('publish',{platform:'xiaohongshu'}))));
   if(source==='douyin')return el('section',{class:'gate'},el('div',{},el('b',{},'抖音小站暂不提供接口化玩家数据'),el('p',{class:'soft'},'抖音小站官方工具目前不提供播放与留存统计，请前往抖音小站门户查看；但你可以直接在本工作台查看云端处理进度和真机预览码。')),el('div',{class:'actions'},button('查看云端进度与真机码',()=>go('versions',{versionPlatform:'douyin'}),{kind:'primary'}),el('a',{class:'button',href:channelArt[source].url,target:'_blank',rel:'noopener noreferrer'},'打开抖音小站门户 ↗')));
-  const show = { loading: ['正在读取数据…', ''], install: [`装好 ${name} 官方工具后就能看数据`, ['让 Cindy 安装', 'install']], login: [`登录 ${name} 后就能看数据`, ['让 Cindy 打开登录页', 'login']], unpublished: [`发布到 ${name} 后，这里会显示玩家数据`, null], error: [insight?.message || '没有取到数据', null] }[s] || ['正在读取数据…', ''];
-  return el('section', { class: `gate ${compact ? 'compact' : ''}` }, el('div', {}, el('b', {}, show[0]), compact ? '' : el('p', { class: 'soft' }, source === 'bilibili' ? '包括每天的访问次数、访问人数、次日留存，以及点赞、收藏、评论和分享。' : '包括展示和游玩漏斗、时长、回访、加载速度、真机帧率、来源、语言、报错和玩家评论。')),
-    el('div', { class: 'actions' }, show[1] ? button(show[1][0], () => askCindy(source, show[1][1])) : s === 'unpublished' ? button('去发布', async () => go('publish', { platform: source })) : '', compact ? '' : el('button', { onclick: () => { view.demo = true; loadInsight();  render(); } }, '看示例数据')));
+  const show = { loading: ['正在读取数据…', ''], install: [`装好 ${name} 官方工具后就能看数据`, ['让 Cindy 安装', 'install']], login: [`登录 ${name} 后就能看数据`, [`登录 ${name}`, 'direct-login']], unpublished: [`发布到 ${name} 后，这里会显示玩家数据`, null], error: [insight?.message || '没有取到数据', null] }[s] || ['正在读取数据…', ''];
+  return el('section', { class: `gate ${compact ? 'compact' : ''}` }, el('div', {}, el('b', {}, show[0]), compact ? '' : el('p', { class: 'soft' }, source === 'bilibili' ? '包括每天的访问次数、访问人数、次日留存，以及点赞、收藏、评论和分享。' : '包括展示和游玩漏斗、时长、回访、加载速度、真机帧率、来源、语言、报错和玩家评论。'), s === 'login' ? oauthLoginBox({ id: source, name }) : ''),
+    el('div', { class: 'actions' }, show[1] ? button(show[1][0], () => (show[1][1] === 'direct-login' ? beginDirectLogin(source) : askCindy(source, show[1][1])), { kind: show[1][1] === 'direct-login' ? 'primary' : '' }) : s === 'unpublished' ? button('去发布', async () => go('publish', { platform: source })) : '', compact ? '' : el('button', { onclick: () => { view.demo = true; loadInsight();  render(); } }, '看示例数据')));
 }
 
 const languageNames = new Intl.DisplayNames(['zh-CN'], { type: 'language', fallback: 'code' });

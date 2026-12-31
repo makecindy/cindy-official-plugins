@@ -1,8 +1,8 @@
 'use strict';
 const channel = new BroadcastChannel('game-publisher');
 const seen = new Map();
-const DIRECT = new Set(['redDraft','redReviewStatus','redPoll', 'redForm', 'redResult', 'xhsCapabilities', 'materials', 'guide', 'state', 'sample', 'check', 'build', 'follow', 'export', 'reveal', 'settings', 'resolve', 'switch', 'thumb', 'data', 'history', 'douyinCloud', 'quality', 'shot', 'image', 'saveVersion', 'stopShare']);
-const LONG = new Set(['itchPrepare','itchStart','redLoginReceipt','redRetry','redPrepare','redConnect','redForm','redStart','build', 'follow', 'prepare', 'run', 'publishSession', 'data', 'history', 'douyinCloud', 'quality']);
+const DIRECT = new Set(['redDraft','redReviewStatus','redPoll', 'redForm', 'redResult', 'xhsCapabilities', 'materials', 'guide', 'state', 'sample', 'check', 'build', 'follow', 'export', 'reveal', 'settings', 'resolve', 'switch', 'thumb', 'data', 'history', 'douyinCloud', 'quality', 'shot', 'image', 'saveVersion', 'stopShare', 'loginStart', 'loginStatus', 'loginCancel']);
+const LONG = new Set(['itchPrepare','itchStart','redLoginReceipt','redRetry','redPrepare','redConnect','redForm','redStart','build', 'follow', 'prepare', 'run', 'publishSession', 'data', 'history', 'douyinCloud', 'quality', 'loginStart', 'loginStatus']);
 const EDIT_TOOLS = { start_platform_edit: 'startEdit', save_platform_edit: 'saveEdit' };
 
 const fail = (message, code = 'FAILED') => Object.assign(new Error(message), { code });
@@ -55,6 +55,9 @@ const CARD_L = {
   openWork: ['打开作品', 'Open Live Game', '作品を開く', '작품 열기'],
   openPreview: ['打开预览', 'Open Preview', 'プレビューを開く', '미리보기 열기'],
   applyAccess: ['申请资格', 'Apply for Access', '権限を申請', '권한 신청'],
+  openLoginPage: ['前往官方授权登录', 'Open Official Sign-In', '公式ログインを開く', '공식 로그인 열기'],
+  openConsole: ['打开平台后台', 'Open Console', '管理画面を開く', '콘솔 열기'],
+  checkLogin: ['我已登录，刷新', 'Signed In · Refresh', 'ログイン完了・更新', '로그인 완료 · 새로고침'],
   latestBelow: ['最新状态在下方', 'Latest status below', '最新ステータスは下部にあります', '최신 상태는 아래에 있습니다'],
   noteNoGame: ['先选择游戏文件夹或点击内置示例即可体验', 'Choose a game folder or try the built-in sample', 'ゲームフォルダを選ぶか、サンプルでお試しください', '게임 폴더를 선택하거나 내장 샘플을 열어보세요'],
   noteDefault: ['点「试玩」直接体验，点「切换平台」可切五端并发布', 'Select Play to test, or Platforms to switch & publish', '「プレイ」で試遊、「プラットフォーム切替」で配信できます', '「플레이」로 테스트하고 「플랫폼 전환」으로 배포하세요'],
@@ -398,7 +401,7 @@ function trialCard(callId,note,stopped=false,release='',meta={}){
 async function releaseCard(msg,variant,expectedKey,command='show'){
   const {sessionId:session,callId,mobilePageId}=msg;
   const read=async refresh=>{
-    const state=await worker('state',{session,refresh});
+    const state=await worker('state',{session,refresh,wait:true});
     if(!state.game||state.game.key!==expectedKey)throw fail('当前游戏已切换，请重新试玩。');
     return state;
   };
@@ -411,6 +414,9 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
       +(['xiaohongshu','itch'].includes(id)?'':'data-ghost-restore-workspace ')+'data-ghost-pending-label="处理中" aria-label="'+cardText(label)+'" style="'+CARD_BTN+(isPri?CARD_PRI:CARD_SEC)+'">'
       +refreshIcon+cardText(label)+'</button>';
   };
+  if(command==='refresh' && ['bilibili','douyin','taptap'].includes(variant)){
+    try{ await worker('loginStatus',{session,platform:variant,checkNow:true}); }catch{}
+  }
   let state=await read(command==='refresh');
   if(variant==='original'){
     const platById=new Map(state.platforms.map(item=>[item.id,item]));
@@ -436,11 +442,22 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
   if(!p)throw fail('没有找到这个平台。');
   const params={session,platform:variant,gameKey:expectedKey};
   let note='';
+  let activeLogin=null;
   if(command!=='show'&&command!=='refresh'){
     const step=[p.next,p.alternate].find(item=>item&&releaseCode(item)===command);
     if(!step)note='发布状态有变化，请查看最新一步。';
     else{
-      if(step.kind==='cindy' && step.task==='itch' && variant==='itch'){
+      if(step.kind==='login' && ['bilibili','douyin','taptap'].includes(variant)){
+        const loginRes=await worker('loginStart',{session,platform:variant,openBrowser:false});
+        if(loginRes?.state==='done'){
+          note=p.name+' 登录成功，已刷新状态。';
+        }else if(loginRes?.url){
+          activeLogin=loginRes;
+          note='请点下方按钮直接打开 '+p.name+' 官方授权页完成登录'+(loginRes.userCode?'（核对码：'+loginRes.userCode+'）':'')+'，完成后点「我已登录，刷新」。';
+        }else{
+          note=loginRes?.error||'未能获取授权链接，请重试。';
+        }
+      }else if(step.kind==='cindy' && step.task==='itch' && variant==='itch'){
         const sent=await cindy.targets.send({target:{kind:'task',id:session},requestKey:'itch-'+(msg.clickId||crypto.randomUUID()),
           text:'请用游戏发行台 publish_game(platform="itch") 在当前对话打开 itch.io 发布卡片，核对游戏编号 '+expectedKey+'，不要打开工作台、自动登录或上传。'});
         if(!sent?.accepted)throw fail('请直接在当前对话说“发布到 itch.io”。');
@@ -463,27 +480,33 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
         note='已请 Cindy 处理，完成后点刷新。';
       }else throw fail('请先刷新发布状态。');
       channel.postMessage({type:'changed',session});
-      state=await read(false);
+      state=await read(step.kind==='login'&&activeLogin===null);
       p=state.platforms.find(item=>item.id===variant);
     }
   }
   const t=CARD_THEMES[variant]||CARD_THEMES.taptap;
   const actions=[];
   const linkedUrls=new Set();
+  if(activeLogin?.url&&/^https:\/\//i.test(activeLogin.url)){
+    linkedUrls.add(activeLogin.url);
+    actions.push('<a data-ghost-link="'+cardText(activeLogin.url)+'" data-ghost-primary style="'+CARD_BTN+CARD_PRI+'">'+cardText(cl('openLoginPage'))+'<span data-ghost-icon="external-link" style="display:inline-flex;width:12px;height:12px;color:currentColor">↗</span></a>');
+    actions.push(button(variant,'refresh',cl('checkLogin'),false));
+  }
   for(const step of [p.next,p.alternate]){
     if(!step)continue;
+    if(activeLogin?.url && step.kind==='login')continue;
     if(step.kind==='link'){
       if(typeof step.url==='string'&&/^https:\/\//i.test(step.url)&&!linkedUrls.has(step.url)){
         linkedUrls.add(step.url);
-        const isPri=step===p.next;
+        const isPri=step===p.next&&!activeLogin;
         const lbl=step.label||cl('applyAccess');
         actions.push('<a data-ghost-link="'+cardText(step.url)+'"'+(isPri?' data-ghost-primary':'')+' style="'+CARD_BTN+(isPri?CARD_PRI:CARD_SEC)+'">'+cardText(lbl)+'<span data-ghost-icon="external-link" style="display:inline-flex;width:12px;height:12px;color:'+(isPri?'currentColor':'var(--text-tertiary)')+'">↗</span></a>');
       }
       continue;
     }
-    if(!['build','action','follow','cindy','export','red'].includes(step.kind))continue;
+    if(!['build','action','follow','cindy','export','red','login'].includes(step.kind))continue;
     const label=step.kind==='red'?(p.workId?cl('viewReview'):cl('publishInChat')):step.kind==='build'?cl('packageRelease'):step.kind==='export'?cl('exportZipPc'):step.label;
-    actions.push(button(variant,releaseCode(step),label,step===p.next));
+    actions.push(button(variant,releaseCode(step),label,step===p.next&&!activeLogin));
   }
   if(p.url&&/^https:\/\//i.test(p.url)&&!linkedUrls.has(p.url)){
     linkedUrls.add(p.url);
@@ -495,7 +518,11 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
     const lbl=p.applyLink.label||cl('applyAccess');
     actions.push('<a data-ghost-link="'+cardText(p.applyLink.url)+'" style="'+CARD_BTN+CARD_SEC+'">'+cardText(lbl)+'<span data-ghost-icon="external-link" style="display:inline-flex;width:12px;height:12px;color:var(--text-tertiary)">↗</span></a>');
   }
-  actions.push(button(variant,'refresh',cl('refresh'),false));
+  if(p.consoleUrl&&/^https:\/\//i.test(p.consoleUrl)&&!linkedUrls.has(p.consoleUrl)&&(p.needsTool||p.next?.kind==='export'||p.next?.kind==='login'||p.next?.kind==='link'||p.applyLink)){
+    linkedUrls.add(p.consoleUrl);
+    actions.push('<a data-ghost-link="'+cardText(p.consoleUrl)+'" style="'+CARD_BTN+CARD_SEC+'">'+cardText(cl('openConsole'))+'<span data-ghost-icon="external-link" style="display:inline-flex;width:12px;height:12px;color:var(--text-tertiary)">↗</span></a>');
+  }
+  if(!activeLogin?.url)actions.push(button(variant,'refresh',cl('refresh'),false));
   const firstErr=Array.isArray(p.issues)?p.issues.find(i=>i.level==='error'):null;
   if(!note&&p.next?.kind==='unknown')note='请先在电脑核实上次上传结果。';
   if(!note&&firstErr)note=firstErr.title||firstErr.summary||firstErr.message||p.detail||'';
@@ -537,13 +564,18 @@ async function releaseCard(msg,variant,expectedKey,command='show'){
 }
 const cardMeta=new Map();
 const sessionCards=new Map();
-async function supersedePrevCard(session,callId,persistedPrev){
+async function supersedePrevCard(session,callId,persistedPrev,persistedPrevList){
   if(!session||!callId)return;
   const stale=new Set();
   if(typeof persistedPrev==='string'&&persistedPrev&&persistedPrev!==callId)stale.add(persistedPrev);
-  const memPrev=sessionCards.get(session);
-  if(memPrev&&memPrev!==callId)stale.add(memPrev);
-  sessionCards.set(session,callId);
+  if(Array.isArray(persistedPrevList)){
+    for(const id of persistedPrevList)if(typeof id==='string'&&id&&id!==callId)stale.add(id);
+  }
+  const memSet=sessionCards.get(session);
+  if(memSet){
+    for(const id of memSet)if(id&&id!==callId)stale.add(id);
+  }
+  sessionCards.set(session,new Set([callId]));
   if(sessionCards.size>100)sessionCards.delete(sessionCards.keys().next().value);
   for(const prevCallId of stale){
     cardMeta.delete(prevCallId);
@@ -557,7 +589,11 @@ async function supersedePrevCard(session,callId,persistedPrev){
 }
 async function trialAction(msg) {
   const {sessionId:session,actionId,clickId,mobilePageId,callId}=msg;
-  if(session&&callId&&!sessionCards.has(session))sessionCards.set(session,callId);
+  if(session&&callId){
+    let set=sessionCards.get(session);
+    if(!set){set=new Set();sessionCards.set(session,set);}
+    set.add(callId);
+  }
   const ack=(status,note)=>clickId && cindy.send({type:'card-action-ack',clickId,status,note});
   const release=/^release:([0-9a-f]{16}):(bilibili|taptap|xiaohongshu|douyin|itch):([a-z]+)$/.exec(actionId);
   if(session && release) {
@@ -651,16 +687,19 @@ async function tool(msg) {
   }
   let snapshot = null;
   let prevCardId = null;
+  let prevCardIds = [];
   const cardParam = msg.tool === 'open_workbench' ? { cardId: msg.callId } : {};
   const current = async () => {
     if(msg.tool==='open_workbench' && sample){
       const res=await worker('sample',{session,...cardParam},msg.callId);
       prevCardId=res?.prevCardId||null;
+      prevCardIds=Array.isArray(res?.prevCardIds)?res.prevCardIds:[];
       return res;
     }
     if (dir) {
       const res=await worker('bind', { session, dir, ...cardParam }, msg.callId);
       prevCardId=res?.prevCardId||null;
+      prevCardIds=Array.isArray(res?.prevCardIds)?res.prevCardIds:[];
       return res;
     }
     const statusParams = msg.tool === 'get_publish_status'
@@ -669,6 +708,7 @@ async function tool(msg) {
     const state = await worker('state', { session, ...cardParam, ...statusParams }, msg.callId);
     snapshot = state;
     prevCardId = state?.prevCardId || null;
+    prevCardIds = Array.isArray(state?.prevCardIds) ? state.prevCardIds : [];
     if (state.game) return state.game;
     if (msg.tool === 'open_workbench') return null;
     return worker('bind', { session, dir: context.workdir }, msg.callId);
@@ -690,7 +730,7 @@ async function tool(msg) {
         :cl('noteDefault');
     const meta={title:game?.title||'',hasGame:Boolean(game),platform:activePlatform,wall:false,platformsOpen:false,releaseHtml:'',platforms:snapshot?.platforms||null,note};
     setCardMeta(msg.callId,meta);
-    await supersedePrevCard(session,msg.callId,prevCardId);
+    await supersedePrevCard(session,msg.callId,prevCardId,prevCardIds);
     await trialCard(msg.callId,note,false,'',meta);
     return { opened: true, previewRequested:game&&preview||null, game: game && { title: game.title, dir: game.dir } };
   }

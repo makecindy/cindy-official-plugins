@@ -3075,3 +3075,197 @@ test('SKILL.md 精简路由至按需平台 references/ 且无过时说明',()=>{
   assert.match(tapRef,/taptap-play\.mjs/);
   assert.match(tapRef,/vendor\/playwright-core/);
 });
+
+test('trackSessionCard 与 supersedePrevCard 覆盖同会话全部历史卡片并兼容旧单值格式',async()=>{
+  const s=new Service({open:()=>{}});
+  try{
+    fs.mkdirSync(path.dirname(s.cardsFile()),{recursive:true});
+    fs.writeFileSync(s.cardsFile(),JSON.stringify({[S]:'legacy-card-0'}));
+    const t1=s.trackSessionCard(S,'card-1');
+    assert.equal(t1.prev,'legacy-card-0');
+    assert.deepEqual(t1.prevList,['legacy-card-0']);
+    const t2=s.trackSessionCard(S,'card-2');
+    assert.equal(t2.prev,'card-1');
+    assert.deepEqual(t2.prevList,['legacy-card-0','card-1']);
+
+    const sent=[];
+    const mainSrc=fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8');
+    const {tool}=require('node:vm').runInNewContext(mainSrc+'\n;({tool})',{
+      cindy:{
+        onHostMessage(){},
+        send:m=>sent.push(m),
+        taskView:async()=>({ok:true}),
+        node:{request:async({method,params})=>{
+          if(method==='state'){
+            const tracked=params.cardId?s.trackSessionCard(params.session,params.cardId):null;
+            return {ok:true,result:{ok:true,value:{game:{key:'0123456789abcdef',title:'Demo',dir},platforms:[],...(tracked?{prevCardId:tracked.prev,prevCardIds:tracked.prevList}:{})}}};
+          }
+          return {ok:true,result:{ok:true,value:{}}};
+        }},
+      },
+      crypto:require('node:crypto'),
+      BroadcastChannel:class{postMessage(){}},
+      setTimeout(){},
+    });
+    await tool({tool:'open_workbench',callId:'card-3',args:{session_context:{session_id:S,workdir_is_local:true}}});
+    const supersededIds=sent.filter(m=>m.type==='card-update'&&m.supersededBy==='card-3').map(m=>m.callId).sort();
+    assert.deepEqual(supersededIds,['card-1','card-2','legacy-card-0']);
+  }finally{
+    await s.close();
+  }
+});
+
+test('直连 OAuth 登录打通 B 站/抖音/TapTap（含 URL 白名单、二维码、取消清理与手机卡片直跳外链）',async()=>{
+  const O=require('../../game-publisher/worker/oauth-login.cjs');
+  assert.equal(O.validateOAuthUrl('bilibili','https://account.bilibili.com/pc/account-pc/auth/oauth?state=1'),'https://account.bilibili.com/pc/account-pc/auth/oauth?state=1');
+  assert.equal(O.validateOAuthUrl('bilibili','https://evil.example.com/oauth'),null);
+  assert.equal(O.validateOAuthUrl('douyin','https://creator.douyin.com/doubridge/cli_authorize?user_code=abc'),'https://creator.douyin.com/doubridge/cli_authorize?user_code=abc');
+  assert.equal(O.validateOAuthUrl('douyin','javascript:alert(1)'),null);
+  assert.equal(O.validateOAuthUrl('taptap','https://play.taptap.com/device?code=ABCD-1234'),'https://play.taptap.com/device?code=ABCD-1234');
+  assert.equal(O.extractOAuthUrl('bilibili','\x1b]8;;https://account.bilibili.com/pc/account-pc/auth/oauth?s=1\x1b\\\x1b[34m点此\x1b[0m\x1b]8;;\x1b\\\nhttps://account.bilibili.com/pc/account-pc/auth/oauth?s=1'),'https://account.bilibili.com/pc/account-pc/auth/oauth?s=1');
+
+  // 创建可控 mock CLI 验证 B站 / 抖音 / TapTap 三端直连登录状态机
+  const binDir=fs.mkdtempSync(path.join(os.tmpdir(),'gp-oauth-bin-'));
+  const flagFile=path.join(binDir,'logged-in.flag');
+  const writeCmd=(name,body)=>{
+    const file=path.join(binDir,name);
+    fs.writeFileSync(file,`#!${process.execPath}\n${body}`,{mode:0o755});
+    if(process.platform==='win32') fs.writeFileSync(`${file}.cmd`,`@"${process.execPath}" "${file}" %*\r\n`);
+  };
+  writeCmd('toy',`
+    const fs=require('node:fs');
+    const a=process.argv.slice(2);
+    if(a[0]==='whoami'){
+      if(fs.existsSync(${JSON.stringify(flagFile)})) { console.log(JSON.stringify({name:'B站测试号'})); process.exit(0); }
+      console.error('error: 尚未登录，请先执行 toy login'); process.exit(1);
+    }
+    if(a[0]==='--help-json'){ console.log(JSON.stringify({commands:[{path:['create'],flags:[{name:'--visibility',choices:['link-only','public']}]}]})); process.exit(0); }
+    if(a[0]==='login'){
+      process.stdout.write('请打开以下 OAuth 授权地址：\\n\\x1b]8;;https://account.bilibili.com/pc/account-pc/auth/oauth?client_id=9938b90bfccc46fe&gourl=https%3A%2F%2Fapi.bilibili.com%2Fx%2Fsunflower%2Fartifex%2Ftoy%2Foauth%2Fcallback&scopes=base%2CUSER_INFO&state=0505af7b-f067-41e0-8e16-ace4f89850bb\\x1b\\\\链接\\x1b]8;;\\x1b\\\\\\nhttps://account.bilibili.com/pc/account-pc/auth/oauth?client_id=9938b90bfccc46fe&gourl=https%3A%2F%2Fapi.bilibili.com%2Fx%2Fsunflower%2Fartifex%2Ftoy%2Foauth%2Fcallback&scopes=base%2CUSER_INFO&state=0505af7b-f067-41e0-8e16-ace4f89850bb\\n');
+      setTimeout(()=>process.exit(0),8000);
+    }
+  `);
+  writeCmd('douyin-interact-bridge-cli',`
+    const fs=require('node:fs');
+    const a=process.argv.slice(2);
+    if(a[0]==='auth'&&a[1]==='status'){
+      if(fs.existsSync(${JSON.stringify(flagFile)})) { console.log(JSON.stringify({ok:true,logged_in:true,access_granted:true,nickname:'抖音创作者'})); process.exit(0); }
+      console.log(JSON.stringify({ok:false,logged_in:false,error:'还没登录'})); process.exit(4);
+    }
+    if(a[0]==='login'){
+      console.log(JSON.stringify({ok:false,status:'pending',url:'https://creator.douyin.com/doubridge/cli_authorize?user_code=DY123',expires_at:new Date(Date.now()+180000).toISOString()}));
+      process.exit(7);
+    }
+    if(a[0]==='auth'&&a[1]==='wait'){
+      const check=()=>{ if(fs.existsSync(${JSON.stringify(flagFile)})){ console.log(JSON.stringify({ok:true,logged_in:true})); process.exit(0); } };
+      setInterval(check,80);
+      setTimeout(()=>{ console.log(JSON.stringify({ok:false,status:'pending'})); process.exit(7); },3000);
+    }
+  `);
+  writeCmd('taptap-play',`
+    const fs=require('node:fs');
+    const a=process.argv.slice(2);
+    if(a[0]==='whoami'){
+      if(fs.existsSync(${JSON.stringify(flagFile)})) { console.log(JSON.stringify({ok:true,signedIn:true,user:{nickname:'Tap创作者'}})); process.exit(0); }
+      console.log(JSON.stringify({ok:false,signedIn:false})); process.exit(2);
+    }
+    if(a[0]==='login'){
+      console.log(JSON.stringify({ok:true,status:'pending',verifyUrl:'https://play.taptap.com/auth/device?code=TAP-8888',userCode:'TAP-8888',expiresAt:new Date(Date.now()+180000).toISOString()}));
+      process.exit(0);
+    }
+  `);
+
+  const prevPath=process.env.PATH;
+  process.env.PATH=`${binDir}${path.delimiter}${prevPath}`;
+  const openedUrls=[];
+  const s=new Service({open:()=>{},openUrl:(u)=>{openedUrls.push(u);return true;}});
+  try{
+    makePlay();
+    s.bind(S,dir);
+    for(const pid of ['bilibili','douyin']){
+      const ed=s.startEdit(S,pid);
+      fs.rmSync(path.join(ed.dir,'cover.webp'),{force:true});
+      fs.writeFileSync(path.join(ed.dir,'index.html'),'<!doctype html><html><head><title>Demo</title></head><body><canvas id="c"></canvas><script src="./game.js"></script></body></html>');
+      fs.writeFileSync(path.join(ed.dir,'game.js'),'window.dy?.watchSafeArea?.(()=>{});window.dy?.deferFeedReady?.()();window.toy?.getContainerState?.();');
+      s.saveEdit(S,pid);
+    }
+    const st=await s.state(S,{refresh:true,wait:true});
+    const bili=st.platforms.find(p=>p.id==='bilibili');
+    const dy=st.platforms.find(p=>p.id==='douyin');
+    const tap=st.platforms.find(p=>p.id==='taptap');
+    assert.equal(bili.next.kind,'login');
+    assert.equal(bili.consoleUrl,'https://www.bilibili.com/toy/intro');
+    assert.equal(dy.next.kind,'login');
+    assert.equal(dy.alternate?.kind,'export');
+    assert.equal(tap.next.kind,'login');
+    assert.equal(tap.consoleUrl,'https://play.taptap.com/create');
+
+    const rBili=await s.startLogin(S,{platform:'bilibili',openBrowser:true});
+    assert.equal(rBili.state,'pending');
+    assert.match(rBili.url,/^https:\/\/account\.bilibili\.com\/pc\/account-pc\/auth\/oauth\?/);
+    assert.ok(Array.isArray(rBili.qr)&&rBili.qr.length>=21);
+    assert.equal(openedUrls.at(-1),rBili.url);
+
+    const rDy=await s.startLogin(S,{platform:'douyin',openBrowser:true});
+    assert.equal(rDy.state,'pending');
+    assert.equal(rDy.url,'https://creator.douyin.com/doubridge/cli_authorize?user_code=DY123');
+    assert.equal(openedUrls.at(-1),rDy.url);
+
+    const rTap=await s.startLogin(S,{platform:'taptap',openBrowser:false});
+    assert.equal(rTap.state,'pending');
+    assert.equal(rTap.userCode,'TAP-8888');
+    assert.equal(rTap.url,'https://play.taptap.com/auth/device?code=TAP-8888');
+
+    // 验证手机/对话 releaseCard 点击登录后直接吐出可点击 data-ghost-link 授权外链与官网后台外链
+    const sent=[];
+    const mainSrc=fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8');
+    const {releaseCard}=require('node:vm').runInNewContext(mainSrc+'\n;({releaseCard})',{
+      cindy:{
+        onHostMessage(){},
+        send:m=>sent.push(m),
+        request:async()=>({ok:true,context:{uiLocale:'zh-CN',theme:'light'}}),
+        taskView:async()=>({ok:true}),
+        node:{request:async({method,params})=>{
+          if(method==='state') return {ok:true,result:{ok:true,value:await s.state(params.session,{refresh:Boolean(params.refresh),wait:Boolean(params.wait)})}};
+          if(method==='loginStart') return {ok:true,result:{ok:true,value:await s.startLogin(params.session,params)}};
+          if(method==='loginStatus') return {ok:true,result:{ok:true,value:await s.loginStatus(params.session,params)}};
+          return {ok:true,result:{ok:true,value:{}}};
+        }},
+      },
+      crypto:require('node:crypto'),
+      BroadcastChannel:class{postMessage(){}},
+      setTimeout(){},
+    });
+    await releaseCard({sessionId:S,callId:'card-dy-login'},'douyin',st.game.key,'login');
+    const dyCard=sent.filter(m=>m.type==='card-update').at(-1);
+    assert.ok(dyCard&&dyCard.html.includes('data-ghost-link="https://creator.douyin.com/doubridge/cli_authorize?user_code=DY123"'));
+    assert.ok(dyCard.html.includes('data-ghost-link="https://creator.douyin.com/doubridge"'));
+
+    // 模拟浏览器完成授权，checkNow=true 立即收敛为 done 并刷新账号
+    fs.writeFileSync(flagFile,'1');
+    const doneBili=await s.loginStatus(S,{platform:'bilibili',checkNow:true});
+    const doneDy=await s.loginStatus(S,{platform:'douyin',checkNow:true});
+    const doneTap=await s.loginStatus(S,{platform:'taptap',checkNow:true});
+    assert.equal(doneBili.state,'done');
+    assert.equal(doneBili.account,'B站测试号');
+    assert.equal(doneDy.state,'done');
+    assert.equal(doneTap.state,'done');
+    assert.equal(s.logins.size,0);
+  }finally{
+    await s.close();
+    process.env.PATH=prevPath;
+    fs.rmSync(binDir,{recursive:true,force:true});
+  }
+});
+
+test('#tabs 项目菜单 CSS 约束：不泄漏到外观/语言分段控件且无窄屏 100% 越界覆盖',()=>{
+  const studioCss=fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/studio.css'),'utf8');
+  const taskCss=fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/task.css'),'utf8');
+  const trialCss=fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/trial.css'),'utf8');
+  const themeCss=fs.readFileSync(path.join(__dirname,'../../game-publisher/ui/theme.css'),'utf8');
+  assert.doesNotMatch(studioCss,/#work\s+#tabs\s+button\b/);
+  assert.doesNotMatch(trialCss,/#tabs\s+button\b/);
+  assert.doesNotMatch(taskCss,/@media\s*\(max-width:\s*560px\)\s*\{[^}]*#tabs\s*\{\s*width:\s*100%/);
+  assert.match(themeCss,/#work\s+#tabs\s*\{[\s\S]*width:\s*min\(264px,\s*calc\(100vw - 20px\)\)/);
+  assert.match(themeCss,/#work\s+#tabs\s+\.menu-pref-seg\s*\{[\s\S]*grid-auto-columns:\s*minmax\(0,\s*1fr\)/);
+});
