@@ -4169,3 +4169,113 @@ test('边界自查回归：assertReady 透传 issues、抖音 NEEDS_PREVIEW/4038
   assert.equal(buildCount,1);
   assert.equal(prepareCount,2);
 });
+
+test('边界防重叠回归：TapTap 同步/评审/回退/状态与 itch 首发资料唯一归口，防止重复实现',async()=>{
+  // 1. 清单契约边界：16 工具上限、manage_play 独占 Play 后置管理、publish_game 不重复声明 sync 等步骤、保留 itch listing
+  const manifest=JSON.parse(fs.readFileSync(path.join(__dirname,'../../game-publisher/ghost.json'),'utf8'));
+  assert.equal(manifest.tools.length,16);
+  const byName=new Map(manifest.tools.map(t=>[t.name,t]));
+  const playActions=byName.get('manage_play')?.parameters?.properties?.action?.enum||[];
+  for(const act of ['status','sync','resolve_sync','apply','reply','recheck','shots','rollback','follow','unfollow','resolve']){
+    assert.ok(playActions.includes(act),`manage_play 应保留 ${act}`);
+  }
+  const pubSteps=byName.get('publish_game')?.parameters?.properties?.step?.enum||[];
+  for(const dup of ['sync','resolve_sync','apply','reply','recheck','rollback','follow','unfollow']){
+    assert.ok(!pubSteps.includes(dup),`publish_game.step 不得重复声明 manage_play 的 ${dup}`);
+  }
+  const listingProps=Object.keys(byName.get('publish_game')?.parameters?.properties?.listing?.properties||{});
+  assert.deepEqual(listingProps.sort(),['description','shortDescription','slug','title']);
+
+  // 四语本地化保留 manage_play 与 itch listingBrief 说明
+  for(const loc of ['zh-CN','en','ja','ko']){
+    const dict=JSON.parse(fs.readFileSync(path.join(__dirname,`../../game-publisher/locales/${loc}.json`),'utf8'));
+    assert.ok(dict.tools?.manage_play?.description,`${loc} 应保留 manage_play 描述`);
+    assert.match(dict.tools?.publish_game?.description||'',/listingBrief/,`${loc} 应保留 itch listingBrief 描述`);
+  }
+
+  // 2. Worker / Service 唯一实现边界：禁止存在重复 syncPlatform/sync RPC，platformStatus('taptap') 必须委托 PlayFlow
+  assert.equal(typeof Service.prototype.syncPlatform,'undefined');
+  const indexSrc=fs.readFileSync(path.join(__dirname,'../../game-publisher/worker/index.cjs'),'utf8');
+  assert.doesNotMatch(indexSrc,/^\s*sync\s*:/m);
+
+  const s=newService();
+  try{
+    s.bind(S,dir);
+    const g=s.current(S);
+    const delegated={bound:true,live:'snap-live',community:'snap-comm',gameKey:g.key};
+    let playStatusCalled=null;
+    s.play.status=async(session,key)=>{playStatusCalled={session,key};return delegated;};
+    const res=await s.platformStatus(S,'taptap');
+    assert.strictEqual(res,delegated);
+    assert.deepEqual(playStatusCalled,{session:S,key:g.key});
+  }finally{
+    await s.close();
+  }
+
+  // 3. TapTap devModel 规则保持唯一口径（拒绝 undisclosed，接受 human-only）
+  const taptap=require('../../game-publisher/platforms/taptap.cjs');
+  const mkFiles=(devModel)=>new Map([
+    ['index.html',Buffer.from('<html><script>parent.postMessage({__g:1,type:"ready"},"*")</script></html>')],
+    ['cover.webp',Buffer.from('RIFF\x24\x00\x00\x00WEBPVP8 \x18\x00\x00\x00\x30\x01\x00\x9d\x01\x2a\x58\x02\x20\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00','binary')],
+    ['game.json',Buffer.from(JSON.stringify({title:'边界测试',desc:'验证唯一规则口径的测试游戏',hint:'点击开始',category:'casual',tags:['休闲'],howto:['点击开始','避开障碍'],inputs:['tap'],platforms:['mobile'],poster:'#112233',mark:'★',devModel,cover:'cover.webp'}))],
+  ]);
+  assert.ok(taptap.checks(mkFiles('undisclosed')).some(i=>i.id==='game-devModel'&&i.level==='error'));
+  assert.ok(!taptap.checks(mkFiles('human-only')).some(i=>i.id==='game-devModel'));
+
+  // 4. main.js 路由防重叠：Play 状态/发布/卡片同步与 itch listing 均走唯一归口
+  const mainSrc=fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8');
+  const gameKey='0123456789abcdef';
+  const calls=[];
+  const {tool,trialAction}=require('node:vm').runInNewContext(mainSrc+'\n;({tool,trialAction})',{
+    cindy:{
+      onHostMessage(){},
+      send(){},
+      confirm:async()=>({ok:true,confirmed:true}),
+      request:async()=>({ok:true,context:{uiLocale:'zh-CN',theme:'light'}}),
+      taskView:async()=>({ok:true}),
+      node:{request:async({method,params})=>{
+        calls.push({method,params});
+        if(method==='state')return {ok:true,result:{ok:true,value:{game:{key:gameKey,title:'街区甩尾',dir},platforms:[{id:'taptap',name:'TapTap Play',tone:'ready',headline:'安装包已准备好',needsTool:false,next:{kind:'action',step:'publish',label:'公开发布'},issues:[]}]}}};
+        if(method==='playStatus')return {ok:true,result:{ok:true,value:{bound:true,live:'snap-1',gameKey}}};
+        if(method==='playPublishPrepare')return {ok:true,result:{ok:true,value:{ticket:'pub-tk',confirm:{body:'公开',confirmText:'公开'}}}};
+        if(method==='playPublishFinish')return {ok:true,result:{ok:true,value:{ok:true,state:'done',execution:'executed',snapshot:'snap-2'}}};
+        if(method==='playPrepare')return {ok:true,result:{ok:true,value:{ticket:'sync-tk',confirm:{body:'同步',confirmText:'同步'}}}};
+        if(method==='playExecute')return {ok:true,result:{ok:true,value:{execution:'executed',synced:true,message:'已同步'}}};
+        if(method==='itchPage')return {ok:true,result:{ok:true,value:{html:'<div/>',materials:{cover:true,shots:2}}}};
+        throw new Error(`不应调用重叠 RPC: ${method}`);
+      }},
+    },
+    crypto:require('node:crypto'),
+    BroadcastChannel:class{postMessage(){}},
+    setTimeout(){},
+  });
+
+  // 4a. TapTap step=status 走 playStatus，不走 platformStatus
+  const stRes=await tool({tool:'publish_game',callId:'dup-1',args:{platform:'taptap',step:'status',session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  assert.equal(stRes.live,'snap-1');
+  assert.ok(calls.some(c=>c.method==='playStatus'));
+  assert.ok(!calls.some(c=>c.method==='platformStatus'));
+
+  // 4b. TapTap step=publish 走 playPublishPrepare -> playPublishFinish，不走通用 publishSession
+  calls.length=0;
+  const pubRes=await tool({tool:'publish_game',callId:'dup-2',args:{platform:'taptap',step:'publish',submitForReview:true,session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  assert.equal(pubRes.snapshot,'snap-2');
+  assert.ok(calls.some(c=>c.method==='playPublishPrepare'&&c.params.submitForReview===true));
+  assert.ok(calls.some(c=>c.method==='playPublishFinish'&&c.params.ticket==='pub-tk'));
+  assert.ok(!calls.some(c=>c.method==='publishSession'));
+
+  // 4c. 卡片点击 pub:...:taptap:sync 走 managePlay（playPrepare action=sync -> playExecute），绝不调用旧 sync RPC
+  calls.length=0;
+  await trialAction({sessionId:S,callId:'dup-3',clickId:'clk-sync',actionId:`pub:${gameKey}:taptap:sync`});
+  assert.ok(calls.some(c=>c.method==='playPrepare'&&c.params.action==='sync'&&c.params.gameKey===gameKey));
+  assert.ok(calls.some(c=>c.method==='playExecute'&&c.params.ticket==='sync-tk'));
+  assert.ok(!calls.some(c=>c.method==='sync'));
+
+  // 4d. itch.io publish_game 透传 listing 并返回 materials
+  calls.length=0;
+  const listing={title:'Drift Frame',slug:'drift-frame',shortDescription:'Corner drift arcade.',description:'Tap to drift.'};
+  const itchRes=await tool({tool:'publish_game',callId:'dup-4',args:{platform:'itch',listing,session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  const itchCall=calls.find(c=>c.method==='itchPage');
+  assert.equal(itchCall?.params?.listing?.slug,'drift-frame');
+  assert.equal(itchRes.structuredContent.materials.shots,2);
+});
