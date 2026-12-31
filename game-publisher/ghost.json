@@ -7,11 +7,13 @@
   "author": "xuzini-xzn",
   "minCindyVersion": "0.1.212",
   "releaseNotes": "新增 itch.io 对话发布（butler 授权、HTML5 预检、频道增量上传与离线导出 ZIP）与小红书对话内扫码提审卡片；同时完善五端浅色/深色动态主题、四语界面（简中/English/日本語/한국어）、运行时冒烟检查（verify_runtime）、素材绑定及 TapTap Play 推荐评审提交。",
-  "description": "在对话或工作台直接试玩、自动适配、打包并上传网页游戏到 B 站、TapTap Play、小红书、抖音小站和 itch.io，并查看玩家数据。",
+  "description": "试玩、适配和发布网页游戏。",
   "whenToUse": "用户想试玩、检查网页小游戏，或说要把游戏上架、发布、上传、提交审核、迁移、适配到 B 站、TapTap Play、小红书、抖音小站、itch.io 时；想直接在对话里完成适配、打包、导出和上传发布，查看发布状态，或分析 B 站、TapTap Play 的玩家数据和评论时。",
   "readme": {
-    "en": "README.md",
-    "zh-CN": "README.zh-CN.md"
+    "en": "intro/en.md",
+    "zh-CN": "intro/zh-CN.md",
+    "ja": "intro/ja.md",
+    "ko": "intro/ko.md"
   },
   "locales": {
     "zh-CN": "locales/zh-CN.json",

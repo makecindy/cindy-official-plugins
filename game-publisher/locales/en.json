@@ -1,6 +1,6 @@
 {
   "name": "Game Publishing Studio",
-  "description": "Playtest, adapt, package, and publish HTML5 web games to Bilibili Toy, TapTap Play, Xiaohongshu, and Douyin Xiaozhan right from chat or the workbench, and inspect player metrics. Also supports itch.io HTML5.",
+  "description": "Test and publish web games.",
   "whenToUse": "When the user wants to playtest, audit, adapt, package, export, upload, submit for review, or publish a web game to Bilibili, TapTap Play, Xiaohongshu, or Douyin Xiaozhan, check publishing status, or review Bilibili and TapTap Play analytics and player comments. Also supports itch.io HTML5.",
   "taskView": {
     "title": "Game Publishing Studio"

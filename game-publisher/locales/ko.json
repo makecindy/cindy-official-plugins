@@ -1,6 +1,6 @@
 {
   "name": "Game Publishing Studio",
-  "description": "대화창이나 워크벤치에서 HTML5 웹 게임을 시연, 플랫폼별 자동 적응, 패키징하고 Bilibili Toy·TapTap Play·Xiaohongshu·Douyin Xiaozhan에 업로드하며 플레이어 지표를 확인합니다. itch.io HTML5도 지원합니다.",
+  "description": "웹 게임을 테스트하고 출시하세요.",
   "whenToUse": "웹 미니게임을 시연·점검하거나 Bilibili, TapTap Play, Xiaohongshu, Douyin Xiaozhan용으로 적응·패키징·내보내기·업로드·심사 제출·공개하고 싶을 때, 배포 상태를 확인하거나 Bilibili·TapTap Play의 플레이어 데이터와 댓글을 분석할 때 사용합니다. itch.io HTML5도 지원합니다.",
   "taskView": {
     "title": "Game Publishing Studio"
