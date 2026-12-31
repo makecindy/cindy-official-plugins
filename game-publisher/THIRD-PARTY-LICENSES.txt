@@ -215,3 +215,7 @@ available under the Apache 2.0 license (https://github.com/puppeteer/puppeteer/b
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+TapTap Play CLI, policy and preview host (worker/play/taptap-play.mjs, policy.cjs, play-host.mjs)
+Unmodified from https://github.com/makecindy/cindy-official-plugins/tree/7d1ce9236e3cb1205dad4f67c00256b9fd61492d/taptap-play/node
+Licensed under the Apache License, Version 2.0.

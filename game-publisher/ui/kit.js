@@ -174,7 +174,7 @@ function call(method, params = {}, { timeout = 60_000 } = {}) {
   return new Promise((resolve, reject) => {
     const message = { type: 'request', reqId, method, params: { ...params, session } };
     // Keep QR images, account details and review receipts out of other task views.
-    const replies = ['redPoll','redForm','redResult','redReviewStatus'].includes(method) ? new BroadcastChannel('game-publisher-red-'+reqId) : null;
+    const replies = ['redPoll','redForm','redResult','redReviewStatus','managePlay'].includes(method) ? new BroadcastChannel('game-publisher-red-'+reqId) : null;
     if (replies) replies.onmessage = ({data}) => pending.get(reqId)?.done(data);
     const repeat = setInterval(() => { wake(); channel.postMessage(message); }, 900);
     const finish = (done) => { clearInterval(repeat); clearTimeout(timer); replies?.close(); pending.delete(reqId); done(); };

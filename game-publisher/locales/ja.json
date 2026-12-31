@@ -1,7 +1,7 @@
 {
   "name": "Game Publishing Studio",
   "description": "Web ゲームを試遊して公開。",
-  "whenToUse": "Web ミニゲームの試遊、チェック、Bilibili・TapTap Play・Xiaohongshu・Douyin Xiaozhan への最適化・パッケージ化・エクスポート・アップロード・審査提出・公開、公開状態の確認、または Bilibili と TapTap Play のプレイヤーデータやコメントを確認したいときに使用します。 itch.io の HTML5 にも対応します。",
+  "whenToUse": "Web ミニゲームの試遊、チェック、Bilibili・TapTap Play・Xiaohongshu・Douyin Xiaozhan への最適化・パッケージ化・エクスポート・アップロード・審査提出・公開、公開状態の確認、または Bilibili と TapTap Play のプレイヤーデータやコメントを確認したいときに使用します。 itch.io の HTML5 にも対応します。 TapTap Play の同期、審査の追跡、返信、再審査、ロールバックにも対応。",
   "taskView": {
     "title": "Game Publishing Studio"
   },
@@ -50,6 +50,9 @@
     },
     "itch_session_action": {
       "description": "再撮影、画像のコピー、素材の表示、認証、エクスポート、itch.io へのアップロード確認と結果照合を行います。"
+    },
+    "manage_play": {
+      "description": "TapTap Play の作品を管理。まず status で確認。sync で同期し、競合の解消後に resolve_sync。apply はコミュニティ版 snapshot と必要なら旧版 replace を指定。reply と recheck は thread、round、message が必要。shots、rollback、follow、unfollow に対応。結果が不明な場合は確認後にのみ resolve。"
     }
   }
 }

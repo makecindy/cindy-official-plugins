@@ -5,6 +5,8 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const F = require('./files.cjs');
 const V = require('./variants.cjs');
+const Play = require('./play-remote.cjs');
+const { PlayFlow } = require('./play-flow.cjs');
 const C = require('./checks.cjs');
 const diagnostics = require('./diagnostics.cjs');
 const T = require('./tools.cjs');
@@ -53,6 +55,7 @@ class Service {
     this.installTool = installTool;
     this.playwrightOverride = playwright;
     this.home = T.dataHome();
+    this.play = new PlayFlow(this);
     this.games = new Map();
     this.red = new (require('./red-publish.cjs').RedPublish)(this);
     this.statuses = new Map();
@@ -309,6 +312,7 @@ class Service {
     const platform = this.platform(id);
     const lock = `${game.key}/${id}`;
     if (this.building.has(lock) || this.running.has(lock)) throw new UserError('正在处理这个平台，请稍等。', 'BUSY');
+    if (id==='taptap') this.play.assertPublishable(game);
     this.building.set(lock, true);
     try {
       this.forget(game, id);
@@ -345,6 +349,7 @@ class Service {
         issues.push(...verified.issues);
         const verifiedDirect = platform.toolOptional ? Boolean(verified.direct) : verified.direct !== false;
         build.direct = Boolean(verifiedDirect && errorsIn(issues).length === 0 && status.installed && status.loggedIn === true && !status.blocked);
+        if(id==='taptap') build.snapshot=Play.snap(verified.snapshot);
         build.verification = verified.verification || 'unconfirmed';
         if (verified.needsUpgrade) build.needsUpgrade = true;
       } else if (!errorsIn(issues).length && !platform.toolOptional) {
@@ -409,6 +414,7 @@ class Service {
     if (!build) throw new UserError('游戏或平台设置改过了，请重新打包。', 'STALE');
     if (errorsIn(build.issues || []).length) throw new UserError('这个安装包没有通过检查。', 'HAS_ERRORS');
     if (this.packageHash(build) !== build.hash) throw new UserError('安装包被改动过，请重新打包。', 'TAMPERED');
+    if (id==='taptap') this.play.assertPublishable(game);
     const knownStep = platform.steps({ build: { direct: true } }).find((s) => s.id === stepId);
     if (!knownStep || knownStep.local) throw new UserError('没有这个步骤。', 'BAD_STEP');
     const status = await this.status(id, true, game.dir);
@@ -429,12 +435,30 @@ class Service {
       const state = [path.join(V.platformDir(game, id), 'state', name), path.join(build.path, name)].find((file) => fs.existsSync(file));
       return Boolean(state && F.readJson(state, {}).game);
     });
+    let playState;
+    if (id==='taptap') {
+      const work=Play.binding(game);
+      const remote=work ? await Play.readRemote(status.tool,work,{review:false}) : null;
+      if(remote?.behind) throw new UserError('线上版本已更新，请先在评审页同步 Play 版本。','STALE_BASE');
+      if(build.snapshot && remote?.community===build.snapshot) throw new UserError('这一版已经公开，请在评审页单独申请推荐。','DUPLICATE');
+      if (config.submitReview==='review' && remote?.active && !remote.reviewSnapshot) throw new UserError('暂时无法核实原送审版，请先刷新评审状态。','NO_REVIEW');
+      playState={session,replace:config.submitReview==='review' && remote?.active ? remote.reviewSnapshot : null,accountKey:Play.accountKey(status),workId:work?.id,binding:work?.fingerprint,remote:remote?Play.transition(remote):null};
+    }
     const uploads = attempts.filter((a) => a.step === stepId && a.state === 'done').length;
     const ticket = crypto.randomBytes(16).toString('hex');
     this.tickets.clear();
-    this.tickets.set(ticket, { game: game.key, id, stepId, buildId: build.id, key, account, expires: this.now() + TICKET_TTL });
+    this.tickets.set(ticket, { game: game.key, playState, id, stepId, buildId: build.id, key, account, expires: this.now() + TICKET_TTL });
     const shown = title.length > 24 ? `${title.slice(0, 24)}…` : title;
-    return { ticket, confirm: step.confirm({ account, config, title: shown, bound, uploads }) };
+    const confirm = step.confirm({ account, config, title: shown, bound:playState?!!playState.workId:bound, uploads });
+    if (playState) {
+      if (playState.workId) confirm.body+='\n作品编号：'+playState.workId;
+      if (build.snapshot) confirm.body+='\n待发布版本：'+build.snapshot;
+      if (playState.replace) {
+        confirm.body+='\n将用新版本替换正在评审的 '+playState.replace+'。';
+        confirm.confirmText='公开并替换送审版';
+      }
+    }
+    return {ticket,confirm};
   }
 
   async runAction(session, ticketId, { openBrowser = false } = {}) {
@@ -454,13 +478,25 @@ class Service {
     if (!build || build.id !== ticket.buildId || key !== ticket.key || this.packageHash(build) !== build.hash) {
       throw new UserError('确认之后内容又变了，没有上传。请重新打包。', 'STALE');
     }
-    const status = await this.status(id, false, game.dir);
+    const status = await this.status(id, id==='taptap', game.dir);
+    if (id==='taptap') {
+      const stamp=ticket.playState;
+      const bound=Play.binding(game);
+      if (session!==stamp.session || Play.accountKey(status)!==stamp.accountKey || bound?.fingerprint!==stamp.binding) throw new UserError('Play 账号或作品已变化。','STALE');
+      const remote=bound ? await Play.readRemote(status.tool,bound,{review:false}) : null;
+      this.requireGame(session,game.key);
+      this.play.assertPublishable(game);
+      if((remote?Play.transition(remote):null)!==stamp.remote || Play.binding(game)?.fingerprint!==stamp.binding || ticket.expires<this.now() ||
+         this.settings(game,platform).key!==key || this.freshBuild(game,platform,this.analyse(game,id))?.id!==build.id || this.packageHash(build)!==build.hash) throw new UserError('Play 版本已变化，请重新确认。','STALE');
+      if (this.attempts(game,id).at(-1)?.state==='unknown' || this.doneStep(game,id,stepId,build,key)) throw new UserError('已有上传记录，请先核对结果。','DUPLICATE');
+    }
     if (!status.tool || (status.account || '当前登录账号') !== ticket.account) throw new UserError('登录账号变了，没有上传。请再确认一次。', 'ACCOUNT_CHANGED');
     if (this.running.has(lock)) throw new UserError('正在上传，请等它结束。', 'BUSY');
     if(platform.supportsVisibility&&!platform.supportsVisibility(config,status.info))throw new UserError('当前 Toy 工具无法确认可见范围，已停止上传。','VISIBILITY');
     const step = platform.steps({ build }).find((s) => s.id === stepId);
     const attemptId = crypto.randomBytes(8).toString('hex');
     this.updateRecord(game, id, (item) => item.attempts.push({
+      ...(ticket.playState ? {accountKey:ticket.playState.accountKey,workId:ticket.playState.workId,snapshot:build.snapshot}:{}),
       id: attemptId, step: stepId, buildId: build.id, digest: build.contentHash, settings: key, account: ticket.account, state: 'running', startedAt: new Date(this.now()).toISOString(),
     }));
     if (platform.stateFiles.length) for (const name of platform.stateFiles) V.loadState(game, id, build.path, name);
@@ -518,8 +554,8 @@ class Service {
       : { state: 'failed', message: message || '官方工具没有说明原因。' };
   }
 
-  resolveUnknown(session, id, succeeded) {
-    const game = this.requireGame(session);
+  resolveUnknown(session, id, succeeded, gameKey) {
+    const game = this.requireGame(session,gameKey);
     return this.updateRecord(game, id, (item) => {
       const last = item.attempts.at(-1);
       if (last?.state !== 'unknown') return { ok: false };
@@ -538,14 +574,17 @@ class Service {
     const item = this.record(game).platforms[id];
     const last = item?.attempts?.at(-1);
     if (id !== 'taptap' || !last?.receipt?.pending || !item.build) return { ok: false };
-    const status = await this.status(id);
+    const status = await this.status(id,true,game.dir);
+    if (last.accountKey && last.accountKey!==Play.accountKey(status)) throw new UserError('请切回上传时的账号。','ACCOUNT_CHANGED');
     const result = await T.run(status.tool, ['status', item.build.path, '--json'], { timeoutMs: 60_000 });
+    if (!Play.good(result) || last.workId && last.workId!==result.json.game?.id) return {ok:false};
     const community = result.json?.game?.community;
     const state = F.readJson(path.join(item.build.path, platform.stateFiles[0]), {});
-    if (community?.url && community.snapshot && [state.pending, state.base].includes(community.snapshot)) {
+    const expected=last.snapshot || last.receipt.snapshot || state.pending || state.base;
+    if (community?.url && community.snapshot && expected===community.snapshot) {
       this.updateRecord(game, id, (record) => {
         const attempt = record.attempts.find((a) => a.id === last.id);
-        attempt.receipt = { url: community.url, summary: '大家已经可以玩到这一版。' };
+        attempt.receipt = { ...attempt.receipt, pending:false, snapshot:community.snapshot, url:community.url, summary: '大家已经可以玩到这一版。' };
         attempt.message = attempt.receipt.summary;
       });
     }
@@ -612,8 +651,8 @@ class Service {
     return { file: target, bytes: build.bytes };
   }
 
-  async publishSession(session, { platform: id, step, title, visibility, workId, submitForReview, exportOnly } = {}) {
-    const game = this.requireGame(session);
+  async publishSession(session, { platform: id, step, title, visibility, workId, submitForReview, exportOnly, gameKey } = {}, prepareOnly = false) {
+    const game = this.requireGame(session,gameKey);
     const platform = this.platform(id);
     if (id==='itch') {
       if (!exportOnly && step!=='export') throw new UserError('请在对话卡片中核对作品。','BAD_STEP');
@@ -728,7 +767,17 @@ class Service {
     }
     if (!stepId) throw new UserError('当前没有可执行的上传步骤。', 'BAD_STEP');
     const prepared = await this.prepareAction(session, id, stepId, game.key);
-    await this.runAction(session, prepared.ticket);
+    if (prepareOnly) return prepared;
+    return this.finishPublication(session, prepared.ticket);
+  }
+
+  async finishPublication(session, ticket) {
+    const game = this.requireGame(session);
+    const pending = this.tickets.get(ticket);
+    if (!pending) throw new UserError('确认已过期，请重新检查。','EXPIRED');
+    const { id, stepId } = pending;
+    const platform = this.platform(id);
+    await this.runAction(session, ticket);
     const lock = `${game.key}/${id}`;
     const running = this.running.get(lock);
     let outcome = null;
@@ -752,6 +801,7 @@ class Service {
       platform: id,
       step: stepId,
       state: outcome.state,
+      ...(id==='taptap'?{execution:outcome.state==='done'?'executed':outcome.state==='unknown'?'unknown':'not_executed',snapshot:outcome.receipt?.snapshot || null}:{}),
       url: outcome.receipt?.url || currentView.url || null,
       ...(outcome.receipt?.liveUrl ? { liveUrl: outcome.receipt.liveUrl } : {}),
       ...(outcome.receipt?.application ? { application: outcome.receipt.application } : {}),
@@ -776,6 +826,7 @@ class Service {
   startEdit(session, id) {
     const game = this.requireGame(session);
     const platform = this.platform(id);
+    if(id==='taptap') this.play.guard(game);
     const result = V.startWork(game, id, platform.stateFiles);
     this.forget(game, id);
     return { ...result, issues: this.analyse(game, id).issues, ...(platform.adaptationGuide ? { guide: platform.adaptationGuide } : {}) };
@@ -784,6 +835,10 @@ class Service {
   saveEdit(session, id) {
     const game = this.requireGame(session);
     const platform = this.platform(id);
+    if(id==='taptap'){
+      this.play.guard(game);
+      if(this.play.record(game).mergePending) throw new UserError('请在评审页确认冲突已合并。','PLAY_CONFLICT');
+    }
     const result = V.saveWork(game, id, platform.stateFiles);
     this.forget(game, id);
     return { ...result, issues: this.analyse(game, id).issues };
@@ -1422,8 +1477,8 @@ class Service {
     return value;
   }
 
-  async liveVersions(session) {
-    const game = this.requireGame(session);
+  async liveVersions(session, key) {
+    const game = this.requireGame(session,key);
     const work = this.workState(game);
     const status = await this.status('taptap');
     if (!work || !status.installed || status.loggedIn !== true) return { items: null };

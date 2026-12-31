@@ -1,7 +1,7 @@
 {
   "name": "Game Publishing Studio",
   "description": "Test and publish web games.",
-  "whenToUse": "When the user wants to playtest, audit, adapt, package, export, upload, submit for review, or publish a web game to Bilibili, TapTap Play, Xiaohongshu, or Douyin Xiaozhan, check publishing status, or review Bilibili and TapTap Play analytics and player comments. Also supports itch.io HTML5.",
+  "whenToUse": "Test, adapt, package, export or publish web games to Bilibili, TapTap Play, Xiaohongshu, Douyin Xiaozhan and itch.io. Check releases, read Bilibili and TapTap Play analytics and comments, or sync, track reviews, reply, request a recheck or roll back on TapTap Play.",
   "taskView": {
     "title": "Game Publishing Studio"
   },
@@ -50,6 +50,9 @@
     },
     "itch_session_action": {
       "description": "Recapture screenshots, copy images, reveal local materials, authorize, export, confirm an itch.io upload or reconcile its receipt in the card."
+    },
+    "manage_play": {
+      "description": "Manage a TapTap Play release. Read status first. Sync with sync and finish conflicts with resolve_sync. Apply using the community snapshot and replace with the previous snapshot if needed. Reply or request a recheck with thread, round and message. View shots, rollback to a snapshot, follow or unfollow. Only resolve uncertain results after verification."
     }
   }
 }

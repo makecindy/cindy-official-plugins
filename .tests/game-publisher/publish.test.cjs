@@ -216,7 +216,7 @@ test('平台改动不动原文件，原版更新后自动合并，冲突会停�
 function makePlay() {
   put('game.js', 'let safe = {}; const t = "ready"; parent.postMessage({ __g: 1, type: t }, "*"); addEventListener("message", (e) => e.data.__h);');
   put('cover.webp', Buffer.alloc(1000));
-  put('game.json', JSON.stringify({ title: '小测试', desc: '一个用来测试的小游戏', hint: '点击屏幕', category: 'casual', tags: ['休闲'], howto: ['点一下', '再点一下'], inputs: ['tap'], platforms: ['mobile'], poster: '#112233', mark: '★', cover: 'cover.webp', devModel: '不公开' }));
+  put('game.json', JSON.stringify({ title: '小测试', desc: '一个用来测试的小游戏', hint: '点击屏幕', category: 'casual', tags: ['休闲'], howto: ['点一下', '再点一下'], inputs: ['tap'], platforms: ['mobile'], poster: '#112233', mark: '★', cover: 'cover.webp', devModel: 'human-only' }));
 }
 
 test('TapTap：缺作品信息时拦下，发布后记住作品，线上有新版时停下', async () => {
@@ -2147,7 +2147,7 @@ test('平台删掉的 TapTap 专属文件在原版更新后不再复活进 work/
   service.saveEdit(S,'douyin');
 
   put('cover.webp',Buffer.alloc(1200,7));
-  put('game.json',JSON.stringify({title:'新版大爷',desc:'一个用来测试的新版游戏',hint:'点击屏幕',category:'casual',tags:['休闲'],howto:['点一下','再点一下'],inputs:['tap'],platforms:['mobile'],poster:'#112233',mark:'★',cover:'cover.webp',devModel:'不公开'}));
+  put('game.json',JSON.stringify({title:'新版大爷',desc:'一个用来测试的新版游戏',hint:'点击屏幕',category:'casual',tags:['休闲'],howto:['点一下','再点一下'],inputs:['tap'],platforms:['mobile'],poster:'#112233',mark:'★',cover:'cover.webp',devModel:'human-only'}));
   put('index.html',HTML.replace('<h1>hi</h1>','<h1>new</h1>'));
 
   await assert.rejects(service.build(S,'douyin'),code('CONFLICT'));
@@ -3032,7 +3032,7 @@ test('setPlatformMaterialAsync 自动转换 TapTap 封面并支持无 game.json/
 
     // 3. start_platform_edit 打开草稿期间也能直接绑定（含合规 WebP 零浏览器 fast-path）
     const edit=mocked.startEdit(S,'taptap');
-    fs.writeFileSync(path.join(edit.dir,'game.json'),JSON.stringify({title:'Draft',desc:'desc',hint:'tap',category:'casual',tags:['休闲'],howto:['a','b'],inputs:['tap'],platforms:['mobile'],poster:'#112233',mark:'★',devModel:'不公开'}));
+    fs.writeFileSync(path.join(edit.dir,'game.json'),JSON.stringify({title:'Draft',desc:'desc',hint:'tap',category:'casual',tags:['休闲'],howto:['a','b'],inputs:['tap'],platforms:['mobile'],poster:'#112233',mark:'★',devModel:'human-only'}));
     const r2=await mocked.setPlatformMaterialAsync(S,{platform:'taptap',kind:'cover',filePath:webpPath});
     assert.equal(r2.saved,true);
     assert.equal(r2.converted,false);

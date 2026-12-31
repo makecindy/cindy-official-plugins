@@ -826,7 +826,7 @@ function publishPage() {
   view.platform = current.id;
   return [
     ['rail', [state.platforms.map((p) => [p.headline, p.tone]), current.id, state.checking], () => el('div', { class: 'rail', role: 'tablist' }, ...state.platforms.map((p) => el('button', { role: 'tab', 'aria-selected': String(p.id === current.id), onclick: () => { view.platform = p.id; render(); } }, glyph(p.id), el('span', {}, el('b', {}, p.name), el('small', {}, p.headline)), el('i', { class: `lamp ${p.tone}` }))))],
-    ['detail', [current, state.game.thumb, current.id === 'douyin' ? douyinCloud : null], () => platformDetail(current)],
+    ['detail', [current, state.game.key, state.game.thumb, current.id === 'douyin' ? douyinCloud : null], () => current.id==='taptap'?playDetail(current):platformDetail(current)],
     ['refresh', state.checking, () => button(state.checking ? '正在刷新登录和作品状态' : '刷新登录和作品状态', () => load(true), { kind: 'link', image: 'reload' })],
   ];
 }

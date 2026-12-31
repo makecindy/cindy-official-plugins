@@ -79,7 +79,7 @@ if (name === 'toy') {
     fs.writeFileSync(path.join(dir, 'report.json'), JSON.stringify(report));
     fs.writeFileSync(path.join(dir, 'play.jpg'), Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAA//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AN//Z', 'base64'));
     out(report);
-  } else if (args[0] === 'status') out({ game: { community: { url: 'https://example.test/g1', snapshot: 's1' } } });
+  } else if (args[0] === 'status') out({ game: { id:'g1', community: { url: 'https://example.test/g1', snapshot: 's1' } } });
 } else if (name === 'redminitool') {
   const next=value=>fs.writeFileSync(path.join(home,'mode.json'),JSON.stringify({redminitool:{...mode,...value}}));
   if(args[0]==='agent-management'){

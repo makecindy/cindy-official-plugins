@@ -62,7 +62,7 @@ const methods = {
   bind: (p) => {
     const g = service.bind(p.session, p.dir);
     const tracked = p.cardId ? service.trackSessionCard(p.session, p.cardId) : null;
-    return { dir: g.dir, title: service.title(g), ...(tracked ? { prevCardId: tracked.prev, prevCardIds: tracked.prevList } : {}) };
+    return { key:g.key, dir: g.dir, title: service.title(g), ...(tracked ? { prevCardId: tracked.prev, prevCardIds: tracked.prevList } : {}) };
   },
   sample: (p) => {
     const g = service.useSample(p.session);
@@ -73,7 +73,7 @@ const methods = {
   build: (p) => service.build(p.session, p.platform, p.gameKey),
   prepare: (p) => service.prepareAction(p.session, p.platform, p.step, p.gameKey),
   run: (p) => service.runAction(p.session, p.ticket, { openBrowser: Boolean(p.openBrowser) }),
-  resolve: (p) => service.resolveUnknown(p.session, p.platform, p.succeeded === true),
+  resolve: (p) => service.resolveUnknown(p.session, p.platform, p.succeeded === true, p.gameKey),
   follow: (p) => service.followUp(p.session, p.platform),
   export: (p) => service.exportPackage(p.session, p.platform, p.gameKey, p.digest),
   reveal: (p) => service.reveal(p.session, p.platform),
@@ -85,7 +85,15 @@ const methods = {
   materials: (p) => service.materials(p.session,p),
   thumb: (p) => service.saveThumb(p.session, p.image),
   data: (p) => service.data(p.session, { platform: p.platform || 'taptap', days: p.days, demo: p.demo === true, refresh: p.refresh === true }),
-  history: (p) => service.liveVersions(p.session),
+  history: (p) => service.liveVersions(p.session,p.gameKey),
+  playPublishPrepare: p => service.publishSession(p.session,{platform:'taptap',gameKey:p.gameKey,step:'publish',title:p.title,submitForReview:p.submitForReview===true},true),
+  playPublishFinish: p => service.finishPublication(p.session,p.ticket),
+  playStatus: p => service.play.status(p.session,p.gameKey),
+  playShots: p => service.play.shots(p.session,p),
+  playPrepare: p => service.play.prepare(p.session,p),
+  playExecute: p => service.play.execute(p.session,p.ticket),
+  playTracking: p => service.play.tracking(p.session,p),
+  playSchedule: p => require('./play-follow.cjs').save(service,p),
   douyinCloud: (p) => service.douyinCloud(p.session, { qr: p.qr === true, refresh: p.refresh === true }),
   guide: (p) => service.playGuide(p.session),
   quality: (p) => service.startQuality(p.session,p.quick === true),
