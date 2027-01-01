@@ -255,16 +255,26 @@ function card({ title, status, statusLabel, meta, live, callout = [], actions = 
 // 间隔满了再发；中途又有新的就只发最新的。调用方照样等到真正发出（工具结果在最终卡片之后才交）。
 // 带 sourceCallId 的（新调用收起旧卡）立刻发：宿主只在那次调用还没结束时接，接的时候也会重新计间隔；
 // 旧卡上攒着的那版同时作废，免得稍后把收起的卡盖回去。
+// 发出的卡默认是终版（state: 'done'），等用户看或点；后面还要接着干的那版要写明 state: 'working'。
 const CARD_GAP_MS = 1100;
 const cardSentAt = new Map(); // callId → 上次发出的时间
 const cardQueued = new Map(); // callId → { msg: 等着发的最新一版, sent: 发出后结束的 Promise, done }
+// 宿主给每次点击单独计忙，一条 done 只结束最早的一次，没等到就要 3 分钟后才超时。
+// 连点时几次的结果会合成一版，所以记着还差几次，都处理完后用最后那版补发。
+const CLICK_BUSY_MS = 180000;
+const cardClicks = new Map(); // callId → { running: 处理中的点击, open: 宿主还在等的点击, at: 最近一次点击, last: 之后发出的最新一版 }
 function sendCardNow(msg) {
   if (cardSentAt.size > 200) for (const [id, at] of cardSentAt) if (Date.now() - at > CARD_GAP_MS) cardSentAt.delete(id);
   cardSentAt.set(msg.callId, Date.now());
+  const clicks = cardClicks.get(msg.callId);
+  if (clicks) {
+    clicks.last = msg.supersededBy ? null : msg; // 已收起的卡不能再画回来
+    if (msg.state === 'done' && clicks.open) clicks.open -= 1;
+  }
   return cindy.send(msg).catch(() => {});
 }
 function sendCard(callId, c, extra = {}) {
-  const msg = { type: 'card-update', v: 2, callId, html: c.html, height: c.height, ...extra };
+  const msg = { type: 'card-update', v: 2, callId, html: c.html, height: c.height, state: 'done', ...extra };
   const wait = (cardSentAt.get(callId) || 0) + CARD_GAP_MS - Date.now();
   const pending = cardQueued.get(callId);
   if (msg.sourceCallId || typeof setTimeout !== 'function' || (wait <= 0 && !pending)) {
@@ -283,6 +293,29 @@ function sendCard(callId, c, extra = {}) {
     sendCardNow(entry.msg).then(done);
   }, Math.max(wait, 0));
   return entry.sent;
+}
+
+async function onCardAction(msg) {
+  const { callId } = msg;
+  let clicks = cardClicks.get(callId);
+  if (!clicks || (!clicks.running && Date.now() - clicks.at > CLICK_BUSY_MS)) cardClicks.set(callId, clicks = { running: 0, open: 0, last: null });
+  clicks.running += 1;
+  clicks.open += 1;
+  clicks.at = Date.now();
+  const click = { rejected: false };
+  try {
+    await handleCardAction(msg, click);
+  } finally {
+    clicks.running -= 1;
+  }
+  // 没执行的点击由宿主在卡上显示原因，这时重画会把原因盖掉
+  while (!click.rejected && !clicks.running && clicks.open) {
+    const queued = cardQueued.get(callId);
+    if (queued) await queued.sent;
+    else if (clicks.last) await sendCard(callId, clicks.last);
+    else break;
+  }
+  if (!clicks.running && !clicks.open && cardClicks.get(callId) === clicks) cardClicks.delete(callId);
 }
 
 // 同一任务里每款游戏只留一张预览卡（作品卡见 placeGameCard）
@@ -2219,7 +2252,7 @@ async function runSyncAndPublish(callId, st, sessionId, gameDir) {
       status: 'running',
       statusLabel: W('正在同步', 'Syncing', '同期中', '동기화 중'),
       meta: W('正在拉取线上优化并三方合并本地改动…', 'Pulling remote optimization and 3-way merging local edits…', 'オンラインの最適化を取得してローカル変更とマージしています…', '온라인 최적화를 가져와 로컬 변경과 병합하고 있어요…'),
-    }));
+    }), { state: 'working' });
     if (cardState.get(callId) !== st || !activeSyncs.has(callId)) return;
     let synced;
     try {
@@ -2300,7 +2333,7 @@ async function runSyncAndPublish(callId, st, sessionId, gameDir) {
       status: 'running',
       statusLabel: W('正在发布', 'Publishing', '公開中', '게시 중'),
       meta: W('已无损合并线上优化，正在上传并等平台检查…', 'Merged remote changes cleanly; uploading and waiting for platform checks…', 'オンライン変更をマージしました。アップロードして検査を待っています…', '온라인 변경을 병합했어요. 업로드 후 플랫폼 검사를 기다리고 있어요…'),
-    }));
+    }), { state: 'working' });
     if (cardState.get(callId) !== st || st.kind !== 'publishing') return;
     activeSyncs.delete(callId);
     await continuePublish(callId, st, sessionId, W('已同步线上版本', 'Synced remote changes', 'オンライン版を同期しました', '온라인 버전을 동기화했어요'));
@@ -2309,12 +2342,15 @@ async function runSyncAndPublish(callId, st, sessionId, gameDir) {
   }
 }
 
-async function handleCardAction(msg) {
+async function handleCardAction(msg, click) {
   const { callId, actionId, sessionId, mobilePageId } = msg;
   // 新版宿主带 clickId：按它答复，按钮的「处理中」状态才会结束；旧宿主没有 clickId，不用答复
-  const ack = (status, note) => (msg.clickId
-    ? cindy.send({ type: 'card-action-ack', clickId: msg.clickId, status, ...(note ? { note } : {}) }).catch(() => {})
-    : Promise.resolve());
+  const ack = (status, note) => {
+    click.rejected = status === 'rejected';
+    return msg.clickId
+      ? cindy.send({ type: 'card-action-ack', clickId: msg.clickId, status, ...(note ? { note } : {}) }).catch(() => {})
+      : Promise.resolve();
+  };
   let st = cardState.get(callId) || await cardState.load(callId);
   if (!st) {
     // 卡片状态没了（比如旧版插件的跟进卡）：按跟进记录里的卡片找回这款游戏
@@ -2391,15 +2427,15 @@ async function handleCardAction(msg) {
         const url = new URL(preview.studioUrl);
         url.searchParams.set('tab', 'look');
         const opened = await openSidebar(url.href, sessionId, { origins: preview.studioOrigins, mobilePageId });
-        if (!opened?.ok && cardState.get(callId) === st && st.kind === 'publish-cover') {
-          const note = previewFailure(opened) || (mobilePageId ? studioOnComputer() : L('没能打开右侧栏，再点一次。', 'Could not open the sidebar. Try again.'));
+        if (cardState.get(callId) === st && st.kind === 'publish-cover') {
+          const note = opened?.ok ? '' : previewFailure(opened) || (mobilePageId ? studioOnComputer() : L('没能打开右侧栏，再点一次。', 'Could not open the sidebar. Try again.'));
           await sendCard(callId, renderCoverChoice(st.data, st.args, note));
         }
         return;
       }
       const use = st.data.draft && actionId === 'cover_use:' + st.data.version;
       const keep = st.data.current && actionId === 'cover_keep:' + st.data.version;
-      if (!use && !keep && actionId !== 'cover_cancel') return;
+      if (!use && !keep && actionId !== 'cover_cancel') return sendCard(callId, renderCoverChoice(st.data, st.args));
       st.kind = 'publishing';
       cardState.set(callId, st);
       const stop = note => {
@@ -2537,7 +2573,7 @@ async function handleCardAction(msg) {
       }
       if (who.ok && st.retryTool === 'publish') {
         const name = who.user?.nickname || L('已登录账号', 'Your account');
-        await sendCard(callId, card({ title: L('TapTap Play 账号', 'TapTap Play account'), status: 'running', statusLabel: L('正在发布', 'Publishing'), meta: L(`账号 ${name} 已连接，正在上传并等平台检查…`, `${name} connected; uploading and waiting for platform checks…`) }));
+        await sendCard(callId, card({ title: L('TapTap Play 账号', 'TapTap Play account'), status: 'running', statusLabel: L('正在发布', 'Publishing'), meta: L(`账号 ${name} 已连接，正在上传并等平台检查…`, `${name} connected; uploading and waiting for platform checks…`) }), { state: 'working' });
         await continuePublish(callId, st, sessionId, L(`账号 ${name} 已连接`, `${name} connected`));
         return;
       }
@@ -2665,7 +2701,11 @@ async function handleCardAction(msg) {
         const { o } = gameView({ pub: st.data, pubAt: st.pubAt, gate: cur.gate });
         const apply = id.startsWith('release:apply:');
         if (!gameId || !gameDir || st.ui.pending || cardState.get(callId) !== st || o.phase !== 'test_ready' ||
-            (apply && (!o.canReleaseAndApply || o.recommended || o.recommendationPaused)) || id !== releaseAction(o, apply)) return;
+            (apply && (!o.canReleaseAndApply || o.recommended || o.recommendationPaused)) || id !== releaseAction(o, apply)) {
+          // 卡上的版本已经换掉：重画成现在的状态。正在提交或已换成新卡时由那一次来画
+          if (!st.ui.pending && cardState.get(callId) === st) await showGameCard(callId, st);
+          return;
+        }
         st.ui.pending = L('正在提交…', 'Submitting…');
         const request = { workdir: st.workdir, dir: st.data?.gameDir || gameDir, server: st.args?.server || rec?.server,
           action: 'release', snapshot: o.snapshot, submitForReview: apply, expected: expectedRelease(gameId, o, apply) };
@@ -2759,7 +2799,7 @@ cindy.onHostMessage(async function (msg) {
     return;
   }
   if (msg.type === 'event' && msg.name === 'card-action') {
-    await handleCardAction(msg);
+    await onCardAction(msg);
     return;
   }
   if (msg.type === 'tool-call') {

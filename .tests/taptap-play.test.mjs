@@ -7,6 +7,7 @@
 import test from 'node:test';
 import './taptap-play-quality.cjs';
 import './taptap-play-sync.test.mjs';
+import './taptap-play-card-activity.mjs';
 import registerWishTests from './taptap-play-wishes.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
