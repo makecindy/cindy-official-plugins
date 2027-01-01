@@ -120,8 +120,15 @@ export function sync(check = true) {
   // This new integration has no pre-scheduler records. Avoid starting a worker
   // at module evaluation just to scan the standalone plugin's legacy jobs.
   studio = studio.slice(0,studio.indexOf('// 旧版插件留下的进程内跟进'));
+  studio = patch(studio, "function gcGear(open) {", "function gcGear(open, action = 'gc:settings', localLabel) {");
+  studio = patch(studio,
+    "const label = open ? L('收起设置', 'Hide settings') : L('跟进设置', 'Follow-up settings');",
+    "const label = localLabel || (open ? L('收起设置', 'Hide settings') : L('跟进设置', 'Follow-up settings'));");
+  studio = patch(studio,
+    "data-ghost-action=\"gc:settings\" data-ghost-disclosure=\"${open ? 'open' : 'closed'}\"",
+    "data-ghost-action=\"${esc(action)}\" ${localLabel ? `aria-expanded=\"${Boolean(open)}\"` : `data-ghost-disclosure=\"${open ? 'open' : 'closed'}\"`}");
   write('main.js', main.trimEnd()+'\n\n'+mark+'\nconst playSchemas = '+pretty(schemas)+';\nconst playStudio = (() => {\n'+studio.trimEnd()+
-    '\nreturn { dispatch, openSidebar, lookSessions, nodeCall, phonePlayUrl };\n})();\n'+end+'\n');
+    '\nreturn { dispatch, openSidebar, lookSessions, nodeCall, phonePlayUrl, depositImage, cards: { gear: gcGear, copy: gcCopy, poster: gcPoster, track: gcTrack, item: gcItem, time: shortTime, tones: GC_TONE, following: gcFollowingPill } };\n})();\n'+end+'\n');
 
   for (const file of fs.readdirSync(path.join(src,'node'))) {
     if (!/\.(?:m?js|cjs|json)$/.test(file)) continue;

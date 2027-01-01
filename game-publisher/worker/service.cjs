@@ -954,8 +954,8 @@ class Service {
     };
   }
 
-  async platformStatus(session, id) {
-    const game = this.requireGame(session);
+  async platformStatus(session, id, gameKey) {
+    const game = this.requireGame(session, gameKey);
     const platform = this.platform(id);
     if (id === 'taptap') return this.play.status(session, game.key);
     if (id === 'douyin') {
@@ -1104,18 +1104,33 @@ class Service {
       ? Boolean(build?.direct && status?.installed && status?.loggedIn === true && !status?.blocked)
       : Boolean(build && errorsIn(build.issues || []).length === 0 && status?.installed && status?.loggedIn === true && !status?.blocked);
     const effectiveBuild = build ? { ...build, direct: canDirect } : null;
-    const settled = (step) => Boolean(build && this.doneStep(game, platform.id, step, build, key));
+    const settled = (step) => {
+      const attempt = build && this.doneStep(game, platform.id, step, build, key);
+      return Boolean(attempt && !attempt.receipt?.pending);
+    };
     const lastStep = platform.steps({ build: effectiveBuild || {} }).filter((s) => s.id !== 'upload').at(-1) || platform.steps({ build: effectiveBuild || {} }).at(-1);
     const adapted = !errorsIn(plan.issues).length && !plan.working && !plan.conflicts.length;
     const stages = [
       { label: '适配', done: adapted },
       { label: '打包', done: Boolean(build && !errorsIn(build.issues || []).length) },
       ...(platform.toolOptional ? [] : [{ label: '登录', done: status?.loggedIn === true && !status.blocked }]),
-      { label: lastStep.stageLabel || (lastStep.id === 'export' ? '导出' : lastStep.id === 'publish' ? '公开' : '送审'), done: settled(lastStep.id) },
+      { label: platform.id === 'douyin' && lastStep.id === 'publish' ? '打开投稿页' :
+        lastStep.stageLabel || (lastStep.id === 'export' ? '导出' : lastStep.id === 'publish' ? '公开' : '送审'), done: settled(lastStep.id) },
     ];
     const playWork = platform.id === 'taptap' ? this.workState(game) : null;
     const playCover=platform.id==='taptap'?this.ownCover(game,plan.files):null;
     const lastDoneReceipt = attempts.filter((a) => a.state === 'done' && a.receipt).at(-1)?.receipt || null;
+    const deliveryStep = { bilibili: 'submit', taptap: 'publish', xiaohongshu: 'redSubmit', douyin: 'upload', itch: 'itchPush' }[platform.id];
+    const boundId = config.workId || playWork?.id;
+    const delivery = attempts.findLast(a => a.step === deliveryStep && a.state === 'done' && a.receipt && !a.receipt.manual &&
+      (!boundId || a.receipt.workId === boundId || a.dest?.project === boundId));
+    const publishedVersion = delivery?.receipt?.version ?? delivery?.dest?.version;
+    const release = delivery ? {
+      workId: delivery.receipt.workId || delivery.dest?.project || null,
+      version: ['string','number'].includes(typeof publishedVersion) ? String(publishedVersion).slice(0,64) : null,
+      buildId: ['string','number'].includes(typeof delivery.receipt.buildId) ? String(delivery.receipt.buildId).slice(0,64) : null,
+      changed: plan.working || (delivery.digest && plan.packageHash ? delivery.digest !== plan.packageHash : null),
+    } : null;
     const platformUrl = (platform.id === 'taptap' ? (lastDoneReceipt?.url || playWork?.url) : null) || undefined;
     const liveUrl = platform.id === 'taptap' ? (lastDoneReceipt?.liveUrl || (playWork?.url && playWork.url !== platformUrl ? playWork.url : null)) : null;
     const application = platform.id === 'taptap' ? (lastDoneReceipt?.application || null) : null;
@@ -1131,7 +1146,7 @@ class Service {
       ...(platform.id==='douyin'?{target:platform.normalizeTarget(config.target)}:{}),
       ...(materials ? { materials } : {}),
       metrics:plan.metrics, digest:plan.packageHash, audit:[...(plan.conflicts.length?[C.issue('error','conflict','平台版本存在合并冲突',plan.conflicts.slice(0,6).join('、'))]:[]),...(build?.issues||[]),...plan.issues],
-      stages, size: C.totalBytes(plan.files), files: plan.files.size, workId: config.workId || playWork?.id || null, ...(platformUrl ? { url: platformUrl } : {}), ...(liveUrl ? { liveUrl } : {}), ...(application ? { application } : {}), needsTool: Boolean(status && !status.installed), needsUpgrade: Boolean(status?.needsUpgrade || build?.needsUpgrade), ...(status?.termsRequired ? { termsRequired: true } : {}),
+      stages, ...(release ? { release } : {}), size: C.totalBytes(plan.files), files: plan.files.size, workId: config.workId || playWork?.id || null, ...(platformUrl ? { url: platformUrl } : {}), ...(liveUrl ? { liveUrl } : {}), ...(application ? { application } : {}), needsTool: Boolean(status && !status.installed), needsUpgrade: Boolean(status?.needsUpgrade || build?.needsUpgrade), ...(status?.termsRequired ? { termsRequired: true } : {}),
       ...(status?.agentManagement ? { agentManagement: status.agentManagement } : {}),
       ...(platform.toolOptional && status?.blocked ? { applyLink: { url: status.blocked.url, label: status.blocked.label } } : {}),
       id: platform.id, name: platform.name, account: status?.account || null, fields: [...fields, ...extra], consoleUrl: platform.consoleUrl || null,
@@ -1308,6 +1323,10 @@ class Service {
       } finally {
         if (timer) clearTimeout(timer);
       }
+    }
+    if (refresh) {
+      this.signatures.delete(`${game.key}/original`);
+      for (const platform of targetPlatforms) this.signatures.delete(`${game.key}/${platform.id}`);
     }
     const original = this.previewOriginal(game);
     const snapshot = { files:original, hash:F.fingerprint(original), sourceSign:game.original.sign.split('.')[0] };
@@ -1644,6 +1663,20 @@ class Service {
     const data = game?.key === key ? this.ownCover(game) : file && fs.existsSync(file) ? fs.readFileSync(file) : null;
     if (!data || !imageType(data)) throw new UserError('找不到封面。');
     return { image: `data:${imageType(data)};base64,${data.toString('base64')}` };
+  }
+
+  releasePoster(session, { gameKey, platform }) {
+    if (!gameKey) return null;
+    const game = this.requireGame(session, gameKey);
+    const { id } = this.platform(platform);
+    const material = ['bilibili', 'xiaohongshu', 'douyin'].includes(id) && this.materialFile(game, id, 'cover');
+    const cover = material && fs.statSync(material).size <= 512 * 1024 ? fs.readFileSync(material) : null;
+    const data = (cover && imageType(cover) ? cover : null) ||
+      (id === 'taptap' ? this.ownCover(game, this.analyse(game, id).files) : null) || this.ownCover(game);
+    const file = this.thumbFile(game.key);
+    const picture = data || (fs.existsSync(file) && fs.statSync(file).size <= 180_000 ? fs.readFileSync(file) : null);
+    const mime = picture && imageType(picture);
+    return mime ? { data: `data:${mime};base64,${picture.toString('base64')}`, key: F.sha(picture) } : null;
   }
 
   recent(except) {
@@ -2056,8 +2089,10 @@ class Service {
     const job = this.quality.get(game.key);
     if (job?.running) return { running: true, since: job.since };
     const file = path.join(this.qualityDir(game.key), 'report', 'report.json');
-    const report = fs.existsSync(file) ? normalizeQuality(F.readJson(file, {}), (name) => name) : null;
-    return { running: false, error: job?.error || null, report, quick:Boolean(report && F.readJson(path.join(this.qualityDir(game.key),'source.json'),{}).quick), stale: Boolean(report && F.readJson(path.join(this.qualityDir(game.key), 'source.json'), {}).hash !== this.analyse(game, 'taptap').packageHash) };
+    const raw = fs.existsSync(file) ? F.readJson(file, null) : null;
+    const report = raw ? normalizeQuality(raw, (name) => name) : null;
+    const source = raw ? F.readJson(path.join(this.qualityDir(game.key), 'source.json'), {}) : {};
+    return { running: false, error: job?.error || null, report, quick: Boolean(raw && source.quick), partial: Boolean(raw?.partial), stale: Boolean(raw && source.hash !== this.analyse(game, 'taptap').packageHash) };
   }
 
   qualityShot(session, file) {

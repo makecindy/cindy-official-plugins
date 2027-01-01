@@ -96,8 +96,13 @@ test('B 站：预览、提交、记住作品编号、再次发布走更新', asy
   await assert.rejects(service.prepareAction(S, 'bilibili', 'preview'), code('DUPLICATE'));
   await act('bilibili', 'submit');
   assert.equal(last('bilibili').receipt.workId, 'T100');
+  const state = async () => (await service.state(S, { platform: 'bilibili', wait: true, refresh: true })).platforms[0];
+  assert.equal((await state()).release.changed, false);
+  assert.equal((await state()).release.workId, 'T100');
   await assert.rejects(service.prepareAction(S, 'bilibili', 'submit'), code('DUPLICATE'));
   put('game.js', 'let a = 9;');
+  assert.equal((await state()).release.changed, true);
+  assert.equal((await state()).stages.find(stage=>stage.label==='打包').done, false);
   await assert.rejects(service.prepareAction(S, 'bilibili', 'preview'), code('STALE'));
   await service.build(S, 'bilibili');
   await act('bilibili', 'preview');
@@ -758,27 +763,103 @@ test('切换游戏后旧的试玩入口不能打包、上传或导出另一个�
   assert.throws(()=>service.exportPackage(S,'xiaohongshu',first),code('STALE'));
 });
 
-function cardHarness(platform){
+function cardHarness(platform,{poster,cloud}={}){
   const game={key:'a123456789012345',title:'标题<测试>'};
-  const events=[],requests=[],confirms=[];
+  const events=[],requests=[],confirms=[],posts=[];
   const state={game,platforms:[platform]};
   const cindy={
-    onHostMessage(){},send:m=>events.push(m),preview:async()=>({ok:true}),
+    onHostMessage(){},send:m=>{events.push(m);if(m.kind==='deposit_media')return {ok:true,url:'cindy-media://blobs/'+'a'.repeat(64)+'.webp'};},
+    preview:async()=>({ok:true}),taskView:async()=>({ok:true}),
     confirm:async opts=>{confirms.push(opts);return cindy.answer;},
     node:{request:async ({method,params})=>{
       requests.push({method,params});
       const value=method==='phone'?{gameKey:game.key,url:'http://127.0.0.1/'}:
-        method==='state'?state:method==='prepare'?{ticket:'single',confirm:{body:'确认'}}:{};
+        method==='state'?state:method==='prepare'?{ticket:'single',confirm:{body:'确认'}}:
+        method==='releasePoster'?poster:method==='platformStatus'?cloud:{};
       return {ok:true,result:{ok:true,value}};
     }}
   };
-  const {trialAction}=require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8')+'\n;({trialAction})',{
-    cindy,crypto:require('node:crypto'),BroadcastChannel:class{postMessage(){}},setTimeout(){}});
-  const click=actionId=>trialAction({callId:'test',sessionId:S,clickId:'click-'+events.length,actionId,mobilePageId:'on-phone'});
+  const {trialAction,tool,releaseFacts,platformBrief}=require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'../../game-publisher/main.js'),'utf8')+'\n;({trialAction,tool,releaseFacts,platformBrief})',{
+    cindy,URL,crypto:require('node:crypto'),BroadcastChannel:class{postMessage(m){posts.push(m);}},setTimeout(){}});
+  const click=(actionId,mobilePageId='on-phone')=>trialAction({callId:'test',sessionId:S,clickId:'click-'+events.length,actionId,mobilePageId});
   const lastCard=()=>events.filter(e=>e.type==='card-update').at(-1).html;
   const release=cmd=>'release:'+game.key+':'+platform.id+':'+cmd;
-  return {state,requests,events,confirms,cindy,click,release,lastCard};
+  return {state,requests,events,confirms,posts,cindy,click,release,lastCard,tool,releaseFacts,platformBrief};
 }
+
+test('发布详情卡用现有封面与回执展示版本、预检、待上传改动和真实的设置记录',async()=>{
+  const p={id:'bilibili',name:'B 站',tone:'done',headline:'已提交审核',workId:'toy-1',account:'创作者',
+    consoleUrl:'https://example.test/dashboard',release:{workId:'toy-1',version:'1.2',changed:true},
+    build:{verification:'passed'},stages:[{label:'适配',done:true},{label:'送审',done:true}],
+    history:[{step:'提交审核',state:'done',at:'2026-12-31T12:00:00Z',message:'审核回执'}]};
+  const h=cardHarness(p,{poster:{key:'cover',data:'data:image/webp;base64,YQ=='}});
+  await h.click(h.release('show'));
+  assert.match(h.lastCard(),/cindy-media:\/\/blobs\/a{64}\.webp/);
+  for(const text of ['已提交审核','作品 toy-1','版本 1.2','官方工具预检通过','本地有未上传改动','发布设置与记录'])assert.ok(h.lastCard().includes(text),text);
+  assert.doesNotMatch(h.lastCard(),/已上线|已公开|审核回执/);
+  assert.equal(h.platformBrief(p,false,'#000000').text,'已提交审核');
+  await h.click(h.release('settings'));
+  assert.match(h.lastCard(),/审核回执/);
+  assert.match(h.lastCard(),/https:\/\/example.test\/dashboard/);
+  assert.doesNotMatch(h.lastCard(),/release:[^"]+:workbench/);
+  assert.equal(h.events.filter(m=>m.kind==='deposit_media').length,1);
+  await h.click(h.release('settings'));
+  assert.doesNotMatch(h.lastCard(),/审核回执/);
+  await h.click(h.release('settings'),null);
+  for(const [action,destination] of [['workbench','publish'],['checkdetails','check'],['versionhistory','versions']]) {
+    assert.ok(h.lastCard().includes(h.release(action)));
+    await h.click(h.release(action),null);
+    assert.ok(h.posts.some(m=>m.type==='releaseSettings'&&m.platform==='bilibili'&&m.gameKey===h.state.game.key&&m.destination===destination));
+  }
+  assert.equal(h.requests.some(r=>['run','prepare','settings'].includes(r.method)),false);
+});
+
+test('只有当前作品的云端回执能补充版本和作品链接',async()=>{
+  const p={id:'douyin',name:'抖音小站',tone:'ready',headline:'已上传调试包',account:'创作者',workId:'task-1',
+    stages:[{label:'适配',done:true},{label:'打开投稿页',done:false}]};
+  const cloud={state:'ready',taskId:'task-1',current:{taskId:'task-1',version:'7',stage:'处理成功',publishStatus:'未投稿',url:'https://example.test/task/1'}};
+  const h=cardHarness(p,{cloud});
+  await h.click(h.release('show'));
+  assert.ok(h.lastCard().includes(h.release('status')));
+  await h.click(h.release('status'));
+  assert.match(h.lastCard(),/版本 7/);
+  assert.match(h.lastCard(),/data-ghost-copy-link="https:\/\/example.test\/task\/1"/);
+  assert.match(h.lastCard(),/未投稿/);
+  assert.doesNotMatch(h.lastCard(),/已上线|已公开/);
+  const different=h.releaseFacts(p,{cloud:{...cloud,current:{...cloud.current,taskId:'another',version:'other'}}});
+  assert.deepEqual(Array.from(different.meta),['任务 task-1']);
+  assert.equal(different.link,'');
+});
+
+test('发布状态卡需显式请求，并区分 Play 快速自检、未完成和旧版本结果',async()=>{
+  const p={id:'taptap',name:'TapTap Play',tone:'ready',headline:'可以打包',stages:[{label:'打包',done:false}]};
+  const h=cardHarness(p);
+  const session_context={session_id:S,workdir_is_local:true};
+  const opts={tool:'get_publish_status',callId:'test'};
+  await h.tool({...opts,args:{session_context}});
+  assert.equal(h.events.some(e=>e.type==='card-update'),false);
+  const readOnly=await h.tool({...opts,args:{showCard:true,session_context:{...session_context,workdir_is_read_only:true}}});
+  assert.equal(readOnly.cardDisplayed,false);
+  assert.equal(h.events.some(e=>e.type==='card-update'),false);
+  h.state.prevCardIds=['older-trial'];
+  const visible=await h.tool({...opts,args:{showCard:true,session_context}});
+  assert.equal(visible.cardDisplayed,true);
+  assert.equal(h.requests.filter(item=>item.method==='state'&&item.params.cardId==='test').length,1);
+  assert.ok(h.events.some(item=>item.callId==='older-trial'&&item.supersededBy==='test'));
+  assert.ok(h.lastCard().includes(h.release('show')));
+  const quality={report:{browser:true,counts:{fix:0}},quick:true};
+  h.state.quality=quality;
+  await h.click(h.release('show'));
+  assert.match(h.lastCard(),/快速自检完成/);
+  h.state.quality={...quality,partial:true};
+  await h.click(h.release('show'));
+  assert.match(h.lastCard(),/本地自检未完成/);
+  assert.doesNotMatch(h.lastCard(),/快速自检完成/);
+  h.state.quality={...quality,stale:true};
+  await h.click(h.release('show'));
+  assert.match(h.lastCard(),/版本已变化，自检需重跑/);
+  assert.doesNotMatch(h.lastCard(),/快速自检完成/);
+});
 
 test('手机试玩返回后可上传，原手机取消或拒绝确认不会执行，明确同意才运行',async()=>{
   const h=cardHarness({id:'taptap',name:'TapTap Play',next:{kind:'action',step:'publish',label:'公开发布'},headline:'已打包'});
@@ -1698,7 +1779,8 @@ test('会话卡片按试玩、五屏、停止、切换平台排列，保留当�
   assert.ok(expanded.includes('收起平台'));
   assert.match(expanded,/<div data-ghost-details [^>]*><button data-ghost-action="trial:open"/);
   assert.deepEqual(actionOrder(expanded).slice(0,4),['open','wall','stop','platforms']);
-  assert.ok(expanded.includes('已上线'));
+  assert.ok(expanded.includes('已公开'));
+  assert.doesNotMatch(expanded,/已上线/);
   assert.ok(expanded.includes('2 项待修'));
   assert.ok(expanded.includes('可导出'));
   assert.ok(expanded.includes('未登录'));
@@ -1965,7 +2047,7 @@ test('移动端结构化卡片语义、外链声明、切平台往返保留发�
   const dyRel=h.lastCard();
   const dyBody=dyRel.replace(/<style>[\s\S]*?<\/style>/g,'');
   assert.ok(dyBody.includes('data-ghost-status="success"'));
-  assert.ok(dyBody.includes('data-ghost-progress="success,success,running"'));
+  assert.ok(dyBody.includes('data-ghost-progress="success,success,waiting"'));
   assert.ok(dyBody.includes('data-ghost-callout'));
   assert.ok(dyBody.includes('data-ghost-link="https://developer.open-douyin.com/"'));
   assert.ok(!dyBody.includes('data-ghost-disclosure'));
@@ -1977,7 +2059,7 @@ test('移动端结构化卡片语义、外链声明、切平台往返保留发�
   assert.ok(opened.includes('data-ghost-disclosure="open"'));
   await h.click('trial:platforms');
   const restored=h.lastCard();
-  assert.ok(restored.includes('data-ghost-progress="success,success,running"'));
+  assert.ok(restored.includes('data-ghost-progress="success,success,waiting"'));
   assert.ok(restored.includes(h.release('export')));
 
   // 3. 手机预览链接：带平台标题与非 webp 封面，原版保持原文，平台版自动注入 __gp_mobile_sdk.js 与 B 站防覆盖
@@ -2556,6 +2638,12 @@ test('小红书提审保留 set_platform_material 配置的 PNG 图标和 JPEG �
   assert.equal(result.state,'done',result.message);
   const images=calls().filter(c=>c.name==='redminitool'&&c.args[0]==='upload'&&c.args.includes('--yes')&&c.args.includes('image'));
   assert.deepEqual(images.map(c=>path.basename(c.args[c.args.indexOf('--file')+1])),['icon.png','cover.jpg']);
+  const {key:gameKey}=service.current(S);
+  const poster=service.releasePoster(S,{gameKey,platform:'xiaohongshu'});
+  assert.match(poster.data,/^data:image\/jpeg;base64,/);
+  assert.equal(poster.key,service.releasePoster(S,{gameKey,platform:'xiaohongshu'}).key);
+  service.useSample(S);
+  assert.throws(()=>service.releasePoster(S,{gameKey,platform:'xiaohongshu'}),code('STALE'));
 });
 test('小红书审核进度在手机卡片显示实际状态，进入对话时不打开工作台',async()=>{
   const platform={id:'xiaohongshu',name:'小红书',headline:'审核中',tone:'done',workId:'red-id',next:{kind:'red',label:'查看审核进度'}};
@@ -4883,8 +4971,8 @@ test('外界用户全链路体验回归：导出不丢登录/安装入口、抖�
   });
   const fakeGame = { key: '0123456789abcdef', title: '街区甩尾' };
   const fakeDy = { id: 'douyin', name: '抖音小站', tone: 'ready', headline: '可上传', consoleUrl: 'https://creator.douyin.com/doubridge', next: { kind: 'export', step: 'export', label: '导出 ZIP' }, alternate: { kind: 'login', label: '登录抖音小站' } };
-  buildPublishStateCard('h-qr', { game: fakeGame, p: fakeDy, cloud: { state: 'ready', taskId: 'dy-1', current: { stage: '处理成功', publishStatus: '未投稿', styleChecks: { status: 'pending', screenshotError: 'timeout' } }, qrImage: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==', consoleUrl: fakeDy.consoleUrl } });
-  buildPublishStateCard('h-code', { game: fakeGame, p: fakeDy, loginRes: { url: 'https://creator.douyin.com/oauth', userCode: 'ABCD-1234' } });
+  await buildPublishStateCard('h-qr', { game: fakeGame, p: fakeDy, cloud: { state: 'ready', taskId: 'dy-1', current: { stage: '处理成功', publishStatus: '未投稿', styleChecks: { status: 'pending', screenshotError: 'timeout' } }, qrImage: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==', consoleUrl: fakeDy.consoleUrl } });
+  await buildPublishStateCard('h-code', { game: fakeGame, p: fakeDy, loginRes: { url: 'https://creator.douyin.com/oauth', userCode: 'ABCD-1234' } });
   assert.ok(cards.find((c) => c.callId === 'h-qr').height >= 350, 'QR+多按钮卡片高度应自动扩展，避免截断底部按钮');
   assert.ok(cards.find((c) => c.callId === 'h-code').height >= 215, '带核对码 OAuth 卡片高度应容纳核对码与按钮行');
 
