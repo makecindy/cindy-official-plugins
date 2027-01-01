@@ -12,6 +12,8 @@ const headers = {
   views: ['浏览', '阅读', '浏览量', '阅读量', '浏览次数', '观看量', '观看次数', '访问次数', '访问量', 'pv', 'views'],
   plays: ['播放', '播放量', '播放次数', 'plays'],
   gamePlays: ['游玩次数', '开玩次数', '游戏次数', 'gameplays'],
+  downloads: ['下载', '下载量', '下载次数', 'downloads'],
+  purchases: ['购买', '购买量', '购买次数', 'purchases', 'sales'],
   visitors: ['访客', '访客数', '访问人数', '播放人数', '浏览人数', '阅读人数', '观看人数', 'uv', 'visitors'],
   players: ['玩家', '游玩人数', '开玩人数', '玩家人数', '玩家数', 'players'],
   clicks: ['点击量', '点击次数', '点击数', 'clicks'],

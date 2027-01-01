@@ -5215,8 +5215,9 @@ test('工作台 UX 回归：窄栏可切游戏与进出五屏、中宽五端对�
   assert.match(taskSrc,/let themePref = 'auto';/);
 });
 
-test('manifest 可选 itch_stats 密钥显式声明 setup.requires=[]，避免阻断其余平台调用（SETUP_CANCELLED）', () => {
+test('manifest 不声明插件详情页设置页与可选 itch_stats 密钥，保持插件页精简且不触发 SETUP_CANCELLED', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../../game-publisher/ghost.json'), 'utf8'));
-  assert.ok(Array.isArray(manifest.network?.secrets) && manifest.network.secrets.some((s) => s.key === 'itch_stats'));
-  assert.deepEqual(manifest.setup, { requires: [] }, '声明了可选 network.secrets 时必须显式声明 setup.requires: []，否则宿主会将其视为全插件必填前置');
+  assert.equal(manifest.settingsHtml, undefined);
+  assert.equal(manifest.network?.secrets, undefined);
+  assert.equal(manifest.setup, undefined);
 });

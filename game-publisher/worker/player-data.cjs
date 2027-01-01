@@ -8,7 +8,7 @@ const { normalizeStats, normalizeToyStats, sampleStats, sampleToyStats } = requi
 const { parseReport, reportData } = require('./player-report.cjs');
 
 const MAX_AGE = 180_000;
-const reportPlatforms = new Set(['xiaohongshu', 'douyin']);
+const reportPlatforms = new Set(['xiaohongshu', 'douyin', 'itch']);
 const validId = s => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/.test(s);
 const info = (state, message, extra = {}) => ({ state, message, ...extra });
 
@@ -21,15 +21,6 @@ function repositoryWork(service, game) {
     const inRepo = path.basename(path.dirname(game.root)) === 'games' && path.basename(game.root) === meta.id;
     return validId(meta.id) && (inRepo || meta.firstParty === true) ? meta.id : null;
   } catch { return null; }
-}
-
-function itchQuery(service, game, workId, listWorks) {
-  if (listWorks) return { state: 'itch-query', listWorks: true };
-  const last = !workId && game && service.attempts(game, 'itch').findLast(a => a.step === 'itchPush' && a.state === 'done');
-  const raw = workId || last?.dest?.project || last?.receipt?.workId;
-  if (!raw) return info('unpublished', '请输入 itch.io 作品网址或从账号中选择作品。');
-  const target = /^\d{1,16}$/.test(raw) ? raw : require('./itch-session.cjs').target({ project: raw }).project;
-  return { state: 'itch-query', target };
 }
 
 function failure(service, platform, result) {
@@ -90,7 +81,7 @@ class PlayerData {
   async read(session, { platform = 'taptap', days = 7, demo = false, refresh = false, gameKey, workId, listWorks = false, page = 1, report } = {}) {
     const s = this.service;
     const toy = platform === 'bilibili';
-    if (!['bilibili', 'taptap', 'itch'].includes(platform) && !reportPlatforms.has(platform)) throw new UserError('不支持这个数据来源。', 'NO_DATA');
+    if (!['bilibili', 'taptap'].includes(platform) && !reportPlatforms.has(platform)) throw new UserError('不支持这个数据来源。', 'NO_DATA');
     if (![1, 7, 30].includes(days) && !(toy && days === 90)) throw new UserError('请检查统计天数。');
     if (!Number.isSafeInteger(page) || page < 1 || page > 10000) throw new UserError('请检查页码。');
     if (workId != null && (typeof workId !== 'string' || !workId.trim() || workId.length > 200)) throw new UserError('请检查作品编号。');
@@ -106,7 +97,6 @@ class PlayerData {
       });
     }
     if (report !== undefined) throw new UserError('此平台支持直接查询，无需导入报表。');
-    if (platform === 'itch') return { ...itchQuery(s, game, explicit, listWorks), page };
     if (demo) return { state: 'ready', data: toy ? sampleToyStats(days) : sampleStats(days) };
     const status = await s.status(platform, refresh);
     if (!status.installed) return { state: 'install' };

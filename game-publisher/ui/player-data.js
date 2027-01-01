@@ -3,7 +3,7 @@
 // A selected work is a query override, never an upload destination.
 const dataTargets = new Map();
 let dataSequence = 0;
-const usesReport = source => source === 'xiaohongshu' || source === 'douyin';
+const usesReport = source => source === 'xiaohongshu' || source === 'douyin' || source === 'itch';
 const rangeFor = source => view.days === 90 && source !== 'bilibili' ? 30 : view.days;
 const scopeFor = source => JSON.stringify([state.game.key, source]);
 function loadInsight(refresh = false) {
@@ -44,7 +44,7 @@ function chooseDataWork(source) {
     loadInsight(true);
     render(true);
   };
-  const hint = source === 'itch' ? '作品网址或编号' : '作品编号';
+  const hint = '作品编号';
   const field = el('input', { placeholder: hint, 'aria-label': hint, maxlength: 200, autocomplete: 'off' });
   const query = () => { if (field.value.trim()) apply(field.value.trim()); else field.focus(); };
   field.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) query(); };
@@ -99,14 +99,14 @@ function importDataReport(source) {
   };
   dialog.append(el('p', {}, platformOf(source).name, ' · ', state.game.title),
     el('p', { class: 'soft' }, '选择单款作品的 UTF-8 CSV、TSV 或粘贴表格。每日一行，日期格式为 YYYY-MM-DD。'),
-    input, field, el('small', {}, '支持曝光、浏览、播放、游玩、访客、玩家、点击、点赞、评论、收藏、分享和涨粉。'),
+    input, field, el('small', {}, '支持曝光、浏览、播放、游玩、下载、购买、访客、玩家、点击、点赞、评论、收藏、分享和涨粉。'),
     el('small', {}, '只在本次任务的本机插件内存中保留日期和指标，重启后清除。导入将替换之前的报表。'),
     problem, button('导入', load, { kind: 'primary' }));
   dialog.showModal();
 }
 
 function dataPage() {
-  const source = dataSource(), manual = usesReport(source), itch = source === 'itch';
+  const source = dataSource(), manual = usesReport(source);
   const pickSource = id => {
     if (view.source === id) return;
     view.demo = false;
@@ -133,10 +133,10 @@ function dataPage() {
     ['bar', [source, view.days, view.demo, insight?.state, d?.workId, d?.title, d?.at, insight?.workId], () => el('div', { class: 'data-controls' },
       sources,
       el('div', { class: 'data-line' },
-        itch ? el('b', { class: 'data-tag' }, '累计数据') : manual && !ready ? el('b', { class: 'data-tag' }, '本地报表') : segmented(ranges, rangeFor(source), pickDays, '时间'),
+        manual && !ready ? el('b', { class: 'data-tag' }, '本地报表') : segmented(ranges, rangeFor(source), pickDays, '时间'),
         el('span', { class: 'grow' }), manage,
         manual && ready ? button('清除报表', clear, { kind: 'link' }) : '',
-        manual || itch ? '' : button(view.demo ? '退出示例' : '看示例数据', () => { view.demo = !view.demo; loadInsight(); render(true); }),
+        manual ? '' : button(view.demo ? '退出示例' : '看示例数据', () => { view.demo = !view.demo; loadInsight(); render(true); }),
         ready && !view.demo ? button('让 Cindy 分析', () => askCindy(source, 'insights', null, selection), { kind: 'primary', image: 'chat' }) : '',
         view.demo || manual ? '' : button('', () => { loadInsight(true); render(); }, { image: 'reload', title: '刷新数据' })),
       !view.demo && (d?.workId || insight?.workId) ? el('div', { class: 'data-line soft data-target' },
@@ -144,33 +144,23 @@ function dataPage() {
         dataTargets.has(scopeFor(source)) ? button('返回当前项目', () => { dataTargets.delete(scopeFor(source)); loadInsight(true); render(true); }, { kind: 'link' }) : '') : '')],
     ['body', [source, insight, view.metric], () => !ready ? [insightGate(false)] : [
       d.demo ? el('p', { class: 'notice' }, '这是示例数据，用来看页面长什么样，不是真实玩家。') : '',
-      ...(d.kind === 'bilibili' ? toyDashboard(d) : d.kind === 'itch' ? itchDashboard(d) : d.kind === 'report' ? reportDashboard(d) : dashboard(d))]],
+      ...(d.kind === 'bilibili' ? toyDashboard(d) : d.kind === 'report' ? reportDashboard(d) : dashboard(d))]],
   ];
 }
 
 const reportLabels = {
-  impressions: '曝光量', views: '浏览量', plays: '播放量', gamePlays: '游玩次数', visitors: '访问人数', players: '玩家人数',
+  impressions: '曝光量', views: '浏览量', plays: '播放量', gamePlays: '游玩次数', downloads: '下载量', purchases: '购买次数',
+  visitors: '访问人数', players: '玩家人数',
   clicks: '点击量', likes: '点赞', comments: '评论', favorites: '收藏', shares: '分享', follows: '新增粉丝',
 };
 const dailyMean = value => value == null ? count(null) : value.toLocaleString(undefined, { maximumFractionDigits: 1 });
 function extraKpis(d) {
-  if (d.kind === 'itch') return [gauge('累计浏览', d.views, count), gauge('累计下载', d.downloads, count), gauge('累计购买', d.purchases, count)];
   return d.metrics.map(m => {
     const label = m.key === 'visitors' ? '日均访问人数' : m.key === 'players' ? '日均玩家人数' : reportLabels[m.key];
     const card = gauge(label, m.value, m.aggregation === 'dailyMean' ? dailyMean : count);
     card.append(el('small', {}, m.samples + ' / ' + d.days, ' ', el('span', {}, '天有记录')));
     return card;
   });
-}
-
-function itchDashboard(d) {
-  const entries = (d.earnings || []).filter(e => e.formatted);
-  return [
-    el('div', { class: 'gauges large' }, ...extraKpis(d)),
-    el('p', { class: 'soft gap' }, 'itch.io 提供累计数据，浏览量和下载量不代表实际游玩人数。'),
-    el('section', {}, heading('累计收入'), entries.length ? table(['币种', '收入'], entries.map(e => [e.currency, e.formatted])) : el('p', { class: 'soft' }, '暂无收入数据。')),
-    el('a', { class: 'button gap', href: 'https://itch.io/dashboard', rel: 'noopener noreferrer' }, '打开创作后台 ↗'),
-  ];
 }
 
 function reportDashboard(d) {
