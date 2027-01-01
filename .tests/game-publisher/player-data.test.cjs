@@ -265,6 +265,109 @@ test('Xiaohongshu browser reads only after an explicit request and cleans up the
   assert.equal(runs.length,0);
 });
 
+function xiaohongshuDashboard(workId, displayedId = workId) {
+  const events = [], pending = [];
+  const otherId = 'a'.repeat(24);
+  const text = textContent => ({ textContent });
+  const columns = ['日期', '次日留存率', '使用次数', '使用人数', '累计使用人数'].map(text);
+  const recent = ['2026-12-31', '-', '0', '0', '100'];
+  const earlier = ['2026-12-15', '25%', '9', '4', '90'];
+  let opened = false, loading = false, days = 7, selectedRange = 7, changed;
+  const loadTable = range => {
+    loading = true;
+    changed?.();
+    pending.push(() => {
+      days = range;
+      loading = false;
+      events.push(['loaded', days]);
+      changed?.();
+    });
+  };
+  const card = (id, title, button) => ({
+    querySelector(selector) {
+      switch (selector) {
+        case '.app-card__app-id-value': return text(id);
+        case '.app-card__name-container': return text(title);
+        case 'button.app-card__meta-link[aria-label$="的详细数据"]': return button;
+        default: return null;
+      }
+    },
+  });
+  const cards = [
+    card(otherId, 'Another MiniTool', { click: () => { throw new Error('Opened the wrong work'); } }),
+    card(workId, 'Target MiniTool', { click: () => {
+      events.push(['opened', workId]);
+      opened = true;
+      loadTable(7);
+    } }),
+  ];
+  const section = {};
+  const table = {
+    closest: selector => selector === '.table-section' ? section : null,
+    querySelectorAll: selector => selector === 'th' ? columns : [],
+    get tBodies() {
+      return [{ rows: (days === 7 ? [recent] : [recent, earlier]).map(row => ({ cells: row.map(text) })) }];
+    },
+  };
+  const detail = card(displayedId, 'Target MiniTool');
+  const findCardField = detail.querySelector.bind(detail);
+  detail.querySelector = selector => selector === '.dashboard-table' ? {
+    querySelector: name => name === '.d-table-loading' ? loading && {} : name === 'table' ? table : null,
+  } : findCardField(selector);
+  detail.querySelectorAll = selector => selector === '.dashboard-range button' ? [7, 30].map(range => ({
+    textContent: `近${range}日`,
+    classList: { contains: name => name === 'selected' && selectedRange === range },
+    click() {
+      events.push(['range', range]);
+      selectedRange = range;
+      loadTable(range);
+    },
+  })) : [];
+  const home = {
+    querySelector: selector => selector === '.app-card, .d-empty, .app-home__empty' ? cards[0] : null,
+    querySelectorAll: selector => selector === '.app-card' ? cards : [],
+  };
+  const context = {
+    location: new URL('https://creator.xiaohongshu.com/new/red-app'),
+    document: { querySelector: selector => selector === '.app-home' ? home : selector === '.dashboard-detail' && opened ? detail : null },
+    setTimeout(resolve) { pending.shift()?.(); resolve(); },
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe(target) { assert.equal(target, section); changed = this.callback; }
+      disconnect() { changed = undefined; events.push(['disconnected']); }
+    },
+  };
+  return { events, read: query => vm.runInNewContext(query.expression, context) };
+}
+
+test('Xiaohongshu creator expression selects the AppID and waits through the 30-day refresh', async () => {
+  const workId = 'c'.repeat(24);
+  const page = xiaohongshuDashboard(workId);
+  const list = await page.read(redStatsQuery({ listWorks: true }));
+  assert.deepEqual(Array.from(list.items, item => item.id), ['a'.repeat(24), workId]);
+  assert.deepEqual(page.events, []);
+  const params = { workId, days: 30 };
+  const result = await page.read(redStatsQuery(params));
+  const readback = redStatsResult({ ...params, result });
+  assert.equal(readback.state, 'ready');
+  assert.equal(readback.data.workId, workId);
+  assert.deepEqual(readback.data.rows.map(row => [row.date, row.gamePlays, row.nextDayRetention]), [
+    ['2026-12-15', 9, 0.25], ['2026-12-31', 0, null],
+  ]);
+  assert.deepEqual(page.events, [
+    ['opened', workId], ['loaded', 7], ['range', 30], ['loaded', 30], ['disconnected'],
+  ]);
+});
+
+test('Xiaohongshu creator expression discards a different AppID even when the table is loaded', async () => {
+  const workId = 'c'.repeat(24);
+  const page = xiaohongshuDashboard(workId, 'a'.repeat(24));
+  const result = await page.read(redStatsQuery({ workId, days: 30 }));
+  assert.equal(result.state, 'unavailable');
+  assert.equal(result.rows, undefined);
+  assert.deepEqual(page.events, [['opened', workId], ['loaded', 7]]);
+});
+
 test('native Xiaohongshu CSV preserves daily retention and never sums cumulative users', () => {
   const rows = parseReport('日期,使用次数,使用人数（去重）,累计使用人数,次日留存率\n2026-12-01,3,2,100,25%\n2026-12-02,5,3,102,-');
   assert.deepEqual(rows,[
