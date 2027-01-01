@@ -70,6 +70,8 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:
     }catch{return false;}
   }
   async function claimAdb(){
+    // adb follows these instead of the loopback port that connectAdb watches.
+    if(process.env.ADB_SERVER_SOCKET||process.env.ANDROID_ADB_SERVER_ADDRESS)return;
     const socket=await connectAdb().catch(()=>null);if(!socket)return;
     ownAdb?.destroy();ownAdb=socket;adbIdleSince=null;
     const lost=()=>{if(ownAdb===socket)ownAdb=null;};

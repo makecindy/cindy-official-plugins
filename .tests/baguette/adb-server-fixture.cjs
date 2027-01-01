@@ -23,7 +23,8 @@ async function adbFixture(t){
     let warnings='';if(!server){await fixture.start();warnings=STARTED;}
     return {stdout:args[0]==='devices'?('List of devices attached\n'+fixture.attached).trim():'',warnings};
   };
-  const saved={ANDROID_ADB_SERVER_PORT:process.env.ANDROID_ADB_SERVER_PORT,ANDROID_USER_HOME:process.env.ANDROID_USER_HOME};
+  const saved=Object.fromEntries(['ANDROID_ADB_SERVER_PORT','ANDROID_USER_HOME','ADB_SERVER_SOCKET','ANDROID_ADB_SERVER_ADDRESS'].map(k=>[k,process.env[k]]));
+  delete process.env.ADB_SERVER_SOCKET;delete process.env.ANDROID_ADB_SERVER_ADDRESS;
   Object.assign(process.env,{ANDROID_ADB_SERVER_PORT:String(port),ANDROID_USER_HOME:path.join(root,'user')});
   t.after(async()=>{
     for(const [k,v] of Object.entries(saved))if(v===undefined)delete process.env[k];else process.env[k]=v;
