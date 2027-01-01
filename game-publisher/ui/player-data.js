@@ -10,16 +10,16 @@ function loadInsight(refresh = false) {
   const source = dataSource(), platform = platformOf(source);
   const workId = view.tab === 'data' ? dataTargets.get(scopeFor(source)) : undefined;
   const days = rangeFor(source);
-  const key = JSON.stringify([state.game.key, source, platform.workId, platform.account, workId, days, view.demo]);
+  const key = JSON.stringify([state.game.key, source, platform.workId, platform.account, workId, days]);
   if (!refresh && insightKey === key) return;
   const request = ++dataSequence;
   insightKey = key;
   insight = { state: 'loading' };
-  call('data', { gameKey: state.game.key, platform: source, days, workId, demo: view.demo, refresh }, { timeout: 130_000 })
+  call('data', { gameKey: state.game.key, platform: source, days, workId, refresh }, { timeout: 130_000 })
     .catch(error => ({ state: 'error', message: error.message }))
     .then(value => {
       if (request !== dataSequence || insightKey !== key) return;
-      insight = value;
+      insight = value?.data?.demo === true ? { state: 'error', message: '没有取到数据，请稍后再试。' } : value;
       render();
     });
 }
@@ -40,7 +40,6 @@ function chooseDataWork(source) {
     if (id) dataTargets.set(key, id);
     else dataTargets.delete(key);
     dialog.close();
-    view.demo = false;
     loadInsight(true);
     render(true);
   };
@@ -109,7 +108,6 @@ function dataPage() {
   const source = dataSource(), manual = usesReport(source);
   const pickSource = id => {
     if (view.source === id) return;
-    view.demo = false;
     view.source = id;
     view.metric = 'impressions';
     view.days = rangeFor(id);
@@ -130,21 +128,19 @@ function dataPage() {
   };
   const selection = { workId: d?.workId, days: d?.days };
   return [
-    ['bar', [source, view.days, view.demo, insight?.state, d?.workId, d?.title, d?.at, insight?.workId], () => el('div', { class: 'data-controls' },
+    ['bar', [source, view.days, insight?.state, d?.workId, d?.title, d?.at, insight?.workId], () => el('div', { class: 'data-controls' },
       sources,
       el('div', { class: 'data-line' },
         manual && !ready ? el('b', { class: 'data-tag' }, '本地报表') : segmented(ranges, rangeFor(source), pickDays, '时间'),
         el('span', { class: 'grow' }), manage,
         manual && ready ? button('清除报表', clear, { kind: 'link' }) : '',
-        manual ? '' : button(view.demo ? '退出示例' : '看示例数据', () => { view.demo = !view.demo; loadInsight(); render(true); }),
-        ready && !view.demo ? button('让 Cindy 分析', () => askCindy(source, 'insights', null, selection), { kind: 'primary', image: 'chat' }) : '',
-        view.demo || manual ? '' : button('', () => { loadInsight(true); render(); }, { image: 'reload', title: '刷新数据' })),
-      !view.demo && (d?.workId || insight?.workId) ? el('div', { class: 'data-line soft data-target' },
+        ready ? button('让 Cindy 分析', () => askCindy(source, 'insights', null, selection), { kind: 'primary', image: 'chat' }) : '',
+        manual ? '' : button('', () => { loadInsight(true); render(); }, { image: 'reload', title: '刷新数据' })),
+      d?.workId || insight?.workId ? el('div', { class: 'data-line soft data-target' },
         el('span', {}, [d?.title, d?.project || d?.workId || insight.workId].filter(Boolean).join(' · ')),
         dataTargets.has(scopeFor(source)) ? button('返回当前项目', () => { dataTargets.delete(scopeFor(source)); loadInsight(true); render(true); }, { kind: 'link' }) : '') : '')],
-    ['body', [source, insight, view.metric], () => !ready ? [insightGate(false)] : [
-      d.demo ? el('p', { class: 'notice' }, '这是示例数据，用来看页面长什么样，不是真实玩家。') : '',
-      ...(d.kind === 'bilibili' ? toyDashboard(d) : d.kind === 'report' ? reportDashboard(d) : dashboard(d))]],
+    ['body', [source, insight, view.metric], () => !ready ? [insightGate(false)]
+      : d.kind === 'bilibili' ? toyDashboard(d) : d.kind === 'report' ? reportDashboard(d) : dashboard(d)],
   ];
 }
 

@@ -96,44 +96,6 @@ function normalizeToyStats(json, days) {
   };
 }
 
-function sampleToyStats(days) {
-  const list = Array.from({ length: days }, (_, i) => {
-    const uv = Math.round(820 + 240 * Math.sin(i / 1.6) + i * 9);
-    const day = { date: `第 ${String(i + 1).padStart(2, '0')} 天`, pv: Math.round(uv * 1.7), uv };
-    return i < days - 2 ? { ...day, uv_retained_1d: Math.round(uv * 0.11) } : day;
-  });
-  return { ...normalizeToyStats({ list, dyn_stat: { like: 1260, favorite: 418, comment: 96, share: 204 } }, days), demo: true };
-}
-
-function sampleStats(days) {
-  const scale = days === 1 ? 0.13 : days === 30 ? 3.9 : 1;
-  const n = (v) => Math.round(v * scale);
-  const shape = [0.72, 0.8, 0.77, 0.92, 1.08, 1.32, 1.39];
-  const count = days === 1 ? 24 : days;
-  const row = (label, k) => ({ label, impressions: Math.round((12480 * scale * k) / count), players: Math.round((3904 * scale * k) / count), takeovers: Math.round((4742 * scale * k) / count) });
-  const totals = { impressions: n(12480), skips: n(5242), took: n(4368), takeovers: n(4742), players: n(3904), back: n(811), actors: n(9210), rounds: n(11020), effectivePlayers: n(3318), deepPlayers: n(2566), longPlayers: n(1170), heavyPlayers: n(214), medianPlayerPlay: 74, corePlayerPlay: 612, medianVisitPlay: 51, playSec: n(498000), fails: n(86), preReadySkips: n(702), loadP50Ms: 1180, loadP90Ms: 3460, likes: n(638), bookmarks: n(292), comments: n(47), shareOpens: n(96), live: 17 };
-  return {
-    demo: true, days, title: '接星星', totals, current: totals, online: 17,
-    previous: Object.fromEntries(Object.entries(totals).map(([k, v]) => [k, Math.round(v * 0.86)])),
-    series: Array.from({ length: count }, (_, i) => row(days === 1 ? `${i} 时` : `第 ${i + 1} 天`, days === 1 ? 0.4 + 1.2 * Math.max(0, Math.sin(((i - 5) / 19) * Math.PI)) : shape[i % 7])),
-    reference: { take: { good: 32, top: 41 }, play: { good: 90, top: 180 }, back: { good: 11, top: 18 } },
-    sources: [['推荐', 7820, 0.36], ['发现', 2140, 0.31], ['分享链接', 1290, 0.52], ['搜索', 780, 0.44], ['创作者主页', 450, 0.39]].map(([name, v, take]) => ({ name, views: n(v), take })),
-    languages: [['zh-CN', 2910, 9030], ['en', 512, 1810], ['ja', 268, 920], ['zh-TW', 214, 720]].map(([name, p, v]) => ({ name, players: n(p), views: n(v) })),
-    missingLanguages: ['ko', 'th', 'id'],
-    platforms: [{ id: 'mobile', views: n(10360), take: 0.36, play: 71, load: 1390, fail: 0.008 }, { id: 'desktop', views: n(2120), take: 0.3, play: 96, load: 820, fail: 0.002 }],
-    retention: { repeat: 0.27, repeatBase: n(3904), d1: 0.12, d1Base: n(2480), week: 0.21, weekBase: n(1960) },
-    frames: { samples: n(6120), buckets: [n(118), n(214), n(690), n(1108), n(3990)] },
-    smoothness: { early: { samples: n(4980), slow: 0.051, stall: 0.012 }, late: { samples: n(420), slow: 0.094, stall: 0.031 }, devices: [{ name: 'Android 12', samples: n(610), slow: 0.112, stall: 0.03 }, { name: 'iOS 26', samples: n(1920), slow: 0.018, stall: 0.004 }] },
-    diagnostics: [{ count: n(38), kind: 'error', error: "Cannot read properties of undefined (reading 'x')", file: 'game.js', line: 52, stage: 'play' }],
-    levels: [],
-    comments: [
-      { id: '1', body: '手感不错，但是右上角的重来按钮老是误触。', at: '', name: '示例玩家甲', likes: 12, replies: 0 },
-      { id: '2', body: '希望能有难一点的模式，玩到 40 分以后有点重复。', at: '', name: '示例玩家乙', likes: 8, replies: 1 },
-    ],
-    commentsAvailable: true, metricsAvailable: true,
-  };
-}
-
 function normalizeQuality(report, urlFor) {
   const shots = [];
   const add = (file, label) => { if (typeof file === 'string' && /^[\w@.-]+\.jpe?g$/i.test(file) && !shots.some((s) => s.file === file)) shots.push({ file, label, url: urlFor(file) }); };
@@ -150,4 +112,4 @@ function normalizeQuality(report, urlFor) {
   };
 }
 
-module.exports = { normalizeToyStats, sampleToyStats, normalizeStats, sampleStats, normalizeQuality };
+module.exports = { normalizeToyStats, normalizeStats, normalizeQuality };

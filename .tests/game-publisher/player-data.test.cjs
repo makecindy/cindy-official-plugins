@@ -89,6 +89,85 @@ test('read-only work lists, Toy 90 day range, missing values and expired authent
 });
 
 const csv = '\uFEFF日期,曝光量,播放量,访问人数,评论,作品ID,备注\r\n2026-02-08,"1,200",0,6,—,1,"a,b"\r\n2026-02-03,300,9,,2,1,=ignore\r\n2026-02-01,200,10,2,1,1,ignore';
+
+test('all five platforms reject legacy sample requests without producing statistics or comments', async t => {
+  const {stats, game, runs} = setup(t);
+  const h = host(stats);
+  for (const platform of ['taptap', 'bilibili', 'xiaohongshu', 'douyin', 'itch']) {
+    await assert.rejects(h.handle('data', {session:'a', gameKey:game.key, platform, demo:true}), {code:'NO_DATA'});
+  }
+  assert.equal(runs.length, 0);
+});
+
+test('Play and Toy reject marked samples before normalizing or caching their metrics', async t => {
+  const {stats, service, response, runs} = setup(t);
+  for (const platform of ['taptap', 'bilibili']) {
+    const params = {platform, workId:'2048'};
+    const data = platform === 'taptap' ? {game:'2048',totals:{players:0},comments:[]} : {list:[{pv:0}]};
+    response.json = platform === 'taptap' ? {...data, demo:true} : {data:{...data, demo:true}};
+    const invalid = await stats.read('a', params);
+    assert.equal(invalid.state, 'error');
+    assert.equal(invalid.data, undefined);
+    assert.equal(service.stats.size, 0);
+    response.json = data;
+    const live = await stats.read('a', params);
+    assert.equal(live.state, 'ready');
+    assert.equal(live.data.platform, platform);
+    assert.equal(platform === 'taptap' ? live.data.totals.players : live.data.views, 0);
+    assert.equal(live.data.demo, undefined);
+    service.stats.clear();
+  }
+  assert.equal(runs.length, 4);
+});
+
+test('all three report platforms use only their own import and clear back to the empty state', async t => {
+  const {stats, game, runs} = setup(t);
+  for (const platform of ['xiaohongshu', 'douyin', 'itch']) {
+    const params = {platform, gameKey:game.key};
+    const empty = await stats.read('a', params);
+    assert.equal(empty.state, 'external');
+    assert.equal(empty.data, undefined);
+    stats.report('a', {...params, report:csv});
+    const loaded = await stats.read('a', params);
+    assert.equal(loaded.data.platform, platform);
+    assert.equal(loaded.data.source, 'import');
+    assert.equal(loaded.data.metrics[0].value, 1500);
+    assert.equal(loaded.data.demo, undefined);
+    for (const other of ['xiaohongshu', 'douyin', 'itch'].filter(id => id !== platform)) {
+      assert.equal((await stats.read('a', {...params, platform:other})).state, 'external');
+    }
+    stats.report('a', {...params, clear:true});
+    assert.equal((await stats.read('a', params)).state, 'external');
+  }
+  assert.equal(runs.length, 0);
+});
+
+test('the overview and data tab never request or render legacy demo responses', async () => {
+  for (const tab of ['home', 'data']) {
+    const requests = [];
+    const ctx = {
+      view:{tab, days:7, demo:true}, state:{game:{key:'g'}}, platformOf:()=>({}), dataSource:()=> 'taptap',
+      call:async (method,params)=>{
+        requests.push([method, params]);
+        return {state:'ready',data:{demo:true,days:7,totals:{players:3904}}};
+      },
+      insight:null, insightKey:'', render(){},
+    };
+    vm.runInNewContext(read('ui/player-data.js'),ctx);
+    ctx.loadInsight();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(requests.length,1);
+    assert.equal(requests[0][0],'data');
+    assert.equal(Object.hasOwn(requests[0][1],'demo'),false);
+    assert.equal(ctx.insight.state,'error');
+    assert.equal(ctx.insight.data,undefined);
+  }
+  for (const file of ['ui/player-data.js','ui/task.js','ui/trial.js','ui/i18n.js']) {
+    assert.doesNotMatch(read(file), /看示例数据|退出示例|这是示例数据|view\.demo|patch\.demo/);
+  }
+  assert.doesNotMatch(read('worker/insight.cjs'), /sample(Toy)?Stats|示例玩家/);
+});
+
 test('report dates, coverage, daily means and explicit zero survive CSV and spreadsheet paste', () => {
   const rows=parseReport(csv);
   const data=reportData(rows,'douyin',7);
@@ -201,7 +280,7 @@ test('itch.io uses manual daily report import with views, downloads and purchase
 
 test('late responses cannot overwrite another platform or a newer refresh',async()=>{
   const pending=[];
-  const ctx={view:{days:7,demo:false},state:{game:{key:'g'}},platformOf:()=>({}),dataSource:()=>ctx.source,source:'taptap',
+  const ctx={view:{days:7},state:{game:{key:'g'}},platformOf:()=>({}),dataSource:()=>ctx.source,source:'taptap',
     call:()=>new Promise(resolve=>pending.push(resolve)),insight:null,insightKey:'',render(){}};
   vm.runInNewContext(read('ui/player-data.js'),ctx);
   ctx.loadInsight(); ctx.source='itch'; ctx.loadInsight(); ctx.loadInsight(true);

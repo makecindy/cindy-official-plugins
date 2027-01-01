@@ -1,7 +1,7 @@
 'use strict';
 const TABS = [['play', '试玩', 'play'], ['home', '总览', 'home'], ['check', '检查', 'check'], ['publish', '发布', 'send'], ['data', '数据', 'chart'], ['versions', '版本', 'clock']];
 const STEP_STATE = { done: '成功', failed: '失败', unknown: '结果未知', running: '进行中' };
-const view = { metric: 'impressions', level: 'all', tab: 'play', platform: null, variant: 'taptap', device: 'phone', cover: 'none', days: 7, demo: false, source: null, checkVariant: 'original', gamesOpen: false };
+const view = { metric: 'impressions', level: 'all', tab: 'play', platform: null, variant: 'taptap', device: 'phone', cover: 'none', days: 7, source: null, checkVariant: 'original', gamesOpen: false };
 let state = null;
 let insight = null;
 let insightKey = '';
@@ -337,7 +337,7 @@ function go(tab, patch = {}, fromCard = false) {
   if (tab === 'publish' && view.tab !== 'publish') patch.platform ??= view.variant;
   if (['home','data'].includes(tab) && view.tab!==tab && view.variant!=='original'){
     patch.source ??= view.tab==='publish'?view.platform:view.tab==='check'&&view.checkVariant!=='original'?view.checkVariant:view.variant;
-    if(patch.source!==view.source){patch.demo=false;patch.metric='impressions';}
+    if (patch.source !== view.source) patch.metric = 'impressions';
   }
   if(tab==='versions'&&view.tab!=='versions')patch.versionPlatform=view.tab==='publish'?view.platform:view.tab==='check'?view.checkVariant:view.variant;
   if (tab === 'play' && patch.variant) selectTrialPlatform(patch.variant);
@@ -427,7 +427,7 @@ function reset() {
   lastPaneByPlatform.clear();
   trialPrefs.compare = false;
   trialPrefs.pane = '运行';
-  Object.assign(view, { tab:'play', platform: null, variant: 'taptap', device: 'phone', checkVariant: 'taptap', demo: false, metric: 'impressions', source: null, gamesOpen: false });
+  Object.assign(view, { tab:'play', platform: null, variant: 'taptap', device: 'phone', checkVariant: 'taptap', metric: 'impressions', source: null, gamesOpen: false });
   insight = null;
   insightKey = '';
   dataSequence++;
@@ -895,7 +895,7 @@ function homePage() {
       heading('发布到',button('作品设置与记录',()=>go('publish'),{kind:'link'})),
       el('div',{class:'project-routes matrix-4'},...state.platforms.map(projectRoute))]],
     ['numbers', [insight, dataSource()], () => [heading(`玩家数据，${platformOf(dataSource()).name}`, button('查看全部', async () => go('data'), { kind: 'link' })),
-      insight?.state === 'ready' ? [insight.data.demo ? el('p', { class: 'notice' }, '这是示例数据，不是真实玩家。') : '', el('div', { class: 'gauges' }, ...kpis(insight.data))] : insightGate(true)].flat()],
+      insight?.state === 'ready' ? el('div', { class: 'gauges' }, ...kpis(insight.data)) : insightGate(true)]],
     ['pack', [game.pack, state.activity], () => {
       const max = Math.max(1, ...game.pack.groups.map((g) => g.bytes));
       return el('div', { class: 'split' }, el('section', {}, heading('包体构成'), bars(game.pack.groups.map((g) => ({ name: g.kind, value: g.bytes, text: sizeText(g.bytes), tip: [`${g.count} 个文件`, `占 ${percent(g.bytes / game.pack.total)}`] })), { max }), el('p', { class: 'soft gap' }, `打开游戏先要下载约 ${sizeText(game.pack.first)}。`)),
@@ -1178,7 +1178,8 @@ function insightGate(compact) {
   const show = { loading: ['正在读取数据…', ''], install: [`装好 ${name} 官方工具后就能看数据`, ['一键安装官方工具', 'direct-install']], login: [`登录 ${name} 后就能看数据`, [`登录 ${name}`, 'direct-login']], error: [insight?.message || '没有取到数据', null] }[s] || ['正在读取数据…', ''];
   const hideAction = show[1]?.[1] === 'direct-login' && gateLoginActive;
   return el('section', { class: `gate ${compact ? 'compact' : ''}` }, el('div', {}, el('b', {}, show[0]), compact ? '' : el('p', { class: 'soft' }, source === 'bilibili' ? '包括每天的访问次数、访问人数、次日留存，以及点赞、收藏、评论和分享。' : '包括展示和游玩漏斗、时长、回访、加载速度、真机帧率、来源、语言、报错和玩家评论。'), s === 'login' ? oauthLoginBox({ id: source, name }) : ''),
-    el('div', { class: 'actions' }, show[1] && !hideAction ? button(show[1][0], () => (show[1][1] === 'direct-login' ? beginDirectLogin(source) : show[1][1] === 'direct-install' ? installPlatformTool(source) : askCindy(source, show[1][1])), { kind: ['direct-login', 'direct-install'].includes(show[1][1]) ? 'primary' : '' }) : s === 'unpublished' ? button('去发布', async () => go('publish', { platform: source })) : '', compact ? '' : el('button', { onclick: () => { view.demo = true; loadInsight();  render(); } }, '看示例数据')));
+    show[1] && !hideAction ? el('div', { class: 'actions' },
+      button(show[1][0], () => show[1][1] === 'direct-login' ? beginDirectLogin(source) : installPlatformTool(source), { kind: 'primary' })) : '');
 }
 
 const languageNames = new Intl.DisplayNames(['zh-CN'], { type: 'language', fallback: 'code' });
@@ -1205,7 +1206,7 @@ function dashboard(d) {
   const t = d.totals;
   const section = (title, ...body) => el('section', {}, heading(title), ...body);
   const none = (text) => el('p', { class: 'soft' }, text);
-  const comments = el('section', {}, heading('最新评论', d.comments.length && !d.demo ? button('让 Cindy 整理', () => askCindy('taptap', 'comments', null, { workId: d.workId, days: d.days })) : ''), d.comments.length ? el('ul', { class: 'comments' }, ...d.comments.map((c) => el('li', {}, el('div', {}, el('b', {}, c.name || '玩家'), el('small', {}, ago(c.at))), el('p', {}, c.body), el('small', {}, `${count(c.likes)} 个赞${c.replies ? `，${c.replies} 条回复` : ''}`)))) : none(d.commentsAvailable ? '还没有评论。' : '当前登录没有读取评论的权限。'));
+  const comments = el('section', {}, heading('最新评论', d.comments.length ? button('让 Cindy 整理', () => askCindy('taptap', 'comments', null, { workId: d.workId, days: d.days })) : ''), d.comments.length ? el('ul', { class: 'comments' }, ...d.comments.map((c) => el('li', {}, el('div', {}, el('b', {}, c.name || '玩家'), el('small', {}, ago(c.at))), el('p', {}, c.body), el('small', {}, `${count(c.likes)} 个赞${c.replies ? `，${c.replies} 条回复` : ''}`)))) : none(d.commentsAvailable ? '还没有评论。' : '当前登录没有读取评论的权限。'));
   if (d.metricsAvailable === false) return [
     el('p', { class: 'notice' }, '当前账号无权查看游玩指标。'), comments,
   ];
