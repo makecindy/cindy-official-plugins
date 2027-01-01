@@ -25,8 +25,11 @@ const VIEWER_GRACE_MS=60000;
 let lastViewerSeen=0;
 // Live Screen streams (live-screen.cjs) read the same server and count too.
 let liveViewers=()=>0;
+function activeViewing(){
+ return (active?.clipboard?.viewers?.()||0)+liveViewers()>0;
+}
 function viewing(now=Date.now()){
- if((active?.clipboard?.viewers?.()||0)+liveViewers()>0)lastViewerSeen=now;
+ if(activeViewing())lastViewerSeen=now;
  return now-lastViewerSeen<=VIEWER_GRACE_MS;
 }
 function configureControls(value){controls=value;}
@@ -34,6 +37,7 @@ function configureLive(count){liveViewers=count;}
 function freePort(){return new Promise((resolve,reject)=>{const server=net.createServer();server.once('error',reject);server.listen(0,'127.0.0.1',()=>{const port=server.address().port;server.close(error=>error?reject(error):resolve(port));});});}
 function probe(url){return new Promise((resolve,reject)=>{const request=http.get(url,{timeout:1500},response=>{response.resume();response.on('end',()=>response.statusCode===200?resolve():reject(Error('Viewer HTTP '+response.statusCode)));});request.once('timeout',()=>request.destroy(Error('Viewer timed out')));request.once('error',reject);});}
 async function stopViewer(){
+ lastViewerSeen=0;idleSince=null;
  const current=active;if(!current)return {stopped:false};active=null;current.stopped=true;clearTimeout(current.restartTimer);clearTimeout(current.idleTimer);current.clipboard?.close();
  const child=current.child;
  if(!child||child.exitCode!==null||child.signalCode!==null)return {stopped:true};
@@ -45,6 +49,7 @@ async function stopViewer(){
 // keeps capturing. Exit paths drop it first, and a new worker reaps any left over,
 // including the input sessions the Agent's gestures keep open (input-sessions.cjs).
 function abandonViewer(){
+ lastViewerSeen=0;idleSince=null;
  const current=active;if(!current)return;active=null;current.stopped=true;clearTimeout(current.restartTimer);clearTimeout(current.idleTimer);current.clipboard?.close();
  const child=current.child;if(child&&child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
 }
@@ -288,4 +293,4 @@ function existingViewerUrl(udid,locale){
  active.clipboard.devices.add(udid);
  return active.clipboard.base+'/control?udid='+encodeURIComponent(udid)+'&lang='+(locale==='zh-CN'?'zh-CN':'en')+'#'+active.clipboard.fragment;
 }
-module.exports={openViewer,nativeBase,acquireReads,retireReads,configureLive,stopViewer,abandonViewer,reapOrphans,recycleIfBloated,stopIfIdle,configureControls,viewing,VIEWER_GRACE_MS,forgetSession,hasSession,existingViewerUrl};
+module.exports={openViewer,nativeBase,acquireReads,retireReads,configureLive,stopViewer,abandonViewer,reapOrphans,recycleIfBloated,stopIfIdle,configureControls,viewing,activeViewing,VIEWER_GRACE_MS,forgetSession,hasSession,existingViewerUrl};

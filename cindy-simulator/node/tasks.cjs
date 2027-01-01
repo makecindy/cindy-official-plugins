@@ -27,7 +27,7 @@ function createTaskBindings(file){
  }
  function usage(udid,session,now=Date.now()){
   prune(now);const rows=[...active.values()].filter(v=>v.udid===deviceId(udid));
-  return {activeTasks:rows.length,thisTaskActive:rows.some(v=>v.session===session),
+  return {activeTasks:rows.length,explicitTasks:rows.filter(v=>v.explicit).length,thisTaskActive:rows.some(v=>v.session===session),
    ...(rows.length?{lastActivity:Math.max(...rows.map(v=>v.at)),activityExpiresAt:Math.max(...rows.map(v=>v.at))+ACTIVITY_MS}:{})};
  }
  async function read(){

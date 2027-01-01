@@ -18,7 +18,7 @@ const IDLE_OPTIONS = [0, 3, 5, 10, 15, 30, 60];
 const AUDIO_POLICIES = ['always_muted', 'manual_only', 'allow'];
 const MAX_RUNNING_OPTIONS = [0, 1, 2, 3, 4];
 const IDLE_RETRY_MS = 60000, IDLE_MAX_RETRIES = 5;
-function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () => {}, cleanupHelpers = async () => {}, now = Date.now, inUse = async () => false, viewing = () => false, forgetViewer = () => {},
+function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () => {}, cleanupHelpers = async () => {}, now = Date.now, inUse = async () => false, externalUse = null, viewing = () => false, activeViewing = null, forgetViewer = () => {},
   tasks = null, rotationOf = () => undefined, existingViewerUrl = () => null, phoneViewerOpen = () => false, pendingOperation = () => null, pendingJob = () => null, viewerWanted = () => true,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), holdMs = HOLD_MS, holdPollMs = HOLD_POLL_MS}) {
   const lifecycle=createDeviceLifecycle(settingsFile+'.devices.json',now);
@@ -140,6 +140,118 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
     const device = result.devices.find(d => deviceId(d.udid) === deviceId(udid));
     if (!device || device.state !== 'Shutdown') return {...result, ok:false, errorCode:'STOP_UNCONFIRMED', execution:'unknown', completed:[udid], remaining:[udid]};
     return {...result, ok:true, execution:'executed'};
+  }
+  async function admitSlot({targetId, method, actual, params, settings, deadline}) {
+    const evicted = [];
+    const runAdmit = async () => {
+      const listed = await dispatch('devices', {_phones:false}, deadline);
+      const list = Array.isArray(listed?.devices) ? listed.devices : null;
+      const targetDevice = list ? list.find(d => deviceId(d.udid) === targetId) : null;
+      const isRestart = method === 'settings_restart' || (actual === 'audio' && params.restart === true);
+      if (method === 'settings_restart') {
+        if (!targetDevice) throw failure('DEVICE_NOT_OWNED', 'Select an exact device from devices.');
+        if (!/\.SimRuntime\.iOS-/.test(targetDevice.runtime || '')) throw failure('UNSUPPORTED_MEMORY_MODE', 'Memory modes are only supported for iOS simulators.');
+      } else if (actual === 'audio' && params.restart === true) {
+        if (!targetDevice || targetDevice.platform !== 'android' || targetDevice.kind === 'physical' || targetDevice.state === 'Shutdown') {
+          return {evicted, admitted:false};
+        }
+        const currentAudio = await dispatch('audio', {udid:targetDevice.udid}, deadline).catch(() => null);
+        if (currentAudio && currentAudio.enabled === params.audioEnabled) return {evicted, admitted:false};
+      } else {
+        if (targetDevice?.kind === 'physical' || targetDevice?.isAvailable === false) return {evicted, admitted:false};
+        if (targetDevice && params.memoryMode !== undefined && !/\.SimRuntime\.iOS-/.test(targetDevice.runtime || '')) {
+          throw failure('UNSUPPORTED_MEMORY_MODE', 'Memory modes are only supported for iOS simulators.');
+        }
+      }
+      const runningSims = (list || []).filter(d => d.kind !== 'physical' && d.state !== 'Shutdown');
+      const alreadyRunning = runningSims.some(d => deviceId(d.udid) === targetId) || bootingDevices.has(targetId);
+      if (!isRestart && alreadyRunning) return {evicted, admitted:false};
+      const activeIds = new Set([...runningSims.map(d => deviceId(d.udid)), ...bootingDevices, targetId]);
+      const needed = activeIds.size - settings.maxRunningDevices;
+      if (!targetDevice && list && !listed.platformErrors?.length) {
+        if (needed > 0) throw failure('DEVICE_NOT_OWNED', 'Select an exact device from devices.');
+        return {evicted, admitted:false};
+      }
+      if (!targetDevice) return {evicted, admitted:false};
+      if (needed > 0) {
+        const names = runningSims.map(d => `${d.name} (${d.udid})`).join(', ');
+        if (!settings.evictIdleOnLimit) {
+          throw failure('CONCURRENCY_LIMIT_REACHED', `Simulator concurrency limit (${settings.maxRunningDevices}) reached. Running: ${names || activeIds.size}. Shut down a simulator or raise the limit in plugin settings.`);
+        }
+        const isWatched = activeViewing || viewing;
+        if (isWatched()) {
+          throw failure('CONCURRENCY_LIMIT_REACHED', `Simulator concurrency limit (${settings.maxRunningDevices}) reached and a viewer is active (${names || activeIds.size}). Shut down a simulator or raise the limit in plugin settings.`);
+        }
+        const callerSession = sessionOf(params);
+        const isProtectedByTask = id => {
+          const use = tasks?.usage?.(id, callerSession, now());
+          if (use?.explicitTasks > 0) return true;
+          return !!(use?.activeTasks > 0 && !(use.thisTaskActive && use.activeTasks === 1));
+        };
+        const saved = await lifecycle.snapshot().catch(() => ({devices:{}}));
+        let candidates = runningSims.filter(d => {
+          const id = deviceId(d.udid);
+          if (id === targetId || bootingDevices.has(id)) return false;
+          if (busyKeys.has('device:' + id) || activeReads.get(id) || pendingOperation(id)) return false;
+          if (isProtectedByTask(id)) return false;
+          return true;
+        });
+        if (candidates.length >= needed) {
+          if (externalUse) {
+            const busyExternal = new Set((await externalUse(candidates.map(d => d.udid)).catch(() => candidates.map(d => d.udid))).map(deviceId));
+            candidates = candidates.filter(d => !busyExternal.has(deviceId(d.udid)));
+          } else if (await inUse().catch(() => true)) {
+            candidates = [];
+          }
+        }
+        if (candidates.length < needed) {
+          throw failure('CONCURRENCY_LIMIT_REACHED', `Simulator concurrency limit (${settings.maxRunningDevices}) reached and running devices are busy, leased, externally used or watched (${names || activeIds.size}). Shut down a simulator or raise the limit in plugin settings.`);
+        }
+        candidates.sort((a, b) => {
+          const idA = deviceId(a.udid), idB = deviceId(b.udid);
+          const uA = tasks?.usage?.(idA, null, now()), uB = tasks?.usage?.(idB, null, now());
+          const tsA = uA?.lastActivity || saved.devices?.[idA]?.lastUsedAt || 0;
+          const tsB = uB?.lastActivity || saved.devices?.[idB]?.lastUsedAt || 0;
+          if (tsA !== tsB) return tsA - tsB;
+          return idA.localeCompare(idB);
+        });
+        for (const victim of candidates) {
+          if (evicted.length >= needed) break;
+          const victimId = deviceId(victim.udid);
+          const victimKey = 'device:' + victimId;
+          if (busyKeys.has('*') || busyKeys.has(victimKey) || activeReads.get(victimId) || pendingOperation(victimId)) continue;
+          if (isWatched()) break;
+          busyKeys.set(victimKey, {operation:'evict-shutdown', scope:'device', udid:victim.udid, sessionId:callerSession, startedAt:now()});
+          try {
+            if (isProtectedByTask(victimId)) continue;
+            const externallyUsed = externalUse
+              ? (await externalUse([victim.udid]).catch(() => [victim.udid])).some(u => deviceId(u) === victimId)
+              : await inUse().catch(() => true);
+            if (externallyUsed) continue;
+            await dispatch('shutdown', {udid:victim.udid, force:true}, deadline);
+            evicted.push({udid:victim.udid, name:victim.name});
+          } catch (error) {
+            throw Object.assign(
+              failure('CONCURRENCY_LIMIT_REACHED', `Could not stop idle simulator ${victim.name} (${victim.udid}) to free a slot: ${error.message}`, evicted.length ? 'unknown' : 'not_executed'),
+              ...(evicted.length ? [{evicted}] : [])
+            );
+          } finally {
+            busyKeys.delete(victimKey);
+          }
+        }
+        if (evicted.length < needed) {
+          throw Object.assign(
+            failure('CONCURRENCY_LIMIT_REACHED', `Simulator concurrency limit (${settings.maxRunningDevices}) reached and running devices are busy, leased, externally used or watched (${names || activeIds.size}). Shut down a simulator or raise the limit in plugin settings.`, evicted.length ? 'unknown' : 'not_executed'),
+            ...(evicted.length ? [{evicted}] : [])
+          );
+        }
+      }
+      bootingDevices.add(targetId);
+      return {evicted, admitted:true};
+    };
+    const gate = bootAdmissionQueue.then(runAdmit, runAdmit);
+    bootAdmissionQueue = gate.catch(() => {});
+    return gate;
   }
   async function exclusive(fn, key = '*', operation = {}) {
     const blocker = () => key === '*' ? busyKeys.values().next().value : busyKeys.get('*') || busyKeys.get(key);
@@ -407,10 +519,15 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
         if (!params.enabled) { const result = await stopAll('disabled', deadline); forgetViewer(); return result; }
         let muteResult;
         if (next.audioPolicy === 'always_muted') {
-          try { muteResult = await muteAllBooted(deadline); } catch {}
+          try { muteResult = await muteAllBooted(deadline); }
+          catch (error) { muteResult = {muted:[], androidRestartRequired:[], errors:[{code:error.code||'AUDIO_UNCONFIRMED', message:error.message}]}; }
         }
         touch();
-        return {...await status(), ...(muteResult ? {muteResult} : {}), ok:true, execution:'executed'};
+        const current = await status();
+        if (muteResult?.errors?.length) {
+          return {...current, muteResult, ok:false, errorCode:'AUDIO_UNCONFIRMED', execution:'unknown'};
+        }
+        return {...current, ...(muteResult ? {muteResult} : {}), ok:true, execution:'executed'};
       }
       const actual = {settings_boot:'boot', settings_restart:'boot', settings_viewer:'open_viewer'}[method] || method;
       if (!settings.enabled) throw failure('RUNTIME_DISABLED', 'Device Simulator is paused. Enable simulator operation in Plugins → Device Simulator settings.');
@@ -420,11 +537,19 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
         if (settings.audioPolicy === 'manual_only' && params._agent === true) throw failure('AUDIO_MUTED_BY_POLICY', 'Simulator sound is restricted to manual control in plugin settings. AI cannot enable audio.');
       }
       if (actual === 'boot') {
+        if (params.audioEnabled !== undefined && typeof params.audioEnabled !== 'boolean') {
+          throw failure('INVALID_ARGUMENT', 'audioEnabled 必须为 true 或 false。');
+        }
+        if (params.memoryMode !== undefined && !['saving','standard','minimal'].includes(params.memoryMode)) {
+          throw failure('INVALID_ARGUMENT', 'memoryMode must be saving, standard or minimal.');
+        }
         if (params.audioEnabled === true) {
           if (settings.audioPolicy === 'always_muted') throw failure('AUDIO_MUTED_BY_POLICY', 'Device Simulator is set to Always Mute. Change the sound policy in plugin settings before enabling audio.');
           if (settings.audioPolicy === 'manual_only' && params._agent === true) throw failure('AUDIO_MUTED_BY_POLICY', 'Simulator sound is restricted to manual control in plugin settings. AI cannot enable audio.');
         }
-        if (settings.audioPolicy === 'always_muted' || (settings.audioPolicy === 'manual_only' && params._agent === true)) {
+        // Under always_muted, force audioEnabled=false even for warm boots.
+        // Under manual_only, cold boots already default to muted; avoid muting or failing already-running devices.
+        if (settings.audioPolicy === 'always_muted') {
           params = {...params, audioEnabled:false};
         }
       }
@@ -432,79 +557,43 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       // plain process substitution, not a device operation.
       if (settings.androidGpuMode) await applyAndroidGpuMode(settings.androidGpuMode);
       if(actual==='create_device')return allocate(params,deadline);
-      if (method === 'settings_restart') {
-        // Keep the existing per-device lock across both steps. A page going away
-        // must not strand the device between shutdown and the requested boot.
-        if (!['saving','standard','minimal'].includes(params.memoryMode)) throw failure('INVALID_ARGUMENT','Select an explicit memory mode before restarting.');
-        const devices = (await dispatch('devices', {}, deadline)).devices;
-        const device = devices.find(d => deviceId(d.udid) === params.udid);
-        if (!device) throw failure('DEVICE_NOT_OWNED','Select an exact device from devices.');
-        if (!/\.SimRuntime\.iOS-/.test(device.runtime)) throw failure('UNSUPPORTED_MEMORY_MODE','Memory modes are only supported for iOS simulators.');
-        const stopped = await stopOne(params.udid, deadline);
-        if (!stopped.ok) return stopped;
+      if (method === 'settings_restart' && !['saving','standard','minimal'].includes(params.memoryMode)) {
+        throw failure('INVALID_ARGUMENT','Select an explicit memory mode before restarting.');
       }
+      const targetId = deviceId(params.udid);
+      const needsAdmission = settings.maxRunningDevices > 0 && (actual === 'boot' || (actual === 'audio' && params.restart === true && typeof params.audioEnabled === 'boolean'));
       let evicted = [], admittedBoot = false;
-      if (actual === 'boot' && method !== 'settings_restart' && settings.maxRunningDevices > 0) {
-        const admit = async () => {
-          const listed = await dispatch('devices', {_phones:false}, deadline);
-          const runningSims = (listed?.devices || []).filter(d => d.kind !== 'physical' && d.state !== 'Shutdown');
-          const targetId = deviceId(params.udid);
-          const alreadyRunning = runningSims.some(d => deviceId(d.udid) === targetId) || bootingDevices.has(targetId);
-          if (alreadyRunning) return;
-          const activeIds = new Set([...runningSims.map(d => deviceId(d.udid)), ...bootingDevices]);
-          const needed = activeIds.size - settings.maxRunningDevices + 1;
-          if (needed > 0) {
-            if (!settings.evictIdleOnLimit) {
-              const names = runningSims.map(d => `${d.name} (${d.udid})`).join(', ');
-              throw failure('CONCURRENCY_LIMIT_REACHED', `Simulator concurrency limit (${settings.maxRunningDevices}) reached. Running: ${names || activeIds.size}. Shut down a simulator or raise the limit in plugin settings.`);
-            }
-            const saved = await lifecycle.snapshot().catch(() => ({devices:{}}));
-            const candidates = runningSims.filter(d => {
-              const id = deviceId(d.udid);
-              if (id === targetId || bootingDevices.has(id)) return false;
-              if (busyKeys.has('device:' + id) || activeReads.get(id) || pendingOperation(id)) return false;
-              return true;
-            });
-            if (viewing() || candidates.length < needed) {
-              const names = runningSims.map(d => `${d.name} (${d.udid})`).join(', ');
-              throw failure('CONCURRENCY_LIMIT_REACHED', `Simulator concurrency limit (${settings.maxRunningDevices}) reached and running devices are busy or watched (${names || activeIds.size}). Shut down a simulator or raise the limit in plugin settings.`);
-            }
-            candidates.sort((a, b) => {
-              const idA = deviceId(a.udid), idB = deviceId(b.udid);
-              const uA = tasks?.usage?.(idA, null, now()), uB = tasks?.usage?.(idB, null, now());
-              const actA = uA?.activeTasks || 0, actB = uB?.activeTasks || 0;
-              if (actA !== actB) return actA - actB;
-              const tsA = uA?.lastActivity || saved.devices?.[idA]?.lastUsedAt || 0;
-              const tsB = uB?.lastActivity || saved.devices?.[idB]?.lastUsedAt || 0;
-              if (tsA !== tsB) return tsA - tsB;
-              return idA.localeCompare(idB);
-            });
-            for (const victim of candidates.slice(0, needed)) {
-              try {
-                await dispatch('shutdown', {udid:victim.udid, force:true}, deadline);
-                evicted.push({udid:victim.udid, name:victim.name});
-              } catch (error) {
-                throw failure('CONCURRENCY_LIMIT_REACHED', `Could not stop idle simulator ${victim.name} (${victim.udid}) to free a slot: ${error.message}`, evicted.length ? 'unknown' : 'not_executed');
-              }
-            }
-          }
-          bootingDevices.add(targetId);
-          admittedBoot = true;
-        };
-        const gate = bootAdmissionQueue.then(admit, admit);
-        bootAdmissionQueue = gate.catch(() => {});
-        await gate;
+      if (needsAdmission) {
+        const admission = await admitSlot({targetId, method, actual, params, settings, deadline});
+        evicted = admission.evicted;
+        admittedBoot = admission.admitted;
+      } else if (method === 'settings_restart') {
+        const devices = (await dispatch('devices', {}, deadline)).devices;
+        const device = devices.find(d => deviceId(d.udid) === targetId);
+        if (!device) throw failure('DEVICE_NOT_OWNED','Select an exact device from devices.');
+        if (!/\.SimRuntime\.iOS-/.test(device.runtime || '')) throw failure('UNSUPPORTED_MEMORY_MODE','Memory modes are only supported for iOS simulators.');
       }
       // A command can mutate a device and then fail (e.g. bootstatus timeout).
       // Re-arm cleanup before dispatch, even when no success result follows.
-      touch();
-      await lifecycle.use(params.udid);
-      const dispatchParams = actual === 'launch_app' && settings.audioPolicy === 'always_muted' ? {...params, _enforceMute:true} : params;
       let result;
       try {
+        if (method === 'settings_restart') {
+          // Keep the existing per-device lock and reserved concurrency slot across both steps.
+          const stopped = await stopOne(params.udid, deadline);
+          if (!stopped.ok) return evicted.length ? {...stopped, evicted} : stopped;
+        }
+        touch();
+        await lifecycle.use(params.udid);
+        const dispatchParams = actual === 'launch_app' && settings.audioPolicy === 'always_muted' ? {...params, _enforceMute:true} : params;
         result = await dispatch(actual, dispatchParams, deadline);
+      } catch (error) {
+        if (evicted.length && error && typeof error === 'object') {
+          error.evicted = evicted;
+          if (error.execution === 'not_executed') error.execution = 'unknown';
+        }
+        throw error;
       } finally {
-        if (admittedBoot) bootingDevices.delete(deviceId(params.udid));
+        if (admittedBoot) bootingDevices.delete(targetId);
       }
       if (evicted.length && result && typeof result === 'object') result.evicted = evicted;
       if (actual === 'app_uninstall') await manager.updateRecord(result, () => manager.forget(result.udid || params.udid, params.bundleId));

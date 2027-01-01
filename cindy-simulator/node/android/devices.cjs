@@ -22,7 +22,16 @@ function adbKeyPath(env=process.env){
   if(env.ANDROID_USER_HOME)return path.join(env.ANDROID_USER_HOME,'adbkey');
   return path.join(env.ANDROID_SDK_HOME?path.join(env.ANDROID_SDK_HOME,'.android'):path.join(os.homedir(),'.android'),'adbkey');
 }
-function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:initialGpuMode='auto',gracefulShutdownMs=15000,killProcess=(pid,sig)=>process.kill(pid,sig)}){
+function isAdbListening(port=Number(process.env.ANDROID_ADB_SERVER_PORT)||5037){
+  return new Promise(resolve=>{
+    const socket=net.createConnection({host:'127.0.0.1',port});
+    const done=value=>{socket.destroy();resolve(value);};
+    socket.setTimeout(500,()=>done(false));
+    socket.once('connect',()=>done(true));
+    socket.once('error',()=>done(false));
+  });
+}
+function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:initialGpuMode='auto',gracefulShutdownMs=30000,killProcess=(pid,sig)=>process.kill(pid,sig),adbRunning=isAdbListening}){
   const avds=path.join(root,'avd'),processes=new Map();let hostGpuFailed=false;
   let chosenGpuMode=initialGpuMode,adbIdleSince=null;
   async function processOwnsAvd(pid,d){
@@ -44,6 +53,8 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:
     if(!local?.adb)return false;
     const list=await devices().catch(()=>null);
     if(!list||list.some(d=>d.state!=='Shutdown')){adbIdleSince=null;return false;}
+    // Probe the adb SmartSocket port before invoking `adb devices`, which would auto-start a stopped daemon.
+    if(!await adbRunning().catch(()=>false)){adbIdleSince=null;return false;}
     if(adbIdleSince===null)adbIdleSince=now;
     if(now-adbIdleSince<idleMs)return false;
     try{
@@ -261,9 +272,10 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:
     try{await rpc(d.endpoint,'setVmState',{state:5},{deadline:Date.now()+10000});}catch{/* Shutdown closes its own connection; confirm below. */}
     // Discovery can disappear before QEMU exits and releases the AVD lock.
     // Also wait for rediscovered processes inherited from a previous worker.
-    const until=Date.now()+gracefulShutdownMs;while(Date.now()<until){try{if(!await endpoint(d)&&!processes.has(d.udid)&&!processAlive(d.endpoint.pid))return {udid:d.udid,state:'Shutdown',execution:'executed'};}catch(e){e.execution='unknown';throw e;}await sleep(250);}
-    // Escalate to SIGTERM/SIGKILL only after verifying the PID still belongs to this private AVD.
-    if(processAlive(d.endpoint.pid)&&await processOwnsAvd(d.endpoint.pid,d)){
+    const waitMs=p.force===true?Math.min(gracefulShutdownMs,15000):gracefulShutdownMs;
+    const until=Date.now()+waitMs;while(Date.now()<until){try{if(!await endpoint(d)&&!processes.has(d.udid)&&!processAlive(d.endpoint.pid))return {udid:d.udid,state:'Shutdown',execution:'executed'};}catch(e){e.execution='unknown';throw e;}await sleep(250);}
+    // Escalate to SIGTERM/SIGKILL only on forced cleanup after verifying the PID still belongs to this private AVD.
+    if(p.force===true&&processAlive(d.endpoint.pid)&&await processOwnsAvd(d.endpoint.pid,d)){
       try{killProcess(d.endpoint.pid,'SIGTERM');}catch{}
       const termUntil=Date.now()+5000;
       while(Date.now()<termUntil&&processAlive(d.endpoint.pid))await sleep(150);

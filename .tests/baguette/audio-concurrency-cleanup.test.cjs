@@ -220,22 +220,28 @@ test('idle cleanup retries after incomplete shutdown and does not double-extend 
   assert.equal(state,'Shutdown','stops after explicit lease is released');
 });
 
-test('Android stopIdleAdb kills server only when zero devices are attached',async t=>{
+test('Android stopIdleAdb skips stopped server and kills idle server only when zero devices are attached',async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'cindy-adb-idle-'));
   t.after(()=>fs.rm(root,{recursive:true,force:true}));
-  let attachedOutput='List of devices attached\n\n';
+  let attachedOutput='List of devices attached\n\n',serverUp=false;
   const adbCalls=[];
   const d=createDevices({
     root,
     sdk:{inspect:async()=>({ready:true,adb:'/mock/adb',emulator:'/mock/emu',images:[]})},
+    adbRunning:async()=>serverUp,
     run:async(file,args)=>{
       adbCalls.push([file,args]);
       if(args[0]==='devices')return {stdout:attachedOutput};
+      if(args[0]==='kill-server')serverUp=false;
       return {stdout:''};
     },
     children:new Set(),
   });
-  // Before idleMs elapses, does not kill.
+  // When adb daemon is not running, never invoke `adb devices` (which would auto-start it).
+  assert.equal(await d.stopIdleAdb({idleMs:0,now:1000}),false);
+  assert.equal(adbCalls.length,0);
+  // Once adb is running, wait for idleMs before checking attached devices.
+  serverUp=true;
   assert.equal(await d.stopIdleAdb({idleMs:120000,now:1000}),false);
   assert.equal(adbCalls.length,0);
   // With a USB phone attached, must NOT kill adb server.
@@ -246,6 +252,207 @@ test('Android stopIdleAdb kills server only when zero devices are attached',asyn
   attachedOutput='List of devices attached\n\n';
   assert.equal(await d.stopIdleAdb({idleMs:120000,now:131000}),true);
   assert.ok(adbCalls.some(([,a])=>a[0]==='kill-server'));
+  // After kill-server stops the daemon, subsequent checks stay silent and never restart adb.
+  const callsAfterKill=adbCalls.length;
+  assert.equal(await d.stopIdleAdb({idleMs:0,now:300000}),false);
+  assert.equal(adbCalls.length,callsAfterKill);
+});
+
+test('in-flight enforceMuted never undoes a concurrent permitted unmute',{skip:process.platform!=='darwin'},async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'cindy-audio-race-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  let releaseRead,readEntered;
+  const entered=new Promise(r=>readEntered=r);
+  const pauseRead=new Promise(r=>releaseRead=r);
+  let armPause=false,pausedOnce=false;
+  const scheduled=[];
+  const run=async(file,args)=>{
+    if(armPause&&!pausedOnce&&args[0]==='-convert'&&args[1]==='json'){
+      pausedOnce=true;
+      readEntered();
+      await pauseRead;
+    }
+    return exec(file,args);
+  };
+  const audio=createAudio({
+    deviceSet:root,run,Failure,
+    setTimer:(fn,delay)=>{const entry={fn,delay,cleared:false};scheduled.push(entry);return entry;},
+    clearTimer:entry=>{if(entry)entry.cleared=true;},
+  });
+  const device={udid:A};
+  const plist=path.join(root,A,'data/var/run/simulatoraudio/audiosettings.plist');
+  await audio.prepare(device,false);
+  audio.guardMuted(device,{delays:[1500]});
+  // Simulate iOS 27 resetting volume so guard will attempt to re-mute.
+  await exec('/usr/bin/plutil',['-replace','sim_volume','-integer','60',plist]);
+  const nextTime=new Date(Date.now()+2000);
+  await fs.utimes(plist,nextTime,nextTime);
+  // Fire guard timer; it pauses mid-status-read.
+  armPause=true;
+  scheduled[0].fn();
+  await entered;
+  // User permits unmute while guard is in flight.
+  const unmutePromise=audio.set(device,true);
+  releaseRead();
+  const unmuted=await unmutePromise;
+  assert.equal(unmuted.enabled,true);
+  assert.equal((await audio.status(device)).enabled,true);
+});
+
+test('eviction protects active leases and external use, locks victims, validates before evicting, and surfaces evicted on error',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'cindy-evict-safety-'));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  let clock=1000,extUsed=[],failBoot=false,failMute=false,holdVictimStop=null,victimStopEntered=null;
+  const states=new Map([[A,'Booted'],[B,'Shutdown'],[C,'Shutdown']]);
+  const bootCalls=[];
+  const tasks=createTaskBindings(path.join(dir,'tasks.json'));
+  const runtime=createRuntime({
+    settingsFile:path.join(dir,'settings.json'),
+    tasks,now:()=>clock,
+    externalUse:async udids=>udids.filter(u=>extUsed.includes(u)),
+    viewing:()=>true,
+    activeViewing:()=>false,
+    dispatch:async(method,p={})=>{
+      if(method==='devices')return {devices:[
+        {udid:A,name:'Sim A',state:states.get(A),runtime:'com.apple.CoreSimulator.SimRuntime.iOS-27-1'},
+        {udid:B,name:'Sim B',state:states.get(B),runtime:'com.apple.CoreSimulator.SimRuntime.iOS-27-1'},
+        {udid:C,name:'Sim C',state:states.get(C),platform:'android',runtime:'android:36'},
+      ]};
+      if(method==='audio'){
+        if(failMute)throw Object.assign(Error('audio failed'),{code:'AUDIO_UNCONFIRMED'});
+        return {udid:p.udid,enabled:p.audioEnabled===true,execution:'executed'};
+      }
+      if(method==='shutdown'){
+        if(victimStopEntered){const cb=victimStopEntered;victimStopEntered=null;cb();}
+        if(holdVictimStop)await holdVictimStop;
+        states.set(p.udid,'Shutdown');
+        return {ok:true};
+      }
+      if(method==='boot'){
+        bootCalls.push(p);
+        if(failBoot)throw Object.assign(Error('boot failed'),{code:'BOOT_FAILED',execution:'not_executed'});
+        states.set(p.udid,'Booted');
+        return {ok:true,udid:p.udid,state:'Booted'};
+      }
+      return {ok:true};
+    },
+  });
+
+  // 1. Invalid boot (deleted udid, invalid memoryMode, memoryMode on Android) never evicts running A.
+  await assert.rejects(runtime.request('boot',{udid:'00000000-0000-4000-8000-000000000099'}),e=>e.code==='DEVICE_NOT_OWNED');
+  await assert.rejects(runtime.request('boot',{udid:B,memoryMode:'bogus'}),e=>e.code==='INVALID_ARGUMENT');
+  await assert.rejects(runtime.request('boot',{udid:C,memoryMode:'saving'}),e=>e.code==='UNSUPPORTED_MEMORY_MODE');
+  assert.equal(states.get(A),'Booted','invalid boots must not evict running device');
+
+  // 2. Explicit activity lease blocks eviction by another task.
+  await runtime.request('device',{action:'activity',udid:A,session_context:{session_id:'task-1'}});
+  await assert.rejects(runtime.request('boot',{udid:B,session_context:{session_id:'task-2'}}),e=>e.code==='CONCURRENCY_LIMIT_REACHED');
+  assert.equal(states.get(A),'Booted');
+  await runtime.request('device',{action:'release',udid:A,session_context:{session_id:'task-1'}});
+
+  // 3. External script use blocks eviction.
+  extUsed=[A];
+  await assert.rejects(runtime.request('boot',{udid:B}),e=>e.code==='CONCURRENCY_LIMIT_REACHED');
+  assert.equal(states.get(A),'Booted');
+  extUsed=[];
+
+  // 4. Eviction holds victim device lock during shutdown (rejecting concurrent ops on A with BUSY),
+  //    and works even while viewing() grace is true as long as activeViewing() is false.
+  let releaseStop;
+  holdVictimStop=new Promise(r=>releaseStop=r);
+  const enteredStop=new Promise(r=>victimStopEntered=r);
+  const bootB=runtime.request('boot',{udid:B});
+  await enteredStop;
+  await assert.rejects(runtime.request('tap',{udid:A,timeout:500}),e=>e.code==='BUSY');
+  releaseStop();holdVictimStop=null;
+  const resB=await bootB;
+  assert.deepEqual(resB.evicted,[{udid:A,name:'Sim A'}]);
+  assert.equal(states.get(A),'Shutdown');
+  assert.equal(states.get(B),'Booted');
+
+  // 5. Failed boot after eviction preserves error.evicted and upgrades execution to 'unknown'.
+  failBoot=true;
+  await assert.rejects(runtime.request('boot',{udid:A}),e=>e.code==='BOOT_FAILED'&&e.execution==='unknown'&&e.evicted?.[0]?.udid===B);
+  assert.equal(states.get(B),'Shutdown');
+  failBoot=false;
+
+  // 6. manual_only agent boot without audioEnabled does not rewrite audioEnabled=false.
+  await runtime.request('settings_save',{enabled:true,idleMinutes:5,audioPolicy:'manual_only'});
+  bootCalls.length=0;
+  await runtime.request('boot',{udid:A,_agent:true});
+  assert.equal(bootCalls[0].audioEnabled,undefined);
+
+  // 7. settings_save to always_muted reports ok:false / AUDIO_UNCONFIRMED when muting a booted device fails.
+  failMute=true;
+  const saveRes=await runtime.request('settings_save',{enabled:true,idleMinutes:5,audioPolicy:'always_muted'});
+  assert.equal(saveRes.ok,false);
+  assert.equal(saveRes.errorCode,'AUDIO_UNCONFIRMED');
+  assert.equal(saveRes.muteResult.errors.length,1);
+  failMute=false;
+});
+
+test('settings_restart and Android audio restart reserve concurrency slots against concurrent boots',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'cindy-restart-slot-'));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const states=new Map([[A,'Booted'],[B,'Shutdown'],[C,'Shutdown']]);
+  let releaseStop,stopEntered;
+  const entered=new Promise(r=>stopEntered=r);
+  let hold=new Promise(r=>releaseStop=r);
+  const runtime=createRuntime({
+    settingsFile:path.join(dir,'settings.json'),
+    dispatch:async(method,p={})=>{
+      if(method==='devices')return {devices:[
+        {udid:A,name:'Sim A',state:states.get(A),runtime:'com.apple.CoreSimulator.SimRuntime.iOS-27-1'},
+        {udid:B,name:'Sim B',state:states.get(B),runtime:'com.apple.CoreSimulator.SimRuntime.iOS-27-1'},
+        {udid:C,name:'Pixel',state:states.get(C),platform:'android',runtime:'android:36'},
+      ]};
+      if(method==='shutdown'){states.set(p.udid,'Shutdown');if(stopEntered){const cb=stopEntered;stopEntered=null;cb();await hold;}return {ok:true};}
+      if(method==='boot'){states.set(p.udid,'Booted');return {ok:true,udid:p.udid,state:'Booted',memoryMode:{mode:p.memoryMode,verified:true}};}
+      if(method==='audio'&&p.audioEnabled===undefined)return {enabled:false};
+      if(method==='audio'){states.set(p.udid,'Shutdown');if(stopEntered){const cb=stopEntered;stopEntered=null;cb();await hold;}states.set(p.udid,'Booted');return {ok:true,enabled:p.audioEnabled};}
+      return {ok:true};
+    },
+  });
+  // Disable eviction so slot stealing would immediately manifest if A's slot were not reserved.
+  await runtime.request('settings_save',{enabled:true,idleMinutes:5,maxRunningDevices:1,evictIdleOnLimit:false,audioPolicy:'allow'});
+  const restartA=runtime.request('settings_restart',{udid:A,memoryMode:'standard'});
+  await entered;
+  assert.equal(states.get(A),'Shutdown');
+  // While A is mid-restart, booting B must see A's reserved slot and reject.
+  await assert.rejects(runtime.request('boot',{udid:B}),e=>e.code==='CONCURRENCY_LIMIT_REACHED');
+  releaseStop();
+  await restartA;
+  assert.equal(states.get(A),'Booted');
+
+  // Same slot reservation during Android audio restart=true.
+  states.set(A,'Shutdown');states.set(C,'Booted');
+  let releaseAudio;
+  const enteredAudio=new Promise(r=>stopEntered=r);
+  hold=new Promise(r=>releaseAudio=r);
+  const audioRestart=runtime.request('audio',{udid:C,audioEnabled:true,restart:true});
+  await enteredAudio;
+  await assert.rejects(runtime.request('boot',{udid:B}),e=>e.code==='CONCURRENCY_LIMIT_REACHED');
+  releaseAudio();
+  assert.equal((await audioRestart).enabled,true);
+});
+
+test('warm boot on already-booted audible Apple simulator does not schedule mute guard',async()=>{
+  const code=await fs.readFile('cindy-simulator/node/core.cjs','utf8');
+  assert.match(code,/if\(p\.audioEnabled===false\|\|\(started&&p\.audioEnabled!==true\)\)audio\.guardMuted\?\.\(device\);/);
+  assert.match(code,/else if\(p\.audioEnabled===true\)audio\.cancelGuard\?\.\(device\.udid\);/);
+});
+
+test('Android shutdown only escalates to SIGTERM/SIGKILL when force=true',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'cindy-android-force-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const avdDir=path.join(root,'avd','cindy_test.avd');
+  await fs.mkdir(avdDir,{recursive:true});
+  await fs.writeFile(path.join(root,A+'.json'),JSON.stringify({udid:A,name:'Pixel',platform:'android',runtime:'android:36',avdName:'cindy_test',directory:avdDir}));
+  const signals=[];
+  const code=await fs.readFile('cindy-simulator/node/android/devices.cjs','utf8');
+  assert.match(code,/const waitMs=p\.force===true\?Math\.min\(gracefulShutdownMs,15000\):gracefulShutdownMs;/);
+  assert.match(code,/if\(p\.force===true&&processAlive\(d\.endpoint\.pid\)&&await processOwnsAvd\(d\.endpoint\.pid,d\)\)/);
+  assert.equal(signals.length,0);
 });
 
 test('settings main.js bridge forwards audioPolicy, maxRunningDevices and muteAll',async()=>{

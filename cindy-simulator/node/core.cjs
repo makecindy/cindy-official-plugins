@@ -418,9 +418,10 @@ async function appleDispatch(method,p={},deadline=Date.now()+110000) {
     try{sound=await (started||p.audioEnabled!==undefined?audio.set(device,p.audioEnabled===true,deadline):audio.status(device,deadline));}
     catch(error){sound={enabled:null,errorCode:error.code||'AUDIO_UNCONFIRMED',message:'设备已启动，但声音状态未确认；请检查声音状态，不要重复启动设备。'};}
     // iOS 27's audio daemon can overwrite audiosettings.plist back to sim_volume=60
-    // a few seconds after bootstatus completes; re-check and re-mute asynchronously.
-    if(p.audioEnabled!==true)audio.guardMuted?.(device);
-    else audio.cancelGuard?.(device.udid);
+    // a few seconds after bootstatus completes; re-check and re-mute asynchronously
+    // only on cold muted boots or explicit mute requests (never override a warm audible device).
+    if(p.audioEnabled===false||(started&&p.audioEnabled!==true))audio.guardMuted?.(device);
+    else if(p.audioEnabled===true)audio.cancelGuard?.(device.udid);
     // Baguette always warns about Simulator.app's lifetime setting; it does not apply to these headless devices.
     const warnings=(started?.warnings||ready.warnings||'').split('\n').filter(l=>l.trim()&&!/lifetime|^\[baguette\] Booted /.test(l)).join('\n');
     // A fresh device shows the slide-to-type introduction over the keyboard the first time it appears; it is not part of any App.
@@ -683,8 +684,10 @@ function startWorker() {
     if(appleHost)await require('./viewer.cjs').stopIfIdle({hasRunningApple:false,idleMs:0}).catch(()=>{});
     await android().stopIdleAdb?.({idleMs:0}).catch(()=>{});
   };
+  const externalUse=udids=>process.platform==='win32'?Promise.resolve([]):require('./activity.cjs').externalUse(udids);
+  const activeViewing=()=>require('./viewer.cjs').activeViewing()||android().viewer.activeViewing()||live.viewing();
   runtime=require('./runtime.cjs').createRuntime({dispatch,settingsFile:path.join(ROOT,'runtime-settings.json'),
-    applyAndroidGpuMode:mode=>android().dispatch('android_gpu_mode',{mode}),cleanupHelpers,inUse,viewing:()=>require('./viewer.cjs').viewing()||android().viewer.viewing()||android().installing()||live.viewing()||physical().viewer.viewing()||!!physical().pending(),forgetViewer:()=>{require('./viewer.cjs').forgetSession(DEVICE_SET);android().viewer.forget();},
+    applyAndroidGpuMode:mode=>android().dispatch('android_gpu_mode',{mode}),cleanupHelpers,inUse,externalUse,activeViewing,viewing:()=>require('./viewer.cjs').viewing()||android().viewer.viewing()||android().installing()||live.viewing()||physical().viewer.viewing()||!!physical().pending(),forgetViewer:()=>{require('./viewer.cjs').forgetSession(DEVICE_SET);android().viewer.forget();},
     pendingOperation:udid=>physical().pending(udid)||android().pending(udid)||appsImpl?.pending(udid),
     pendingJob:udid=>android().runningFor(udid)||appsImpl?.runningFor(udid),
     viewerWanted:()=>require('./viewer.cjs').hasSession(DEVICE_SET)||android().viewer.wanted(),
