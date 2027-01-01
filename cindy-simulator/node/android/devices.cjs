@@ -22,18 +22,20 @@ function adbKeyPath(env=process.env){
   if(env.ANDROID_USER_HOME)return path.join(env.ANDROID_USER_HOME,'adbkey');
   return path.join(env.ANDROID_SDK_HOME?path.join(env.ANDROID_SDK_HOME,'.android'):path.join(os.homedir(),'.android'),'adbkey');
 }
-function isAdbListening(port=Number(process.env.ANDROID_ADB_SERVER_PORT)||5037){
+// The adb port is shared with Android Studio, Flutter and terminals. A held
+// connection identifies one server: it closes when that exact process exits.
+function connectAdb(port=Number(process.env.ANDROID_ADB_SERVER_PORT)||5037){
   return new Promise(resolve=>{
     const socket=net.createConnection({host:'127.0.0.1',port});
-    const done=value=>{socket.destroy();resolve(value);};
-    socket.setTimeout(500,()=>done(false));
-    socket.once('connect',()=>done(true));
-    socket.once('error',()=>done(false));
+    const failed=()=>{socket.destroy();resolve(null);};
+    socket.setTimeout(500,failed);
+    socket.on('error',failed);
+    socket.once('connect',()=>{socket.setTimeout(0);resolve(socket);});
   });
 }
-function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:initialGpuMode='auto',gracefulShutdownMs=30000,killProcess=(pid,sig)=>process.kill(pid,sig),adbRunning=isAdbListening}){
+function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:initialGpuMode='auto',gracefulShutdownMs=30000,killProcess=(pid,sig)=>process.kill(pid,sig)}){
   const avds=path.join(root,'avd'),processes=new Map();let hostGpuFailed=false;
-  let chosenGpuMode=initialGpuMode,adbIdleSince=null;
+  let chosenGpuMode=initialGpuMode,adbIdleSince=null,ownAdb=null;
   async function processOwnsAvd(pid,d){
     if(processes.get(d.udid)?.pid===pid)return true;
     if(process.platform==='win32')return false;
@@ -48,26 +50,37 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:
     }
   }
   async function stopIdleAdb({idleMs=120000,now=Date.now()}={}){
-    if(processes.size>0){adbIdleSince=null;return false;}
+    // Never stop a server this worker did not start, or cannot prove it started.
+    if(!ownAdb||processes.size>0){adbIdleSince=null;return false;}
     const local=await sdk.inspect().catch(()=>null);
     if(!local?.adb)return false;
     const list=await devices().catch(()=>null);
-    if(!list||list.some(d=>d.state!=='Shutdown')){adbIdleSince=null;return false;}
-    // Probe the adb SmartSocket port before invoking `adb devices`, which would auto-start a stopped daemon.
-    if(!await adbRunning().catch(()=>false)){adbIdleSince=null;return false;}
+    // Recheck: `adb devices` would start a new server if ours has just exited.
+    if(!ownAdb||!list||list.some(d=>d.state!=='Shutdown')){adbIdleSince=null;return false;}
     if(adbIdleSince===null)adbIdleSince=now;
     if(now-adbIdleSince<idleMs)return false;
     try{
       const {stdout}=await run(local.adb,['devices'],{timeout:3000});
       const attached=stdout.split(/\r?\n/).slice(1).map(l=>l.trim()).filter(l=>l&&!/^\*/.test(l));
-      if(attached.length>0)return false;
+      // The server may have been replaced, or a device started, while adb answered.
+      if(attached.length>0||!ownAdb||processes.size>0)return false;
       await run(local.adb,['kill-server'],{timeout:5000});
-      adbIdleSince=null;
+      ownAdb?.destroy();ownAdb=null;adbIdleSince=null;
       return true;
     }catch{return false;}
   }
+  async function claimAdb(){
+    const socket=await connectAdb().catch(()=>null);if(!socket)return;
+    ownAdb?.destroy();ownAdb=socket;adbIdleSince=null;
+    const lost=()=>{if(ownAdb===socket)ownAdb=null;};
+    socket.on('end',lost).on('close',lost).resume().unref();
+  }
   async function trustAdb(local){
-    try{await run(local.adb,['start-server'],{timeout:15000});}catch{/* The boot loop reports adb failures. */}
+    let started=false;
+    // adb prints this only when it found no server and started one itself, not
+    // when it reused a server or replaced one of another version.
+    try{const {stdout='',warnings=''}=await run(local.adb,['start-server'],{timeout:15000});started=/daemon not running/.test(stdout+warnings);}catch{/* The boot loop reports adb failures. */}
+    if(started)await claimAdb();
     const user=await fs.readFile(adbKeyPath()).catch(()=>null);if(!user)return;
     const own=path.join(root,'adbkey');if((await fs.readFile(own).catch(()=>null))?.equals(user))return;
     const next=own+'.'+randomUUID()+'.tmp';
