@@ -3965,6 +3965,22 @@ test('Studio phone shell does not forward the takeover tap to a "fresh" game', (
   assert.match(html, /fromTap && lastTap && BOOT\.takeover !== 'fresh'/);
 });
 
+test('Studio fallback phone shell hides bottom chrome and bottom safe guide when SAFE_PLAY.bottom is 0', () => {
+  const { renderFeedHostHtml } = require('../taptap-play/node/mock-sdk.cjs');
+  const policy = require('../taptap-play/node/policy.cjs');
+  assert.equal(policy.SAFE_PLAY.bottom, 0);
+  const html = renderFeedHostHtml({ game: { title: 'x', ai: true }, entryUrl: '/g/', runtimeMode: 'sandbox' });
+  const syncBody = html.match(/function syncChrome\(\) \{[\s\S]*?\n\}\n/);
+  assert.ok(syncBody, 'syncChrome exists');
+  assert.match(syncBody[0], /hideBottomChrome\s*=\s*isHuman && !BOOT\.keepRail && !\(safe\.bottom > 0\)/);
+  assert.match(syncBody[0], /botBar\.hidden = hideBottomChrome;/);
+  assert.match(syncBody[0], /socialRail\.hidden = !showRail \|\| hideBottomChrome;/);
+  assert.match(syncBody[0], /classList\.toggle\('playing', isHuman && !BOOT\.keepRail\)/);
+  const overlayBody = html.match(/function renderSafeOverlay\(\) \{[\s\S]*?\n\}\n/);
+  assert.ok(overlayBody, 'renderSafeOverlay exists');
+  assert.match(overlayBody[0], /s\.bottom > 0 \?/);
+});
+
 test('worker sends explicit release directly to CLI, preserves bound effects and applies only to the live game', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-direct-cli-'));
   const stub = path.join(tmp, 'cli.mjs');
