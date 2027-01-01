@@ -345,7 +345,7 @@ test('玩家数据：没装、没登录、没发布、查询失败各有说明�
   const failed = await service.data(S, { days: 7, refresh: true });
   assert.equal(failed.state, 'error');
   assert.equal(failed.data, undefined);
-  assert.equal((await service.data(S, { days: 7, demo: true })).data.demo, true);
+  await assert.rejects(service.data(S, { days: 7, demo: true }), code('NO_DATA'));
 });
 
 test('玩家数据：读取真实返回，缺少的字段留空', async () => {

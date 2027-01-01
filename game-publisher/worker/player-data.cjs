@@ -4,7 +4,7 @@ const path = require('node:path');
 const { UserError } = require('./files.cjs');
 const { readConfig } = require('./variants.cjs');
 const T = require('./tools.cjs');
-const { normalizeStats, normalizeToyStats, sampleStats, sampleToyStats } = require('./insight.cjs');
+const { normalizeStats, normalizeToyStats } = require('./insight.cjs');
 const { parseReport, reportData } = require('./player-report.cjs');
 
 const MAX_AGE = 180_000;
@@ -79,6 +79,7 @@ class PlayerData {
   }
 
   async read(session, { platform = 'taptap', days = 7, demo = false, refresh = false, gameKey, workId, listWorks = false, page = 1, report } = {}) {
+    if (demo) throw new UserError('请查询线上作品或导入每日明细。', 'NO_DATA');
     const s = this.service;
     const toy = platform === 'bilibili';
     if (!['bilibili', 'taptap'].includes(platform) && !reportPlatforms.has(platform)) throw new UserError('不支持这个数据来源。', 'NO_DATA');
@@ -89,7 +90,7 @@ class PlayerData {
     const needsGame = gameKey || !(explicit || listWorks || report !== undefined);
     const game = needsGame ? s.requireGame(session, gameKey) : null;
     if (reportPlatforms.has(platform)) {
-      if (explicit || listWorks || demo) throw new UserError('此平台请导入单款作品的每日明细。');
+      if (explicit || listWorks) throw new UserError('此平台请导入单款作品的每日明细。');
       const rows = report !== undefined ? parseReport(report) : this.reports.get(JSON.stringify([session, game.key, platform]));
       if (rows) return { state: 'ready', data: reportData(rows, platform, days) };
       return info('external', '当前没有可用的玩家统计接口，可在数据页导入单款作品的每日 CSV 或 TSV。', {
@@ -97,7 +98,6 @@ class PlayerData {
       });
     }
     if (report !== undefined) throw new UserError('此平台支持直接查询，无需导入报表。');
-    if (demo) return { state: 'ready', data: toy ? sampleToyStats(days) : sampleStats(days) };
     const status = await s.status(platform, refresh);
     if (!status.installed) return { state: 'install' };
     if (status.blocked) return info('blocked', status.blocked.text, { consoleUrl: s.platform(platform).consoleUrl });
@@ -118,6 +118,7 @@ class PlayerData {
     const result = await T.run(status.tool, args, { timeoutMs: 90_000 });
     const raw = result.json;
     if (result.code !== 0 || !raw || raw.ok === false || raw.error) return { ...failure(s, platform, result), workId: id, source };
+    if (raw.demo === true || raw.data?.demo === true) return info('error', '平台返回的数据格式和预期不同，暂时无法显示。');
     const toyWork = raw.data?.toy_id ?? raw.toy_id ?? raw.data?.toyId ?? raw.toyId;
     const wrongPlayWork = (raw.game && raw.game !== id) || raw.games?.length > 1 ||
       (raw.games?.[0]?.id && raw.games[0].id !== id);

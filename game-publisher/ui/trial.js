@@ -121,7 +121,7 @@ function syncPlatformPicker(selection,onPick) {
     if(view.tab==='publish' && id!=='original'){go('publish',{platform:id});return;}
     if(view.tab==='check'){go('check',{checkVariant:id});return;}
     if(view.tab==='versions'){go('versions',{versionPlatform:id});return;}
-    if(view.tab==='data' && id!=='original'){go('data',{source:id,demo:false});return;}
+    if(view.tab==='data' && id!=='original'){go('data',{source:id});return;}
     selectTrialPlatform(id);
     go('play');
   });
