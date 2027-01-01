@@ -9,6 +9,12 @@
     "call_tool": {
       "description": "list_tools が返した GitLab 操作を、パラメータ schema に従う args で実行します。プロジェクト操作には group/subgroup/project のような project_path が必要で、Git リポジトリ内では git remote get-url origin から推定できます。複数インスタンスでは instance に接続 ID または URL を指定し、省略時は既定接続を使います。既定では avatar と _links を削除し、raw=true で元の JSON を返します。50KB を超える結果は既定で切り詰めてプレビューを返し、セッション作業ディレクトリへ自動書き込みしません。完全な JSON を保存したい場合は out_file を明示指定してください。リポジトリアーカイブのダウンロードには ghost_call 最上位の save_dir、upload_project_file にはユーザーメディアを最上位の attachments に指定します。"
     },
+    "read_settings": {
+      "description": "エージェントが管理できる MR フォロー設定を読み取り、value と revision を返します：自動フォロー、自動改名、自動アーカイブ、フォローモデル。value.defaults は全体の既定値、value.repos はプロジェクト個別の設定のみです。"
+    },
+    "update_settings": {
+      "description": "read_settings が返した設定を、設定画面と同じ保存処理で変更します。value には変更する項目だけを書きます：{defaults?:{…}, repos?:{\"group/project\":{…}}}。プロジェクト項目の \"inherit\" は全体の既定値に戻し、プロジェクト全体の null は個別設定をすべて消します。最新の revision をそのまま渡し、競合時は読み直してください。モデルの変更は選択した場所で利用できるか確認してから、有効なフォローにも反映します。"
+    },
     "mr_card": {
       "description": "Cindy に MR カードを表示します。作成前に project_path、head、base を指定し、必要に応じて commits と files を追加します。このタスクで作成に成功したら published=true と mr を渡し、既存カードがあれば card_id も指定します。対応ホストでは、設定が有効な場合に作成した下書き以外の MR（ここで作成した下書きの正式化を含む）をカードが自動でフォローし、following=false で無効化されません。既存 MR の閲覧時は published を省略します。follow_state が返された場合はカードが管理するため、別のスケジュールを作成しないでください。active は実行中、paused は一時停止中、stopped は終了、failed は開始失敗、unverified は未確認です。旧ホストで follow_state がなければ todo に従います。自分で作成する前に claim_follow=true を渡し、follow_claimed=true を確認します。existing_task は担当済みタスクを示し、カードのリンクは移動専用です。renamed と following は確認済みの操作だけを報告します。更新には card_id、通知時には to_latest を使います。"
     },

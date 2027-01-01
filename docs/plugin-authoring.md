@@ -505,6 +505,18 @@ select any of those destinations or publish a plugin.
 Keep both languages synchronized; correcting wording does not require changing
 plugin packages, Host behavior, or CI restrictions.
 
+### Settings pages stay open to agents
+
+An agent must be able to read and change every preference a user can change on the settings page. When you add or change a settings page:
+
+- Declare setting groups in `agentSettings` and serve them with one `read_settings` / `update_settings` tool pair, selected by `key`. Write through the settings page's own save function, check `revision` in the same transaction, and apply each update as a whole or not at all.
+- Mark the update tool `approval: "each-call"`. A new plugin may mark the read tool `approval: "auto"`. When you add the read tool to a published plugin, leave `approval` out: a newly declared `auto` tool makes every existing user confirm permissions again on update.
+- Check external references before saving, for example that a model is offered at the selected location. When an update cannot be saved, return an `errorCode` and a reason, and change nothing.
+- An agent can read and turn off a switch that widens authorization, such as auto-merge. Turning it on still needs the user's own confirmation in the interface; return `USER_CONFIRMATION_REQUIRED`.
+- Keep passwords, tokens and account connections out of `agentSettings`; they stay in the protected connection flow.
+
+`.tests/plugin-contract.test.mjs` checks every settings page. List a page that only holds sign-in and credentials under `connectionOnly` in `.tests/fixtures/agent-settings-coverage.json`. `pending` is the debt that existed when the check was added: remove an entry once the plugin is connected, and never add one for a new plugin. See `cindy-github` and `cindy-gitlab` for examples.
+
 ### Current declarations and future synchronization
 
 The fields below reference [Host `v0.1.216-beta` (`12624c9ee5`)](https://github.com/makecindy/cindy/blob/12624c9ee50777eb64dd33d794fb9673fdd8c2d5/packages/plugin-protocol/src/manifest.ts)

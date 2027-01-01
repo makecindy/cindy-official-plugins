@@ -3699,6 +3699,202 @@ test('set_pr_follow_settings sets per-repo and global ready_action (notify/silen
   assert.equal(empty.reply.ok, false);
 });
 
+function agentSettingsRuntime(options = {}) {
+  const synced = [];
+  const scheduleCalls = [];
+  const runtime = createPrRuntime({
+    kv: options.kv ?? { unrelated: 'keep', prCard: { autoFollow: true, futureKey: 7 } },
+    ...(options.preferences ? { preferences: options.preferences } : {}),
+    agentModels: options.agentModels ?? ((device) => device === 'mini'
+      ? [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', agent: 'codex', providerId: 'openai', providerName: 'OpenAI', efforts: ['high'], defaultEffort: 'high' }]
+      : [{ id: 'claude-sonnet-5-6', name: 'Sonnet 5.6', agent: 'claude-code', providerId: 'anthropic', providerName: 'Anthropic', efforts: ['low', 'high'], defaultEffort: 'high' }]),
+    agentModelGroups: options.agentModelGroups ?? [{ id: 'worker-route', name: '苦工' }],
+    hostApi: {
+      host: { call: async (request) => {
+        scheduleCalls.push(JSON.parse(JSON.stringify(request)));
+        return { content: [{ type: 'text', text: '{"ok":true,"data":[]}' }] };
+      } },
+      node: { request: async (req) => {
+        if (req.method !== 'syncAutoMergePolicy') return { ok: false };
+        synced.push(JSON.parse(JSON.stringify(req.params)));
+        return { ok: options.policy ? options.policy(req.params, synced.length) : true };
+      } },
+    },
+  });
+  const read = async (key = 'pr_follow') => (await runtime.tool({ key }, 'read_settings')).reply;
+  const update = async (value, { key = 'pr_follow', revision } = {}) => (await runtime.tool({
+    key, value, revision: revision ?? (await read(key)).result.revision,
+  }, 'update_settings')).reply;
+  return { runtime, synced, scheduleCalls, read, update };
+}
+
+test('agentSettings declares every settings group with one shared reader and writer', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../cindy-github/ghost.json', import.meta.url), 'utf8'));
+  assert.deepEqual(manifest.agentSettings.map(({ key, readTool, updateTool }) => [key, readTool, updateTool]), [
+    ['pr_follow', 'read_settings', 'update_settings'], ['actions_card', 'read_settings', 'update_settings'],
+  ]);
+  const reader = manifest.tools.find((tool) => tool.name === 'read_settings');
+  assert.deepEqual(reader.parameters.properties.key.enum, manifest.agentSettings.map((item) => item.key));
+});
+
+test('agents can change the follow model, including a smart route, through the shared save path', async () => {
+  const { runtime, read, update } = agentSettingsRuntime();
+  const before = await read();
+  assert.equal(before.result.value.defaults.follow_model, null);
+  const saved = await update({ defaults: { follow_model: {
+    model_agent_kind: 'claude-code', provider_id: 'anthropic', model: 'claude-sonnet-5-6', model_group: 'worker-route',
+  } } });
+  assert.equal(saved.result.ok, true);
+  assert.notEqual(saved.result.revision, before.result.revision);
+  assert.deepEqual(saved.result.value.defaults.follow_model, {
+    model_agent_kind: 'claude-code', provider_id: 'anthropic', model: 'claude-sonnet-5-6', effort: 'high', fast_mode: false,
+    label: '苦工', model_group: 'worker-route',
+  });
+  assert.deepEqual(runtime.kv.prCard.followModel.route, {
+    agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-5-6', effort: 'high', fastMode: false, modelGroup: 'worker-route',
+  });
+  assert.equal(runtime.kv.prCard.lastFollowModel.label, '苦工');
+  assert.equal(runtime.kv.prCard.autoFollow, true);
+  assert.equal(runtime.kv.prCard.futureKey, 7);
+  assert.equal(runtime.kv.unrelated, 'keep');
+  assert.deepEqual((await read()).result, { value: saved.result.value, revision: saved.result.revision });
+  assert.equal((await runtime.tool({}, 'pr_follow_settings')).reply.result.settings.follow_model.model_group, 'worker-route');
+});
+
+test('agents cannot save a model that the selected location does not offer', async () => {
+  const { runtime, update } = agentSettingsRuntime();
+  const model = { model_agent_kind: 'claude-code', provider_id: 'anthropic', model: 'claude-sonnet-5-6' };
+  const kv = structuredClone(runtime.kv);
+  const refusals = [
+    [{ ...model, agent_device_id: 'mini' }, 'MODEL_NOT_OFFERED'],
+    [{ ...model, model: 'claude-retired' }, 'MODEL_NOT_OFFERED'],
+    [{ ...model, model_agent_kind: 'codex' }, 'MODEL_NOT_OFFERED'],
+    [{ ...model, model_group: 'gone' }, 'MODEL_GROUP_NOT_FOUND'],
+    [{ ...model, effort: 'max' }, 'SETTING_VALUE_INVALID'],
+    [{ ...model, route: 'x' }, 'SETTING_VALUE_INVALID'],
+    ['claude-sonnet-5-6', 'SETTING_VALUE_INVALID'],
+  ];
+  for (const [follow_model, errorCode] of refusals) {
+    const reply = await update({ defaults: { follow_model } });
+    assert.equal(reply.result.ok, false, JSON.stringify(follow_model));
+    assert.equal(reply.result.errorCode, errorCode, JSON.stringify(follow_model));
+    assert.ok(reply.result.message);
+  }
+  assert.deepEqual(runtime.kv, kv);
+  const remote = await update({ defaults: { follow_model: { model_agent_kind: 'codex', provider_id: 'openai', model: 'gpt-6.2-sol', agent_device_id: 'mini' } } });
+  assert.equal(remote.result.value.defaults.follow_model.agent_device_id, 'mini');
+});
+
+test('an unreadable model catalog blocks a new model but not an unchanged one', async () => {
+  const route = { agentKind: 'cc', providerId: 'anthropic', model: 'claude-old', effort: 'high', fastMode: false };
+  let kv = { prCard: { followModel: { route, label: 'Old' } } };
+  const { read, update } = agentSettingsRuntime({ preferences: async (_, init = {}) => {
+    if (init.method === 'PUT') { kv = JSON.parse(init.body); return { ok: true }; }
+    return { ok: true, json: async () => structuredClone(kv) };
+  }, agentModels: () => null });
+  const current = (await read()).result.value;
+  const roundTrip = await update({ defaults: { ...current.defaults, auto_rename: true } });
+  assert.equal(roundTrip.result.ok, true);
+  assert.deepEqual(kv.prCard.followModel, { route, label: 'Old' });
+  assert.equal(kv.prCard.autoRename, true);
+  const changed = await update({ defaults: { follow_model: { ...current.defaults.follow_model, model: 'claude-new' } } });
+  assert.equal(changed.result.errorCode, 'MODEL_CATALOG_UNAVAILABLE');
+});
+
+test('agent writes are revision checked and a repeated value still advances the revision', async () => {
+  const { runtime, read, update } = agentSettingsRuntime();
+  const first = (await read()).result.revision;
+  const saved = await update({ defaults: { auto_rename: true } }, { revision: first });
+  assert.equal(saved.result.ok, true);
+  const stale = await update({ defaults: { auto_rename: false } }, { revision: first });
+  assert.deepEqual([stale.ok, stale.result.ok, stale.result.errorCode], [true, false, 'SETTING_REVISION_CHANGED']);
+  assert.equal(runtime.kv.prCard.autoRename, true);
+  const same = await update({ defaults: { auto_rename: true } });
+  assert.equal(same.result.ok, true);
+  assert.notEqual(same.result.revision, saved.result.revision);
+  // A change made outside the agent path invalidates the revision too.
+  await runtime.tool({ auto_follow: false }, 'set_pr_follow_settings');
+  const afterUi = await update({ defaults: { auto_rename: false } }, { revision: same.result.revision });
+  assert.equal(afterUi.result.errorCode, 'SETTING_REVISION_CHANGED');
+});
+
+test('agents can read and revoke auto-merge and CI re-push but never grant them', async () => {
+  const granted = { enabled: true, actor: 'dash', authorizedAt: 5 };
+  const denied = { enabled: false, readyAction: 'silent', authorizedAt: 6, updatedAt: 6 };
+  const off = agentSettingsRuntime();
+  for (const value of [
+    { defaults: { ready_action: 'merge' } }, { defaults: { ci_retry_repush: true } }, { repos: { 'o/r': { ready_action: 'merge' } } },
+  ]) assert.equal((await off.update(value)).result.errorCode, 'USER_CONFIRMATION_REQUIRED', JSON.stringify(value));
+  assert.equal(off.synced.length, 0);
+  assert.equal(off.runtime.kv.prCard.agentRevision, undefined);
+
+  // Returning a denied repository to a merging default would grant auto-merge there.
+  const on = agentSettingsRuntime({ kv: { prCard: { autoMergeGlobal: granted, ciRetryRepush: true, repoOverrides: { 'o/r': { autoMerge: denied } } } } });
+  for (const value of [
+    { repos: { 'o/r': null } }, { repos: { 'o/r': { ready_action: 'inherit' } } }, { repos: { 'o/r': { ready_action: 'merge' } } },
+    // Turning the default off while keeping one repository merging would need a new per-repository grant.
+    { defaults: { ready_action: 'notify' }, repos: { 'x/y': { ready_action: 'merge' } } },
+  ]) assert.equal((await on.update(value)).result.errorCode, 'USER_CONFIRMATION_REQUIRED', JSON.stringify(value));
+  assert.equal(on.synced.length, 0);
+
+  const current = (await on.read()).result.value;
+  assert.deepEqual([current.defaults.ready_action, current.defaults.ci_retry_repush, current.repos['o/r'].ready_action], ['merge', true, 'silent']);
+  const unchanged = await on.update(current);
+  assert.equal(unchanged.result.ok, true);
+  assert.deepEqual(on.runtime.kv.prCard.autoMergeGlobal, { ...granted, readyAction: 'merge' });
+  assert.equal(on.synced.length, 0);
+
+  const revoked = await on.update({ defaults: { ready_action: 'notify', ci_retry_repush: false } });
+  assert.deepEqual([revoked.result.value.defaults.ready_action, revoked.result.value.defaults.ci_retry_repush], ['notify', false]);
+  assert.deepEqual(on.synced, [{ op: 'clear-global' }]);
+  assert.equal(on.runtime.kv.prCard.autoMergeGlobal, undefined);
+});
+
+test('one agent update applies as a whole and rolls the merge policy back when it cannot be saved', async () => {
+  const mixed = agentSettingsRuntime();
+  // p/q matches the new default, so it needs no separate policy.
+  const saved = await mixed.update({ defaults: { auto_rename: true, ready_action: 'silent' }, repos: { 'O/R': { ready_action: 'notify' }, 'p/q': { ready_action: 'silent' } } });
+  assert.equal(saved.result.ok, true);
+  assert.deepEqual(mixed.synced.map((item) => item.op), ['silent-global', 'deny-repo']);
+  assert.deepEqual(saved.result.value.repos, { 'o/r': { ready_action: 'notify' } });
+
+  const change = { defaults: { auto_rename: true }, repos: { 'o/r': { ready_action: 'silent' } } };
+  const refusedPolicy = agentSettingsRuntime({ policy: (params) => params.op !== 'silent-repo' });
+  const before = structuredClone(refusedPolicy.runtime.kv);
+  assert.equal((await refusedPolicy.update(change)).result.errorCode, 'SETTING_UPDATE_FAILED');
+  assert.deepEqual(refusedPolicy.synced.map((item) => item.op), ['silent-repo', 'clear-repo']);
+  assert.deepEqual(refusedPolicy.runtime.kv, before);
+
+  const lostWrite = agentSettingsRuntime({ preferences: async (_, init = {}) => init.method === 'PUT'
+    ? { ok: false } : { ok: true, json: async () => ({ prCard: {} }) } });
+  assert.equal((await lostWrite.update(change)).ok, false);
+  assert.deepEqual(lostWrite.synced.map((item) => item.op), ['silent-repo', 'clear-repo']);
+});
+
+test('agents manage repository settings and Actions card settings with inherit and reset', async () => {
+  const { runtime, read, update } = agentSettingsRuntime();
+  await update({ repos: { 'O/R': { auto_follow: false, auto_archive: true, follow_model: { model_agent_kind: 'claude-code', provider_id: 'anthropic', model: 'claude-sonnet-5-6' } } } });
+  assert.equal(runtime.kv.prCard.repoOverrides['o/r'].followModel.route.effort, 'high');
+  const inherited = await update({ repos: { 'o/r': { follow_model: 'inherit', auto_follow: 'inherit' } } });
+  assert.deepEqual(inherited.result.value.repos, { 'o/r': { auto_archive: true } });
+  assert.deepEqual((await update({ repos: { 'o/r': null } })).result.value.repos, {});
+  for (const value of [{}, { defaults: { unknown: 1 } }, { defaults: { auto_follow: 'yes' } }, { defaults: { auto_follow: 'inherit' } },
+    { repos: { 'bad repo': {} } }, { repos: { 'o/r': { ci_retry_repush: false } } }]) {
+    assert.equal((await update(value)).result.errorCode, 'SETTING_VALUE_INVALID', JSON.stringify(value));
+  }
+
+  const actions = { key: 'actions_card' };
+  const saved = await update({ defaults: { auto_notify: true, notify_rule: 'final' }, repos: { 'o/r': { card_enabled: false, notify_rule: 'exceptions' } } }, actions);
+  assert.deepEqual(saved.result.value, {
+    defaults: { card_enabled: true, auto_notify: true, notify_rule: 'final', notify_model: null },
+    repos: { 'o/r': { card_enabled: false, notify_rule: 'exceptions' } },
+  });
+  assert.equal(runtime.kv.actionsCard.notifyRule, 'final');
+  assert.equal((await update({ defaults: { notify_rule: 'always' } }, actions)).result.errorCode, 'SETTING_VALUE_INVALID');
+  assert.deepEqual((await update({ repos: { 'o/r': null } }, actions)).result.value.repos, {});
+  assert.equal((await read('missing')).ok, false);
+});
+
 test('authorization reads wait behind an earlier preference save and queued CI disable', async () => {
   let kv = { untouched: 'keep', prCard: { ciRetryRepush: true } }, writes = 0, settled = false;
   const blocked = deferred(), release = deferred();

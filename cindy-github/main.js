@@ -224,6 +224,11 @@ var MESSAGES = {
     unknownOperation: '未知操作:{name}——用 list_tools 查目录(类目:{categories})',
     withOperationParams: '{error}\n该操作参数:{params}',
     unknownTool: '未知工具:{tool}',
+    agentSettingsChanged: '设置刚被改过，请重新读取后再改',
+    agentSettingsNeedsUser: '{setting}：开启自动合并或改写提交重推，需要你本人在 GitHub 插件设置页确认。其他设置没有改动',
+    agentSettingsModelMissing: '所选位置没有提供 {model}（{provider}），设置没有改动。请从可用模型里重新选择',
+    agentSettingsModelUnverified: '读不到模型列表，无法确认所选模型可用，设置没有改动。请稍后再试',
+    agentSettingsGroupMissing: '找不到智能路由 {group}，设置没有改动',
     toolFailed: 'GitHub 工具执行失败:{detail}',
     testFailedNotify: 'GitHub 连接测试失败:{detail}',
     testSucceededNotify: '连接成功:@{login}',
@@ -591,6 +596,11 @@ var MESSAGES = {
     unknownOperation: 'Unknown operation: {name}. Use list_tools to browse the catalog (categories: {categories})',
     withOperationParams: '{error}\nParameters for this operation: {params}',
     unknownTool: 'Unknown tool: {tool}',
+    agentSettingsChanged: 'The settings just changed. Read them again before updating.',
+    agentSettingsNeedsUser: '{setting}: turning on auto-merge or rewriting commits to retry CI needs your own confirmation in the GitHub plugin settings. Nothing was changed.',
+    agentSettingsModelMissing: '{model} ({provider}) is not offered at the selected location. Nothing was changed. Choose one of the available models.',
+    agentSettingsModelUnverified: 'Could not read the model list to confirm the selected model. Nothing was changed. Try again later.',
+    agentSettingsGroupMissing: 'Smart route {group} was not found. Nothing was changed.',
     toolFailed: 'GitHub tool failed: {detail}',
     testFailedNotify: 'GitHub connection test failed: {detail}',
     testSucceededNotify: 'Connected: @{login}',
@@ -958,6 +968,11 @@ var MESSAGES = {
     unknownOperation: '不明な操作: {name}。list_tools でカタログを確認してください(カテゴリ: {categories})',
     withOperationParams: '{error}\nこの操作のパラメータ: {params}',
     unknownTool: '不明なツール: {tool}',
+    agentSettingsChanged: '設定が変更されたばかりです。読み直してから更新してください。',
+    agentSettingsNeedsUser: '{setting}：自動マージまたはコミットを書き換えて CI を再試行する設定をオンにするには、GitHub プラグインの設定画面でご自身の確認が必要です。設定は変更されていません。',
+    agentSettingsModelMissing: '選択した場所では {model}（{provider}）を利用できません。設定は変更されていません。利用可能なモデルから選び直してください。',
+    agentSettingsModelUnverified: 'モデル一覧を読み取れず、選択したモデルを確認できませんでした。設定は変更されていません。後で再試行してください。',
+    agentSettingsGroupMissing: 'スマートルート {group} が見つかりません。設定は変更されていません。',
     toolFailed: 'GitHub ツールの実行に失敗しました: {detail}',
     testFailedNotify: 'GitHub 接続テストに失敗しました: {detail}',
     testSucceededNotify: '接続しました: @{login}',
@@ -1325,6 +1340,11 @@ var MESSAGES = {
     unknownOperation: '알 수 없는 작업: {name}. list_tools로 목록을 확인하세요(카테고리: {categories})',
     withOperationParams: '{error}\n이 작업의 파라미터: {params}',
     unknownTool: '알 수 없는 도구: {tool}',
+    agentSettingsChanged: '설정이 방금 변경되었습니다. 다시 읽은 후 수정하세요.',
+    agentSettingsNeedsUser: '{setting}: 자동 병합이나 커밋을 다시 써서 CI를 재시도하는 설정을 켜려면 GitHub 플러그인 설정에서 직접 확인해야 합니다. 변경된 내용은 없습니다.',
+    agentSettingsModelMissing: '선택한 위치에서 {model}({provider})을 제공하지 않습니다. 변경된 내용은 없습니다. 사용 가능한 모델에서 다시 선택하세요.',
+    agentSettingsModelUnverified: '모델 목록을 읽지 못해 선택한 모델을 확인할 수 없습니다. 변경된 내용은 없습니다. 나중에 다시 시도하세요.',
+    agentSettingsGroupMissing: '스마트 라우팅 {group}을(를) 찾을 수 없습니다. 변경된 내용은 없습니다.',
     toolFailed: 'GitHub 도구 실행에 실패했습니다: {detail}',
     testFailedNotify: 'GitHub 연결 테스트에 실패했습니다: {detail}',
     testSucceededNotify: '연결되었습니다: @{login}',
@@ -5670,9 +5690,10 @@ async function readPrSettings() {
   }
 }
 
-async function writePrSettings(change) {
+async function writePrSettings(change, guard) {
   return enqueueKv(async function () {
     var kv = await readKv();
+    if (guard) guard(kv);
     var next = prSettingsFrom(kv);
     change(next);
     next.repoOverrides = prRepoOverridesFrom(next.repoOverrides, null);
@@ -5762,9 +5783,10 @@ async function readActionsSettings() {
   }
 }
 
-async function writeActionsSettings(change) {
+async function writeActionsSettings(change, guard) {
   return enqueueKv(async function () {
     var kv = await readKv();
+    if (guard) guard(kv);
     var next = actionsSettingsFrom(kv);
     change(next);
     next.cardEnabled = next.cardEnabled !== false;
@@ -12605,6 +12627,456 @@ async function pickActionsSettingsPageModel(m) {
   });
 }
 
+/* ── Agent 可读写的插件设置（ghost.json agentSettings） ──
+ * 与设置页共用存储和保存函数。新增设置项时同时补进这里,否则 Agent 看得到界面却改不了。
+ * 边界:开启自动合并、开启改写提交重推是用户授权,只能由用户在界面确认;Agent 可读、可关闭。 */
+
+var AGENT_PR_BOOLS = { auto_follow: 'autoFollow', auto_rename: 'autoRename', auto_archive: 'autoArchive', independent_follow: 'independentFollow' };
+var AGENT_ACTIONS_BOOLS = { card_enabled: 'cardEnabled', auto_notify: 'autoNotify' };
+var AGENT_INHERIT = 'inherit';
+var AGENT_MODEL_FIELDS = ['model_agent_kind', 'provider_id', 'model', 'effort', 'fast_mode', 'agent_device_id', 'model_group', 'label'];
+var hasOwnKey = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k); };
+
+function isPlainRecord(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function agentSettingError(code, message) {
+  var err = new Error(message);
+  err.agentCode = code;
+  return err;
+}
+
+function agentNeedsUser(setting) {
+  return agentSettingError('USER_CONFIRMATION_REQUIRED', t('agentSettingsNeedsUser', { setting: setting }));
+}
+
+function agentPrSettingsValue(settings) {
+  var defaults = {};
+  Object.keys(AGENT_PR_BOOLS).forEach(function (field) { defaults[field] = settings[AGENT_PR_BOOLS[field]] === true; });
+  defaults.ready_action = prGlobalReadyAction(settings);
+  defaults.ci_retry_repush = settings.ciRetryRepush === true;
+  defaults.follow_model = actionsModelForSchedule(settings.followModel);
+  var repos = {};
+  Object.keys(settings.repoOverrides || {}).sort().forEach(function (repo) {
+    var ov = settings.repoOverrides[repo];
+    var out = {};
+    Object.keys(AGENT_PR_BOOLS).forEach(function (field) {
+      if (typeof ov[AGENT_PR_BOOLS[field]] === 'boolean') out[field] = ov[AGENT_PR_BOOLS[field]];
+    });
+    var ready = prRepoEntryReadyAction(ov.autoMerge);
+    if (ready) out.ready_action = ready;
+    if (hasOwnKey(ov, 'followModel')) out.follow_model = actionsModelForSchedule(ov.followModel);
+    if (Object.keys(out).length) repos[repo] = out;
+  });
+  return { defaults: defaults, repos: repos };
+}
+
+function agentActionsSettingsValue(settings) {
+  var repos = {};
+  Object.keys(settings.repoOverrides || {}).sort().forEach(function (repo) {
+    var ov = settings.repoOverrides[repo];
+    var out = {};
+    Object.keys(AGENT_ACTIONS_BOOLS).forEach(function (field) {
+      if (typeof ov[AGENT_ACTIONS_BOOLS[field]] === 'boolean') out[field] = ov[AGENT_ACTIONS_BOOLS[field]];
+    });
+    if (ov.notifyRule) out.notify_rule = ov.notifyRule;
+    if (hasOwnKey(ov, 'notifyModel')) out.notify_model = actionsModelForSchedule(ov.notifyModel);
+    if (Object.keys(out).length) repos[repo] = out;
+  });
+  return {
+    defaults: {
+      card_enabled: settings.cardEnabled !== false,
+      auto_notify: settings.autoNotify === true,
+      notify_rule: actionsNotifyRuleFrom(settings.notifyRule),
+      notify_model: actionsModelForSchedule(settings.notifyModel),
+    },
+    repos: repos,
+  };
+}
+
+/** 内容指纹 + 写入序号:界面改动会变指纹,Agent 每次提交会变序号,所以重复提交同一个值也有新版本。 */
+function agentSettingRevision(value, count) {
+  var text = JSON.stringify(value);
+  var a = 0x811c9dc5, b = 0x1b873593;
+  for (var i = 0; i < text.length; i++) {
+    var c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193) >>> 0;
+    b = Math.imul(b ^ c, 0x5bd1e995) >>> 0;
+    b = (b ^ (b >>> 15)) >>> 0;
+  }
+  return count + '-' + a.toString(16) + b.toString(16);
+}
+
+function agentRevisionCount(section) {
+  var n = isPlainRecord(section) ? Number(section.agentRevision) : 0;
+  return Number.isSafeInteger(n) && n > 0 ? n : 0;
+}
+
+/** Agent 传来的模型换成宿主选择器的组合,并向所选运行位置核对确实提供,避免存下一个跑不起来的组合。 */
+async function agentModelRoute(value, current, field) {
+  if (value === null) return null;
+  var shape = field + ' (null, or {model_agent_kind: "claude-code"|"codex"|"pi"|"acp", provider_id, model, effort?, fast_mode?, agent_device_id?, model_group?})';
+  var invalid = function () { return agentSettingError('SETTING_VALUE_INVALID', t('required', { fields: shape })); };
+  if (!isPlainRecord(value) || Object.keys(value).some(function (k) { return AGENT_MODEL_FIELDS.indexOf(k) < 0; })) throw invalid();
+  var kind = value.model_agent_kind;
+  var device = value.agent_device_id === undefined || value.agent_device_id === null || value.agent_device_id === 'local' ? '' : value.agent_device_id;
+  var group = value.model_group === undefined || value.model_group === null ? '' : value.model_group;
+  if ((kind !== 'claude-code' && kind !== 'codex' && kind !== 'pi' && kind !== 'acp') || typeof device !== 'string' || typeof group !== 'string' ||
+      typeof value.provider_id !== 'string' || !value.provider_id || typeof value.model !== 'string' || !value.model) throw invalid();
+  group = group.trim();
+  var route = {
+    agentKind: kind === 'claude-code' ? 'cc' : kind, providerId: value.provider_id, model: value.model,
+    effort: value.effort === undefined || value.effort === null ? '' : value.effort,
+    fastMode: value.fast_mode === undefined || value.fast_mode === null ? false : value.fast_mode,
+  };
+  if (device) route.agentDeviceId = device;
+  if (group) route.modelGroup = group;
+  if (!prFollowModelFrom({ route: route })) throw invalid();
+  // 原样写回当前值不算重新选择,来源暂时离线也不该挡住对其他项的修改。
+  if (current && sameFollowModel(current, { route: route })) return current;
+
+  var readCatalog = async function (path) {
+    try {
+      var res = await fetch(path);
+      var data = res && res.ok !== false ? await res.json() : null;
+      return data && Array.isArray(data.models) ? data : null;
+    } catch (e) { return null; }
+  };
+  var groupKnown = false;
+  if (group) {
+    var local = await readCatalog('/agent-models');
+    if (!local) throw agentSettingError('MODEL_CATALOG_UNAVAILABLE', t('agentSettingsModelUnverified'));
+    groupKnown = Array.isArray(local.modelGroups) && local.modelGroups.some(function (g) { return g && g.id === group; });
+    // src: 是选择器给合并来源的内部编号,不在路由列表里,只能靠下面的具体模型核对。
+    if (!groupKnown && group.indexOf('src:') !== 0) {
+      throw agentSettingError('MODEL_GROUP_NOT_FOUND', t('agentSettingsGroupMissing', { group: group }));
+    }
+  }
+  var catalog = await readCatalog(device ? '/agent-models?agent_device_id=' + encodeURIComponent(device) : '/agent-models');
+  if (!catalog && !groupKnown) throw agentSettingError('MODEL_CATALOG_UNAVAILABLE', t('agentSettingsModelUnverified'));
+  var hit = catalog && catalog.models.find(function (m) {
+    return m && m.id === route.model && m.providerId === route.providerId && (m.agent === undefined || m.agent === kind);
+  });
+  if (!hit && !groupKnown) {
+    throw agentSettingError('MODEL_NOT_OFFERED', t('agentSettingsModelMissing', { model: route.model, provider: route.providerId }));
+  }
+  if (hit && !route.effort && typeof hit.defaultEffort === 'string') route.effort = hit.defaultEffort;
+  if (hit && route.effort && Array.isArray(hit.efforts) && hit.efforts.length && hit.efforts.indexOf(route.effort) < 0) {
+    throw agentSettingError('SETTING_VALUE_INVALID', t('required', { fields: field + '.effort (' + hit.efforts.join('|') + ')' }));
+  }
+  return resolveFollowModelValue(route);
+}
+
+/** 只收本项声明过的字段;repos 的值为 null 表示清掉该仓库的全部单独设置。 */
+function agentSettingPatchShape(value, defaultFields, repoFields) {
+  var bad = function (fields) { return agentSettingError('SETTING_VALUE_INVALID', t('required', { fields: fields })); };
+  var only = function (record, allowed) { return Object.keys(record).every(function (k) { return allowed.indexOf(k) >= 0; }); };
+  if (!isPlainRecord(value) || !only(value, ['defaults', 'repos']) || !Object.keys(value).length) throw bad('value ({defaults?, repos?})');
+  var defaults = value.defaults === undefined ? {} : value.defaults;
+  if (!isPlainRecord(defaults) || !only(defaults, defaultFields)) throw bad('defaults {' + defaultFields.join(', ') + '}');
+  var rawRepos = value.repos === undefined ? {} : value.repos;
+  if (!isPlainRecord(rawRepos)) throw bad('repos {"owner/repo": {...}}');
+  var repos = {};
+  Object.keys(rawRepos).forEach(function (name) {
+    var repo = name.trim().toLowerCase();
+    var fields = rawRepos[name];
+    if (!PR_REPO_RE.test(repo) || hasOwnKey(repos, repo)) throw bad('repos {"owner/repo": {...}}');
+    if (fields !== null && (!isPlainRecord(fields) || !only(fields, repoFields))) throw bad('repos["' + repo + '"] {' + repoFields.join(', ') + '}');
+    repos[repo] = fields;
+  });
+  return { defaults: defaults, repos: repos };
+}
+
+function agentBool(value, field) {
+  if (typeof value !== 'boolean') throw agentSettingError('SETTING_VALUE_INVALID', t('required', { fields: field + ' (boolean)' }));
+  return value;
+}
+
+function dropRepoOverride(next, repo, key) {
+  var ov = next.repoOverrides && next.repoOverrides[repo];
+  if (!ov) return;
+  delete ov[key];
+  if (Object.keys(ov).length === 0) delete next.repoOverrides[repo];
+}
+
+/** 把补丁解析成一组改动函数:预演和真正落盘用同一组,结果必然一致。 */
+async function agentPrSettingsChanges(patch, settings, now) {
+  var changes = [];
+  var modelScopes = [];
+  var readyValue = function (value, field) {
+    if (typeof value !== 'string' || !PR_READY_ACTIONS[value]) {
+      throw agentSettingError('SETTING_VALUE_INVALID', t('required', { fields: field + ' ("notify"|"silent"|"merge")' }));
+    }
+    return value;
+  };
+  var d = patch.defaults;
+  Object.keys(AGENT_PR_BOOLS).forEach(function (field) {
+    if (!hasOwnKey(d, field)) return;
+    var on = agentBool(d[field], 'defaults.' + field);
+    changes.push(function (next) { next[AGENT_PR_BOOLS[field]] = on; });
+  });
+  if (hasOwnKey(d, 'ci_retry_repush')) {
+    var retry = agentBool(d.ci_retry_repush, 'defaults.ci_retry_repush');
+    changes.push(function (next) { next.ciRetryRepush = retry; });
+  }
+  if (hasOwnKey(d, 'ready_action')) {
+    var globalReady = readyValue(d.ready_action, 'defaults.ready_action');
+    changes.push(function (next) {
+      if (prGlobalReadyAction(next) === globalReady) return;
+      if (globalReady === 'merge') throw agentNeedsUser('ready_action');
+      next.autoMergeGlobal = null;
+      next.readyAction = globalReady;
+    });
+  }
+  if (hasOwnKey(d, 'follow_model')) {
+    var globalModel = await agentModelRoute(d.follow_model, settings.followModel, 'defaults.follow_model');
+    if (!sameFollowModel(globalModel, settings.followModel)) modelScopes.push('');
+    changes.push(function (next) {
+      next.followModel = globalModel;
+      if (globalModel) next.lastFollowModel = globalModel;
+    });
+  }
+  var repoNames = Object.keys(patch.repos);
+  for (var i = 0; i < repoNames.length; i++) {
+    await (async function (repo, fields) {
+      var prev = (settings.repoOverrides && settings.repoOverrides[repo]) || {};
+      if (fields === null) {
+        if (hasOwnKey(prev, 'followModel')) modelScopes.push(repo);
+        changes.push(function (next) { if (next.repoOverrides) delete next.repoOverrides[repo]; });
+        return;
+      }
+      Object.keys(AGENT_PR_BOOLS).forEach(function (field) {
+        if (!hasOwnKey(fields, field)) return;
+        var key = AGENT_PR_BOOLS[field];
+        if (fields[field] === AGENT_INHERIT) { changes.push(function (next) { dropRepoOverride(next, repo, key); }); return; }
+        var on = agentBool(fields[field], 'repos["' + repo + '"].' + field);
+        changes.push(function (next) { setRepoOverrideKey(next, repo, key, on); });
+      });
+      if (hasOwnKey(fields, 'ready_action')) {
+        var ready = fields.ready_action === AGENT_INHERIT ? null : readyValue(fields.ready_action, 'repos["' + repo + '"].ready_action');
+        changes.push(function (next) {
+          var entry = next.repoOverrides && next.repoOverrides[repo] && next.repoOverrides[repo].autoMerge;
+          if (ready && prRepoEntryReadyAction(entry) === ready) return;
+          if (!ready || ready === prGlobalReadyAction(next)) { dropRepoOverride(next, repo, 'autoMerge'); return; }
+          // 授权记录(谁、何时同意)只能来自用户本人的确认,这里从不代为生成。
+          if (ready === 'merge') throw agentNeedsUser(repo + ' ready_action');
+          next.repoOverrides = next.repoOverrides || {};
+          next.repoOverrides[repo] = next.repoOverrides[repo] || {};
+          next.repoOverrides[repo].autoMerge = { enabled: false, readyAction: ready, authorizedAt: now, updatedAt: now };
+        });
+      }
+      if (hasOwnKey(fields, 'follow_model')) {
+        var prevModel = hasOwnKey(prev, 'followModel') ? prev.followModel : settings.followModel;
+        if (fields.follow_model === AGENT_INHERIT) {
+          changes.push(function (next) { dropRepoOverride(next, repo, 'followModel'); });
+        } else {
+          var model = await agentModelRoute(fields.follow_model, prevModel, 'repos["' + repo + '"].follow_model');
+          changes.push(function (next) {
+            setRepoOverrideKey(next, repo, 'followModel', model);
+            if (model) next.lastFollowModel = model;
+          });
+        }
+        modelScopes.push(repo);
+      }
+    })(repoNames[i], patch.repos[repoNames[i]]);
+  }
+  return { apply: function (next) { changes.forEach(function (change) { change(next); }); }, modelScopes: modelScopes };
+}
+
+/** 任何范围从「不自动合并」变成「自动合并」,或打开改写提交重推,都需要用户本人在界面确认。 */
+function agentPrWideningScope(before, after) {
+  if (after.ciRetryRepush && !before.ciRetryRepush) return 'ci_retry_repush';
+  if (prGlobalReadyAction(after) === 'merge' && prGlobalReadyAction(before) !== 'merge') return 'ready_action';
+  var action = function (settings, repo) {
+    var ov = settings.repoOverrides && settings.repoOverrides[repo];
+    return prRepoEntryReadyAction(ov && ov.autoMerge) || prGlobalReadyAction(settings);
+  };
+  var repos = Object.keys(Object.assign({}, before.repoOverrides, after.repoOverrides));
+  var widened = repos.find(function (repo) { return action(after, repo) === 'merge' && action(before, repo) !== 'merge'; });
+  return widened ? widened + ' ready_action' : '';
+}
+
+/** 自动合并策略另有一份给后台检查读取,设置落盘前先同步;返回需要同步的步骤。 */
+function agentPrPolicySteps(before, after, now) {
+  var steps = [];
+  var globalAfter = prGlobalReadyAction(after);
+  if (globalAfter !== prGlobalReadyAction(before)) {
+    steps.push({
+      params: globalAfter === 'silent' ? { op: 'silent-global', authorizedAt: now } : { op: 'clear-global' },
+      undo: function () { return restoreGlobalReadyPolicy(before); },
+    });
+  }
+  var entryAction = function (settings, repo) {
+    var ov = settings.repoOverrides && settings.repoOverrides[repo];
+    return prRepoEntryReadyAction(ov && ov.autoMerge);
+  };
+  Object.keys(Object.assign({}, before.repoOverrides, after.repoOverrides)).forEach(function (repo) {
+    var target = entryAction(after, repo);
+    if (target === entryAction(before, repo)) return;
+    steps.push({
+      params: target === null ? { op: 'clear-repo', repo: repo }
+        : { op: target === 'silent' ? 'silent-repo' : 'deny-repo', repo: repo, authorizedAt: now },
+      undo: function () { return restoreRepoReadyPolicy(repo, before); },
+    });
+  });
+  return steps;
+}
+
+/** 在 /kv 事务里再核对一次版本并推进写入序号。 */
+function agentRevisionGuard(section, read, revision) {
+  return function (kv) {
+    var count = agentRevisionCount(kv[section]);
+    if (agentSettingRevision(read(kv), count) !== revision) throw agentSettingError('SETTING_REVISION_CHANGED', t('agentSettingsChanged'));
+    kv[section] = Object.assign({}, isPlainRecord(kv[section]) ? kv[section] : {}, { agentRevision: count + 1 });
+  };
+}
+
+var AGENT_SETTINGS = {
+  pr_follow: {
+    section: 'prCard',
+    read: function (kv) { return agentPrSettingsValue(prSettingsFrom(kv)); },
+    enqueue: function (fn, write) { return enqueuePr(fn, write ? 'settings-write' : 'settings-read'); },
+    update: async function (value, kv, guard) {
+      var now = Date.now();
+      var before = prSettingsFrom(kv);
+      var patch = agentSettingPatchShape(value,
+        Object.keys(AGENT_PR_BOOLS).concat(['ready_action', 'ci_retry_repush', 'follow_model']),
+        Object.keys(AGENT_PR_BOOLS).concat(['ready_action', 'follow_model']));
+      var plan = await agentPrSettingsChanges(patch, before, now);
+      var after = prSettingsFrom(kv);
+      plan.apply(after);
+      var widened = agentPrWideningScope(before, after);
+      if (widened) throw agentNeedsUser(widened);
+      var steps = agentPrPolicySteps(before, after, now);
+      if (steps.length && !hasCardScheduler()) throw agentSettingError('SETTING_UPDATE_FAILED', t('prAutoMergeFailed'));
+      var started = [];
+      var undo = async function () {
+        for (var u = started.length - 1; u >= 0; u--) await started[u].undo().catch(function () {});
+      };
+      for (var i = 0; i < steps.length; i++) {
+        started.push(steps[i]);
+        var synced = await syncCardAutoMergePolicy(steps[i].params);
+        if (!synced.ok) {
+          await undo();
+          throw agentSettingError('SETTING_UPDATE_FAILED', t('prAutoMergeFailed'));
+        }
+      }
+      var saved;
+      try { saved = await writePrSettings(plan.apply, guard); }
+      catch (e) { await undo(); throw e; }
+      if (plan.modelScopes.length) {
+        var onlyRepo = plan.modelScopes.length === 1 ? plan.modelScopes[0] : '';
+        await syncLiveFollowModelSchedules(null, saved, onlyRepo ? { repo: onlyRepo } : {});
+      }
+    },
+  },
+  actions_card: {
+    section: 'actionsCard',
+    read: function (kv) { return agentActionsSettingsValue(actionsSettingsFrom(kv)); },
+    enqueue: function (fn) { return enqueueActions(fn); },
+    update: async function (value, kv, guard) {
+      var before = actionsSettingsFrom(kv);
+      var fields = Object.keys(AGENT_ACTIONS_BOOLS).concat(['notify_rule', 'notify_model']);
+      var patch = agentSettingPatchShape(value, fields, fields);
+      var changes = [];
+      var modelScopes = [];
+      var ruleValue = function (rule, field) {
+        if (typeof rule !== 'string' || !ACTIONS_NOTIFY_RULES[rule]) {
+          throw agentSettingError('SETTING_VALUE_INVALID', t('required', { fields: field + ' ("' + Object.keys(ACTIONS_NOTIFY_RULES).join('"|"') + '")' }));
+        }
+        return rule;
+      };
+      var scopes = [''].concat(Object.keys(patch.repos));
+      for (var i = 0; i < scopes.length; i++) {
+        await (async function (repo) {
+          var src = repo ? patch.repos[repo] : patch.defaults;
+          var label = repo ? 'repos["' + repo + '"].' : 'defaults.';
+          var prev = (repo && before.repoOverrides[repo]) || {};
+          if (src === null) {
+            if (hasOwnKey(prev, 'notifyModel')) modelScopes.push(repo);
+            changes.push(function (next) { delete next.repoOverrides[repo]; });
+            return;
+          }
+          var put = function (key, v) {
+            changes.push(function (next) {
+              if (!repo) next[key] = v;
+              else if (v === AGENT_INHERIT) dropRepoOverride(next, repo, key);
+              else setActionsRepoOverrideKey(next, repo, key, v);
+            });
+          };
+          Object.keys(AGENT_ACTIONS_BOOLS).forEach(function (field) {
+            if (!hasOwnKey(src, field)) return;
+            put(AGENT_ACTIONS_BOOLS[field], repo && src[field] === AGENT_INHERIT ? AGENT_INHERIT : agentBool(src[field], label + field));
+          });
+          if (hasOwnKey(src, 'notify_rule')) {
+            put('notifyRule', repo && src.notify_rule === AGENT_INHERIT ? AGENT_INHERIT : ruleValue(src.notify_rule, label + 'notify_rule'));
+          }
+          if (hasOwnKey(src, 'notify_model')) {
+            var current = hasOwnKey(prev, 'notifyModel') ? prev.notifyModel : before.notifyModel;
+            var model = repo && src.notify_model === AGENT_INHERIT ? AGENT_INHERIT : await agentModelRoute(src.notify_model, current, label + 'notify_model');
+            put('notifyModel', model);
+            if (model && model !== AGENT_INHERIT) changes.push(function (next) { next.lastNotifyModel = model; });
+            if (repo || !sameFollowModel(model, before.notifyModel)) modelScopes.push(repo);
+          }
+        })(scopes[i]);
+      }
+      var saved = await writeActionsSettings(function (next) { changes.forEach(function (change) { change(next); }); }, guard);
+      if (modelScopes.length) {
+        var onlyRepo = modelScopes.length === 1 ? modelScopes[0] : '';
+        await syncLiveActionsModelSchedules(null, saved, onlyRepo ? { repo: onlyRepo } : {});
+      }
+    },
+  },
+};
+
+function agentSettingSnapshot(setting, kv) {
+  var value = setting.read(kv);
+  return { value: value, revision: agentSettingRevision(value, agentRevisionCount(kv[setting.section])) };
+}
+
+async function readAgentSetting(args) {
+  await ensureLocale();
+  var key = args && args.key;
+  if (typeof key !== 'string' || !hasOwnKey(AGENT_SETTINGS, key)) return fail(t('required', { fields: 'key (' + Object.keys(AGENT_SETTINGS).join('|') + ')' }));
+  var setting = AGENT_SETTINGS[key];
+  return setting.enqueue(async function () {
+    var kv;
+    try { kv = await readKv(); } catch (e) { return fail(t('prSettingsReadFailed')); }
+    return { ok: true, result: agentSettingSnapshot(setting, kv) };
+  }, false);
+}
+
+async function updateAgentSetting(args) {
+  await ensureLocale();
+  var a = isPlainRecord(args) ? args : {};
+  if (typeof a.key !== 'string' || !hasOwnKey(AGENT_SETTINGS, a.key)) return fail(t('required', { fields: 'key (' + Object.keys(AGENT_SETTINGS).join('|') + ')' }));
+  if (typeof a.revision !== 'string' || !a.revision) return fail(t('required', { fields: 'revision' }));
+  var setting = AGENT_SETTINGS[a.key];
+  return setting.enqueue(async function () {
+    var kv;
+    try { kv = await readKv(); } catch (e) { return fail(t('prSettingsReadFailed')); }
+    var refused = function (err) {
+      return { ok: true, result: { ok: false, errorCode: err.agentCode, message: err.message } };
+    };
+    if (agentSettingSnapshot(setting, kv).revision !== a.revision) {
+      return refused(agentSettingError('SETTING_REVISION_CHANGED', t('agentSettingsChanged')));
+    }
+    var committed = null;
+    var guard = agentRevisionGuard(setting.section, setting.read, a.revision);
+    try {
+      await setting.update(a.value, kv, function (fresh) {
+        guard(fresh);
+        committed = fresh;
+      });
+    } catch (e) {
+      if (e && e.agentCode) return refused(e);
+      return fail(t('prSettingFailed'));
+    }
+    return { ok: true, result: Object.assign({ ok: true }, agentSettingSnapshot(setting, committed)) };
+  }, true);
+}
+
 /* ── 设置页测试连接(BroadcastChannel;settings.js 先 /wake 再广播) ── */
 
 var bc = new BroadcastChannel('cindy-github');
@@ -15289,6 +15761,10 @@ cindy.onHostMessage(async function (msg) {
       r = await callTool(msg.args || {}, msg.callId);
     } else if (msg.tool === 'set_pr_follow_settings') {
       r = await setPrFollowSettings(msg.args || {});
+    } else if (msg.tool === 'read_settings') {
+      r = await readAgentSetting(msg.args || {});
+    } else if (msg.tool === 'update_settings') {
+      r = await updateAgentSetting(msg.args || {});
     } else if (msg.tool === 'pr_follow_settings') {
       var settings = await enqueuePr(readPrSettings, 'settings-read');
       r = settings.unreadable

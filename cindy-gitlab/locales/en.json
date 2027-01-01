@@ -9,6 +9,12 @@
     "call_tool": {
       "description": "Run a GitLab operation returned by list_tools, passing args according to its parameter schema. Project operations require project_path such as group/subgroup/project, which may be derived from git remote get-url origin. With multiple instances, set instance to a connection ID or instance URL; omission uses the default connection. Avatar and _links fields are removed by default; set raw=true for original JSON. Results over 50KB are truncated inline rather than written to the session work directory automatically; pass out_file explicitly to save the full JSON. Repository archive downloads require top-level save_dir in ghost_call. upload_project_file requires user media in top-level attachments."
     },
+    "read_settings": {
+      "description": "Read the MR follow-up settings an agent can manage; returns value and revision: auto-follow, auto-rename, auto-archive and follow model. value.defaults holds the global defaults; value.repos lists only project-specific settings."
+    },
+    "update_settings": {
+      "description": "Change settings returned by read_settings, using the same save path as the settings page. Put only the changes in value: {defaults?:{…}, repos?:{\"group/project\":{…}}}; \"inherit\" returns a project field to the global default, and null clears every setting of that project. Pass back the latest revision; on a conflict, read again. A model change is first checked against the selected location and then applied to active follow-ups."
+    },
     "mr_card": {
       "description": "Show an MR card in Cindy. Before publishing, pass project_path, head and base (optional commits/files). After publishing, pass published=true, mr and existing card_id; omit published when viewing. On supported hosts, if auto-follow is enabled, a published non-draft MR (or a draft published here turning ready) auto-follows; following=false never suppresses it. With follow_state, the card owns follow-up—do not create another schedule (active=running, paused=paused, stopped=ended, failed=setup failed, unverified=unconfirmed). On older hosts, use todo only when follow_state is absent; before creating a schedule yourself, pass claim_follow=true and require follow_claimed=true. existing_task points to the task already responsible; the card link only navigates. Report only verified renamed and following. Refresh via card_id and use to_latest when notifying."
     },

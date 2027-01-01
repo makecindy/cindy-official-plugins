@@ -6,7 +6,7 @@
   "description": "在 Cindy 中管理 GitHub 仓库、Issues、PR 和 Actions。提交 PR 时显示交互卡片，帮你发出 PR，并自动跟进 CI 和评审直到合并。默认使用本机 GitHub 登录，支持 github.com。",
   "whenToUse": "用于 github.com 仓库和链接，可查看或管理 Issue、PR、评审、分支、提交、文件、Actions 和 Release。跨仓贡献简报用 search 下的 get_contribution_brief，只读且不跟进。提交或跟进 PR 用 PR 卡；发版、发布、部署这类 GitHub Actions 运行用 Actions 进度卡查看或开启状态通知。GitLab 项目用 GitLab。",
   "version": "1.7.4",
-  "releaseNotes": "PR 自动跟进的发布授权提示和技能说明现已明确包含基于事实回复评审意见及标记已处理或已过时线程为已解决，避免后台跟进时重复询问授权。",
+  "releaseNotes": "可以直接让 Agent 改 PR 跟进和 Actions 通知的设置，例如“把跟进模型换成某条智能路由”，已开启的跟进会一起更新。所选位置用不了的模型会当场说明，不再等到后台运行才失败。开启自动合并和改写提交重推仍由你在设置页确认。",
   "locales": {
     "en": "locales/en.json",
     "zh-CN": "locales/zh-CN.json",
@@ -280,6 +280,68 @@
       }
     },
     {
+      "name": "read_settings",
+      "description": "读取本插件可由 Agent 管理的设置，返回 value 与 revision。key=pr_follow：自动跟进、自动改名、自动归档、独立跟进、就绪时动作、CI 重推、跟进模型；key=actions_card：进度卡开关、自动开启状态通知、通知规则、通知模型。value.defaults 是全局默认，value.repos 只列各仓库的单独设置。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "enum": [
+              "pr_follow",
+              "actions_card"
+            ],
+            "description": "设置分组"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "update_settings",
+      "approval": "each-call",
+      "description": "修改 read_settings 返回的设置，与设置页共用保存路径。value 只写要改的项：{defaults?:{…}, repos?:{\"owner/repo\":{…}}}；仓库项写 \"inherit\" 恢复跟随全局，整个仓库写 null 清掉全部单独设置。revision 原样传回最近一次读取的值，冲突时重新读取。改模型会先核对所选位置确实提供，并同步到已开启的跟进。开启自动合并（ready_action=merge）和 ci_retry_repush 需要用户本人在设置页确认，可读可关闭。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "enum": [
+              "pr_follow",
+              "actions_card"
+            ],
+            "description": "设置分组"
+          },
+          "value": {
+            "type": "object",
+            "description": "只含要改的项。pr_follow 字段：auto_follow、auto_rename、auto_archive、independent_follow（boolean），ready_action（notify|silent|merge），follow_model，以及仅限 defaults 的 ci_retry_repush。actions_card 字段：card_enabled、auto_notify（boolean），notify_rule（exceptions|final），notify_model。模型为 null（跟随任务）或 {model_agent_kind: claude-code|codex|pi|acp, provider_id, model, effort?, fast_mode?, agent_device_id?, model_group?}；agent_device_id 省略 = 本机，model_group 是智能路由 id，仍需给出其中一个具体模型。",
+            "properties": {
+              "defaults": {
+                "type": "object"
+              },
+              "repos": {
+                "type": "object"
+              }
+            },
+            "additionalProperties": false
+          },
+          "revision": {
+            "type": "string",
+            "description": "read_settings 返回的 revision"
+          }
+        },
+        "required": [
+          "key",
+          "value",
+          "revision"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "actions_card",
       "description": "用户贴运行链接，或要求查看、开启状态通知时，调用本工具展示原生 Actions 进度卡，成功或失败都一样。发版、发布、部署或上线运行（含助手替用户触发的）可按需要开卡；测试、lint、PR 检查等检查类运行，除非用户要求，否则不开卡，PR 检查用 PR 卡。本轮内短暂等待可直接查询。助手替用户触发发版或部署、但用户未明确要求通知时，传 triggered=true 并省略 follow，由插件按用户「发版/部署时自动开启状态通知」设置（默认关闭）决定是否订阅；仅在用户明确要求后台通知时对唯一确认的运行传 follow=true；不要用自写脚本或另建定时任务轮询。若返回 card_disabled=true，说明用户已关闭进度卡，请直接用简短文字汇报状态与链接，不要再次调用。用 run_url 或 repo 和 run_id 打开，用 card_id 刷新。follow_rule 可选异常与结果、仅最终结果或本地自定义规则。仅在 follow_state=active 时报告已开启通知；状态通知只读，不启动或重跑工作流。",
       "parameters": {
@@ -328,6 +390,20 @@
     }
   ],
   "subscribe": { "hooks": ["will-schedule-run"] },
+  "agentSettings": [
+    {
+      "key": "pr_follow",
+      "scope": "device",
+      "readTool": "read_settings",
+      "updateTool": "update_settings"
+    },
+    {
+      "key": "actions_card",
+      "scope": "device",
+      "readTool": "read_settings",
+      "updateTool": "update_settings"
+    }
+  ],
   "sessionContext": true,
   "node": {
     "entry": "node/follow.cjs",
