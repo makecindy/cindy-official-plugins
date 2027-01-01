@@ -60,3 +60,5 @@ import './baguette/live-screen.test.cjs';
 import './baguette/gesture-projection.test.cjs';
 
 import './baguette/device-lifecycle.test.cjs';
+import './baguette/audio-concurrency-cleanup.test.cjs';
+import './baguette/adb-shared-server.test.cjs';
