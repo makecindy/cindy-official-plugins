@@ -967,7 +967,9 @@ test('game_stats：随包 CLI 读作者自己作品的数据和最新评论；�
     const api = `http://127.0.0.1:${server.address().port}/api/xd/`;
     const r = await worker.request('game/stats', { workdir: tmp, server: api, game: 'u-abcdefghjk', days: 30, limit: 1 });
     assert.equal(r.ok, true, JSON.stringify(r));
-    assert.deepEqual({ op: bodies[0].op, game: bodies[0].game, days: bodies[0].days, limit: bodies[0].limit }, { op: 'open.game.stats', game: 'u-abcdefghjk', days: 30, limit: 1 });
+    const statsReq = bodies.find(b => b.op === 'open.game.stats');
+    assert.ok(statsReq, 'expected open.game.stats request');
+    assert.deepEqual({ op: statsReq.op, game: statsReq.game, days: statsReq.days, limit: statsReq.limit }, { op: 'open.game.stats', game: 'u-abcdefghjk', days: 30, limit: 1 });
     assert.equal(r.games[0].title, '海风打砖块');
     assert.equal(r.games[0].takeovers, 4);
     assert.deepEqual(r.comments.map(c => [c.nickname, c.body, c.title]), [['小明', '第二关太难了', '海风打砖块']]);
@@ -978,7 +980,8 @@ test('game_stats：随包 CLI 读作者自己作品的数据和最新评论；�
     for (const platform of scopes) {
       const one = await worker.request('game/stats', { workdir: tmp, server: api, game: 'u-abcdefghjk', platform });
       assert.equal(one.ok, true, JSON.stringify(one));
-      assert.equal(bodies.at(-1).platform, platform === 'all' ? undefined : platform);
+      const lastStats = bodies.filter(b => b.op === 'open.game.stats').at(-1);
+      assert.equal(lastStats.platform, platform === 'all' ? undefined : platform);
       assert.equal(one.platform, platform);
       assert.deepEqual([one.totals.byPlace, one.games[0].byPlace], [byPlace, byPlace]);
     }
@@ -4357,6 +4360,26 @@ test('Studio、命令行和新项目显示同一份创作与发布指南', async
     const referenceGuide = JSON.parse(execFileSync(process.execPath, [cli, 'guide', 'reference', '--json'], { cwd: tmp })).guide;
     assert.match(referenceGuide, /window\.xdPreview\?\.panel/);
     assert.match(referenceGuide, /`devModel`.*Required on publish and update[\s\S]*`modelCredits`.*Optional/);
+    const sdkGuide = JSON.parse(execFileSync(process.execPath, [cli, 'guide', 'sdk', '--json'], { cwd: tmp })).guide;
+    assert.match(sdkGuide, /"unit": "durationSec"/);
+    assert.match(sdkGuide, /`fields`, `xd-play\.js` 1\.10/);
+    assert.match(sdkGuide, /not in `durationMs`, `durationSec` or `fields`/);
+    const sdkRes = JSON.parse(execFileSync(process.execPath, [cli, 'sdk', 'demo', '--json'], { cwd: tmp }));
+    assert.equal(sdkRes.version, '1.10.0');
+    const gameJsonPath = path.join(tmp, 'demo', 'game.json');
+    const gameJson = JSON.parse(fs.readFileSync(gameJsonPath, 'utf8'));
+    gameJson.leaderboards = [{
+      id: 'campaign', name: 'Campaign', rulesVersion: 1, fields: [
+        { id: 'stages', unit: 'count', unitLabel: 'stages', order: 'desc', max: 99 },
+        { id: 'stars', unit: 'count', unitLabel: '★', order: 'desc', max: 297 },
+        { id: 'time', unit: 'durationSec', order: 'asc', min: 1, max: 3600 },
+      ],
+    }];
+    fs.writeFileSync(gameJsonPath, JSON.stringify(gameJson, null, 2));
+    const checkComposite = JSON.parse(spawnSync(process.execPath, [cli, 'check', 'demo', '--json'], { cwd: tmp, encoding: 'utf8' }).stdout);
+    assert.equal(checkComposite.issues.filter(i => i.id.startsWith('play.') && i.id !== 'play.sdk_missing').length, 0, JSON.stringify(checkComposite.issues));
+    assert.equal(checkComposite.play?.features?.leaderboards?.[0]?.fields?.length, 3);
+    assert.equal(checkComposite.play?.features?.leaderboards?.[0]?.fields?.[2]?.unit, 'durationSec');
     const agentsMd = fs.readFileSync(path.join(tmp, 'demo/AGENTS.md'), 'utf8');
     assert.match(agentsMd, /taptap-play guide/);
     assert.equal(guide, JSON.parse(execFileSync(process.execPath, [cli, 'guide', '--json'], { cwd: tmp })).guide);

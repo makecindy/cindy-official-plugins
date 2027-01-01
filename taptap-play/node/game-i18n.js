@@ -49,6 +49,7 @@
     var base = parts[0];
 
     if (base === 'zh') {
+      if (parts.indexOf('hans') >= 0) return ['zh-CN'];
       if (parts.indexOf('tw') >= 0 || parts.indexOf('hk') >= 0 || parts.indexOf('mo') >= 0 || parts.indexOf('hant') >= 0) {
         return ['zh-TW', 'en'];
       }
