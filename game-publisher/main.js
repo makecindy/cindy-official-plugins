@@ -235,7 +235,7 @@ async function ask({ session, platform, task, issues, selection }, reqId) {
   if (['insights','comments'].includes(task) && selection && ['taptap','bilibili','xiaohongshu','douyin','itch'].includes(platform)) {
     const args = { platform };
     if (/^[a-z0-9][a-z0-9_-]{0,119}$/i.test(selection.workId || '')) args.workId = String(selection.workId);
-    if (platform !== 'itch' && [1,7,30,90].includes(selection.days)) args.days = selection.days;
+    if ([1,7,30,90].includes(selection.days)) args.days = selection.days;
     text += '\n本页查询参数 ' + JSON.stringify(args);
   }
   const sent = await cindy.targets.send({ target: { kind: 'task', id: session }, requestKey: `ask-${reqId}`, text });

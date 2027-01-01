@@ -130,13 +130,15 @@ test('imports scoped to session, project and platform, malformed replacement is 
   assert.equal(runs.length,0);
 });
 
-function host(stats, fetch) {
+function host(stats, fetch, sent = []) {
   const cindy={ onHostMessage(){},send(){},request:async()=>({ok:true,context:{locale:'zh-CN'}}),fetch,
+    targets:{send:async payload=>{sent.push(payload);return {accepted:true};}},
     node:{request:async ({method,params})=>{
+      if (method === 'prompt') return {ok:true,result:{ok:true,value:{text:'prompt'}}};
       assert.equal(method,'data');
       return {ok:true,result:{ok:true,value:await stats.read(params.session,params)}};
     }}};
-  return vm.runInNewContext(read('main.js')+'\n;({tool,handle,playerData})',{
+  return vm.runInNewContext(read('main.js')+'\n;({tool,handle,playerData,ask})',{
     cindy,crypto:require('node:crypto'),BroadcastChannel:class {postMessage(){}},setTimeout(){},URL,
   });
 }
@@ -148,7 +150,8 @@ test('itch.io uses manual daily report import with views, downloads and purchase
     consoleUrl: id === 'itch' ? 'https://itch.io/dashboard' : 'https://example.test/',
   });
   let fetched = false;
-  const h = host(stats, async () => { fetched = true; return { ok: true, status: 200, body: '{}' }; });
+  const sent = [];
+  const h = host(stats, async () => { fetched = true; return { ok: true, status: 200, body: '{}' }; }, sent);
   const empty = await h.handle('data', { session: 'a', platform: 'itch' });
   assert.equal(empty.state, 'external');
   assert.equal(empty.supportsImport, true);
@@ -181,6 +184,11 @@ test('itch.io uses manual daily report import with views, downloads and purchase
   await assert.rejects(h.playerData({ session: 'a', platform: 'itch', workId: 'maker/demo' }));
   await assert.rejects(h.playerData({ session: 'a', platform: 'itch', listWorks: true }));
   await assert.rejects(h.playerData({ session: 'a', platform: 'itch', demo: true }));
+
+  await h.ask({ session: 'a', platform: 'itch', task: 'insights', selection: { days: 30 } }, 'r1');
+  await h.ask({ session: 'a', platform: 'itch', task: 'insights', selection: { days: 1 } }, 'r2');
+  assert.match(sent[0].text, /\{"platform":"itch","days":30\}/);
+  assert.match(sent[1].text, /\{"platform":"itch","days":1\}/);
 
   stats.report('a', { platform: 'itch', gameKey: game.key, clear: true });
   assert.equal((await h.handle('data', { session: 'a', platform: 'itch' })).state, 'external');
