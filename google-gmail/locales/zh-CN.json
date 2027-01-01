@@ -7,7 +7,7 @@
       "description": "只读读取 Gmail 网页邮件链接（含 authuser 绑定账号）用于 Cindy 原生阅读，返回正文、附件及同一会话的邮件摘要。默认不标记已读；仅在用户明确打开或要求标记已读时传 markRead:true，只标记当前这封，返回 markReadResult.execution（not_executed/executed/unknown），unknown 时先查邮箱，不要盲目重试。不修改草稿、不发送。回答中附带绑定账号的链接。"
     },
     "gmail": {
-      "description": "搜索、阅读、整理 Gmail 邮件，下载附件，以及起草、回复、转发和发送草稿。写信和回复用 draft、reply_all（回复所有人，默认）、reply（仅回复发件人）或 forward 创建草稿，自动附带原邮件引用并在 Cindy 展示可编辑草稿卡；get_draft/update_draft/delete_draft 查看、修改、删除草稿，send_draft 经 10 秒撤销倒计时发送最新卡片内容。用户确认收件人和内容后才发送；写操作结果未知时先查邮箱，不要重复执行。read/read_thread 不标记已读；回答中引用返回的 url 链接。"
+      "description": "搜索、阅读、整理 Gmail 邮件，下载附件，以及起草、回复、转发和发送草稿。写信和回复用 draft、reply_all（回复所有人，默认）、reply（仅回复发件人）或 forward 创建草稿，自动附带原邮件引用并在 Cindy 展示可编辑草稿卡；get_draft/update_draft/delete_draft 查看、修改、删除草稿，send_draft 经 10 秒撤销倒计时发送最新卡片内容。用户确认收件人和内容后才发送；写操作结果未知时先查邮箱，不要重复执行。read/read_thread 不标记已读；回答中引用返回的 url 链接。工作目录外的表格等非媒体文件通过 ghost_call 顶层 attachments 交接，不要填入 attachment_paths。update_draft 追加时省略 attachment_paths。"
     },
     "gmail_accounts": {
       "description": "列出已连接的 Gmail 账号（含稳定 id、邮箱、用户备注名和授权状态）。按备注名和邮箱匹配用户指代的账号；不明确时先确认。向其他工具传入稳定 id；备注名仅作标签，不构成授权。"

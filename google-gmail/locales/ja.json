@@ -7,7 +7,7 @@
       "description": "authuser でアカウントを指定した Gmail リンクを Cindy のネイティブ表示用に読み取り専用で取得し、本文・添付ファイル・スレッド概要を返します。既定では既読にせず、ユーザーが明示的に開いた場合または既読化を求めた場合のみ markRead:true を指定してください。unknown の結果はまずメールボックスで確認し、むやみに再試行しないでください。回答にはアカウント付きのリンクを含めてください。"
     },
     "gmail": {
-      "description": "Gmail の検索・閲覧・整理、添付ファイルの保存、下書きの作成・返信・転送・送信を行います。作成と返信は draft、reply_all（全員へ返信・既定）、reply（送信者のみ）、forward で下書きを作り、返信には自動で元のメールを引用して Cindy の編集可能な下書きカードを表示します。get_draft/update_draft/delete_draft で操作し、ユーザー確認後に send_draft（10 秒の取り消し猶予）で送信します。書き込み結果が unknown の場合は先に Gmail を確認してください。read/read_thread は既読にしません。"
+      "description": "Gmail の検索・閲覧・整理、添付ファイルの保存、下書きの作成・返信・転送・送信を行います。作成と返信は draft、reply_all（全員へ返信・既定）、reply（送信者のみ）、forward で下書きを作り、返信には自動で元のメールを引用して Cindy の編集可能な下書きカードを表示します。get_draft/update_draft/delete_draft で操作し、ユーザー確認後に send_draft（10 秒の取り消し猶予）で送信します。書き込み結果が unknown の場合は先に Gmail を確認してください。read/read_thread は既読にしません。作業ディレクトリ外の表計算ファイルなどは ghost_call の最上位の attachments で渡してください。update_draft で追加するときは attachment_paths を省略します。"
     },
     "gmail_accounts": {
       "description": "接続済みの Gmail アカウント一覧（安定した id、メールアドレス、ニックネーム、認証状態）を返します。複数アカウントがあり曖昧な場合はユーザーに確認し、他ツールへは id を渡してください。ニックネームはラベルであり権限ではありません。"

@@ -571,7 +571,45 @@ async function buildForwardQuote(source, token, locale, initialBytes = 0) {
   const fetched = await fetchSourceFiles(source, token, () => true, locale, initialBytes);
   return { quote, quoteHtml, files: fetched.files };
 }
-function loadAgentAttachments(params, cwd, locale) {
+async function readHandoffFiles(grants = [], locale, count, total = 0) {
+  const text = key => workerMessage(locale, key);
+  if (!Array.isArray(grants) || grants.length > 4 || count + grants.length > 20) throw safeError(text('tooManyAttachments'));
+  const files = [];
+  for (const grant of grants) {
+    if (!grant || typeof grant.ref !== 'string' || !/^handoff:[a-f0-9-]{36}$/i.test(grant.ref)
+      || typeof grant.name !== 'string' || !grant.name || grant.name.length > 1024 || /[\\/\0\r\n]/.test(grant.name)
+      || !Number.isSafeInteger(grant.size) || grant.size <= 0 || grant.size > MAX_ATTACHMENT_BYTES
+      || !/^[a-f0-9]{64}$/.test(grant.sha256)) throw safeError(text('attachmentInvalidReselect'));
+    total += grant.size;
+    if (total > MAX_BYTES) throw safeError(text('attachmentsTotalTooLarge'));
+    const data = Buffer.alloc(grant.size);
+    let offset = 0;
+    while (offset < data.length) {
+      let part;
+      try {
+        const result = await globalThis.cindy.host.call('cindy_helper', 'storage_request', {
+          op: 'call', provider: 'handoff', request: { op: 'read', ref: grant.ref, offset },
+        });
+        if (!result.isError) part = JSON.parse(result.content.find(item => item.type === 'text').text);
+      } catch {
+        throw safeError(text('attachmentInvalidReselect'));
+      }
+      if (!part?.ok || part.ref !== grant.ref || part.size !== grant.size || part.name !== grant.name
+        || part.sha256 !== grant.sha256 || typeof part.base64 !== 'string') throw safeError(text('attachmentInvalidReselect'));
+      const chunk = Buffer.from(part.base64, 'base64');
+      const next = offset + chunk.length;
+      if (!chunk.length || next > data.length || part.nextOffset !== (next === data.length ? null : next)) {
+        throw safeError(text('attachmentChangedReselect'));
+      }
+      chunk.copy(data, offset);
+      offset = next;
+    }
+    if (digest(data) !== grant.sha256) throw safeError(text('attachmentChangedReselect'));
+    files.push({ filename: grant.name, mimeType: grant.mimeType || 'application/octet-stream', contentId: '', data });
+  }
+  return { files, total };
+}
+async function loadAgentAttachments(params, cwd, locale) {
   const rawAttach = params.attachment_paths === undefined ? [] : Array.isArray(params.attachment_paths) ? params.attachment_paths : [params.attachment_paths];
   if (rawAttach.length > 20 || rawAttach.some(item => typeof item !== 'string')) throw safeError(workerMessage(locale, 'tooManyAttachments'));
   const rawInline = params.inline_images === undefined ? [] : Array.isArray(params.inline_images) ? params.inline_images : null;
@@ -594,7 +632,8 @@ function loadAgentAttachments(params, cwd, locale) {
     if (total > MAX_BYTES) throw safeError(workerMessage(locale, 'attachmentsTotalTooLarge'));
     files.push({ filename: loaded.filename, mimeType: loaded.mimeType, contentId: '', data: loaded.data });
   }
-  return { files, total };
+  const handoffs = await readHandoffFiles(params.cindy_handoff_files, locale, rawAttach.length, total);
+  return { files: files.concat(handoffs.files), total: handoffs.total };
 }
 function rewriteCidReferences(html, replacements) {
   const mapping = new Map(replacements);
@@ -657,7 +696,7 @@ async function createAndReadDraft(token, { raw, threadId, expectsQuote }, execut
 }
 
 // Card edits, quote recovery, attachment mutations and verified sends.
-async function composeDraft(message, execution) {
+async function composeDraft(message, execution, handoffs = []) {
   const p = message.params || {};
   const text = key => workerMessage(p.locale, key);
   if (typeof p.draftId !== 'string' || !SAFE_ID_RE.test(p.draftId)) return failure(text('composeFieldsIncomplete'));
@@ -709,7 +748,7 @@ async function composeDraft(message, execution) {
       itemsChanged = parse(fields.attachmentItems) !== parse(original.attachmentItems);
     } catch (_) { return { ...failure(text('attachmentListInvalid')), readBack: before }; }
   }
-  const hasNewAttachments = Array.isArray(p.attachments) && p.attachments.length > 0;
+  const hasNewAttachments = handoffs.length > 0 || (Array.isArray(p.attachments) && p.attachments.length > 0);
   const changed = ['to', 'cc', 'bcc', 'subject', 'body', 'quote'].some(k => fields[k] !== original[k])
     || (rich && (fields.bodyHtml !== original.bodyHtml || fields.quoteHtml !== original.quoteHtml || itemsChanged))
     || hasNewAttachments;
@@ -734,6 +773,7 @@ async function composeDraft(message, execution) {
         before,
         mimeHelpers(),
         execution,
+        handoffs,
       );
     } catch (error) {
       if (!execution.started && error?.safe) return failure(error.message, 'not_executed');
@@ -988,7 +1028,7 @@ async function handleGmail(message, execution) {
     if (readOnly) return failure('Writes are disabled in a readonly session');
     if (params.body_text !== undefined && typeof params.body_text !== 'string') return failure('Invalid body_text');
     if (params.body_html !== undefined && typeof params.body_html !== 'string') return failure('Invalid body_html');
-    const { files: agentFiles, total: agentBytes } = loadAgentAttachments(params, cwd, locale);
+    const { files: agentFiles, total: agentBytes } = await loadAgentAttachments(params, cwd, locale);
     const hasInlineImages = Array.isArray(params.inline_images) && params.inline_images.length > 0;
     if (hasInlineImages && !params.body_html) return failure('inline_images requires body_html');
 
@@ -1080,6 +1120,9 @@ async function handleGmail(message, execution) {
       return failure('Cannot combine clear_attachments with attachment_paths');
     }
 
+    const inputs = params.attachment_paths === undefined ? [] : Array.isArray(params.attachment_paths) ? params.attachment_paths : [params.attachment_paths];
+    if (inputs.length > 20 || inputs.some(item => typeof item !== 'string')) return failure(text('tooManyAttachments'));
+    const handoffs = await readHandoffFiles(params.cindy_handoff_files, locale, inputs.length);
     let checked;
     try { checked = await readDraftById(token, params.draft_id, locale); }
     catch (error) {
@@ -1116,8 +1159,6 @@ async function handleGmail(message, execution) {
           const cid = (a.contentId || '').replace(/^<|>$/g, '');
           return Boolean(cid && referenced.has(cid));
         });
-    const inputs = params.attachment_paths === undefined ? [] : Array.isArray(params.attachment_paths) ? params.attachment_paths : [params.attachment_paths];
-    if (inputs.length > 20 || inputs.some(item => typeof item !== 'string')) return failure(text('tooManyAttachments'));
     const attachments = inputs.map(input => {
       const loaded = readLocalAttachment(input, cwd);
       return { path: loaded.path, filename: loaded.filename, bytes: loaded.bytes, sha256: loaded.sha256 };
@@ -1138,7 +1179,7 @@ async function handleGmail(message, execution) {
         attachments,
         send: false,
       },
-    }, execution);
+    }, execution, handoffs.files);
   }
 
   return failure('Unsupported Gmail action');

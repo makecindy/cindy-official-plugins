@@ -512,7 +512,7 @@ function buildMime({ fields, headers, files }, helpers) {
   return lines.join('\r\n');
 }
 
-async function updateRichDraft(p, token, before, helpers, execution) {
+async function updateRichDraft(p, token, before, helpers, execution, handoffs = []) {
   const locale = p.locale;
   const text = key => workerMessage(locale, key);
   const fields = p.fields;
@@ -560,6 +560,11 @@ async function updateRichDraft(p, token, before, helpers, execution) {
     const mimeType = imageType(data) || 'application/octet-stream';
     if (item.contentId && (!/^image\//.test(mimeType) || !/^[a-f0-9-]+@cindy\.local$/.test(item.contentId))) throw safeError(text('imageTypeRequired'));
     files.push({ filename: item.filename, mimeType, contentId: item.contentId || '', data });
+  }
+  for (const file of handoffs) {
+    total += file.data.length;
+    if (total > MAX_BYTES) throw safeError(text('attachmentsTotalTooLarge'));
+    files.push(file);
   }
   // Removing an inline attachment must not leave a broken image reference.
   const cids = new Set(files.filter(f => f.contentId).map(f => f.contentId.replace(/^<|>$/g, '')));
