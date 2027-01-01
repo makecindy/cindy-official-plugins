@@ -6,7 +6,7 @@ const {promisify}=require('node:util'),exec=promisify(require('node:child_proces
 const {createAudio}=require('../../cindy-simulator/node/audio.cjs');
 const {createRuntime}=require('../../cindy-simulator/node/runtime.cjs');
 const {createTaskBindings}=require('../../cindy-simulator/node/tasks.cjs');
-const {createDevices}=require('../../cindy-simulator/node/android/devices.cjs');
+const {adbFixture}=require('./adb-server-fixture.cjs');
 
 const A='00000000-0000-4000-8000-000000000001';
 const B='00000000-0000-4000-8000-000000000002';
@@ -220,42 +220,33 @@ test('idle cleanup retries after incomplete shutdown and does not double-extend 
   assert.equal(state,'Shutdown','stops after explicit lease is released');
 });
 
-test('Android stopIdleAdb skips stopped server and kills idle server only when zero devices are attached',async t=>{
-  const root=await fs.mkdtemp(path.join(os.tmpdir(),'cindy-adb-idle-'));
-  t.after(()=>fs.rm(root,{recursive:true,force:true}));
-  let attachedOutput='List of devices attached\n\n',serverUp=false;
-  const adbCalls=[];
-  const d=createDevices({
-    root,
-    sdk:{inspect:async()=>({ready:true,adb:'/mock/adb',emulator:'/mock/emu',images:[]})},
-    adbRunning:async()=>serverUp,
-    run:async(file,args)=>{
-      adbCalls.push([file,args]);
-      if(args[0]==='devices')return {stdout:attachedOutput};
-      if(args[0]==='kill-server')serverUp=false;
-      return {stdout:''};
-    },
-    children:new Set(),
-  });
+test('Android stopIdleAdb skips stopped server and kills the idle server it started only when zero devices are attached',async t=>{
+  const adb=await adbFixture(t),d=adb.worker();
   // When adb daemon is not running, never invoke `adb devices` (which would auto-start it).
   assert.equal(await d.stopIdleAdb({idleMs:0,now:1000}),false);
-  assert.equal(adbCalls.length,0);
-  // Once adb is running, wait for idleMs before checking attached devices.
-  serverUp=true;
+  assert.equal(adb.calls.length,0);
+  // Once the plugin has started adb, wait for idleMs before checking attached devices.
+  await adb.boot(d);
+  assert.deepEqual(adb.calls,['start-server']);
   assert.equal(await d.stopIdleAdb({idleMs:120000,now:1000}),false);
-  assert.equal(adbCalls.length,0);
+  assert.equal(adb.calls.length,1);
   // With a USB phone attached, must NOT kill adb server.
-  attachedOutput='List of devices attached\nR5CT12345\tdevice\n';
+  adb.attached='R5CT12345\tdevice\n';
   assert.equal(await d.stopIdleAdb({idleMs:120000,now:130000}),false);
-  assert.ok(!adbCalls.some(([,a])=>a[0]==='kill-server'));
+  assert.ok(!adb.calls.includes('kill-server'));
   // When zero devices are attached, stops idle adb server cleanly.
-  attachedOutput='List of devices attached\n\n';
+  adb.attached='';
   assert.equal(await d.stopIdleAdb({idleMs:120000,now:131000}),true);
-  assert.ok(adbCalls.some(([,a])=>a[0]==='kill-server'));
+  assert.ok(adb.calls.includes('kill-server'));
+  assert.equal(adb.up(),false);
   // After kill-server stops the daemon, subsequent checks stay silent and never restart adb.
-  const callsAfterKill=adbCalls.length;
+  const callsAfterKill=adb.calls.length;
   assert.equal(await d.stopIdleAdb({idleMs:0,now:300000}),false);
-  assert.equal(adbCalls.length,callsAfterKill);
+  assert.equal(adb.calls.length,callsAfterKill);
+  // Starting it again for a later boot makes it reclaimable again.
+  await adb.boot(d);
+  assert.equal(await d.stopIdleAdb({idleMs:0,now:301000}),true);
+  assert.equal(adb.up(),false);
 });
 
 test('in-flight enforceMuted never undoes a concurrent permitted unmute',{skip:process.platform!=='darwin'},async t=>{
