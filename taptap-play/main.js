@@ -256,6 +256,7 @@ function card({ title, status, statusLabel, meta, live, callout = [], actions = 
 // 带 sourceCallId 的（新调用收起旧卡）立刻发：宿主只在那次调用还没结束时接，接的时候也会重新计间隔；
 // 旧卡上攒着的那版同时作废，免得稍后把收起的卡盖回去。
 // 发出的卡默认是终版（state: 'done'），等用户看或点；后面还要接着干的那版要写明 state: 'working'。
+// 新调用刷新旧卡时不默认带 done：用户可能刚点了那张卡，那次点击还没处理完。
 const CARD_GAP_MS = 1100;
 const cardSentAt = new Map(); // callId → 上次发出的时间
 const cardQueued = new Map(); // callId → { msg: 等着发的最新一版, sent: 发出后结束的 Promise, done }
@@ -274,7 +275,7 @@ function sendCardNow(msg) {
   return cindy.send(msg).catch(() => {});
 }
 function sendCard(callId, c, extra = {}) {
-  const msg = { type: 'card-update', v: 2, callId, html: c.html, height: c.height, state: 'done', ...extra };
+  const msg = { type: 'card-update', v: 2, callId, html: c.html, height: c.height, ...(extra.sourceCallId ? {} : { state: 'done' }), ...extra };
   const wait = (cardSentAt.get(callId) || 0) + CARD_GAP_MS - Date.now();
   const pending = cardQueued.get(callId);
   if (msg.sourceCallId || typeof setTimeout !== 'function' || (wait <= 0 && !pending)) {

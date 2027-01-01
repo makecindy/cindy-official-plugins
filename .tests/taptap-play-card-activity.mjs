@@ -61,6 +61,8 @@ function harness({ state, node = {}, preview = async () => ({ ok: true }) }) {
   });
   return {
     cards, dropped, acks,
+    call: (tool, callId) => dispatch({ type: 'tool-call', tool, callId, args: { session_context: {
+      session_id: 'task', workdir: '/w', workdir_is_local: true, workdir_is_read_only: false } } }),
     busy: () => workingCard || pendingClicks.length > 0,
     click(actionId, extra = {}) {
       const clickId = 'click-' + (acks.length + pendingClicks.length + 1) + '-' + actionId;
@@ -252,6 +254,29 @@ test('重复点提交时，第二次不抢着重画，也不留下忙碌', async
   assert.equal(writes, 1);
   assert.match(h.cards.at(-1).html, />已上线</);
   assert.doesNotMatch(h.cards.at(-1).html, /release:live:/);
+  assert.equal(h.cards.at(-1).state, 'done');
+  assert.equal(h.busy(), false);
+});
+
+test('正在打开时 AI 刷新了同一张预览卡：打开完成前保持忙碌', async () => {
+  const starts = [];
+  let started;
+  const opening = new Promise(r => { started = r; });
+  const h = harness({ state: { ...structuredClone(previewState), sidebarOpened: true }, node: {
+    'preview/start': () => {
+      if (starts.length) return { ...PREVIEW, title: 'Renamed', previewCards: [CARD] };
+      started();
+      return new Promise(r => { starts.push(r); });
+    },
+  } });
+  const click = h.click('open_wall');
+  await opening;
+  await h.call('preview_game', 'next');
+  assert.match(h.cards.at(-1).html, /Renamed/);
+  assert.equal(h.cards.at(-1).sourceCallId, 'next');
+  assert.equal(h.busy(), true);
+  starts[0](PREVIEW);
+  await click;
   assert.equal(h.cards.at(-1).state, 'done');
   assert.equal(h.busy(), false);
 });
