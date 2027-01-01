@@ -437,14 +437,17 @@ if (typeof BroadcastChannel !== 'undefined') {
   const settings = new BroadcastChannel('baguette-settings');
   settings.onmessage = async ({data: msg}) => {
     if (msg?.type === 'ping' && typeof msg.id === 'string') { settings.postMessage({type:'ready', id:msg.id}); return; }
-    const methods = {status:'settings_status',resources:'resource_usage',save:'settings_save',gpu:'android_gpu_mode',shutdown:'settings_shutdown',stopAll:'settings_stop_all',boot:'settings_boot',catalog:'viewer_catalog',create:'create_device'};
+    const methods = {status:'settings_status',resources:'resource_usage',save:'settings_save',gpu:'android_gpu_mode',shutdown:'settings_shutdown',stopAll:'settings_stop_all',muteAll:'settings_mute_all',boot:'settings_boot',catalog:'viewer_catalog',create:'create_device'};
     if (msg?.type !== 'request' || typeof msg.id !== 'string' || !(Object.hasOwn(methods, msg.action) || msg.action === 'viewer')) return;
     let result;
     try {
       const locale = await hostLocale();
       if (msg.action === 'viewer') result = await openInTask(msg.udid, locale);
       else {
-        const params = msg.action === 'save' ? {enabled:msg.enabled,idleMinutes:msg.idleMinutes}
+        const params = msg.action === 'save' ? {enabled:msg.enabled,idleMinutes:msg.idleMinutes,
+          ...(msg.audioPolicy!==undefined?{audioPolicy:msg.audioPolicy}:{}),
+          ...(msg.maxRunningDevices!==undefined?{maxRunningDevices:msg.maxRunningDevices}:{}),
+          ...(msg.evictIdleOnLimit!==undefined?{evictIdleOnLimit:msg.evictIdleOnLimit}:{})}
           : msg.action === 'gpu' ? {mode:msg.mode}
           : msg.action === 'create' ? {name:msg.name,deviceType:msg.deviceType,runtime:msg.runtime}
           : {udid:msg.udid,_locale:locale,...(msg.action==='boot'?{memoryMode:msg.memoryMode}:msg.action==='resources'?{refresh:msg.refresh===true}:{})};

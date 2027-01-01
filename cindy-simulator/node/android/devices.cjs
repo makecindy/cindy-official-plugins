@@ -22,9 +22,39 @@ function adbKeyPath(env=process.env){
   if(env.ANDROID_USER_HOME)return path.join(env.ANDROID_USER_HOME,'adbkey');
   return path.join(env.ANDROID_SDK_HOME?path.join(env.ANDROID_SDK_HOME,'.android'):path.join(os.homedir(),'.android'),'adbkey');
 }
-function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:initialGpuMode='auto'}){
+function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:initialGpuMode='auto',gracefulShutdownMs=15000,killProcess=(pid,sig)=>process.kill(pid,sig)}){
   const avds=path.join(root,'avd'),processes=new Map();let hostGpuFailed=false;
-  let chosenGpuMode=initialGpuMode;
+  let chosenGpuMode=initialGpuMode,adbIdleSince=null;
+  async function processOwnsAvd(pid,d){
+    if(processes.get(d.udid)?.pid===pid)return true;
+    if(process.platform==='win32')return false;
+    try{
+      const {stdout}=await run('/bin/ps',['-o','command=','-p',String(pid)],{timeout:3000});
+      return stdout.includes(d.avdName)||stdout.includes(d.directory);
+    }catch{return false;}
+  }
+  async function removeStaleDiscovery(pid){
+    for(const dir of discovery){
+      await fs.rm(path.join(dir,`pid_${pid}.ini`),{force:true}).catch(()=>{});
+    }
+  }
+  async function stopIdleAdb({idleMs=120000,now=Date.now()}={}){
+    if(processes.size>0){adbIdleSince=null;return false;}
+    const local=await sdk.inspect().catch(()=>null);
+    if(!local?.adb)return false;
+    const list=await devices().catch(()=>null);
+    if(!list||list.some(d=>d.state!=='Shutdown')){adbIdleSince=null;return false;}
+    if(adbIdleSince===null)adbIdleSince=now;
+    if(now-adbIdleSince<idleMs)return false;
+    try{
+      const {stdout}=await run(local.adb,['devices'],{timeout:3000});
+      const attached=stdout.split(/\r?\n/).slice(1).map(l=>l.trim()).filter(l=>l&&!/^\*/.test(l));
+      if(attached.length>0)return false;
+      await run(local.adb,['kill-server'],{timeout:5000});
+      adbIdleSince=null;
+      return true;
+    }catch{return false;}
+  }
   async function trustAdb(local){
     try{await run(local.adb,['start-server'],{timeout:15000});}catch{/* The boot loop reports adb failures. */}
     const user=await fs.readFile(adbKeyPath()).catch(()=>null);if(!user)return;
@@ -231,7 +261,22 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:
     try{await rpc(d.endpoint,'setVmState',{state:5},{deadline:Date.now()+10000});}catch{/* Shutdown closes its own connection; confirm below. */}
     // Discovery can disappear before QEMU exits and releases the AVD lock.
     // Also wait for rediscovered processes inherited from a previous worker.
-    const until=Date.now()+30000;while(Date.now()<until){try{if(!await endpoint(d)&&!processes.has(d.udid)&&!processAlive(d.endpoint.pid))return {udid:d.udid,state:'Shutdown',execution:'executed'};}catch(e){e.execution='unknown';throw e;}await sleep(250);}
+    const until=Date.now()+gracefulShutdownMs;while(Date.now()<until){try{if(!await endpoint(d)&&!processes.has(d.udid)&&!processAlive(d.endpoint.pid))return {udid:d.udid,state:'Shutdown',execution:'executed'};}catch(e){e.execution='unknown';throw e;}await sleep(250);}
+    // Escalate to SIGTERM/SIGKILL only after verifying the PID still belongs to this private AVD.
+    if(processAlive(d.endpoint.pid)&&await processOwnsAvd(d.endpoint.pid,d)){
+      try{killProcess(d.endpoint.pid,'SIGTERM');}catch{}
+      const termUntil=Date.now()+5000;
+      while(Date.now()<termUntil&&processAlive(d.endpoint.pid))await sleep(150);
+      if(processAlive(d.endpoint.pid)){
+        try{killProcess(d.endpoint.pid,'SIGKILL');}catch{}
+        const killUntil=Date.now()+3000;
+        while(Date.now()<killUntil&&processAlive(d.endpoint.pid))await sleep(150);
+      }
+      if(!processAlive(d.endpoint.pid)){
+        await removeStaleDiscovery(d.endpoint.pid);
+        return {udid:d.udid,state:'Shutdown',execution:'executed',forced:true};
+      }
+    }
     throw fail('STOP_UNCONFIRMED','Android shutdown was requested but has not completed. Refresh device state.','unknown');
   }
   async function audioStatus(d){
@@ -275,6 +320,6 @@ function createDevices({root,sdk,run,children,spawn:launchProcess=spawn,gpuMode:
       return {udid:d.udid,outcome:'partial',execution:writeStarted||stopped?.execution==='executed'?'unknown':e.execution||'not_executed',completedSteps,failedStep,...(entry?{entry}:{}),...(stopped?{shutdown:stopped}:{}),deviceError:{code:e.code||'DEVICE_CHANGE_FAILED',message:e.message,execution:e.execution||'unknown'},nextAction:'Inspect this private device and the completed steps before continuing; do not blindly repeat deletion or erasure.'};
     }
   }
-  return {devices,target,adb,create,boot,shutdown,manage,endpoint,audio,setGpuMode,gpuMode,owns:id=>UUID.test(id||'')?fs.access(file(id)).then(()=>true,()=>false):Promise.resolve(false),models:MODELS};
+  return {devices,target,adb,create,boot,shutdown,manage,endpoint,audio,setGpuMode,gpuMode,stopIdleAdb,owns:id=>UUID.test(id||'')?fs.access(file(id)).then(()=>true,()=>false):Promise.resolve(false),models:MODELS};
 }
 module.exports={createDevices,MODELS,ini};

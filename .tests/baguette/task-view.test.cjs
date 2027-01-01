@@ -207,7 +207,7 @@ test('completed device operations retain results and expose task record read and
   assert.equal(result.ok,true);assert.equal(result.execution,'executed');assert.equal(result.marker,'completed');
   assert.ok(result.taskBindingError?.code);assert.match(result.taskBindingError.message,/do not repeat/);
   if(['launch_app','delete_device'].includes(method))assert.ok(result.appContextError?.code);
-  assert.deepEqual(calls,[method],'record failure never replays the device operation');
+  assert.deepEqual(calls,method==='boot'?['devices','boot']:[method],'record failure never replays the device operation');
   if(mode==='unreadable')assert.equal(await fs.readFile(file,'utf8'),'{');
   else {await fs.rmdir(file);await fs.rename(file+'.saved',file);}
   if(mode==='unreadable')await fs.writeFile(file,JSON.stringify({version:1,bindings:{'existing-task':{udid:B,at:1}}}));

@@ -132,7 +132,9 @@ async function restartNative(current){
 // closed 3D stream (foldables reconnect on every task-page load; fixed by the
 // bundled patch, tddworks/baguette#123). With nobody watching, a server past this
 // budget restarts on the same port; tabs reconnect.
-const RECYCLE_RSS_KB=1536*1024;
+const RECYCLE_RSS_KB=768*1024;
+const IDLE_VIEWER_STOP_MS=60000;
+let idleSince=null;
 function residentKb(pid){
  try{return Number(execFileSync('/bin/ps',['-o','rss=','-p',String(pid)],{encoding:'utf8',timeout:5000}).trim())||0;}catch{return 0;}
 }
@@ -145,6 +147,19 @@ async function recycleIfBloated({rssKb=residentKb,now=Date.now()}={}){
  if(kb<RECYCLE_RSS_KB)return false;
  process.stderr.write('[baguette-viewer] recycling idle server at '+Math.round(kb/1024)+' MB\n');
  await restartNative(current);
+ return true;
+}
+async function stopIfIdle({hasRunningApple=false,idleMs=IDLE_VIEWER_STOP_MS,now=Date.now()}={}){
+ const current=active;
+ if(!current||current.stopped||current.starting||current.restartPromise||current.reading>0||viewing(now)||hasRunningApple){
+  idleSince=null;
+  return false;
+ }
+ if(idleSince===null){idleSince=now;return false;}
+ if(now-idleSince<idleMs)return false;
+ idleSince=null;
+ process.stderr.write('[baguette-viewer] stopping idle server with no running Apple simulators\n');
+ await stopViewer();
  return true;
 }
 async function viewerStatus(server){
@@ -273,4 +288,4 @@ function existingViewerUrl(udid,locale){
  active.clipboard.devices.add(udid);
  return active.clipboard.base+'/control?udid='+encodeURIComponent(udid)+'&lang='+(locale==='zh-CN'?'zh-CN':'en')+'#'+active.clipboard.fragment;
 }
-module.exports={openViewer,nativeBase,acquireReads,retireReads,configureLive,stopViewer,abandonViewer,reapOrphans,recycleIfBloated,configureControls,viewing,VIEWER_GRACE_MS,forgetSession,hasSession,existingViewerUrl};
+module.exports={openViewer,nativeBase,acquireReads,retireReads,configureLive,stopViewer,abandonViewer,reapOrphans,recycleIfBloated,stopIfIdle,configureControls,viewing,VIEWER_GRACE_MS,forgetSession,hasSession,existingViewerUrl};

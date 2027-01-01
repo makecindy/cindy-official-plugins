@@ -16,10 +16,10 @@ async function fixture(t,{inUse=async()=>false,viewing=()=>false}={}){
 
 test('an open window or an active script keeps the device past the idle limit; it stops once neither remains',async t=>{
  let using=true;const f=await fixture(t,{inUse:async()=>using});
- f.advance(16*60000);await f.runtime.checkIdle();
+ f.advance(6*60000);await f.runtime.checkIdle();
  assert.equal(f.state(),'Booted','in use at the deadline: not stopped');
  // Being in use starts a new idle period instead of stopping later on the same clock.
- using=false;f.advance(14*60000);await f.runtime.checkIdle();assert.equal(f.state(),'Booted');
+ using=false;f.advance(4*60000);await f.runtime.checkIdle();assert.equal(f.state(),'Booted');
  f.advance(2*60000);await f.runtime.checkIdle();assert.equal(f.state(),'Shutdown');
 });
 
@@ -51,8 +51,8 @@ test('a watched screen has no shutdown countdown before or after the idle deadli
 test('unknown external use defers idle shutdown until a later confirmed idle period, while manual stop still works',async t=>{
  let unavailable=true;
  const f=await fixture(t,{inUse:async()=>{if(unavailable)throw Error('ps timed out');return false;}});
- f.advance(16*60000);await f.runtime.checkIdle();assert.equal(f.state(),'Booted');
- unavailable=false;f.advance(14*60000);await f.runtime.checkIdle();assert.equal(f.state(),'Booted');
+ f.advance(6*60000);await f.runtime.checkIdle();assert.equal(f.state(),'Booted');
+ unavailable=false;f.advance(4*60000);await f.runtime.checkIdle();assert.equal(f.state(),'Booted');
  f.advance(2*60000);await f.runtime.checkIdle();assert.equal(f.state(),'Shutdown');
  const manual=await fixture(t,{inUse:async()=>{throw Error('ps failed');}});
  await manual.runtime.request('settings_stop_all');assert.equal(manual.state(),'Shutdown');
