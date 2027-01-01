@@ -22,15 +22,17 @@ let controls=null;
 // An open page's authenticated status polls count even without a live stream.
 // Keep a short grace after opening, polling or stream disconnection.
 const VIEWER_GRACE_MS=60000;
+const VIEWER_POLL_LIVENESS_MS=15000;
 let lastViewerSeen=0;
 // Live Screen streams (live-screen.cjs) read the same server and count too.
 let liveViewers=()=>0;
-function activeViewing(){
- return (active?.clipboard?.viewers?.()||0)+liveViewers()>0;
+function activeViewing(now=Date.now()){
+ if((active?.clipboard?.viewers?.()||0)+liveViewers()>0){lastViewerSeen=now;return true;}
+ return lastViewerSeen>0&&now-lastViewerSeen<=VIEWER_POLL_LIVENESS_MS;
 }
 function viewing(now=Date.now()){
- if(activeViewing())lastViewerSeen=now;
- return now-lastViewerSeen<=VIEWER_GRACE_MS;
+ if((active?.clipboard?.viewers?.()||0)+liveViewers()>0)lastViewerSeen=now;
+ return lastViewerSeen>0&&now-lastViewerSeen<=VIEWER_GRACE_MS;
 }
 function configureControls(value){controls=value;}
 function configureLive(count){liveViewers=count;}

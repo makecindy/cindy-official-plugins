@@ -477,8 +477,33 @@ test('settings main.js bridge forwards audioPolicy, maxRunningDevices and muteAl
   assert.equal(calls[1].method,'settings_mute_all');
 });
 
-test('viewer stopIfIdle stops Baguette serve only when no Apple simulators run and no viewer is open',async()=>{
-  const viewer=require('../../cindy-simulator/node/viewer.cjs');
-  // Without an active server, stopIfIdle is a safe no-op.
+test('viewer stopIfIdle and activeViewing protect reconnecting pages via status polls and clear on stop',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'cindy-viewer-active-'));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  let clock=100000;
+  const context={module:{exports:{}},process,Date:class extends Date{static now(){return clock;}},require:name=>require(name.startsWith('./')?path.resolve('cindy-simulator/node',name):name)};
+  vm.runInNewContext(await fs.readFile('cindy-simulator/node/viewer.cjs','utf8')+'\nmodule.exports.bridgeForTest=initializeBridge;',context);
+  const viewer=context.module.exports;
   assert.equal(await viewer.stopIfIdle({hasRunningApple:false,idleMs:0}),false);
+  viewer.configureControls({status:async()=>({devices:[],settings:{enabled:true,idleMinutes:5}})});
+  const server={base:'http://127.0.0.1:1',port:1};
+  t.after(()=>server.clipboard?.close());
+  await viewer.bridgeForTest(server,path.join(dir,'devices'),async()=>{});
+  server.clipboard.devices.add(A);
+  const token=server.clipboard.fragment.split('.')[1];
+  const res=await fetch(server.clipboard.base+'/control-api',{method:'POST',headers:{Origin:server.clipboard.base,'X-Cindy-Clipboard':token},body:JSON.stringify({action:'status',udid:A})});
+  assert.equal(res.status,200);
+  // Open page polling status without a stream stays protected within 15s reconnect window.
+  clock+=10000;
+  assert.equal(viewer.activeViewing(clock),true);
+  // Expires after 15s without status polls (instead of 60s idle grace).
+  clock+=6000;
+  assert.equal(viewer.activeViewing(clock),false);
+  assert.equal(viewer.viewing(clock),true);
+  // Explicit stopViewer clears both immediately.
+  await fetch(server.clipboard.base+'/control-api',{method:'POST',headers:{Origin:server.clipboard.base,'X-Cindy-Clipboard':token},body:JSON.stringify({action:'status',udid:A})});
+  assert.equal(viewer.activeViewing(clock),true);
+  await viewer.stopViewer();
+  assert.equal(viewer.activeViewing(clock),false);
+  assert.equal(viewer.viewing(clock),false);
 });

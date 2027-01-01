@@ -127,7 +127,7 @@ function createViewer({devices,agent,root}){
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});base='http://127.0.0.1:'+server.address().port;
   }
   return {
-    configure:c=>{controls=c;},viewing:()=>streams.size>0||Date.now()-lastSeen<15000,activeViewing:()=>streams.size>0,
+    configure:c=>{controls=c;},viewing:()=>streams.size>0||Date.now()-lastSeen<15000,
     wanted:()=>require('node:fs').existsSync(intent),forget,
     async open(udid,locale){await devices.target({udid});await start();opened.add(udid);await fs.mkdir(root,{recursive:true,mode:0o700});await fs.writeFile(intent,'true\n',{mode:0o600});return {url:url(udid,locale),ready:true};},
     existing:(udid,locale)=>server&&opened.has(udid)?url(udid,locale):null,

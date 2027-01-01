@@ -685,7 +685,7 @@ function startWorker() {
     await android().stopIdleAdb?.({idleMs:0}).catch(()=>{});
   };
   const externalUse=udids=>process.platform==='win32'?Promise.resolve([]):require('./activity.cjs').externalUse(udids);
-  const activeViewing=()=>require('./viewer.cjs').activeViewing()||android().viewer.activeViewing()||live.viewing();
+  const activeViewing=()=>require('./viewer.cjs').activeViewing()||android().viewer.viewing()||live.viewing();
   runtime=require('./runtime.cjs').createRuntime({dispatch,settingsFile:path.join(ROOT,'runtime-settings.json'),
     applyAndroidGpuMode:mode=>android().dispatch('android_gpu_mode',{mode}),cleanupHelpers,inUse,externalUse,activeViewing,viewing:()=>require('./viewer.cjs').viewing()||android().viewer.viewing()||android().installing()||live.viewing()||physical().viewer.viewing()||!!physical().pending(),forgetViewer:()=>{require('./viewer.cjs').forgetSession(DEVICE_SET);android().viewer.forget();},
     pendingOperation:udid=>physical().pending(udid)||android().pending(udid)||appsImpl?.pending(udid),
