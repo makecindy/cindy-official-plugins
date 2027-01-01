@@ -262,11 +262,16 @@ const cardQueued = new Map(); // callId → { msg: 等着发的最新一版, sen
 // 同一毫秒的两次还会一起结束，分不出是哪次。所以这张卡还有点击在处理时一律不发 done（包括后台刷新），
 // 都处理完后再用最后那版补发，差几次发几条：宁可晚 1 秒结束，也不在事情没做完时报空闲。
 const CLICK_BUSY_MS = 180000;
-const cardClicks = new Map(); // callId → { running: 处理中的点击, open: 宿主还在等的点击, at: 最近一次点击, last: 之后发出的最新一版 }
+const cardClicks = new Map(); // callId → { running: 处理中的点击, open: 宿主还在等的点击, at: 最近一次点击, last: 之后发出的最新一版, holdUntil }
+const cardStillBusy = clicks => clicks.running > 0 || Date.now() < clicks.holdUntil;
+// 写入请求没等到结果：后台可能还在写，分不出是哪张卡点的，正在处理点击的卡都不发 done，留给宿主超时结束
+function holdCardBusy() {
+  for (const clicks of cardClicks.values()) if (clicks.running) clicks.holdUntil = Date.now() + CLICK_BUSY_MS;
+}
 function sendCardNow(card) {
   const clicks = cardClicks.get(card.callId);
   const msg = { ...card };
-  if (clicks?.running && msg.state === 'done') delete msg.state;
+  if (clicks && cardStillBusy(clicks) && msg.state === 'done') delete msg.state;
   if (cardSentAt.size > 200) for (const [id, at] of cardSentAt) if (Date.now() - at > CARD_GAP_MS) cardSentAt.delete(id);
   cardSentAt.set(msg.callId, Date.now());
   if (clicks) {
@@ -299,8 +304,9 @@ function sendCard(callId, c, extra = {}) {
 
 async function onCardAction(msg) {
   const { callId } = msg;
-  let clicks = cardClicks.get(callId);
-  if (!clicks || (!clicks.running && Date.now() - clicks.at > CLICK_BUSY_MS)) cardClicks.set(callId, clicks = { running: 0, open: 0, last: null });
+  for (const [id, old] of cardClicks) if (!cardStillBusy(old) && Date.now() - old.at > CLICK_BUSY_MS) cardClicks.delete(id);
+  const clicks = cardClicks.get(callId) || { running: 0, open: 0, last: null, holdUntil: 0 };
+  cardClicks.set(callId, clicks);
   clicks.running += 1;
   clicks.open += 1;
   clicks.at = Date.now();
@@ -311,7 +317,7 @@ async function onCardAction(msg) {
     clicks.running -= 1;
   }
   // 没执行的点击由宿主在卡上显示原因，这时重画会把原因盖掉
-  while (!click.rejected && !clicks.running && clicks.open) {
+  while (!click.rejected && !cardStillBusy(clicks) && clicks.open) {
     const queued = cardQueued.get(callId);
     if (queued) await queued.sent;
     else if (clicks.last) await sendCard(callId, clicks.last, { state: 'done' });
@@ -1653,6 +1659,7 @@ async function nodeCall(method, params, callId, timeoutMs = 45000) {
   const previewOnly = params.action === 'rollback' && !params.confirm;
   const check = method === 'wish/confirm' ? 'wishes_check' : method === 'game/publish' ? 'list / status'
     : method === 'game/manage' && !previewOnly ? managedWriteChecks.get(params.action) : null;
+  const writes = check || method === 'game/cover' || params.action === 'sync';
   let resp;
   try {
     resp = await cindy.node.request({
@@ -1663,8 +1670,10 @@ async function nodeCall(method, params, callId, timeoutMs = 45000) {
       ...(long ? { maxTotalMs: Math.min(timeoutMs, 900000) } : {}),
     });
   } catch (err) {
+    if (writes && !callId) holdCardBusy();
     if (!check) throw err;
   }
+  if (writes && !callId && resp?.errorCode === 'TIMEOUT') holdCardBusy();
   if (resp?.ok && (!check || resp.result != null)) {
     if (params.sessionId && ['preview/start', 'game/cover', 'game/publish'].includes(method) && Array.isArray(resp.result?.coverUpdates)) {
       const { coverUpdates, ...result } = resp.result;

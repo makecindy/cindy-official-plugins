@@ -49,7 +49,7 @@ function harness({ state, node = {}, preview = async () => ({ ok: true }) }) {
       const reply = node[method + ':' + params?.action] ?? node[method] ?? {};
       try {
         return { ok: true, result: structuredClone(typeof reply === 'function' ? await reply(params) : reply) };
-      } catch (error) { return { ok: false, message: error.message }; }
+      } catch (error) { return { ok: false, message: error.message, ...(error.code ? { errorCode: error.code } : {}) }; }
     } },
   };
   class FakeDate extends Date { static now() { return clock; } }
@@ -306,6 +306,22 @@ test('正在保存设置时后台刷新了同一张作品卡：保存完之前�
   assert.equal(h.cards.at(-1).state, 'done');
   assert.equal(h.busy(), false);
 });
+
+const timeout = () => { throw Object.assign(new Error('等待超时'), { code: 'TIMEOUT' }); };
+for (const [name, state, actionId, node, shown] of [
+  ['回退', rollback, 'confirm_rollback', { 'game/manage': timeout }, /待核对平台结果/],
+  ['发布', termsState, 'retry_after_terms', { 'game/publish': timeout }, /待核对平台结果/],
+  ['同步', staleBase, 'sync_and_publish', { 'game/manage': timeout }, /等待超时/],
+  ['用作封面', coverState, 'apply_cover', { 'game/cover': timeout }, /等待超时/],
+]) {
+  test(`${name}没等到结果，后台可能还在写：卡片说明情况，但不报处理完`, async () => {
+    const h = harness({ state: structuredClone(state), node });
+    await h.click(actionId);
+    assert.match(h.cards.at(-1).html, shown);
+    assert.ok(h.cards.every(c => c.state !== 'done'));
+    assert.equal(h.busy(), true);
+  });
+}
 
 test('正在打开时 AI 刷新了同一张预览卡：打开完成前保持忙碌', async () => {
   const starts = [];
