@@ -1,6 +1,7 @@
 // 点卡片按钮后，任务什么时候不再显示忙碌。
 // 宿主给每次点击单独计忙：一条 state:'done' 只结束最早的一次，没等到就要 3 分钟后才超时。
 // 同一毫秒的两次点击在宿主那里共用一份，一条 done 就全结束。
+// 卡片标了 working 另算一份，每次更新都重新计 3 分钟。卡片一更新，最近一次点击的拒绝原因就没了。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const MAIN = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'taptap-play', 'main.js'), 'utf8');
 const CARD = 'card';
+const BUSY_MS = 180_000;
 const HEX = 'a'.repeat(64);
 const SNAP = 'abcdef0123456789abcd';
 const PREVIEW = {
@@ -18,12 +20,17 @@ const PREVIEW = {
   mockSdkUrl: 'http://127.0.0.1:1/_studio/?mode=mock-sdk',
 };
 
-function harness({ state, node = {}, preview = async () => ({ ok: true }) }) {
+// manualTime：定时器不自动走，由 advance 推进
+function harness({ state, node = {}, preview = async () => ({ ok: true }), manualTime = false }) {
   let clock = 1_000_000;
   let dispatch;
   let acceptedAt = -Infinity;
-  let workingCard = false;
-  const pendingClicks = new Set();
+  let workingUntil = 0;
+  let latestClick = null, reason = null;
+  const pendingClicks = new Map(); // 点击 → 超时时刻
+  const timers = [];
+  const expire = () => { for (const [key, until] of pendingClicks) if (clock >= until) pendingClicks.delete(key); };
+  const settle = async () => { for (let i = 0; i < 30; i++) await new Promise(setImmediate); };
   let clickCount = 0;
   const cards = [], dropped = [], acks = [];
   const saved = new Map([[CARD, state]]);
@@ -31,14 +38,19 @@ function harness({ state, node = {}, preview = async () => ({ ok: true }) }) {
     request: async () => ({ ok: true, context: { uiLocale: 'zh-CN' } }),
     preview,
     send: async msg => {
-      if (msg.type === 'card-action-ack') acks.push(msg);
+      if (msg.type === 'card-action-ack') {
+        acks.push(msg);
+        if (msg.status === 'rejected' && msg.clickId === latestClick) reason = msg.note;
+      }
       if (msg.type !== 'card-update' || msg.callId !== CARD) return { ok: true };
       // 同一张卡 1 秒内只收一次更新，多的丢掉，回执照样 ok
       if (!msg.sourceCallId && clock - acceptedAt < 1000) { dropped.push(msg); return { ok: true }; }
       acceptedAt = clock;
       cards.push(msg);
-      if (msg.state === 'working') workingCard = true;
-      if (msg.state === 'done') { workingCard = false; pendingClicks.delete([...pendingClicks][0]); }
+      reason = null;
+      expire();
+      if (msg.state === 'done') { workingUntil = 0; pendingClicks.delete(pendingClicks.keys().next().value); }
+      else if (msg.state === 'working' || clock < workingUntil) workingUntil = clock + BUSY_MS;
       return { ok: true };
     },
     onHostMessage: fn => { dispatch = fn; },
@@ -57,20 +69,38 @@ function harness({ state, node = {}, preview = async () => ({ ok: true }) }) {
     cindy, URL, Date: FakeDate, clearTimeout: () => {},
     setTimeout: (fn, ms = 0) => {
       const at = clock + ms;
+      if (manualTime) { timers.push({ at, fn }); return 0; }
       if (ms <= 2000) setImmediate(() => { clock = Math.max(clock, at); fn(); });
       return 0;
     },
   });
   return {
     cards, dropped, acks,
+    reason: () => reason,
+    settle,
     tick: ms => { clock += ms; },
+    advance: async ms => {
+      const end = clock + ms;
+      await settle();
+      for (;;) {
+        const next = timers.filter(t => t.at <= end).sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        timers.splice(timers.indexOf(next), 1);
+        clock = Math.max(clock, next.at);
+        next.fn();
+        await settle();
+      }
+      clock = end;
+    },
     notify: (method, params) => dispatch({ type: 'event', name: 'node-notification', method, params }),
-    call: (tool, callId) => dispatch({ type: 'tool-call', tool, callId, args: { session_context: {
+    call: (tool, callId, args = {}) => dispatch({ type: 'tool-call', tool, callId, args: { ...args, session_context: {
       session_id: 'task', workdir: '/w', workdir_is_local: true, workdir_is_read_only: false } } }),
-    busy: () => workingCard || pendingClicks.size > 0,
+    busy: () => { expire(); return clock < workingUntil || pendingClicks.size > 0; },
     click(actionId, extra = {}) {
       const clickId = 'click-' + (++clickCount) + '-' + actionId;
-      pendingClicks.add(CARD + '::' + clock.toString(36));
+      pendingClicks.set(CARD + '::' + clock.toString(36), clock + BUSY_MS);
+      latestClick = clickId;
+      reason = null;
       acceptedAt = -Infinity; // 宿主派发点击时重新打开这张卡
       return dispatch({ type: 'event', name: 'card-action', callId: CARD, actionId, sessionId: 'task', clickId, ...extra });
     },
@@ -304,6 +334,228 @@ test('正在保存设置时后台刷新了同一张作品卡：保存完之前�
   save({});
   await click;
   assert.equal(h.cards.at(-1).state, 'done');
+  assert.equal(h.busy(), false);
+});
+
+// 慢点击还在处理时，AI 或后台更新了同一张卡
+const hang = () => { const h = {}; h.started = new Promise(r => { h.start = r; }); h.reply = () => { h.start(); return new Promise(r => { h.finish = r; }); }; return h; };
+const follow = { gameId: gameState.gameId, gameDir: '/w/game', cardId: CARD, cardSessionId: 'task', sessionId: 'task', state: 'paused' };
+
+test('作品卡正在保存设置时 AI 查询跟进状态、刷新了这张卡：保存完之前保持忙碌', async () => {
+  const saving = hang();
+  const h = harness({ state: structuredClone(gameState), node: {
+    'follow/get': { gameId: gameState.gameId, meta: { gameDir: '/w/game', title: 'Game' }, follow, gate: null, settings: {} },
+    'follow/settings': saving.reply,
+  } });
+  const click = h.click('gc:set:autofollow');
+  await saving.started;
+  await h.call('manage_game', 'next', { action: 'follow_status', dir: '/w/game' });
+  assert.equal(h.cards.at(-1).sourceCallId, 'next');
+  assert.equal(h.cards.at(-1).supersededBy, undefined);
+  assert.equal(h.busy(), true);
+  saving.finish({});
+  await click;
+  assert.equal(h.cards.at(-1).state, 'done');
+  assert.equal(h.busy(), false);
+});
+
+test('作品卡正在保存设置时被新卡收起：照常收起，保存完之前保持忙碌', async () => {
+  const saving = hang();
+  const h = harness({ state: structuredClone(gameState), node: {
+    'follow/get': { gameId: gameState.gameId, meta: { gameDir: '/w/other', title: 'Game' }, follow, gate: null, settings: {} },
+    'follow/settings': saving.reply,
+  } });
+  const click = h.click('gc:set:autofollow');
+  await saving.started;
+  await h.call('manage_game', 'next', { action: 'follow_status', dir: '/w/other' });
+  assert.equal(h.cards.at(-1).supersededBy, 'next');
+  assert.equal(h.busy(), true);
+  saving.finish({});
+  await click;
+  await h.settle();
+  h.tick(BUSY_MS);
+  assert.equal(h.busy(), false);
+});
+
+test('已收起的卡不会被补发画回来', async () => {
+  const opening = hang();
+  const h = harness({ state: structuredClone(gameState), node: {
+    'follow/get': { gameId: gameState.gameId, meta: { gameDir: '/w/other', title: 'Game' }, follow, gate: null, settings: {} },
+    'follow/settings': opening.reply,
+  } });
+  const click = h.click('gc:set:autofollow');
+  await opening.started;
+  await h.call('manage_game', 'next', { action: 'follow_status', dir: '/w/other' });
+  const collapsed = h.cards.length;
+  opening.finish(Promise.reject(new Error('没存上')));
+  await click;
+  await h.settle();
+  assert.ok(h.cards.slice(collapsed).every(c => c.html !== h.cards[collapsed - 1].html));
+});
+
+test('预览卡正在打开时 AI 停止了预览：打开完成前保持忙碌', async () => {
+  const opening = hang();
+  const h = harness({ state: structuredClone(previewState), node: {
+    'preview/start': opening.reply, 'preview/stop': { gameDir: '/w/game', previewCards: [CARD] },
+  } });
+  const click = h.click('open_wall');
+  await opening.started;
+  await h.call('stop_preview', 'next');
+  assert.match(h.cards.at(-1).html, /本地预览已停止/);
+  assert.equal(h.busy(), true);
+  opening.finish(PREVIEW);
+  await click;
+  assert.equal(h.busy(), false);
+});
+
+test('封面卡正在打开外观时 AI 换了草稿：打开完成前保持忙碌', async () => {
+  const opening = hang();
+  const h = harness({ state: structuredClone(coverState), node: {
+    'preview/start': opening.reply,
+    'game/cover': { ok: true, gameDir: '/w/game', title: 'Game', studioUrl: PREVIEW.studioUrl, draft: { id: 'd2' }, expiredCards: [CARD] },
+  } });
+  const click = h.click('open_look');
+  await opening.started;
+  await h.call('set_cover', 'next', { action: 'draft', image: 'a.png' });
+  assert.match(h.cards.at(-1).html, /草稿已更换/);
+  assert.equal(h.busy(), true);
+  opening.finish(PREVIEW);
+  await click;
+  assert.equal(h.busy(), false);
+});
+
+// 补发排在 1.1 秒后，这段时间里又点了一次
+const stopFails = { 'preview/start': PREVIEW, 'preview/stop': fail('停不下来') };
+
+test('补发还在排队时又点了一次并被拒绝：原因留在卡上', async () => {
+  const h = harness({ manualTime: true, state: structuredClone(previewState), node: stopFails });
+  h.click('open_wall');
+  await h.settle();
+  assert.equal(h.cards.length, 1);
+  h.click('stop_server');
+  await h.settle();
+  assert.equal(h.reason(), '停不下来');
+  await h.advance(10_000);
+  assert.equal(h.reason(), '停不下来');
+  assert.equal(h.cards.length, 1);
+  await h.advance(BUSY_MS);
+  assert.equal(h.busy(), false);
+});
+
+test('补发还在排队时又点了一个慢的：补发不画卡，也不结束慢的那次', async () => {
+  const opening = hang();
+  let first = true;
+  const h = harness({ manualTime: true, state: structuredClone(previewState), node: {
+    'preview/start': () => { if (first) { first = false; return PREVIEW; } return opening.reply(); },
+  } });
+  h.click('open_wall');
+  await h.settle();
+  h.click('open_phone');
+  await h.advance(10_000);
+  assert.equal(h.cards.length, 1);
+  assert.equal(h.busy(), true);
+  opening.finish(PREVIEW);
+  await h.advance(10_000);
+  assert.equal(h.cards.at(-1).state, 'done');
+  assert.equal(h.busy(), false);
+});
+
+test('排队的是真正的新内容时，后来的拒绝不取消它', async () => {
+  const h = harness({ manualTime: true, state: structuredClone(previewState), node: stopFails });
+  h.click('open_wall');
+  h.click('open_single');
+  await h.settle();
+  assert.equal(h.cards.length, 1);
+  h.click('stop_server');
+  await h.advance(10_000);
+  assert.ok(h.cards.length > 1);
+  assert.match(h.cards[1].html, /已在右侧栏打开/);
+  assert.notEqual(h.cards[1].html, h.cards[0].html);
+});
+
+for (const [name, wait] of [['过期前', BUSY_MS - 2000], ['快过期时', BUSY_MS - 500], ['过期后', BUSY_MS + 500]]) {
+  test(`被拒绝的点击${name}又点了两次：补发只补还在等的，不结束新的慢点击`, async () => {
+    const opening = hang();
+    let starts = 0;
+    const h = harness({ manualTime: true, state: structuredClone(previewState), node: {
+      ...stopFails, 'preview/start': () => (++starts === 1 ? PREVIEW : opening.reply()),
+    } });
+    h.click('stop_server');
+    await h.advance(wait);
+    h.click('open_wall');
+    await h.advance(1200);
+    assert.equal(h.cards.filter(c => c.state === 'done').length, 1);
+    h.click('open_phone');
+    await h.advance(20_000);
+    assert.equal(h.busy(), true);
+    assert.equal(h.cards.filter(c => c.state === 'done').length, 1);
+    opening.finish(PREVIEW);
+    await h.advance(10_000);
+    assert.equal(h.cards.at(-1).state, 'done');
+    assert.equal(h.busy(), false);
+  });
+}
+
+test('每次点击单独算超时：只补还没超时的那几次', async () => {
+  const h = harness({ manualTime: true, state: structuredClone(previewState), node: stopFails });
+  h.click('stop_server'); // 被拒绝，到第三次点击时已超时
+  await h.advance(BUSY_MS - 10_000);
+  h.click('stop_server'); // 被拒绝，还没超时
+  await h.advance(15_000);
+  h.click('open_wall');
+  await h.advance(20_000);
+  assert.equal(h.cards.filter(c => c.state === 'done').length, 2);
+  assert.equal(h.busy(), false);
+});
+
+test('发完「正在发布」后出错，再点也没有新卡：不把「正在发布」当终版补发', async () => {
+  const h = harness({ manualTime: true, state: authState('publish'), node: {
+    'game/manage': who, 'game/publish': { ok: false, error: 'wish_confirmation_required' } } });
+  h.click('retry_after_auth');
+  await h.advance(5000);
+  assert.equal(h.acks.at(-1).status, 'rejected');
+  assert.match(h.cards.at(-1).html, /正在发布/);
+  h.click('gone');
+  await h.advance(5000);
+  assert.equal(h.acks.at(-1).status, 'accepted');
+  assert.match(h.cards.at(-1).html, /正在发布/);
+  assert.ok(h.cards.every(c => c.state === 'working'));
+  assert.equal(h.busy(), true);
+  await h.advance(BUSY_MS);
+  assert.equal(h.busy(), false);
+});
+
+test('「正在同步」时又点一次被拒绝：不当终版补发，同步出结果后才结束', async () => {
+  const syncing = hang();
+  const h = harness({ manualTime: true, state: structuredClone(staleBase), node: {
+    'game/manage': syncing.reply,
+  } });
+  h.click('sync_and_publish');
+  await syncing.started;
+  h.click('sync_and_publish'); // 第二次被拒绝
+  await h.advance(5000);
+  assert.match(h.reason(), /正在同步线上版本/);
+  assert.match(h.cards.at(-1).html, /正在同步/);
+  assert.ok(h.cards.every(c => c.state === 'working'));
+  syncing.finish({ ok: false, error: 'local_changes', files: ['a.js'] });
+  await h.advance(10_000);
+  assert.doesNotMatch(h.cards.at(-1).html, /正在同步/);
+  assert.equal(h.cards.at(-1).state, 'done');
+  assert.equal(h.busy(), false);
+});
+
+test('上传超过 3 分钟：出结果后约 1 秒结束，不再多忙 3 分钟', async () => {
+  const publishing = hang();
+  const h = harness({ manualTime: true, state: structuredClone(staleBase), node: {
+    'game/manage': async () => { await h.advance(150_000); return { ok: true, synced: true }; }, 'game/publish': publishing.reply,
+  } });
+  h.click('sync_and_publish');
+  await publishing.started;
+  await h.advance(60_000);
+  assert.equal(h.busy(), true);
+  publishing.finish({ ok: false, error: 'x', message: '平台没收下' });
+  await h.advance(3000);
+  assert.match(h.cards.at(-1).html, /平台没收下/);
   assert.equal(h.busy(), false);
 });
 

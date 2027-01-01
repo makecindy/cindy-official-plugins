@@ -262,8 +262,19 @@ const cardQueued = new Map(); // callId → { msg: 等着发的最新一版, sen
 // 同一毫秒的两次还会一起结束，分不出是哪次。所以这张卡还有点击在处理时一律不发 done（包括后台刷新），
 // 都处理完后再用最后那版补发，差几次发几条：宁可晚 1 秒结束，也不在事情没做完时报空闲。
 const CLICK_BUSY_MS = 180000;
-const cardClicks = new Map(); // callId → { running: 处理中的点击, open: 宿主还在等的点击, at: 最近一次点击, last: 之后发出的最新一版, holdUntil }
+// callId → { running: 处理中的点击数, open: 宿主还在等的各次点击的开始时间, due: 卡片自己标过 working 或有 done 没发出去,
+//   last: 之后发出的最新一版（进行中、已收起的不算）, rejected: 卡上正显示点击没执行的原因, holdUntil }
+const cardClicks = new Map();
 const cardStillBusy = clicks => clicks.running > 0 || Date.now() < clicks.holdUntil;
+function dropExpiredClicks(clicks) {
+  while (clicks.open.length && Date.now() - clicks.open[0] >= CLICK_BUSY_MS) clicks.open.shift();
+}
+// 要不要补发。拒绝的原因由宿主显示在卡上，一重画就没了，所以这时不补
+function needsSettle(clicks) {
+  if (!clicks?.last || clicks.rejected || cardStillBusy(clicks)) return false;
+  dropExpiredClicks(clicks);
+  return clicks.open.length > 0 || clicks.due;
+}
 // 写入请求没等到结果：后台可能还在写，分不出是哪张卡点的，正在处理点击的卡都不发 done，留给宿主超时结束
 function holdCardBusy() {
   for (const clicks of cardClicks.values()) if (clicks.running) clicks.holdUntil = Date.now() + CLICK_BUSY_MS;
@@ -271,16 +282,26 @@ function holdCardBusy() {
 function sendCardNow(card) {
   const clicks = cardClicks.get(card.callId);
   const msg = { ...card };
-  if (clicks && cardStillBusy(clicks) && msg.state === 'done') delete msg.state;
+  if (clicks && cardStillBusy(clicks) && msg.state === 'done') {
+    delete msg.state;
+    clicks.due = true;
+  }
   if (cardSentAt.size > 200) for (const [id, at] of cardSentAt) if (Date.now() - at > CARD_GAP_MS) cardSentAt.delete(id);
   cardSentAt.set(msg.callId, Date.now());
   if (clicks) {
-    clicks.last = msg.supersededBy ? null : msg; // 已收起的卡不能再画回来
-    if (msg.state === 'done' && clicks.open) clicks.open -= 1;
+    clicks.last = msg.supersededBy || msg.state === 'working' ? null : msg;
+    clicks.rejected = false;
+    if (msg.state === 'working') clicks.due = true;
+    if (msg.state === 'done') {
+      dropExpiredClicks(clicks);
+      clicks.open.shift();
+      clicks.due = false;
+    }
   }
   return cindy.send(msg).catch(() => {});
 }
-function sendCard(callId, c, extra = {}) {
+// settle：内容没变、只为补 done 的一版。轮到它发时又有新点击或拒绝原因，就不发了
+function sendCard(callId, c, extra = {}, settle = false) {
   const msg = { type: 'card-update', v: 2, callId, html: c.html, height: c.height, ...extra };
   const wait = (cardSentAt.get(callId) || 0) + CARD_GAP_MS - Date.now();
   const pending = cardQueued.get(callId);
@@ -290,13 +311,14 @@ function sendCard(callId, c, extra = {}) {
     if (pending) sent.then(pending.done);
     return sent;
   }
-  if (pending) { pending.msg = msg; return pending.sent; }
+  if (pending) { Object.assign(pending, { msg, settle }); return pending.sent; }
   let done;
-  const entry = { msg, sent: new Promise(r => { done = r; }), done };
+  const entry = { msg, settle, sent: new Promise(r => { done = r; }), done };
   cardQueued.set(callId, entry);
   setTimeout(() => {
     if (cardQueued.get(callId) !== entry) return;
     cardQueued.delete(callId);
+    if (entry.settle && !needsSettle(cardClicks.get(callId))) return done();
     sendCardNow(entry.msg).then(done);
   }, Math.max(wait, 0));
   return entry.sent;
@@ -304,26 +326,25 @@ function sendCard(callId, c, extra = {}) {
 
 async function onCardAction(msg) {
   const { callId } = msg;
-  for (const [id, old] of cardClicks) if (!cardStillBusy(old) && Date.now() - old.at > CLICK_BUSY_MS) cardClicks.delete(id);
-  const clicks = cardClicks.get(callId) || { running: 0, open: 0, last: null, holdUntil: 0 };
+  for (const [id, old] of cardClicks) {
+    dropExpiredClicks(old);
+    if (!cardStillBusy(old) && !old.open.length) cardClicks.delete(id);
+  }
+  const clicks = cardClicks.get(callId) || { running: 0, open: [], due: false, last: null, rejected: false, holdUntil: 0 };
   cardClicks.set(callId, clicks);
   clicks.running += 1;
-  clicks.open += 1;
-  clicks.at = Date.now();
-  const click = { rejected: false };
+  clicks.open.push(Date.now());
+  clicks.rejected = false;
   try {
-    await handleCardAction(msg, click);
+    await handleCardAction(msg, () => { clicks.rejected = true; });
   } finally {
     clicks.running -= 1;
   }
-  // 没执行的点击由宿主在卡上显示原因，这时重画会把原因盖掉
-  while (!click.rejected && !cardStillBusy(clicks) && clicks.open) {
+  while (needsSettle(clicks)) {
     const queued = cardQueued.get(callId);
-    if (queued) await queued.sent;
-    else if (clicks.last) await sendCard(callId, clicks.last, { state: 'done' });
-    else break;
+    await (queued ? queued.sent : sendCard(callId, clicks.last, { state: 'done' }, true));
   }
-  if (!clicks.running && !clicks.open && cardClicks.get(callId) === clicks) cardClicks.delete(callId);
+  if (!clicks.running && !clicks.open.length && cardClicks.get(callId) === clicks) cardClicks.delete(callId);
 }
 
 // 同一任务里每款游戏只留一张预览卡（作品卡见 placeGameCard）
@@ -2353,11 +2374,11 @@ async function runSyncAndPublish(callId, st, sessionId, gameDir) {
   }
 }
 
-async function handleCardAction(msg, click) {
+async function handleCardAction(msg, onRejected) {
   const { callId, actionId, sessionId, mobilePageId } = msg;
   // 新版宿主带 clickId：按它答复，按钮的「处理中」状态才会结束；旧宿主没有 clickId，不用答复
   const ack = (status, note) => {
-    click.rejected = status === 'rejected';
+    if (status === 'rejected') onRejected();
     return msg.clickId
       ? cindy.send({ type: 'card-action-ack', clickId: msg.clickId, status, ...(note ? { note } : {}) }).catch(() => {})
       : Promise.resolve();
