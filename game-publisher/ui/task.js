@@ -819,7 +819,7 @@ const segmented = (items, value, change, label) => el('div', { class: 'segmented
 const change = (now, before) => (now !== null && before ? now / before - 1 : null);
 
 function kpis(d) {
-  if (d.kind === 'itch' || d.kind === 'report') return extraKpis(d);
+  if (d.kind === 'report') return extraKpis(d);
   if (d.metricsAvailable === false) return [el('p', { class: 'soft' }, '当前账号无权查看游玩指标。')];
   if (d.kind === 'bilibili') return toyKpis(d);
   const take = d.totals.impressions && d.totals.took !== null ? d.totals.took / d.totals.impressions : null;
@@ -1160,8 +1160,7 @@ function insightGate(compact) {
   const s = insight?.state;
   const source = dataSource();
   const { name } = platformOf(source);
-  if (s === 'external' || s === 'credential' || s === 'blocked' || s === 'unavailable' ||
-      (source === 'itch' && s !== 'loading') || (usesReport(source) && s === 'error')) {
+  if (s === 'external' || s === 'blocked' || s === 'unavailable' || (usesReport(source) && s === 'error')) {
     const p = platformOf(source);
     return el('section', { class: 'gate' }, el('div', {},
       el('b', {}, insight.message || '暂时没有数据。'),

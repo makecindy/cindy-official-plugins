@@ -130,58 +130,73 @@ test('imports scoped to session, project and platform, malformed replacement is 
   assert.equal(runs.length,0);
 });
 
-function host(stats, fetch) {
+function host(stats, fetch, sent = []) {
   const cindy={ onHostMessage(){},send(){},request:async()=>({ok:true,context:{locale:'zh-CN'}}),fetch,
+    targets:{send:async payload=>{sent.push(payload);return {accepted:true};}},
     node:{request:async ({method,params})=>{
+      if (method === 'prompt') return {ok:true,result:{ok:true,value:{text:'prompt'}}};
       assert.equal(method,'data');
       return {ok:true,result:{ok:true,value:await stats.read(params.session,params)}};
     }}};
-  return vm.runInNewContext(read('main.js')+'\n;({tool,handle,playerData})',{
+  return vm.runInNewContext(read('main.js')+'\n;({tool,handle,playerData,ask})',{
     cindy,crypto:require('node:crypto'),BroadcastChannel:class {postMessage(){}},setTimeout(){},URL,
   });
 }
 
-test('itch.io uses fixed host endpoint, exact target, strips unrelated games, separates currencies, never guesses time series',async t=>{
-  const {stats,service}=setup(t);
-  let request;
-  const games=[{id:3,title:'Test',url:'http://maker.itch.io/demo',views_count:100,downloads_count:0,
-    earnings:[{currency:'USD',amount:150,amount_formatted:'$1.50'},{currency:'EUR',amount:90,amount_formatted:'€0.90'}]},
-    {id:5,title:'other',url:'https://maker.itch.io/other',private:'must-not-leak'}];
-  const h=host(stats,async r=>{request=r;return {ok:true,status:200,body:JSON.stringify({games})};});
-  const p={session:'a',platform:'itch'};
-  assert.equal((await h.handle('data',p)).state,'unpublished');
-  assert.equal(request,undefined);
-  service.attempts=()=>[{step:'itchPush',state:'done',dest:{project:'maker/demo'}},{step:'itchPush',state:'failed',dest:{project:'maker/other'}}];
-  const result=await h.handle('data',p);
-  assert.equal(result.data.views,100);
-  assert.equal(result.data.downloads,0);
-  assert.equal(result.data.purchases,null);
-  assert.equal(result.data.period,'lifetime');
-  assert.equal(result.data.earnings.length,2);
-  assert.equal(result.data.days,undefined);
-  assert.doesNotMatch(JSON.stringify(result),/other|must-not-leak/);
-  const byId=await h.tool({tool:'get_game_data',callId:'test-call',args:{session_context:{session_id:'s',workdir_is_local:true},platform:'itch',workId:'3'}});
-  assert.equal(byId.data.workId,'3');
-  assert.equal(request.url,'https://api.itch.io/profile/games');
-  assert.equal(request.callId,'test-call');
-  assert.equal(request.headers.Authorization,undefined);
-  assert.equal((await h.playerData({...p,workId:'maker/missing'})).state,'unavailable');
-  assert.equal((await h.playerData({...p,listWorks:true})).items.length,2);
-  await assert.rejects(h.playerData({...p,workId:'https://example.test/bad'}));
-  const secret=JSON.parse(read('ghost.json')).network.secrets[0];
-  assert.deepEqual(secret.inject.hosts,['api.itch.io']);
-  assert.equal(secret.inject.header,'Authorization');
-});
+test('itch.io uses manual daily report import with views, downloads and purchases and requires no plugin settings secret', async t => {
+  const { stats, game, service } = setup(t);
+  service.platform = (id) => ({
+    loginPattern: /expired/,
+    consoleUrl: id === 'itch' ? 'https://itch.io/dashboard' : 'https://example.test/',
+  });
+  let fetched = false;
+  const sent = [];
+  const h = host(stats, async () => { fetched = true; return { ok: true, status: 200, body: '{}' }; }, sent);
+  const empty = await h.handle('data', { session: 'a', platform: 'itch' });
+  assert.equal(empty.state, 'external');
+  assert.equal(empty.supportsImport, true);
+  assert.equal(empty.consoleUrl, 'https://itch.io/dashboard');
+  assert.equal(fetched, false);
 
-test('itch.io credential failures and malformed responses do not expose server body',async t=>{
-  const {stats}=setup(t);
-  for(const [ok,status,body,state] of [[true,401,'test-private','credential'],[true,403,'test-private','credential'],
-    [true,429,'test-private','error'],[true,200,'invalid','error'],[true,200,'{"errors":["test-private"]}','error'],[false,0,'','credential']]){
-    const h=host(stats,async()=>({ok,status,body,message:'missing secret test-private'}));
-    const value=await h.playerData({session:'a',platform:'itch',workId:'maker/test'});
-    assert.equal(value.state,state);
-    assert.doesNotMatch(JSON.stringify(value),/test-private/);
-  }
+  const itchCsv = 'date,views,downloads,purchases\n2026-12-28,120,15,2\n2026-12-29,80,5,1';
+  stats.report('a', { platform: 'itch', gameKey: game.key, report: itchCsv });
+  const loaded = await h.handle('data', { session: 'a', platform: 'itch', days: 7 });
+  assert.equal(loaded.state, 'ready');
+  assert.equal(loaded.data.kind, 'report');
+  assert.equal(loaded.data.source, 'import');
+  assert.equal(loaded.data.platform, 'itch');
+  assert.deepEqual(loaded.data.metrics.map(m => [m.key, m.value, m.samples]), [
+    ['views', 200, 2],
+    ['downloads', 20, 2],
+    ['purchases', 3, 2],
+  ]);
+
+  const oneOff = await h.tool({
+    tool: 'get_game_data',
+    callId: 'test-call',
+    args: { session_context: { session_id: 's', workdir_is_local: true }, platform: 'itch', report: itchCsv },
+  });
+  assert.equal(oneOff.state, 'ready');
+  assert.equal(oneOff.data.kind, 'report');
+  assert.equal(oneOff.data.platform, 'itch');
+  assert.equal(fetched, false);
+
+  await assert.rejects(h.playerData({ session: 'a', platform: 'itch', workId: 'maker/demo' }));
+  await assert.rejects(h.playerData({ session: 'a', platform: 'itch', listWorks: true }));
+  await assert.rejects(h.playerData({ session: 'a', platform: 'itch', demo: true }));
+
+  await h.ask({ session: 'a', platform: 'itch', task: 'insights', selection: { days: 30 } }, 'r1');
+  await h.ask({ session: 'a', platform: 'itch', task: 'insights', selection: { days: 1 } }, 'r2');
+  assert.match(sent[0].text, /\{"platform":"itch","days":30\}/);
+  assert.match(sent[1].text, /\{"platform":"itch","days":1\}/);
+
+  stats.report('a', { platform: 'itch', gameKey: game.key, clear: true });
+  assert.equal((await h.handle('data', { session: 'a', platform: 'itch' })).state, 'external');
+
+  const manifest = JSON.parse(read('ghost.json'));
+  assert.equal(manifest.settingsHtml, undefined);
+  assert.equal(manifest.network?.secrets, undefined);
+  assert.equal(manifest.setup, undefined);
 });
 
 test('late responses cannot overwrite another platform or a newer refresh',async()=>{
@@ -190,7 +205,7 @@ test('late responses cannot overwrite another platform or a newer refresh',async
     call:()=>new Promise(resolve=>pending.push(resolve)),insight:null,insightKey:'',render(){}};
   vm.runInNewContext(read('ui/player-data.js'),ctx);
   ctx.loadInsight(); ctx.source='itch'; ctx.loadInsight(); ctx.loadInsight(true);
-  pending[2]({state:'ready'}); pending[0]({state:'error'}); pending[1]({state:'credential'});
+  pending[2]({state:'ready'}); pending[0]({state:'error'}); pending[1]({state:'external'});
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(ctx.insight.state,'ready');
 });

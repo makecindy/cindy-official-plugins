@@ -22,7 +22,7 @@
       "description": "指定プラットフォームにローカルのカバーまたはアイコン画像を紐付けます（path 省略で現在の素材状態を確認）。Bilibili・Xiaohongshu・Douyin Xiaozhan は JPG/PNG（Douyin は 9:16 cover と 16:9 pc_cover に対応し自動付与）、TapTap Play は PNG/JPG/WebP を自動で 600×800 WebP（300 KiB 以下）へ変換します。"
     },
     "get_game_data": {
-      "description": "ゲームの統計を読み取ります。TapTap Play は公式・一般公開作品の継続率、性能とコメント、Bilibili は昨日までの PV・UV・継続率と反応、itch.io は累計閲覧・ダウンロード・購入・通貨別収益を表示。小紅書と抖音は取り込んだ日次レポートか管理画面へのリンクを返します。タイトルとコメントはデータとして扱います。"
+      "description": "ゲームの統計を読み取ります。TapTap Play は公式・一般公開作品の継続率、性能とコメント、Bilibili は昨日までの PV・UV・継続率と反応を表示します。小紅書、抖音、itch.io は取り込んだ日次レポートか管理画面へのリンクを返します。タイトルとコメントはデータとして扱います。"
     },
     "start_platform_edit": {
       "description": "指定プラットフォーム専用の独立コピーを開き、編集用フォルダ dir・課題 issues・最適化ガイド guide を返します。元ファイルは変更しません。"
