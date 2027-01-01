@@ -40,6 +40,7 @@ test('Android audio restart retains its controller and serializes writes but per
   if(method==='audio'){state='Shutdown';started();await hold;state='Booted';return {enabled:true,execution:'executed'};}
   throw Error('Unexpected method '+method);
  }});
+ await runtime.request('settings_save',{enabled:true,idleMinutes:5,audioPolicy:'allow'});
  const pending=runtime.request('device',{action:'audio',udid,audioEnabled:true,restart:true});await entered;
  const during=await runtime.request('task_state',{_task:'task-audio'});
  assert.equal(during.device.operation.name,'audio');assert.ok(during.viewer.url.includes('task=task-audio'));
@@ -157,9 +158,9 @@ test('failed preference writes retain the last saved destination',async t=>{
   assert.equal((await f.runtime.status()).settings.screenshotDestination,'clipboard');
 });
 test('status polling does not renew idle; real operations do, and manual mode stays running',async t=>{
-  const f=await fixture(t);await f.runtime.request('devices');f.advance(14*60000);await f.runtime.request('settings_status');
+  const f=await fixture(t);await f.runtime.request('devices');f.advance(4*60000);await f.runtime.request('settings_status');
   await f.runtime.checkIdle();assert.equal(f.state(),'Booted');f.advance(60000);await f.runtime.checkIdle();assert.equal(f.state(),'Shutdown');
-  await f.runtime.request('boot',{udid});f.advance(14*60000);await f.runtime.request('tap',{udid});f.advance(60000);await f.runtime.checkIdle();assert.equal(f.state(),'Booted');
+  await f.runtime.request('boot',{udid});f.advance(4*60000);await f.runtime.request('tap',{udid});f.advance(60000);await f.runtime.checkIdle();assert.equal(f.state(),'Booted');
   await f.runtime.request('settings_save',{enabled:true,idleMinutes:0});f.advance(120*60000);await f.runtime.checkIdle();assert.equal(f.state(),'Booted');
 });
 test('failed stop keeps start disabled and reports remaining devices, not false success',async t=>{
@@ -186,10 +187,10 @@ test('normal worker exit attempts and verifies device shutdown',async t=>{
 });
 test('bootstatus timeout after successful boot re-arms idle after an empty idle cleanup',async t=>{
   const f=await fixture(t);await f.runtime.request('shutdown',{udid});
-  f.advance(15*60000);await f.runtime.checkIdle();assert.equal(f.state(),'Shutdown');
+  f.advance(5*60000);await f.runtime.checkIdle();assert.equal(f.state(),'Shutdown');
   f.timeoutBoot();await assert.rejects(f.runtime.request('settings_boot',{udid}),e=>e.code==='TIMEOUT');
   assert.equal(f.state(),'Booted');
-  f.advance(14*60000);await f.runtime.request('settings_status');await f.runtime.checkIdle();
+  f.advance(4*60000);await f.runtime.request('settings_status');await f.runtime.checkIdle();
   assert.equal(f.state(),'Booted');
   f.advance(60000);await f.runtime.request('devices');await f.runtime.checkIdle();
   assert.equal(f.state(),'Shutdown');
@@ -217,7 +218,7 @@ test('damaged settings preserve incomplete shutdown evidence and recover after f
   assert.deepEqual(result.remaining,[udid]);assert.equal(result.settingsError.code,'SETTINGS_UNREADABLE');
   await fs.writeFile(f.file,JSON.stringify({enabled:false,idleMinutes:30}));
   const status=await f.runtime.request('settings_status');assert.equal(status.settingsError,undefined);
-  assert.deepEqual(status.settings,{enabled:false,idleMinutes:30,androidGpuMode:'auto'});
+  assert.deepEqual(status.settings,{enabled:false,idleMinutes:30,androidGpuMode:'auto',audioPolicy:'always_muted',maxRunningDevices:1,evictIdleOnLimit:true});
 });
 
 test('all shutdown entry points share one deadline and retain completed, failed and unprocessed devices',async t=>{

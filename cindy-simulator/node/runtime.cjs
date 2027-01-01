@@ -14,7 +14,11 @@ const {createDeviceLifecycle,planReclamation}=require('./device-lifecycle.cjs');
 // alive while any device is running, so that rule outlives the host's idle
 // recycling of on-demand workers.
 const HOLD_MS = 100000, HOLD_POLL_MS = 10000;
-function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () => {}, now = Date.now, inUse = async () => false, viewing = () => false, forgetViewer = () => {},
+const IDLE_OPTIONS = [0, 3, 5, 10, 15, 30, 60];
+const AUDIO_POLICIES = ['always_muted', 'manual_only', 'allow'];
+const MAX_RUNNING_OPTIONS = [0, 1, 2, 3, 4];
+const IDLE_RETRY_MS = 60000, IDLE_MAX_RETRIES = 5;
+function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () => {}, cleanupHelpers = async () => {}, now = Date.now, inUse = async () => false, externalUse = null, viewing = () => false, activeViewing = null, forgetViewer = () => {},
   tasks = null, rotationOf = () => undefined, existingViewerUrl = () => null, phoneViewerOpen = () => false, pendingOperation = () => null, pendingJob = () => null, viewerWanted = () => true,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), holdMs = HOLD_MS, holdPollMs = HOLD_POLL_MS}) {
   const lifecycle=createDeviceLifecycle(settingsFile+'.devices.json',now);
@@ -26,7 +30,9 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
   let viewerClosed = !viewerWanted();
   // One operation at a time per device; '*' (settings, stop-all, idle) excludes everything.
   const busyKeys = new Map();
-  let idleHandled = false;
+  const bootingDevices = new Set();
+  let bootAdmissionQueue = Promise.resolve();
+  let idleHandled = false, idleRetryAt = 0, idleFailures = 0;
   const assertEnabled=async()=>{if(!(await load()).enabled||closing)throw failure('RUNTIME_DISABLED','Device Simulator is paused. Open plugin settings.');};
   const manager=require('./device-manager.cjs').createDeviceManager({dispatch,exclusive,assertEnabled,touch,contextFile:settingsFile+'.apps.json',
     onSettled:async(entry,p)=>{await lifecycle.use(entry.activeUdid);if(tasks&&validSession(p.task)&&entry.activeUdid)await taskUpdate(entry,()=>tasks.bind(p.task,entry.activeUdid));}});
@@ -35,11 +41,17 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
   const failure = (code, message, execution = 'not_executed') => Object.assign(new Error(message), {code, execution});
   async function load() {
     if (config) return config;
-    const value = await readJsonRecord(settingsFile, {initial:{enabled:true, idleMinutes:15},
-      validate:value=>typeof value.enabled === 'boolean' && [0,15,30,60].includes(value.idleMinutes)
-        && (value.androidGpuMode===undefined||['auto','host','software'].includes(value.androidGpuMode)),
+    const value = await readJsonRecord(settingsFile, {initial:{enabled:true, idleMinutes:5, audioPolicy:'always_muted', maxRunningDevices:1, evictIdleOnLimit:true},
+      validate:value=>typeof value.enabled === 'boolean' && IDLE_OPTIONS.includes(value.idleMinutes)
+        && (value.androidGpuMode===undefined||['auto','host','software'].includes(value.androidGpuMode))
+        && (value.audioPolicy===undefined||AUDIO_POLICIES.includes(value.audioPolicy))
+        && (value.maxRunningDevices===undefined||MAX_RUNNING_OPTIONS.includes(value.maxRunningDevices))
+        && (value.evictIdleOnLimit===undefined||typeof value.evictIdleOnLimit==='boolean'),
       code:'SETTINGS_UNREADABLE', message:'Cannot read Device Simulator settings. Restore the settings file before starting a device.'});
     config ||= {enabled: value.enabled, idleMinutes: value.idleMinutes,
+      audioPolicy: AUDIO_POLICIES.includes(value.audioPolicy) ? value.audioPolicy : 'always_muted',
+      maxRunningDevices: MAX_RUNNING_OPTIONS.includes(value.maxRunningDevices) ? value.maxRunningDevices : 1,
+      evictIdleOnLimit: typeof value.evictIdleOnLimit === 'boolean' ? value.evictIdleOnLimit : true,
       ...(['desktop','clipboard'].includes(value.screenshotDestination) ? {screenshotDestination:value.screenshotDestination} : {}),
       ...(['auto','host','software'].includes(value.androidGpuMode) ? {androidGpuMode:value.androidGpuMode} : {androidGpuMode:'auto'})};
     return config;
@@ -53,7 +65,7 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       config = value;
     } finally { await fs.rm(temporary, {force:true}).catch(() => {}); }
   }
-  function touch() { lastActivity = now(); idleHandled = false; }
+  function touch() { lastActivity = now(); idleHandled = false; idleRetryAt = 0; idleFailures = 0; }
   async function status(deadline, knownDevices) {
     let settings, settingsError;
     try { settings = await load(); }
@@ -69,6 +81,24 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       // show a shutdown countdown for a deadline that cannot shut it down.
       deviceJob:manager.snapshot(),idleDeadline: settings.idleMinutes && !viewing() ? lastActivity + settings.idleMinutes * 60000 : null};
   }
+  async function muteAllBooted(deadline = now() + 30000) {
+    const listed = await dispatch('devices', {_phones:false}, deadline);
+    const booted = listed.devices.filter(d => d.kind !== 'physical' && d.state === 'Booted');
+    const muted = [], androidRestartRequired = [], errors = [];
+    await Promise.all(booted.map(async d => {
+      if (d.platform === 'android') {
+        try {
+          const cur = await dispatch('audio', {udid:d.udid}, deadline);
+          if (cur?.enabled === true) androidRestartRequired.push({udid:d.udid, name:d.name});
+          else muted.push(d.udid);
+        } catch (error) { errors.push({udid:d.udid, code:error.code||'AUDIO_UNCONFIRMED', message:error.message}); }
+        return;
+      }
+      try { await dispatch('audio', {udid:d.udid, audioEnabled:false}, deadline); muted.push(d.udid); }
+      catch (error) { errors.push({udid:d.udid, code:error.code||'AUDIO_UNCONFIRMED', message:error.message}); }
+    }));
+    return {muted, androidRestartRequired, errors};
+  }
   async function stopAll(reason, deadline = now() + 110000) {
     const run = (method, params = {}) => {
       commandBudget(1, deadline, now);
@@ -76,9 +106,11 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
     };
     const before = await run('devices');
     const outcomes = [];
+    const force = reason === 'idle-retry' || reason === 'disabled' || reason === 'manual' || reason === 'worker-exit';
     // Enumerate exact private-set UDIDs; never use simctl shutdown all.
+    // Keep sequential budget accounting so expired deadlines never spawn background work.
     for (const device of before.devices.filter(d => d.kind !== 'physical' && d.state !== 'Shutdown')) {
-      try { await run('shutdown', {udid:device.udid}); outcomes.push({udid:device.udid, execution:'executed'}); }
+      try { await run('shutdown', {udid:device.udid, ...(force ? {force:true} : {})}); outcomes.push({udid:device.udid, execution:'executed'}); }
       catch (error) { outcomes.push({udid:device.udid, errorCode:error.code || 'STOP_FAILED', message:error.message, execution:error.execution || 'unknown'}); }
     }
     let viewerError, result;
@@ -92,6 +124,7 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
     }
     const after = result.devices;
     const remaining = after.filter(d => d.kind !== 'physical' && d.state !== 'Shutdown').map(d => d.udid);
+    if (!remaining.length) await cleanupHelpers().catch(() => {});
     const completed = outcomes.filter(o => o.execution === 'executed').map(o => o.udid);
     const unprocessed = outcomes.filter(o => o.execution === 'not_executed').map(o => o.udid);
     lastStop = {reason, at:now(), remaining, completed, unprocessed};
@@ -107,6 +140,118 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
     const device = result.devices.find(d => deviceId(d.udid) === deviceId(udid));
     if (!device || device.state !== 'Shutdown') return {...result, ok:false, errorCode:'STOP_UNCONFIRMED', execution:'unknown', completed:[udid], remaining:[udid]};
     return {...result, ok:true, execution:'executed'};
+  }
+  async function admitSlot({targetId, method, actual, params, settings, deadline}) {
+    const evicted = [];
+    const runAdmit = async () => {
+      const listed = await dispatch('devices', {_phones:false}, deadline);
+      const list = Array.isArray(listed?.devices) ? listed.devices : null;
+      const targetDevice = list ? list.find(d => deviceId(d.udid) === targetId) : null;
+      const isRestart = method === 'settings_restart' || (actual === 'audio' && params.restart === true);
+      if (method === 'settings_restart') {
+        if (!targetDevice) throw failure('DEVICE_NOT_OWNED', 'Select an exact device from devices.');
+        if (!/\.SimRuntime\.iOS-/.test(targetDevice.runtime || '')) throw failure('UNSUPPORTED_MEMORY_MODE', 'Memory modes are only supported for iOS simulators.');
+      } else if (actual === 'audio' && params.restart === true) {
+        if (!targetDevice || targetDevice.platform !== 'android' || targetDevice.kind === 'physical' || targetDevice.state === 'Shutdown') {
+          return {evicted, admitted:false};
+        }
+        const currentAudio = await dispatch('audio', {udid:targetDevice.udid}, deadline).catch(() => null);
+        if (currentAudio && currentAudio.enabled === params.audioEnabled) return {evicted, admitted:false};
+      } else {
+        if (targetDevice?.kind === 'physical' || targetDevice?.isAvailable === false) return {evicted, admitted:false};
+        if (targetDevice && params.memoryMode !== undefined && !/\.SimRuntime\.iOS-/.test(targetDevice.runtime || '')) {
+          throw failure('UNSUPPORTED_MEMORY_MODE', 'Memory modes are only supported for iOS simulators.');
+        }
+      }
+      const runningSims = (list || []).filter(d => d.kind !== 'physical' && d.state !== 'Shutdown');
+      const alreadyRunning = runningSims.some(d => deviceId(d.udid) === targetId) || bootingDevices.has(targetId);
+      if (!isRestart && alreadyRunning) return {evicted, admitted:false};
+      const activeIds = new Set([...runningSims.map(d => deviceId(d.udid)), ...bootingDevices, targetId]);
+      const needed = activeIds.size - settings.maxRunningDevices;
+      if (!targetDevice && list && !listed.platformErrors?.length) {
+        if (needed > 0) throw failure('DEVICE_NOT_OWNED', 'Select an exact device from devices.');
+        return {evicted, admitted:false};
+      }
+      if (!targetDevice) return {evicted, admitted:false};
+      if (needed > 0) {
+        const names = runningSims.map(d => `${d.name} (${d.udid})`).join(', ');
+        if (!settings.evictIdleOnLimit) {
+          throw failure('CONCURRENCY_LIMIT_REACHED', `Simulator concurrency limit (${settings.maxRunningDevices}) reached. Running: ${names || activeIds.size}. Shut down a simulator or raise the limit in plugin settings.`);
+        }
+        const isWatched = activeViewing || viewing;
+        if (isWatched()) {
+          throw failure('CONCURRENCY_LIMIT_REACHED', `Simulator concurrency limit (${settings.maxRunningDevices}) reached and a viewer is active (${names || activeIds.size}). Shut down a simulator or raise the limit in plugin settings.`);
+        }
+        const callerSession = sessionOf(params);
+        const isProtectedByTask = id => {
+          const use = tasks?.usage?.(id, callerSession, now());
+          if (use?.explicitTasks > 0) return true;
+          return !!(use?.activeTasks > 0 && !(use.thisTaskActive && use.activeTasks === 1));
+        };
+        const saved = await lifecycle.snapshot().catch(() => ({devices:{}}));
+        let candidates = runningSims.filter(d => {
+          const id = deviceId(d.udid);
+          if (id === targetId || bootingDevices.has(id)) return false;
+          if (busyKeys.has('device:' + id) || activeReads.get(id) || pendingOperation(id)) return false;
+          if (isProtectedByTask(id)) return false;
+          return true;
+        });
+        if (candidates.length >= needed) {
+          if (externalUse) {
+            const busyExternal = new Set((await externalUse(candidates.map(d => d.udid)).catch(() => candidates.map(d => d.udid))).map(deviceId));
+            candidates = candidates.filter(d => !busyExternal.has(deviceId(d.udid)));
+          } else if (await inUse().catch(() => true)) {
+            candidates = [];
+          }
+        }
+        if (candidates.length < needed) {
+          throw failure('CONCURRENCY_LIMIT_REACHED', `Simulator concurrency limit (${settings.maxRunningDevices}) reached and running devices are busy, leased, externally used or watched (${names || activeIds.size}). Shut down a simulator or raise the limit in plugin settings.`);
+        }
+        candidates.sort((a, b) => {
+          const idA = deviceId(a.udid), idB = deviceId(b.udid);
+          const uA = tasks?.usage?.(idA, null, now()), uB = tasks?.usage?.(idB, null, now());
+          const tsA = uA?.lastActivity || saved.devices?.[idA]?.lastUsedAt || 0;
+          const tsB = uB?.lastActivity || saved.devices?.[idB]?.lastUsedAt || 0;
+          if (tsA !== tsB) return tsA - tsB;
+          return idA.localeCompare(idB);
+        });
+        for (const victim of candidates) {
+          if (evicted.length >= needed) break;
+          const victimId = deviceId(victim.udid);
+          const victimKey = 'device:' + victimId;
+          if (busyKeys.has('*') || busyKeys.has(victimKey) || activeReads.get(victimId) || pendingOperation(victimId)) continue;
+          if (isWatched()) break;
+          busyKeys.set(victimKey, {operation:'evict-shutdown', scope:'device', udid:victim.udid, sessionId:callerSession, startedAt:now()});
+          try {
+            if (isProtectedByTask(victimId)) continue;
+            const externallyUsed = externalUse
+              ? (await externalUse([victim.udid]).catch(() => [victim.udid])).some(u => deviceId(u) === victimId)
+              : await inUse().catch(() => true);
+            if (externallyUsed) continue;
+            await dispatch('shutdown', {udid:victim.udid, force:true}, deadline);
+            evicted.push({udid:victim.udid, name:victim.name});
+          } catch (error) {
+            throw Object.assign(
+              failure('CONCURRENCY_LIMIT_REACHED', `Could not stop idle simulator ${victim.name} (${victim.udid}) to free a slot: ${error.message}`, evicted.length ? 'unknown' : 'not_executed'),
+              ...(evicted.length ? [{evicted}] : [])
+            );
+          } finally {
+            busyKeys.delete(victimKey);
+          }
+        }
+        if (evicted.length < needed) {
+          throw Object.assign(
+            failure('CONCURRENCY_LIMIT_REACHED', `Simulator concurrency limit (${settings.maxRunningDevices}) reached and running devices are busy, leased, externally used or watched (${names || activeIds.size}). Shut down a simulator or raise the limit in plugin settings.`, evicted.length ? 'unknown' : 'not_executed'),
+            ...(evicted.length ? [{evicted}] : [])
+          );
+        }
+      }
+      bootingDevices.add(targetId);
+      return {evicted, admitted:true};
+    };
+    const gate = bootAdmissionQueue.then(runAdmit, runAdmit);
+    bootAdmissionQueue = gate.catch(() => {});
+    return gate;
   }
   async function exclusive(fn, key = '*', operation = {}) {
     const blocker = () => key === '*' ? busyKeys.values().next().value : busyKeys.get('*') || busyKeys.get(key);
@@ -229,7 +374,7 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       const listed=await dispatch('devices',{_confirm:[params.udid]},deadline);
       if (!confirmedDevice(listed,params.udid)) throw failure('DEVICE_NOT_OWNED','Select an exact device from devices.');
       if (method==='device_release') {tasks.release(session,params.udid);if(!tasks.usage(params.udid,session,now()).activeTasks)await lifecycle.release(params.udid);}
-      else {await lifecycle.use(params.udid);tasks.activity(session,params.udid,now());touch();}
+      else {await lifecycle.use(params.udid);tasks.activity(session,params.udid,now(),{explicit:true});touch();}
       return {ok:true,udid:params.udid,execution:'executed',...tasks.usage(params.udid,session,now()),
         note:method==='device_release'?'Task activity released; device and App keep running.':'Task activity recorded for 15 minutes. Renew during a long script; release when finished. This is not an exclusive reservation.'};
       } finally {const n=activeReads.get(params.udid)-1;if(n)activeReads.set(params.udid,n);else activeReads.delete(params.udid);}
@@ -306,7 +451,7 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
     if (method === 'environment') return dispatch(method, params);
     // Device operations are independent. The manager serializes only shared
     // record writes; stopping the shared viewer/settings still excludes all.
-    const key = typeof params?.udid === 'string' && params.udid && !['settings_stop_all', 'settings_save', 'screenshot_destination', 'android_gpu_mode', 'close_viewer'].includes(method) ? `device:${params.udid}` : '*';
+    const key = typeof params?.udid === 'string' && params.udid && !['settings_stop_all', 'settings_mute_all', 'settings_save', 'screenshot_destination', 'android_gpu_mode', 'close_viewer'].includes(method) ? `device:${params.udid}` : '*';
     return exclusive(async () => {
       // Emergency stop stays available even if settings are damaged.
       if (method === 'shutdown') return dispatch(method, params);
@@ -317,6 +462,10 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
       }
       if (method === 'settings_shutdown') return stopOne(params.udid, deadline);
       if (method === 'settings_stop_all') return stopAll('manual', deadline);
+      if (method === 'settings_mute_all') {
+        const result = await muteAllBooted(deadline);
+        return {...await status(deadline), ...result, ok:result.errors.length === 0, execution:result.muted.length ? 'executed' : 'not_executed'};
+      }
       // Managing devices never starts one, so it works while simulators are paused.
       if (method === 'reveal_screenshot') return dispatch(method, params);
       if (method === 'delete_device' || method === 'erase_device') {
@@ -351,37 +500,102 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
         return {mode:params.mode, settings:{...(await load())}, ok:true, execution:'executed'};
       }
       if (method === 'settings_save') {
-        if (typeof params.enabled !== 'boolean' || ![0,15,30,60].includes(params.idleMinutes)) throw failure('INVALID_ARGUMENT', 'Invalid runtime settings. Refresh this page.');
+        if (typeof params.enabled !== 'boolean' || !IDLE_OPTIONS.includes(params.idleMinutes)) throw failure('INVALID_ARGUMENT', 'Invalid runtime settings. Refresh this page.');
+        if (params.audioPolicy !== undefined && !AUDIO_POLICIES.includes(params.audioPolicy)) throw failure('INVALID_ARGUMENT', 'Invalid audio policy. Refresh this page.');
+        if (params.maxRunningDevices !== undefined && !MAX_RUNNING_OPTIONS.includes(params.maxRunningDevices)) throw failure('INVALID_ARGUMENT', 'Invalid max running devices limit. Refresh this page.');
+        if (params.evictIdleOnLimit !== undefined && typeof params.evictIdleOnLimit !== 'boolean') throw failure('INVALID_ARGUMENT', 'Invalid eviction setting. Refresh this page.');
+        const next = {
+          ...settings,
+          enabled: params.enabled,
+          idleMinutes: params.idleMinutes,
+          ...(params.audioPolicy !== undefined ? {audioPolicy: params.audioPolicy} : {}),
+          ...(params.maxRunningDevices !== undefined ? {maxRunningDevices: params.maxRunningDevices} : {}),
+          ...(params.evictIdleOnLimit !== undefined ? {evictIdleOnLimit: params.evictIdleOnLimit} : {}),
+        };
         // Persist the stop switch BEFORE touching devices. Partial failure must
         // not allow a new boot to undo the user's decision.
-        await save({...settings, enabled:params.enabled, idleMinutes:params.idleMinutes});
+        await save(next);
         // Turning simulators off also retires the saved viewer address.
         if (!params.enabled) { const result = await stopAll('disabled', deadline); forgetViewer(); return result; }
+        let muteResult;
+        if (next.audioPolicy === 'always_muted') {
+          try { muteResult = await muteAllBooted(deadline); }
+          catch (error) { muteResult = {muted:[], androidRestartRequired:[], errors:[{code:error.code||'AUDIO_UNCONFIRMED', message:error.message}]}; }
+        }
         touch();
-        return {...await status(), ok:true, execution:'executed'};
+        const current = await status();
+        if (muteResult?.errors?.length) {
+          return {...current, muteResult, ok:false, errorCode:'AUDIO_UNCONFIRMED', execution:'unknown'};
+        }
+        return {...current, ...(muteResult ? {muteResult} : {}), ok:true, execution:'executed'};
       }
       const actual = {settings_boot:'boot', settings_restart:'boot', settings_viewer:'open_viewer'}[method] || method;
       if (!settings.enabled) throw failure('RUNTIME_DISABLED', 'Device Simulator is paused. Enable simulator operation in Plugins → Device Simulator settings.');
+      // Enforce global audio policy before any boot or audio mutation.
+      if (actual === 'audio' && params.audioEnabled === true) {
+        if (settings.audioPolicy === 'always_muted') throw failure('AUDIO_MUTED_BY_POLICY', 'Device Simulator is set to Always Mute. Change the sound policy in plugin settings before enabling audio.');
+        if (settings.audioPolicy === 'manual_only' && params._agent === true) throw failure('AUDIO_MUTED_BY_POLICY', 'Simulator sound is restricted to manual control in plugin settings. AI cannot enable audio.');
+      }
+      if (actual === 'boot') {
+        if (params.audioEnabled !== undefined && typeof params.audioEnabled !== 'boolean') {
+          throw failure('INVALID_ARGUMENT', 'audioEnabled 必须为 true 或 false。');
+        }
+        if (params.memoryMode !== undefined && !['saving','standard','minimal'].includes(params.memoryMode)) {
+          throw failure('INVALID_ARGUMENT', 'memoryMode must be saving, standard or minimal.');
+        }
+        if (params.audioEnabled === true) {
+          if (settings.audioPolicy === 'always_muted') throw failure('AUDIO_MUTED_BY_POLICY', 'Device Simulator is set to Always Mute. Change the sound policy in plugin settings before enabling audio.');
+          if (settings.audioPolicy === 'manual_only' && params._agent === true) throw failure('AUDIO_MUTED_BY_POLICY', 'Simulator sound is restricted to manual control in plugin settings. AI cannot enable audio.');
+        }
+        // Under always_muted, force audioEnabled=false even for warm boots.
+        // Under manual_only, cold boots already default to muted; avoid muting or failing already-running devices.
+        if (settings.audioPolicy === 'always_muted') {
+          params = {...params, audioEnabled:false};
+        }
+      }
       // The saved renderer choice reaches the Android launcher here; it is a
       // plain process substitution, not a device operation.
       if (settings.androidGpuMode) await applyAndroidGpuMode(settings.androidGpuMode);
       if(actual==='create_device')return allocate(params,deadline);
-      if (method === 'settings_restart') {
-        // Keep the existing per-device lock across both steps. A page going away
-        // must not strand the device between shutdown and the requested boot.
-        if (!['saving','standard','minimal'].includes(params.memoryMode)) throw failure('INVALID_ARGUMENT','Select an explicit memory mode before restarting.');
+      if (method === 'settings_restart' && !['saving','standard','minimal'].includes(params.memoryMode)) {
+        throw failure('INVALID_ARGUMENT','Select an explicit memory mode before restarting.');
+      }
+      const targetId = deviceId(params.udid);
+      const needsAdmission = settings.maxRunningDevices > 0 && (actual === 'boot' || (actual === 'audio' && params.restart === true && typeof params.audioEnabled === 'boolean'));
+      let evicted = [], admittedBoot = false;
+      if (needsAdmission) {
+        const admission = await admitSlot({targetId, method, actual, params, settings, deadline});
+        evicted = admission.evicted;
+        admittedBoot = admission.admitted;
+      } else if (method === 'settings_restart') {
         const devices = (await dispatch('devices', {}, deadline)).devices;
-        const device = devices.find(d => deviceId(d.udid) === params.udid);
+        const device = devices.find(d => deviceId(d.udid) === targetId);
         if (!device) throw failure('DEVICE_NOT_OWNED','Select an exact device from devices.');
-        if (!/\.SimRuntime\.iOS-/.test(device.runtime)) throw failure('UNSUPPORTED_MEMORY_MODE','Memory modes are only supported for iOS simulators.');
-        const stopped = await stopOne(params.udid, deadline);
-        if (!stopped.ok) return stopped;
+        if (!/\.SimRuntime\.iOS-/.test(device.runtime || '')) throw failure('UNSUPPORTED_MEMORY_MODE','Memory modes are only supported for iOS simulators.');
       }
       // A command can mutate a device and then fail (e.g. bootstatus timeout).
       // Re-arm cleanup before dispatch, even when no success result follows.
-      touch();
-      await lifecycle.use(params.udid);
-      const result = await dispatch(actual, params, deadline);
+      let result;
+      try {
+        if (method === 'settings_restart') {
+          // Keep the existing per-device lock and reserved concurrency slot across both steps.
+          const stopped = await stopOne(params.udid, deadline);
+          if (!stopped.ok) return evicted.length ? {...stopped, evicted} : stopped;
+        }
+        touch();
+        await lifecycle.use(params.udid);
+        const dispatchParams = actual === 'launch_app' && settings.audioPolicy === 'always_muted' ? {...params, _enforceMute:true} : params;
+        result = await dispatch(actual, dispatchParams, deadline);
+      } catch (error) {
+        if (evicted.length && error && typeof error === 'object') {
+          error.evicted = evicted;
+          if (error.execution === 'not_executed') error.execution = 'unknown';
+        }
+        throw error;
+      } finally {
+        if (admittedBoot) bootingDevices.delete(targetId);
+      }
+      if (evicted.length && result && typeof result === 'object') result.evicted = evicted;
       if (actual === 'app_uninstall') await manager.updateRecord(result, () => manager.forget(result.udid || params.udid, params.bundleId));
       if (actual === 'boot' || actual === 'open_viewer' || (actual === 'launch_app' && result?.viewer?.ready)) viewerClosed = false;
       if(actual==='launch_app'&&result?.appLaunched!==false)await manager.updateRecord(result, () => manager.remember(params.udid,params.bundleId));
@@ -492,18 +706,32 @@ function createRuntime({dispatch, settingsFile, applyAndroidGpuMode = async () =
   }
   async function checkIdle() {
     if (busyKeys.size || closing || idleHandled) return;
+    if (idleRetryAt && now() < idleRetryAt) return;
     return exclusive(async () => {
       const settings = await load();
       if (settings.enabled && (!settings.idleMinutes || now() - lastActivity < settings.idleMinutes * 60000)) return;
-      // Someone is still watching or operating a device: start a new idle period.
-      if (settings.enabled && (viewing() || tasks?.hasActivity?.(now()) || await inUse().catch(() => true))) { touch(); return; }
-      const result = await stopAll(settings.enabled ? 'idle' : 'disabled');
-      // Incomplete shutdown stays visible; do not silently retry forever.
-      idleHandled = true;
+      // Someone is still watching, holds an explicit activity lease, or runs an external tool: start a new idle period.
+      const explicitLease = tasks?.hasExplicitActivity ? tasks.hasExplicitActivity(now()) : tasks?.hasActivity?.(now());
+      if (settings.enabled && (viewing() || explicitLease || await inUse().catch(() => true))) { touch(); return; }
+      const reason = !settings.enabled ? 'disabled' : idleFailures > 0 ? 'idle-retry' : 'idle';
+      const result = await stopAll(reason);
+      if (result.ok) {
+        idleHandled = true;
+        idleFailures = 0;
+        idleRetryAt = 0;
+      } else {
+        // Retry incomplete shutdown with backoff and force escalation, capped to avoid spinning forever.
+        idleFailures++;
+        if (idleFailures >= IDLE_MAX_RETRIES) idleHandled = true;
+        else idleRetryAt = now() + IDLE_RETRY_MS;
+      }
       return result;
     });
   }
-  return {request, status, checkIdle, checkReclamation, touch, exclusive,currentApp:manager.currentApp,assertEnabled,
+  async function audioPolicy() {
+    try { return (await load()).audioPolicy; } catch { return 'always_muted'; }
+  }
+  return {request, status, checkIdle, checkReclamation, touch, exclusive, currentApp:manager.currentApp, assertEnabled, audioPolicy,
     async close() { closing = true; return stopAll('worker-exit'); }};
 }
 module.exports = {createRuntime};

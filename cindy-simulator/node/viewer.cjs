@@ -22,18 +22,24 @@ let controls=null;
 // An open page's authenticated status polls count even without a live stream.
 // Keep a short grace after opening, polling or stream disconnection.
 const VIEWER_GRACE_MS=60000;
+const VIEWER_POLL_LIVENESS_MS=15000;
 let lastViewerSeen=0;
 // Live Screen streams (live-screen.cjs) read the same server and count too.
 let liveViewers=()=>0;
+function activeViewing(now=Date.now()){
+ if((active?.clipboard?.viewers?.()||0)+liveViewers()>0){lastViewerSeen=now;return true;}
+ return lastViewerSeen>0&&now-lastViewerSeen<=VIEWER_POLL_LIVENESS_MS;
+}
 function viewing(now=Date.now()){
  if((active?.clipboard?.viewers?.()||0)+liveViewers()>0)lastViewerSeen=now;
- return now-lastViewerSeen<=VIEWER_GRACE_MS;
+ return lastViewerSeen>0&&now-lastViewerSeen<=VIEWER_GRACE_MS;
 }
 function configureControls(value){controls=value;}
 function configureLive(count){liveViewers=count;}
 function freePort(){return new Promise((resolve,reject)=>{const server=net.createServer();server.once('error',reject);server.listen(0,'127.0.0.1',()=>{const port=server.address().port;server.close(error=>error?reject(error):resolve(port));});});}
 function probe(url){return new Promise((resolve,reject)=>{const request=http.get(url,{timeout:1500},response=>{response.resume();response.on('end',()=>response.statusCode===200?resolve():reject(Error('Viewer HTTP '+response.statusCode)));});request.once('timeout',()=>request.destroy(Error('Viewer timed out')));request.once('error',reject);});}
 async function stopViewer(){
+ lastViewerSeen=0;idleSince=null;
  const current=active;if(!current)return {stopped:false};active=null;current.stopped=true;clearTimeout(current.restartTimer);clearTimeout(current.idleTimer);current.clipboard?.close();
  const child=current.child;
  if(!child||child.exitCode!==null||child.signalCode!==null)return {stopped:true};
@@ -45,6 +51,7 @@ async function stopViewer(){
 // keeps capturing. Exit paths drop it first, and a new worker reaps any left over,
 // including the input sessions the Agent's gestures keep open (input-sessions.cjs).
 function abandonViewer(){
+ lastViewerSeen=0;idleSince=null;
  const current=active;if(!current)return;active=null;current.stopped=true;clearTimeout(current.restartTimer);clearTimeout(current.idleTimer);current.clipboard?.close();
  const child=current.child;if(child&&child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');
 }
@@ -132,7 +139,9 @@ async function restartNative(current){
 // closed 3D stream (foldables reconnect on every task-page load; fixed by the
 // bundled patch, tddworks/baguette#123). With nobody watching, a server past this
 // budget restarts on the same port; tabs reconnect.
-const RECYCLE_RSS_KB=1536*1024;
+const RECYCLE_RSS_KB=768*1024;
+const IDLE_VIEWER_STOP_MS=60000;
+let idleSince=null;
 function residentKb(pid){
  try{return Number(execFileSync('/bin/ps',['-o','rss=','-p',String(pid)],{encoding:'utf8',timeout:5000}).trim())||0;}catch{return 0;}
 }
@@ -145,6 +154,19 @@ async function recycleIfBloated({rssKb=residentKb,now=Date.now()}={}){
  if(kb<RECYCLE_RSS_KB)return false;
  process.stderr.write('[baguette-viewer] recycling idle server at '+Math.round(kb/1024)+' MB\n');
  await restartNative(current);
+ return true;
+}
+async function stopIfIdle({hasRunningApple=false,idleMs=IDLE_VIEWER_STOP_MS,now=Date.now()}={}){
+ const current=active;
+ if(!current||current.stopped||current.starting||current.restartPromise||current.reading>0||viewing(now)||hasRunningApple){
+  idleSince=null;
+  return false;
+ }
+ if(idleSince===null){idleSince=now;return false;}
+ if(now-idleSince<idleMs)return false;
+ idleSince=null;
+ process.stderr.write('[baguette-viewer] stopping idle server with no running Apple simulators\n');
+ await stopViewer();
  return true;
 }
 async function viewerStatus(server){
@@ -273,4 +295,4 @@ function existingViewerUrl(udid,locale){
  active.clipboard.devices.add(udid);
  return active.clipboard.base+'/control?udid='+encodeURIComponent(udid)+'&lang='+(locale==='zh-CN'?'zh-CN':'en')+'#'+active.clipboard.fragment;
 }
-module.exports={openViewer,nativeBase,acquireReads,retireReads,configureLive,stopViewer,abandonViewer,reapOrphans,recycleIfBloated,configureControls,viewing,VIEWER_GRACE_MS,forgetSession,hasSession,existingViewerUrl};
+module.exports={openViewer,nativeBase,acquireReads,retireReads,configureLive,stopViewer,abandonViewer,reapOrphans,recycleIfBloated,stopIfIdle,configureControls,viewing,activeViewing,VIEWER_GRACE_MS,forgetSession,hasSession,existingViewerUrl};

@@ -119,8 +119,8 @@ test('switching preserves the shared idle timeout, active-use protection and man
   f.devices[1].state='Booted';
   if(manual)await f.runtime.request('settings_save',{enabled:true,idleMinutes:0});
   await f.runtime.request('viewer_switch',{udid:a,targetUdid:b});assert.equal((await finish(f)).state,'done');
-  f.inUse(true);f.advance(16*60000);await f.runtime.checkIdle();assert.ok(f.devices.every(d=>d.state==='Booted'));
-  f.inUse(false);f.advance(14*60000);await f.runtime.checkIdle();assert.ok(f.devices.every(d=>d.state==='Booted'));
+  f.inUse(true);f.advance(6*60000);await f.runtime.checkIdle();assert.ok(f.devices.every(d=>d.state==='Booted'));
+  f.inUse(false);f.advance(4*60000);await f.runtime.checkIdle();assert.ok(f.devices.every(d=>d.state==='Booted'));
   f.advance(2*60000);await f.runtime.checkIdle();assert.ok(f.devices.every(d=>d.state===(manual?'Booted':'Shutdown')));
  }
 });
@@ -137,6 +137,7 @@ test('cross-platform switches never copy or launch the source app bundle',async 
 });
 test('a selected stopped device starts only on the explicit boot action',async t=>{
  const f=await fixture(t);
+ await f.runtime.request('settings_save',{enabled:true,idleMinutes:5,maxRunningDevices:2});
  await f.runtime.request('viewer_switch',{udid:a,targetUdid:b});assert.equal((await finish(f)).state,'done');
  assert.equal(f.devices[1].state,'Shutdown');assert.ok(!f.calls.some(c=>c.method==='boot'));
  await f.runtime.request('settings_boot',{udid:b});assert.ok(f.devices.every(d=>d.state==='Booted'));

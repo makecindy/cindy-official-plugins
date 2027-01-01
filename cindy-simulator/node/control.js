@@ -476,11 +476,11 @@
     modeButton.disabled = state.lost || state.stopping || state.switching || (remote() && !remoteManaged());
     resourceView.update(state.lost || state.switching || remote() ? null : device);
     const on = live();
-    const sound=s?.audio,playing=sound?.enabled===true;
+    const sound=s?.audio,alwaysMuted=s?.settings?.audioPolicy==='always_muted',playing=!alwaysMuted&&sound?.enabled===true;
     $('btn-audio').hidden=device?.kind==='physical'||remote();
-    $('btn-audio').disabled=!on||typeof sound?.enabled!=='boolean'||state.audioBusy;
+    $('btn-audio').disabled=!on||alwaysMuted||typeof sound?.enabled!=='boolean'||state.audioBusy;
     $('btn-audio').setAttribute('aria-pressed',String(playing));
-    label($('btn-audio'),typeof sound?.enabled!=='boolean'?(lang==='zh-CN'?'声音状态待确认':'Sound status unavailable'):(playing?(lang==='zh-CN'?'静音':'Mute'):(lang==='zh-CN'?'在电脑上播放声音':'Play sound on computer')));
+    label($('btn-audio'),alwaysMuted?(lang==='zh-CN'?'已启用全局始终静音（可在插件设置修改）':'Always muted in plugin settings'):(typeof sound?.enabled!=='boolean'?(lang==='zh-CN'?'声音状态待确认':'Sound status unavailable'):(playing?(lang==='zh-CN'?'静音':'Mute'):(lang==='zh-CN'?'在电脑上播放声音':'Play sound on computer'))));
     $('audio-muted').style.display=playing?'none':'';
     $('audio-playing').style.display=playing?'':'none';
     $('audio-playing').removeAttribute('hidden');

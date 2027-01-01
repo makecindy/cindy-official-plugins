@@ -337,7 +337,12 @@ async function appleDispatch(method,p={},deadline=Date.now()+110000) {
     return {execution:'executed'};
   }
   const device=await target(p,!['boot','shutdown','rename_device','delete_device','erase_device','resource_usage'].includes(method));
-  if(method==='audio')return {udid:device.udid,...(p.audioEnabled===undefined?await audio.status(device,deadline):await audio.set(device,p.audioEnabled,deadline))};
+  if(method==='audio'){
+    if(p.audioEnabled===undefined)return {udid:device.udid,...await audio.status(device,deadline)};
+    const out=await audio.set(device,p.audioEnabled,deadline);
+    if(p.audioEnabled===false)audio.guardMuted?.(device,{delays:[1500,4000]});
+    return {udid:device.udid,...out};
+  }
   if(method==='resource_usage')return require('./resource-usage.cjs').cachedResourceUsage({refresh:p.refresh===true,device,directory:path.join(DEVICE_SET,device.udid),run:runCommand,deadline});
   if(['shutdown','erase_device','delete_device'].includes(method))await trackpadImpl?.stop(device.udid);
   // A kept input session belongs to one boot of the device.
@@ -412,6 +417,11 @@ async function appleDispatch(method,p={},deadline=Date.now()+110000) {
     let sound;
     try{sound=await (started||p.audioEnabled!==undefined?audio.set(device,p.audioEnabled===true,deadline):audio.status(device,deadline));}
     catch(error){sound={enabled:null,errorCode:error.code||'AUDIO_UNCONFIRMED',message:'设备已启动，但声音状态未确认；请检查声音状态，不要重复启动设备。'};}
+    // iOS 27's audio daemon can overwrite audiosettings.plist back to sim_volume=60
+    // a few seconds after bootstatus completes; re-check and re-mute asynchronously
+    // only on cold muted boots or explicit mute requests (never override a warm audible device).
+    if(p.audioEnabled===false||(started&&p.audioEnabled!==true))audio.guardMuted?.(device);
+    else if(p.audioEnabled===true)audio.cancelGuard?.(device.udid);
     // Baguette always warns about Simulator.app's lifetime setting; it does not apply to these headless devices.
     const warnings=(started?.warnings||ready.warnings||'').split('\n').filter(l=>l.trim()&&!/lifetime|^\[baguette\] Booted /.test(l)).join('\n');
     // A fresh device shows the slide-to-type introduction over the keyboard the first time it appears; it is not part of any App.
@@ -427,8 +437,36 @@ async function appleDispatch(method,p={},deadline=Date.now()+110000) {
     }
   }
   if(method==='shutdown') {
+    audio.cancelGuard?.(device.udid);
     if(device.state==='Shutdown') return {udid:device.udid,state:'Shutdown',execution:'not_executed'};
-    return bagCommand('shutdown',device,[],{timeout:60000,mutation:true});
+    const remaining=()=>Math.max(5000,(deadline??Date.now()+60000)-Date.now());
+    try {
+      return await bagCommand('shutdown',device,[],{timeout:Math.min(25000,remaining()),mutation:true});
+    } catch (bagError) {
+      try {
+        await simCommand(['shutdown',device.udid],{timeout:Math.min(20000,remaining()),mutation:true});
+        return {udid:device.udid,state:'Shutdown',execution:'executed',fallback:'simctl'};
+      } catch (simError) {
+        if (p.force !== true) throw bagError;
+        // Scoped force kill: only terminate launchd_sim bound to this exact private-set UDID.
+        const marker = path.join(DEVICE_SET, device.udid, 'data/var/run/launchd_bootstrap.plist');
+        let killed = false;
+        try {
+          const {stdout} = await runCommand('/bin/ps',['-axww','-o','pid=,command='],{timeout:5000});
+          const pids = stdout.split('\n').map(l => l.trim().match(/^(\d+)\s+(.*)$/)).filter(m => m && /^launchd_sim\b/.test(m[2]) && m[2].includes(marker)).map(m => Number(m[1]));
+          for (const pid of pids) { try { process.kill(pid, 'SIGTERM'); killed = true; } catch {} }
+          if (killed) {
+            const until = Date.now() + 2500;
+            while (Date.now() < until && pids.some(pid => { try { process.kill(pid, 0); return true; } catch { return false; } })) await new Promise(r => setTimeout(r, 150));
+            for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+            await simCommand(['shutdown', device.udid], {timeout: 10000, mutation: true}).catch(() => {});
+          }
+        } catch {}
+        const after = await target(p, false).catch(() => null);
+        if (after?.state === 'Shutdown') return {udid:device.udid,state:'Shutdown',execution:'executed',forced:true};
+        throw simError;
+      }
+    }
   }
   if(method==='describe_ui') return agent().describe(device,p);
   if(method==='viewer_screen') { const {screen}=await agent().geometry(device,{maxAge:0,deadline}); return {width:screen.width,height:screen.height}; }
@@ -586,6 +624,7 @@ async function appleDispatch(method,p={},deadline=Date.now()+110000) {
       for(const [k,v] of Object.entries(p.env)){if(!/^[A-Za-z_][A-Za-z0-9_]{0,100}$/.test(k)||typeof v!=='string'||v.length>4000)throw new Failure('INVALID_ARGUMENT','env names must be identifiers and values strings');env['SIMCTL_CHILD_'+k]=v;}
     }
     agent().forget(device.udid);
+    if(p._enforceMute===true)await audio.enforceMuted?.(device,deadline)?.catch(()=>{});
     const launchStarted=Date.now();
     const launched={udid:device.udid,bundleId:id,...await simCommand(args,{mutation:true,env}),execution:'executed',appLaunched:true};
     if(p.screenshot===true)launched.timing={launchMs:Date.now()-launchStarted};
@@ -641,8 +680,14 @@ function startWorker() {
     const running=(await dispatch('devices',{_phones:false})).devices.filter(d=>d.state!=='Shutdown').map(d=>d.udid);
     return process.platform==='win32'?false:(await require('./activity.cjs').externalUse(running)).length>0;
   };
+  const cleanupHelpers=async()=>{
+    if(appleHost)await require('./viewer.cjs').stopIfIdle({hasRunningApple:false,idleMs:0}).catch(()=>{});
+    await android().stopIdleAdb?.({idleMs:0}).catch(()=>{});
+  };
+  const externalUse=udids=>process.platform==='win32'?Promise.resolve([]):require('./activity.cjs').externalUse(udids);
+  const activeViewing=()=>require('./viewer.cjs').activeViewing()||android().viewer.viewing()||live.viewing();
   runtime=require('./runtime.cjs').createRuntime({dispatch,settingsFile:path.join(ROOT,'runtime-settings.json'),
-    applyAndroidGpuMode:mode=>android().dispatch('android_gpu_mode',{mode}),inUse,viewing:()=>require('./viewer.cjs').viewing()||android().viewer.viewing()||android().installing()||live.viewing()||physical().viewer.viewing()||!!physical().pending(),forgetViewer:()=>{require('./viewer.cjs').forgetSession(DEVICE_SET);android().viewer.forget();},
+    applyAndroidGpuMode:mode=>android().dispatch('android_gpu_mode',{mode}),cleanupHelpers,inUse,externalUse,activeViewing,viewing:()=>require('./viewer.cjs').viewing()||android().viewer.viewing()||android().installing()||live.viewing()||physical().viewer.viewing()||!!physical().pending(),forgetViewer:()=>{require('./viewer.cjs').forgetSession(DEVICE_SET);android().viewer.forget();},
     pendingOperation:udid=>physical().pending(udid)||android().pending(udid)||appsImpl?.pending(udid),
     pendingJob:udid=>android().runningFor(udid)||appsImpl?.runningFor(udid),
     viewerWanted:()=>require('./viewer.cjs').hasSession(DEVICE_SET)||android().viewer.wanted(),
@@ -652,16 +697,33 @@ function startWorker() {
   configureControls(runtime);
   android().configure(runtime);
   physical().configure(runtime);
-  const timer=setInterval(()=>runtime.checkIdle().catch(error=>process.stderr.write('[baguette-idle] '+(error.code||'FAILED')+'\n')),15000);
+  const enforceBootedAudio=async()=>{
+    if(!appleHost||(await runtime.audioPolicy())!=='always_muted')return;
+    const listed=await dispatch('devices',{_phones:false}).catch(()=>null);
+    if(!listed?.devices)return;
+    for(const d of listed.devices)if(d.kind!=='physical'&&d.platform!=='android'&&d.state==='Booted')await audio.enforceMuted(d,Date.now()+6000).catch(()=>{});
+  };
+  const timer=setInterval(()=>{
+    runtime.checkIdle().catch(error=>process.stderr.write('[baguette-idle] '+(error.code||'FAILED')+'\n'));
+    enforceBootedAudio().catch(()=>{});
+  },15000);
   timer.unref();
   const reclaim=()=>runtime.checkReclamation().catch(error=>process.stderr.write('[simulator-reclaim] '+(error.code||'FAILED')+'\n'));
   void reclaim();
   const reclaimTimer=setInterval(reclaim,3600000);reclaimTimer.unref();
-  const recycle=setInterval(()=>require('./viewer.cjs').recycleIfBloated().catch(()=>{}),60000);
+  const recycle=setInterval(async()=>{
+    await require('./viewer.cjs').recycleIfBloated().catch(()=>{});
+    if(appleHost){
+      const listed=await dispatch('devices',{_phones:false}).catch(()=>null);
+      const hasRunningApple=!!listed?.devices?.some(d=>d.kind!=='physical'&&d.platform!=='android'&&d.state!=='Shutdown');
+      await require('./viewer.cjs').stopIfIdle({hasRunningApple}).catch(()=>{});
+    }
+    await android().stopIdleAdb?.().catch(()=>{});
+  },60000);
   recycle.unref();
   let stopping=false;
   const stop=async()=>{
-    if(stopping)return;stopping=true;clearInterval(timer);clearInterval(recycle);clearInterval(reclaimTimer);live.stop();void remote.close();
+    if(stopping)return;stopping=true;clearInterval(timer);clearInterval(recycle);clearInterval(reclaimTimer);audio.stopGuards();live.stop();void remote.close();
     await trackpadImpl?.stop();
     await spatialImpl?.stop();
     // Lift a finger that is down before its process goes; the host waits about 2 s in all.

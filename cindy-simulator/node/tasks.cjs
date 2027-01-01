@@ -18,15 +18,16 @@ function createTaskBindings(file){
  // makes running devices unknown, never falsely free. One task may use many.
  const active=new Map();
  function prune(now){for(const [key,value] of active)if(value.at+ACTIVITY_MS<=now)active.delete(key);}
- function activity(session,udid,now=Date.now()){
+ function activity(session,udid,now=Date.now(),{explicit=false}={}){
   if(!validSession(session)||typeof udid!=='string'||!UDID.test(udid))return;
   prune(now);udid=deviceId(udid);const key=session+':'+udid;
-  active.delete(key);active.set(key,{session,udid,at:now});
+  const prev=active.get(key);
+  active.delete(key);active.set(key,{session,udid,at:now,explicit:explicit||prev?.explicit===true});
   while(active.size>MAX_BINDINGS)active.delete(active.keys().next().value);
  }
  function usage(udid,session,now=Date.now()){
   prune(now);const rows=[...active.values()].filter(v=>v.udid===deviceId(udid));
-  return {activeTasks:rows.length,thisTaskActive:rows.some(v=>v.session===session),
+  return {activeTasks:rows.length,explicitTasks:rows.filter(v=>v.explicit).length,thisTaskActive:rows.some(v=>v.session===session),
    ...(rows.length?{lastActivity:Math.max(...rows.map(v=>v.at)),activityExpiresAt:Math.max(...rows.map(v=>v.at))+ACTIVITY_MS}:{})};
  }
  async function read(){
@@ -55,6 +56,7 @@ function createTaskBindings(file){
  return {
   activity,usage,
   hasActivity(now=Date.now()){prune(now);return active.size>0;},
+  hasExplicitActivity(now=Date.now()){prune(now);for(const v of active.values())if(v.explicit)return true;return false;},
   release(session,udid){active.delete(session+':'+deviceId(udid));},
   async get(session){if(!validSession(session))return null;const b=(await read())[session];return b&&UDID.test(b.udid)?{...b,udid:deviceId(b.udid)}:null;},
   bind(session,udid,now=Date.now()){

@@ -98,7 +98,7 @@ test('script activity renews use and release affects only the calling task, with
  const restarted=createTaskBindings(path.join(f.root,'tasks.json'));assert.equal(restarted.usage(A,'script-2').activeTasks,0);
 });
 
-test('long reads stop fifteen minutes after completion instead of adding a second idle period',async t=>{
+test('long reads stop five minutes after completion instead of adding a second idle period',async t=>{
  for(const method of ['wait_for','describe_ui','logs','app_info','screenshot']){
   let state='Booted';
   const f=await fixture(t,{dispatch:async(name,p={})=>{
@@ -108,8 +108,8 @@ test('long reads stop fifteen minutes after completion instead of adding a secon
    return {ok:true};
   }});
   await f.runtime.request(method,{udid:A,session_context:{session_id:'long-read'}});
-  assert.equal((await f.runtime.status()).idleDeadline,90000+15*60000,method);
-  f.advance(15*60000-1);await f.runtime.checkIdle();assert.equal(state,'Booted',method);
+  assert.equal((await f.runtime.status()).idleDeadline,90000+5*60000,method);
+  f.advance(5*60000-1);await f.runtime.checkIdle();assert.equal(state,'Booted',method);
   f.advance(1);await f.runtime.checkIdle();assert.equal(state,'Shutdown',method);
  }
 });

@@ -120,7 +120,7 @@ test('grouped tools route to worker operations; one device busy does not block a
  await rt.request('device',{action:'boot',udid:'A'});
  await rt.request('viewer',{action:'close'});
  await rt.request('app',{action:'terminate',udid:'A',bundleId:'com.example.a'});
- assert.deepEqual(seen.map(s=>s[0]),['boot','close_viewer','app_terminate']);
+ assert.deepEqual(seen.map(s=>s[0]),['devices','boot','close_viewer','app_terminate']);
  await assert.rejects(rt.request('device',{action:'explode'}),e=>e.code==='INVALID_ARGUMENT');
  const slow=rt.request('tap',{udid:'A',x:1,y:1});
  await assert.rejects(rt.request('tap',{udid:'A',x:1,y:1}),e=>e.code==='BUSY');
