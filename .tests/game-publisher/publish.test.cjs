@@ -232,7 +232,14 @@ test('TapTap：缺作品信息时拦下，发布后记住作品，线上有新�
   assert.match(first.body, /作为新作品/);
   assert.equal(last('taptap').state, 'done');
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.publish/platforms/taptap/state/.taptap-play.json'))).game, 'g1');
+  const current = async () => (await service.state(S, {platform:'taptap',wait:true,refresh:true})).platforms[0];
+  const published = await current();
+  assert.equal(published.release?.workId, 'g1');
+  assert.equal(published.release.snapshot, 's1');
+  assert.equal(published.release.changed, false);
+  assert.equal(published.stages.at(-1).done, true);
   put('extra.js', 'let z = 1;');
+  assert.equal((await current()).release.changed, true);
   setMode({ 'taptap-play': { publish: { ok: false, error: 'stale_base', message: 'newer' } } });
   await service.build(S, 'taptap');
   const second = await act('taptap', 'publish');
@@ -260,9 +267,26 @@ test('TapTap：等待公开时不会要求重传', async () => {
   await service.build(S, 'taptap');
   await act('taptap', 'publish');
   assert.equal(last('taptap').receipt.pending, true);
-  assert.equal((await service.state(S)).platforms.find((p) => p.id === 'taptap').next.kind, 'follow');
+  const pending = (await service.state(S)).platforms.find((p) => p.id === 'taptap');
+  assert.equal(pending.next.kind, 'follow');
+  assert.equal(pending.stages.at(-1).done, false);
+  assert.equal(pending.release.snapshot, 's1');
   await service.followUp(S, 'taptap');
   assert.equal(last('taptap').receipt.url, 'https://example.test/g1');
+  assert.equal((await service.state(S,{platform:'taptap'})).platforms[0].stages.at(-1).done,true);
+});
+
+test('TapTap：切换绑定后不复用原作品的发布回执、链接和完成状态', async () => {
+  makePlay();
+  await service.build(S, 'taptap');
+  await act('taptap', 'publish');
+  fs.writeFileSync(path.join(dir,'.publish/platforms/taptap/state/.taptap-play.json'),JSON.stringify({game:'g2',base:'s2'}));
+  const p = (await service.state(S,{platform:'taptap',wait:true})).platforms[0];
+  assert.equal(p.workId,'g2');
+  assert.equal(p.release,undefined);
+  assert.equal(p.stages.at(-1).done,false);
+  assert.notEqual(p.tone,'done');
+  assert.ok(!p.liveUrl && !p.url);
 });
 
 test('小红书：不装工具也能导出，内联脚本会拆开，行内事件会拦下', async () => {
@@ -763,7 +787,7 @@ test('切换游戏后旧的试玩入口不能打包、上传或导出另一个�
   assert.throws(()=>service.exportPackage(S,'xiaohongshu',first),code('STALE'));
 });
 
-function cardHarness(platform,{poster,cloud}={}){
+function cardHarness(platform,{poster,cloud,play}={}){
   const game={key:'a123456789012345',title:'标题<测试>'};
   const events=[],requests=[],confirms=[],posts=[];
   const state={game,platforms:[platform]};
@@ -775,7 +799,7 @@ function cardHarness(platform,{poster,cloud}={}){
       requests.push({method,params});
       const value=method==='phone'?{gameKey:game.key,url:'http://127.0.0.1/'}:
         method==='state'?state:method==='prepare'?{ticket:'single',confirm:{body:'确认'}}:
-        method==='releasePoster'?poster:method==='platformStatus'?cloud:{};
+        method==='releasePoster'?poster:method==='platformStatus'?cloud:method==='playStatus'?play:{};
       return {ok:true,result:{ok:true,value}};
     }}
   };
@@ -829,6 +853,52 @@ test('只有当前作品的云端回执能补充版本和作品链接',async()=>
   const different=h.releaseFacts(p,{cloud:{...cloud,current:{...cloud.current,taskId:'another',version:'other'}}});
   assert.deepEqual(Array.from(different.meta),['任务 task-1']);
   assert.equal(different.link,'');
+  await h.click(h.release('settings'),null);
+  assert.match(h.lastCard(),/版本 7/);
+  assert.match(h.lastCard(),/:douyin:workbench"/);
+  assert.match(h.lastCard(),/:douyin:publish"/);
+  assert.doesNotMatch(h.lastCard(),/data-ghost-action="trial:/);
+  await h.click(h.release('settings'),null);
+  assert.doesNotMatch(h.lastCard(),/:douyin:workbench"/);
+  assert.match(h.lastCard(),/版本 7/);
+  p.workId='task-2';
+  await h.click(h.release('status'));
+  assert.match(h.lastCard(),/任务 task-2/);
+  assert.doesNotMatch(h.lastCard(),/任务 task-1|版本 7|example\.test|未投稿|:douyin:publish"|:douyin:style_check"/);
+  assert.match(h.lastCard(),/:douyin:cloud"/);
+});
+
+test('发布卡显示 Play 快照短号，不复用其他作品的快照',()=>{
+  const p={id:'taptap',workId:'g1',release:{workId:'g1',snapshot:'12345678abcdef123456'}};
+  const h=cardHarness(p);
+  assert.deepEqual(Array.from(h.releaseFacts(p).meta),['作品 g1','快照 12345678']);
+  assert.deepEqual(Array.from(h.releaseFacts({...p,workId:'g2'}).meta),['作品 g2']);
+});
+
+test('Play 单平台查询复用已核实的线上进度和跟进状态，隐藏或改绑后不沿用旧状态',async()=>{
+  const p={id:'taptap',name:'TapTap Play',tone:'ready',headline:'可以打包',workId:'g1'};
+  const play={gameKey:'a123456789012345',bound:true,id:'g1',community:'fedcba98765432100000',live:'fedcba98765432100000',
+    recommended:true,following:true,stage:'none',reviewAvailable:true,url:'https://example.test/g/g1'};
+  const h=cardHarness(p,{play});
+  const query=()=>h.tool({tool:'get_publish_status',callId:'test',args:{platform:'taptap',showCard:true,session_context:{session_id:S,workdir_is_local:true}}});
+  await query();
+  assert.equal(h.requests.filter(r=>r.method==='playStatus').length,1);
+  for(const value of ['快照 fedcba98','已上线，在推荐里','社区版','更新评审','更新推荐版','data-ghost-live','data-ghost-progress="success,success,success"','data-ghost-copy-link="https://example.test/g/g1"'])assert.ok(h.lastCard().includes(value),value);
+  await h.click(h.release('settings'));
+  assert.match(h.lastCard(),/已上线，在推荐里/);
+  assert.equal(h.requests.filter(r=>r.method==='playStatus').length,1);
+  Object.assign(play,{stage:'queued',position:3,active:true,following:false});
+  await query();
+  assert.match(h.lastCard(),/排队第 3 位/);
+  assert.doesNotMatch(h.lastCard(),/已上线，在推荐里|data-ghost-live/);
+  play.visibility='hidden';
+  await query();
+  assert.match(h.lastCard(),/已隐藏/);
+  assert.doesNotMatch(h.lastCard(),/已上线，在推荐里|排队第 3 位/);
+  p.workId='g2';
+  await query();
+  assert.doesNotMatch(h.lastCard(),/已隐藏|fedcba98|example\.test|更新评审/);
+  assert.equal(h.requests.some(r=>['run','prepare','playPrepare','playExecute'].includes(r.method)),false);
 });
 
 test('发布状态卡需显式请求，并区分 Play 快速自检、未完成和旧版本结果',async()=>{
@@ -1703,6 +1773,14 @@ test('抖音小站云端进度、作品列表与真机预览二维码（含权�
   assert.equal(ready.tasks[1].published,true);
   assert.ok(ready.qrImage && ready.qrImage.startsWith('data:image/png;base64,'));
   assert.equal(ready.qrError,null);
+
+  for(const mismatch of [{statusTaskId:'dy-other'},{qrTaskId:'dy-other'}]){
+    setMode({'douyin-interact-bridge-cli':mismatch});
+    const result=await service.douyinCloud(S,{qr:true,refresh:true});
+    assert.equal(result.state,'error');
+    assert.equal(result.taskId,'dy-task-1');
+    assert.ok(!result.current && !result.qrImage && !result.qrCode);
+  }
 
   // 5. 非法二维码文件（非图片 magic bytes）必须拦截，不泄露文本内容
   setMode({'douyin-interact-bridge-cli':{qrBad:true}});
@@ -4112,7 +4190,7 @@ test('对话 publish_game 结构化业务返回与交互卡（缺工具/未登�
   const {tool,trialAction}=require('node:vm').runInNewContext(mainSrc+'\n;({tool,trialAction})',{
     cindy:{
       onHostMessage(){},
-      send:m=>sent.push(m),
+      send:m=>{sent.push(m);if(m.kind==='deposit_media')return {ok:true,url:'cindy-media://blobs/'+'b'.repeat(64)+'.png'};},
       confirm:async()=>({ok:true,confirmed:true}),
       request:async()=>({ok:true,context:{uiLocale:'zh-CN',theme:'light'}}),
       taskView:async()=>({ok:true}),
@@ -4188,7 +4266,9 @@ test('对话 publish_game 结构化业务返回与交互卡（缺工具/未登�
   assert.equal(rDyStatus.qrDisplayedInCard,true);
   assert.equal(rDyStatus.qrImage,undefined);
   const card5=sent.filter(m=>m.type==='card-update'&&m.callId==='pub-5').at(-1);
-  assert.ok(card5&&card5.html.includes('data:image/png;base64,'));
+  assert.ok(sent.some(m=>m.kind==='deposit_media' && m.data===mockDouyinCloud.qrImage && m.callId==='pub-5'));
+  assert.match(card5.html,/src="cindy-media:\/\/blobs\/b{64}\.png"/);
+  assert.doesNotMatch(card5.html,/data:image\/png;base64,/);
 
   // 7. TapTap STALE_BASE 结构化指引 manage_play(action="sync") 并发送同步卡片
   mockPlatformState={id:'taptap',name:'TapTap Play',tone:'ready',headline:'安装包已准备好',needsTool:false,consoleUrl:'https://play.taptap.com/create',next:{kind:'action',step:'publish',label:'公开发布'},issues:[]};
@@ -4961,7 +5041,7 @@ test('外界用户全链路体验回归：导出不丢登录/安装入口、抖�
   const { buildPublishStateCard } = require('node:vm').runInNewContext(mainSrc + '\n;({buildPublishStateCard})', {
     cindy: {
       onHostMessage() {},
-      send(m) { if (m.type === 'card-update') cards.push(m); },
+      send(m) { if (m.type === 'card-update') cards.push(m); if(m.kind==='deposit_media')return {ok:true,url:'cindy-media://blobs/'+'c'.repeat(64)+'.png'}; },
       request: async () => ({ ok: true, context: { uiLocale: 'zh-CN', theme: 'light' } }),
       node: { request: async () => ({ ok: true, result: { ok: true, value: {} } }) },
     },

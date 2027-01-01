@@ -1104,9 +1104,17 @@ class Service {
       ? Boolean(build?.direct && status?.installed && status?.loggedIn === true && !status?.blocked)
       : Boolean(build && errorsIn(build.issues || []).length === 0 && status?.installed && status?.loggedIn === true && !status?.blocked);
     const effectiveBuild = build ? { ...build, direct: canDirect } : null;
+    const playWork = platform.id === 'taptap' ? this.workState(game) : null;
+    const matchesPlay = attempt => {
+      if (!playWork) return false;
+      const workId = attempt.workId || attempt.receipt?.workId;
+      if (workId) return workId === playWork.id;
+      const snapshot = attempt.receipt?.snapshot || attempt.snapshot;
+      return Boolean(snapshot && (snapshot === playWork.base || snapshot === playWork.pending));
+    };
     const settled = (step) => {
       const attempt = build && this.doneStep(game, platform.id, step, build, key);
-      return Boolean(attempt && !attempt.receipt?.pending);
+      return Boolean(attempt && !attempt.receipt?.pending && (platform.id !== 'taptap' || matchesPlay(attempt)));
     };
     const lastStep = platform.steps({ build: effectiveBuild || {} }).filter((s) => s.id !== 'upload').at(-1) || platform.steps({ build: effectiveBuild || {} }).at(-1);
     const adapted = !errorsIn(plan.issues).length && !plan.working && !plan.conflicts.length;
@@ -1117,20 +1125,26 @@ class Service {
       { label: platform.id === 'douyin' && lastStep.id === 'publish' ? '打开投稿页' :
         lastStep.stageLabel || (lastStep.id === 'export' ? '导出' : lastStep.id === 'publish' ? '公开' : '送审'), done: settled(lastStep.id) },
     ];
-    const playWork = platform.id === 'taptap' ? this.workState(game) : null;
     const playCover=platform.id==='taptap'?this.ownCover(game,plan.files):null;
-    const lastDoneReceipt = attempts.filter((a) => a.state === 'done' && a.receipt).at(-1)?.receipt || null;
     const deliveryStep = { bilibili: 'submit', taptap: 'publish', xiaohongshu: 'redSubmit', douyin: 'upload', itch: 'itchPush' }[platform.id];
-    const boundId = config.workId || playWork?.id;
-    const delivery = attempts.findLast(a => a.step === deliveryStep && a.state === 'done' && a.receipt && !a.receipt.manual &&
-      (!boundId || a.receipt.workId === boundId || a.dest?.project === boundId));
+    const uploaded = platform.id === 'itch' ? attempts.findLast(a => a.step === 'itchPush') : null;
+    const red = platform.id === 'xiaohongshu' ? this.record(game).platforms.xiaohongshu?.red : null;
+    const delivery = attempts.findLast(a => {
+      if (a.step !== deliveryStep || a.state !== 'done' || !a.receipt || a.receipt.manual) return false;
+      if (platform.id === 'taptap') return matchesPlay(a);
+      if (platform.id === 'itch') return a.dest?.project === uploaded?.dest?.project && a.dest?.channel === uploaded?.dest?.channel;
+      if (platform.id === 'xiaohongshu') return red && a.receipt.workId === red.appId && a.receipt.version === red.version;
+      return Boolean(config.workId && a.receipt.workId === config.workId);
+    });
     const publishedVersion = delivery?.receipt?.version ?? delivery?.dest?.version;
     const release = delivery ? {
-      workId: delivery.receipt.workId || delivery.dest?.project || null,
+      workId: delivery.receipt.workId || delivery.dest?.project || playWork?.id || null,
+      ...(playWork && typeof delivery.receipt.snapshot === 'string' ? { snapshot: delivery.receipt.snapshot } : {}),
       version: ['string','number'].includes(typeof publishedVersion) ? String(publishedVersion).slice(0,64) : null,
       buildId: ['string','number'].includes(typeof delivery.receipt.buildId) ? String(delivery.receipt.buildId).slice(0,64) : null,
       changed: plan.working || (delivery.digest && plan.packageHash ? delivery.digest !== plan.packageHash : null),
     } : null;
+    const lastDoneReceipt = delivery?.receipt;
     const platformUrl = (platform.id === 'taptap' ? (lastDoneReceipt?.url || playWork?.url) : null) || undefined;
     const liveUrl = platform.id === 'taptap' ? (lastDoneReceipt?.liveUrl || (playWork?.url && playWork.url !== platformUrl ? playWork.url : null)) : null;
     const application = platform.id === 'taptap' ? (lastDoneReceipt?.application || null) : null;
@@ -1172,7 +1186,6 @@ class Service {
     if (errors.length) return result('todo', `有 ${errors.length} 个问题要先解决`, cindy('fix', '让 Cindy 修复'), { issues: plan.issues });
     if (!status) return result('busy', '正在查看登录状态', null, { issues: plan.issues });
     if (platform.id === 'itch') {
-      const uploaded=attempts.findLast(a=>a.step==='itchPush');
       const same=uploaded?.state==='done' && uploaded.digest===plan.packageHash;
       const next=cindy('itch',same?'核对频道或更新':'在对话中发布');
       const extra={issues:plan.issues,alternate:{kind:'export',step:'export',label:'导出 ZIP'},workId:uploaded?.dest?.project,channel:uploaded?.dest?.channel||'html5',url:uploaded?.dest?.url};
@@ -1185,7 +1198,7 @@ class Service {
       return {...install(),issues:plan.issues,alternate:{kind:'export',step:'export',label:'导出 ZIP'}};
     }
     if (platform.id === 'xiaohongshu' && status.installed && !status.cliWindowsFchmod) {
-      const submitted=attempts.slice().reverse().find(a=>a.step==='redSubmit' && a.state==='done' && a.receipt?.workId && a.digest===plan.packageHash);
+      const submitted=delivery?.digest===plan.packageHash ? delivery : null;
       const next={kind:'red',label:submitted?'查看审核进度':'发布到小红书'};
       const extra={issues:plan.issues,alternate:{kind:'export',step:'export',label:'导出 ZIP'}};
       base.stages.splice(2,1,{label:'登录',done:status.loggedIn===true},{label:'送审',done:Boolean(submitted)});
@@ -1260,6 +1273,9 @@ class Service {
     let previous = null;
     for (const step of steps) {
       const done = this.doneStep(game, platform.id, step.id, build, key);
+      if (done && platform.id === 'taptap' && !done.receipt?.manual && !matchesPlay(done)) {
+        return result('warn','作品绑定已变化，请核对当前作品',{kind:'refresh',label:'刷新状态'});
+      }
       if (done) { previous = { step, done }; continue; }
       if (step.id === 'upload' && previous?.step.id === 'export') break;
       const alt = step.local && effectiveBuild.direct
@@ -1735,7 +1751,7 @@ class Service {
     const file = V.stateFileSource(game, 'taptap', name);
     const value = file ? F.readJson(file, {}) : {};
     const url = typeof value.url === 'string' && /^https:\/\//.test(value.url) ? value.url : null;
-    return typeof value.game === 'string' ? { id: value.game, dir: path.dirname(file), url, base: typeof value.base === 'string' ? value.base : null } : null;
+    return typeof value.game === 'string' ? { id: value.game, dir: path.dirname(file), url, base: typeof value.base === 'string' ? value.base : null, pending: typeof value.pending === 'string' ? value.pending : null } : null;
   }
 
   data(session, options) {
@@ -1806,6 +1822,12 @@ class Service {
       this.statuses.delete(this.statusKey('douyin', game.dir));
       return { state: 'login', message: '抖音小站登录状态已失效，请重新扫码授权。', consoleUrl: platform.consoleUrl };
     }
+    for (const response of [statusRes, qrRes]) {
+      const data = response?.json?.data || response?.json;
+      if ([data?.task?.task_id, data?.task?.taskId, data?.task_id, data?.taskId].some(id => id != null && String(id) !== taskId)) {
+        return { state: 'error', taskId, message: '返回的任务编号不一致，请重新查询当前作品。' };
+      }
+    }
     const rawTasks = listRes.json?.tasks || listRes.json?.data?.tasks || listRes.json?.items || listRes.json?.data?.items || (Array.isArray(listRes.json?.data) ? listRes.json.data : []);
     const tasks = [];
     if (listRes.code === 0 && Array.isArray(rawTasks)) {
@@ -1835,7 +1857,7 @@ class Service {
         const publishStatus = String(t.publish_status_text || d.publish_status_text || t.publishStatusText || d.publishStatusText || '').slice(0, 40) || null;
         const styleChecks = platform.parseStyleChecks?.(statusRes.json) || null;
         current = {
-          taskId: validId(String(t.task_id ?? d.task_id ?? taskId)) || taskId,
+          taskId,
           url: safeLink(d.url || t.url || d.preview_url || d.publish_url),
           stage: String(t.stage_text || d.stage_text || t.stageText || '').slice(0, 40) || null,
           publishStatus,

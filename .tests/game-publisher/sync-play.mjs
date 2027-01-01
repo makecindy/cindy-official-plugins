@@ -128,7 +128,7 @@ export function sync(check = true) {
     "data-ghost-action=\"gc:settings\" data-ghost-disclosure=\"${open ? 'open' : 'closed'}\"",
     "data-ghost-action=\"${esc(action)}\" ${localLabel ? `aria-expanded=\"${Boolean(open)}\"` : `data-ghost-disclosure=\"${open ? 'open' : 'closed'}\"`}");
   write('main.js', main.trimEnd()+'\n\n'+mark+'\nconst playSchemas = '+pretty(schemas)+';\nconst playStudio = (() => {\n'+studio.trimEnd()+
-    '\nreturn { dispatch, openSidebar, lookSessions, nodeCall, phonePlayUrl, depositImage, cards: { gear: gcGear, copy: gcCopy, poster: gcPoster, track: gcTrack, item: gcItem, time: shortTime, tones: GC_TONE, following: gcFollowingPill } };\n})();\n'+end+'\n');
+    '\nreturn { dispatch, openSidebar, lookSessions, nodeCall, phonePlayUrl, depositImage, cards: { journey: gcJourney, headline: gcHeadline, gear: gcGear, copy: gcCopy, poster: gcPoster, track: gcTrack, item: gcItem, time: shortTime, tones: GC_TONE, following: gcFollowingPill } };\n})();\n'+end+'\n');
 
   for (const file of fs.readdirSync(path.join(src,'node'))) {
     if (!/\.(?:m?js|cjs|json)$/.test(file)) continue;

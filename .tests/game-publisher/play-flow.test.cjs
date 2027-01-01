@@ -57,7 +57,16 @@ function setup(t) {
 
 test('Play 分开展示线上、社区、评审，队列和讨论只属于当前轮',async t=>{
   const e=setup(t);
+  e.st.game.url='https://example.test/play/game-1';
+  e.st.game.status='live';
   const r=await e.status();
+  assert.equal(r.url,e.st.game.url);
+  assert.equal(r.visibility,'live');
+  e.st.game.status='hidden';
+  assert.equal((await e.status()).url,null);
+  e.st.game.status='live';
+  e.st.game.url='https://user@example.test/game';
+  assert.equal((await e.status()).url,null);
   assert.deepEqual([r.live,r.community,r.reviewSnapshot,r.position,r.round,r.stage],[live,community,submitted,7,2,'needs_changes']);
   assert.ok(r.canApply && r.issues[0].canReply && r.issues[0].canRecheck);
   e.round.snapshot=old;

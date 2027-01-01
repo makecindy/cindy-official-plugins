@@ -511,6 +511,7 @@ function trialCaption(platform,wall){
 }
 
 function trialCard(callId,note,stopped=false,release='',meta={}){
+  publishPanels.delete(callId);
   const activeId=meta.platform&&CARD_THEMES[meta.platform]?meta.platform:null;
   const activeTheme=activeId?CARD_THEMES[activeId]:null;
   const isWall=Boolean(meta.wall);
@@ -609,6 +610,8 @@ function sendCardMsg(msg) {
 }
 
 const publishCardCalls = new Set();
+const publishPanels = new Map();
+const releaseImageUrl = value => typeof value === 'string' && /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.(?:png|jpe?g|webp)$/.test(value);
 const releasePosters = new Map();
 
 async function releasePoster(session, gameKey, platform, callId) {
@@ -616,17 +619,18 @@ async function releasePoster(session, gameKey, platform, callId) {
   try {
     const image = await worker('releasePoster', { session, gameKey, platform }, callId);
     if (!image?.key || !image.data) return null;
-    let pending = releasePosters.get(image.key);
+    const key = session + ':' + image.key;
+    let pending = releasePosters.get(key);
     if (!pending) {
       pending = playStudio.depositImage(image.data, 'game cover', callId).then(url => {
-        if (!url) releasePosters.delete(image.key);
+        if (!url) releasePosters.delete(key);
         return url;
       });
-      releasePosters.set(image.key, pending);
+      releasePosters.set(key, pending);
       if (releasePosters.size > 40) releasePosters.delete(releasePosters.keys().next().value);
     }
     const url = await pending;
-    return typeof url === 'string' && /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.(?:png|jpe?g|webp)$/.test(url) ? { url } : null;
+    return releaseImageUrl(url) ? { url } : null;
   } catch { return null; }
 }
 
@@ -658,7 +662,30 @@ function releaseSettingsHtml(p, workbench) {
     +'<div style="display:flex;flex-wrap:wrap;gap:6px">'+workbench+(consoleLink ? pubLink(consoleLink,cl('openConsole')) : '')+'</div></div>';
 }
 
-function releaseFacts(p, { cloud = null, receipt = null, quality = null } = {}) {
+function releaseCloudMismatch(p, cloud) {
+  if (!cloud) return false;
+  const ids = p.id === 'douyin' ? [p.workId, cloud.workId, cloud.taskId, cloud.current?.taskId]
+    : p.id === 'bilibili' ? [p.workId, cloud.workId, cloud.currentWork?.id] : [];
+  return new Set(ids.filter(id => id != null && id !== '').map(String)).size > 1;
+}
+
+function playJourney(info) {
+  if (!info?.bound) return null;
+  if (['removed','hidden'].includes(info.visibility)) return playStudio.cards.journey({ phase: info.visibility });
+  if (info.visibility && info.visibility !== 'live' || info.pendingPublish || info.unknownPublish) return null;
+  const stage = ({ changes_requested: 'needs_changes', pending: 'queued' })[info.stage] || info.stage;
+  const approved = stage === 'approved' && info.recommended && info.live && info.live === info.reviewSnapshot;
+  const knownStage = ['queued','reviewing','needs_changes','needs_reply','awaiting_decision','review_failed','rejected','withdrawn'].includes(stage);
+  const review = info.reviewAvailable && (approved || knownStage)
+    ? { stage, position: info.position, roundNumber: info.round } : null;
+  if (!review && (info.active || !info.reviewAvailable && !info.paused && !(info.recommended && info.live))) return null;
+  return playStudio.cards.journey({ community: info.community, live: info.live, recommended: info.recommended,
+    recommendationPaused: info.paused, review });
+}
+
+function releaseFacts(p, { cloud = null, receipt = null, quality = null, play = null } = {}) {
+  if (releaseCloudMismatch(p, cloud)) cloud = null;
+  if (p.workId && receipt?.workId && String(p.workId) !== String(receipt.workId)) receipt = null;
   const current = p.id === 'bilibili' ? cloud?.currentWork : p.id === 'douyin' ? cloud?.current : null;
   const idFromCloud = p.id === 'bilibili' ? current?.id : current?.taskId;
   const matched = cloud?.state === 'ready' && idFromCloud && String(idFromCloud) === String(p.workId || cloud.workId || cloud.taskId);
@@ -669,6 +696,9 @@ function releaseFacts(p, { cloud = null, receipt = null, quality = null } = {}) 
     : null;
   const version = (matched && current.version) || review?.version || receipt?.version || previous?.version;
   const buildId = receipt?.buildId || previous?.buildId;
+  const journey = playJourney(play);
+  const snapshot = p.id === 'taptap' && (receipt?.snapshot || previous?.snapshot || play?.base || play?.community || play?.live);
+  const short = typeof snapshot === 'string' ? snapshot.slice(0,8) : '';
   const checks = p.build?.verification;
   const missingCheck = checks === 'unconfirmed' || checks === 'local';
   const localChecksPassed = missingCheck && p.stages?.some(stage => stage.label === '打包' && stage.done);
@@ -680,15 +710,17 @@ function releaseFacts(p, { cloud = null, receipt = null, quality = null } = {}) 
   })) || [];
   const linkedProject = p.id === 'itch' && p.workId && previous?.workId === p.workId;
   return {
-    link: releaseLink((matched && current.url) || review?.url || (p.id === 'taptap' && p.liveUrl) || ((linkedProject || p.id === 'taptap' && p.headline === '已公开发布') ? p.url : '')),
+    journey,
+    link: ['hidden','removed'].includes(play?.visibility) ? '' : releaseLink((matched && current.url) || review?.url || play?.url || (p.id === 'taptap' && p.liveUrl) || ((linkedProject || p.id === 'taptap' && p.headline === '已公开发布') ? p.url : '')),
     meta: [
       workId != null && workId !== '' ? (p.id === 'douyin' ? playLang(`任务 ${workId}`, `Task ${workId}`, `タスク ${workId}`, `작업 ${workId}`) : playLang(`作品 ${workId}`, `Work ${workId}`, `作品 ${workId}`, `작품 ${workId}`)) : '',
       version ? playLang(`版本 ${version}`, `Version ${version}`, `バージョン ${version}`, `버전 ${version}`) : '',
+      short ? playLang(`快照 ${short}`, `Snapshot ${short}`, `スナップショット ${short}`, `스냅샷 ${short}`) : '',
       !version && buildId ? playLang(`构建 ${buildId}`, `Build ${buildId}`, `ビルド ${buildId}`, `빌드 ${buildId}`) : '',
       p.id === 'itch' && p.channel ? playLang(`频道 ${p.channel}`, `Channel ${p.channel}`, `チャンネル ${p.channel}`, `채널 ${p.channel}`) : '',
       Number.isInteger(p.files) && p.files > 0 ? playLang(`${p.files} 个文件`, `${p.files} files`, `${p.files} ファイル`, `파일 ${p.files}개`) : '',
     ].filter(Boolean),
-    steps,
+    steps: journey ? journey.steps || [] : steps,
     items: [
       ...(p.id === 'taptap' ? selfCheckItems(quality) : []),
       previous?.changed === true ? playStudio.cards.item('wait', playLang('本地有未上传改动', 'Local changes not uploaded', '未アップロードのローカル変更あり', '업로드하지 않은 로컬 변경이 있음')) : '',
@@ -743,14 +775,14 @@ function releaseCardBody(poster, html, footer = '') {
     + playStudio.cards.poster(poster)+'</figure></section>';
 }
 
-function renderPublishCard(callId, { gameTitle, platform, tone = 'ready', statusCode = 'waiting', statusLabel = '', headline = '', detail = '', codeText = '', qrImage = null, actions = [], facts = null, poster = null, settings = '' }) {
+function renderPublishCard(callId, { gameTitle, platform, tone = 'ready', statusCode = 'waiting', statusLabel = '', headline = '', detail = '', codeText = '', qrImage = null, actions = [], facts = null, poster = null, settings = '', panel = '' }) {
   if (callId) {
     publishCardCalls.add(callId);
     if (publishCardCalls.size > 100) publishCardCalls.delete(publishCardCalls.values().next().value);
   }
   const t = CARD_THEMES[platform] || CARD_THEMES.taptap;
   const tag = cardStatusTag(tone, statusLabel || headline || t.name, statusCode);
-  const safeQr = typeof qrImage === 'string' && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(qrImage) ? qrImage : null;
+  const safeQr = releaseImageUrl(qrImage) ? qrImage : null;
   const qrHtml = safeQr
     ? '<div style="margin-top:8px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">'
       + '<img src="' + safeQr + '" alt="真机预览二维码" style="width:128px;height:128px;border-radius:10px;background:#fff;padding:6px;border:1px solid var(--border-default,rgba(128,128,128,.22))">'
@@ -775,7 +807,7 @@ function renderPublishCard(callId, { gameTitle, platform, tone = 'ready', status
     + qrHtml;
   const footer = actions.length ? '<div data-ghost-details style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">' + actions.join('') + '</div>' : '';
   const html = CARD_CSS + '<div data-ghost-card style="padding:11px 13px;' + CARD_FONT + ';color:var(--text-primary)">'
-    + releaseCardBody(poster, detailsHtml, footer) + '</div>';
+    + releaseCardBody(poster, detailsHtml, footer + panel) + '</div>';
   const textRows = (text, perRow) => (text ? Math.max(1, Math.ceil(cardUnits(text) / perRow)) : 0);
   let btnRows = 0;
   for (let i = 0, x = 0; i < actions.length; i += 1) {
@@ -788,7 +820,7 @@ function renderPublishCard(callId, { gameTitle, platform, tone = 'ready', status
     + (headline ? 7 + textRows(headline, 21) * 19 : 0)
     + (detail ? 5 + textRows(detail, 24) * 18 : 0)
     + (codeText ? 28 : 0)
-    + (safeQr ? 176 : 0)
+    + (safeQr ? 176 : 0) + (panel ? 115 : 0)
     + (facts?.steps.length ? 35 : 0) + (facts?.meta.length ? 20 : 0) + (facts?.items.length ? 22 : 0)
     + (btnRows ? 12 + btnRows * 32 + (btnRows - 1) * 6 : 0)
     + 10,
@@ -822,10 +854,31 @@ async function buildPublishStateCard(callId, { session, game, p, loginRes = null
   const gameKey = game.key;
   const poster = await releasePoster(session, gameKey, id, callId);
   const facts = releaseFacts(p, { cloud, receipt: extraResult?.mode === 'upload' && extraResult.ok ? extraResult : null });
-  const settings = session ? releaseSettingsButton(gameKey,id) : '';
-  const render = data => renderPublishCard(callId, { ...data, facts, poster, settings });
-  if (cloud && id === 'douyin' && (cloud.state === 'ready' || cloud.state === 'error')) {
+  const render = async data => {
+    const fields = { ...data, facts, poster };
+    const canExpand = session && callId && !loginRes?.url && !data.codeText;
+    publishPanels.delete(callId);
+    if (canExpand) {
+      publishPanels.set(callId, { session, gameKey, workId: p.workId, account: p.account, digest: p.digest, fields, open: false });
+      if (publishPanels.size > 40) publishPanels.delete(publishPanels.keys().next().value);
+    }
+    await renderPublishCard(callId, { ...fields, settings: canExpand ? releaseSettingsButton(gameKey,id,false) : '' });
+    return Boolean(fields.qrImage);
+  };
+  if (releaseCloudMismatch(p, cloud) || id === 'douyin' && cloud?.state === 'error' ||
+      extraResult?.workId && p.workId && String(extraResult.workId) !== String(p.workId)) {
+    const retry = playLang('重新查询','Refresh status','再取得','다시 조회');
+    return render({
+      gameTitle: game.title, platform: id, tone: 'warn', statusCode: 'waiting', statusLabel: retry,
+      headline: cloud?.state === 'error' && cloud.message || playLang('请重新查询当前作品的状态。','Refresh the current work’s status.','現在の作品の状態を再取得してください。','현재 작품의 상태를 다시 조회하세요.'),
+      actions: [pubBtn(gameKey, id, id === 'douyin' ? 'cloud' : id === 'bilibili' ? 'bili_cloud' : 'refresh', retry, true)],
+    });
+  }
+  if (cloud && id === 'douyin' && cloud.state === 'ready') {
     const cur = cloud.current || {};
+    const image = typeof cloud.qrImage === 'string' && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(cloud.qrImage)
+      ? await playStudio.depositImage(cloud.qrImage, 'Douyin preview QR', callId) : null;
+    const qrImage = releaseImageUrl(image) ? image : null;
     const stageLine = [cloud.taskId ? `任务 ${cloud.taskId}` : '', cur.stage, cur.publishStatus].filter(Boolean).join(' · ');
     const sc = cur.styleChecks;
     const styleNote = sc?.screenshotError ? '首屏截图采集异常，可点「首屏样式复检」续跑审核。'
@@ -833,22 +886,22 @@ async function buildPublishStateCard(callId, { session, game, p, loginRes = null
         : sc?.warnings?.length ? `首屏样式提醒：${sc.warnings[0]}` : '';
     const draftHint = !cloud.taskId && cloud.draftTaskId ? `云端发现未投稿草稿 ${cloud.draftTaskId}，可绑定续传。` : '';
     const detailText = cur.failReason ? `处理失败：${cur.failReason}`
-      : [cloud.qrError, cloud.statusError, styleNote, draftHint].filter(Boolean).join(' ') || stageLine || '已读取抖音小站云端状态。';
+      : [cloud.qrError || (cloud.qrImage && !qrImage ? playLang('真机码显示失败，请刷新。','Refresh to load the preview code.','再取得してプレビューコードを表示してください。','미리보기 코드를 새로 고침하세요.') : ''), cloud.statusError, styleNote, draftHint].filter(Boolean).join(' ') || stageLine || '已读取抖音小站云端状态。';
     if (cur.url) addLink(cur.url, '打开作品页', true);
     if (cloud.taskId && !cur.published && (sc?.status === 'pending' || sc?.screenshotError || sc?.status === 'failed')) {
       actions.push(pubBtn(gameKey, id, 'style_check', '首屏样式复检', !cur.url));
     }
-    if (cloud.taskId && !cur.published) actions.push(pubBtn(gameKey, id, 'publish', '打开发布页投稿', actions.length === 0));
+    if (cloud.taskId && cloud.current && !cloud.statusError && !cur.published) actions.push(pubBtn(gameKey, id, 'publish', '打开发布页投稿', actions.length === 0));
     actions.push(pubBtn(gameKey, id, 'cloud', '刷新进度与真机码', false));
     if (cloud.consoleUrl) addLink(cloud.consoleUrl, '打开抖音小站门户', false);
     return render({
       gameTitle: game.title, platform: id,
-      tone: cur.failReason ? 'poor' : (sc?.screenshotError || sc?.status === 'pending') ? 'warn' : cloud.state === 'ready' ? 'good' : 'warn',
-      statusCode: cur.failReason ? 'failure' : (sc?.screenshotError || sc?.status === 'pending') ? 'waiting' : cloud.state === 'ready' ? 'success' : 'waiting',
-      statusLabel: cur.publishStatus || cur.stage || (cloud.state === 'ready' ? '云端就绪' : '待处理'),
+      tone: cur.failReason ? 'poor' : (cloud.statusError || sc?.screenshotError || sc?.status === 'pending') ? 'warn' : 'good',
+      statusCode: cur.failReason ? 'failure' : (cloud.statusError || sc?.screenshotError || sc?.status === 'pending') ? 'waiting' : 'success',
+      statusLabel: cur.publishStatus || cur.stage || (cloud.statusError ? '待处理' : '云端就绪'),
       headline: stageLine || '抖音小站云端进度与真机预览',
       detail: note || detailText,
-      qrImage: cloud.qrImage || null,
+      qrImage,
       actions,
     });
   }
@@ -1270,10 +1323,28 @@ async function releaseCard(msg,variant,expectedKey,command='show',initial=null){
     requestTaskView(pendingReleaseSettings,{type:'releaseSettings',session,platform:variant,gameKey:expectedKey,destination,nonce:crypto.randomUUID()});
     return;
   }
+  const details = () => releaseSettingsHtml(p, mobilePageId ? '' : [
+    button(variant,'workbench',playLang('打开工作台设置','Open workbench settings','ワークベンチ設定を開く','작업대 설정 열기'),false),
+    (p.build || p.issues?.length || variant === 'taptap' && state.quality?.report)
+      ? button(variant,'checkdetails',playLang('查看检查详情','View check details','チェックの詳細','검사 세부 정보'),false) : '',
+    p.history?.length
+      ? button(variant,'versionhistory',playLang('查看完整记录','View full history','すべての履歴','전체 기록 보기'),false) : '',
+  ].join(''));
+  const saved = publishPanels.get(callId);
+  if (command === 'settings' && saved) {
+    if (saved.session !== session || saved.gameKey !== expectedKey || saved.fields.platform !== variant) throw fail(cl('staleTrial'),'STALE');
+    if (saved.workId !== p.workId || saved.account !== p.account || saved.digest !== p.digest) {
+      return buildPublishStateCard(callId,{session,game:state.game,p});
+    }
+    saved.open = !saved.open;
+    return renderPublishCard(callId, { ...saved.fields, settings: releaseSettingsButton(expectedKey,variant,saved.open), panel: saved.open ? details() : '' });
+  }
   if (command === 'status' && ['bilibili','douyin'].includes(variant)) {
     const cloud = await worker('platformStatus',params,callId);
     const current = await read(false);
-    return buildPublishStateCard(callId,{session,game:current.game,p:current.platforms.find(item=>item.id===variant),cloud});
+    const fresh = current.platforms.find(item=>item.id===variant);
+    if (!fresh) throw fail(cl('staleTrial'),'STALE');
+    return buildPublishStateCard(callId,{session,game:current.game,p:fresh,cloud: p.workId === fresh.workId && p.account === fresh.account ? cloud : null});
   }
   let note='';
   let activeLogin=null;
@@ -1281,16 +1352,26 @@ async function releaseCard(msg,variant,expectedKey,command='show',initial=null){
   if(command==='refresh' && loginCheck?.state==='failed' && loginCheck.error){
     note=loginCheck.error;
   }
-  let playInfo;
-  if(variant==='taptap' && ['review','watch','unwatch','applyreview','syncplay'].includes(command)) {
+  const prevCard = cardMeta.get(callId);
+  const previousPlay = prevCard?.gameKey === expectedKey && prevCard.platform === 'taptap' ? prevCard.play : null;
+  let playInfo = variant === 'taptap' ? initial?.play || (command === 'settings' ? previousPlay : null) : null;
+  if(variant==='taptap' && (['review','watch','unwatch','applyreview','syncplay'].includes(command) || command === 'refresh' && previousPlay)) {
     const readPlay=()=>managePlay({...params,action:'status'},mobilePageId);
     playInfo=await readPlay();
-    if (command!=='review') {
+    if (command!=='review' && command!=='refresh') {
       const action={watch:'follow',unwatch:'unfollow',applyreview:'apply',syncplay:'sync'}[command];
       const result=await managePlay({...params,action,snapshot:playInfo.community,replace:playInfo.active?playInfo.reviewSnapshot:null},mobilePageId);
       note=result.message || '';
       playInfo=await readPlay();
     }
+    state=await read(false);
+    p=state.platforms.find(item=>item.id===variant);
+  }
+  if (playInfo?.bound && (playInfo.gameKey !== expectedKey || playInfo.id !== p.workId || playInfo.account && p.account && playInfo.account !== p.account)) {
+    playInfo=null;
+    note=cl('staleTrial');
+  }
+  if (playInfo && !playInfo.unavailable) {
     const r=playInfo;
     const version=v=>v?v.slice(0,8):'—';
     note=note || (!r.bound?playLang('请先关联已发布作品','Link a published game first','公開済み作品を連携してください','공개한 작품을 먼저 연결하세요'):
@@ -1375,7 +1456,7 @@ async function releaseCard(msg,variant,expectedKey,command='show',initial=null){
     const label=step.kind==='red'?(p.workId?cl('viewReview'):cl('publishInChat')):step.kind==='build'?cl('packageRelease'):step.kind==='export'?cl('exportZipPc'):step.label;
     actions.push(button(variant,releaseCode(step),label,step===p.next&&!hasLoginBanner));
   }
-  if(p.url&&/^https:\/\//i.test(p.url)&&!linkedUrls.has(p.url)){
+  if(p.url&&/^https:\/\//i.test(p.url)&&!linkedUrls.has(p.url)&&!['hidden','removed'].includes(playInfo?.visibility)){
     linkedUrls.add(p.url);
     const isReveal=p.next?.kind==='reveal';
     const isPri=isReveal&&!activeLogin;
@@ -1408,28 +1489,20 @@ async function releaseCard(msg,variant,expectedKey,command='show',initial=null){
   if(!note&&p.next?.kind==='unknown')note='请先在电脑核实上次上传结果。';
   if(!note&&firstErr)note=firstErr.title||firstErr.summary||firstErr.message||p.detail||'';
   if(!note&&p.detail&&p.detail!==p.headline)note=p.detail;
-  const facts = releaseFacts(p, { quality: state.quality });
+  const facts = releaseFacts(p, { quality: state.quality, play: playInfo?.bound ? playInfo : null });
   const poster = await releasePoster(session, expectedKey, variant, callId);
-  const prevCard = cardMeta.get(callId);
   const settingsOpen = command === 'settings' ? !(prevCard?.platform === variant && prevCard.releaseSettingsOpen)
     : Boolean(prevCard?.platform === variant && prevCard.releaseSettingsOpen);
   const pillTone=p.tone==='done'?'good':p.tone==='busy'?'busy':firstErr?'poor':p.tone==='warn'?'warn':'ready';
   const pillStatus=p.tone==='done'?'success':p.tone==='busy'?'running':firstErr?'failure':p.tone==='warn'?'waiting':'success';
   const body = '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:6px;font-weight:600;line-height:20px"><span style="min-width:0;overflow-wrap:anywhere">'
     +releaseCardTitle(state.game.title,facts)+'</span>'+releaseSettingsButton(expectedKey,variant,settingsOpen)+'</div>'
-    +'<div style="font-size:12px;color:var(--text-secondary)">'+cardText(p.headline||p.name)+'</div>'
+    +(facts.journey ? playStudio.cards.headline(facts.journey) : '<div style="font-size:12px;color:var(--text-secondary)">'+cardText(p.headline||p.name)+'</div>')
     +releaseCardFactsHtml(facts)
     +(playInfo?.following === true ? playStudio.cards.following() : '')
     +(note?'<div data-ghost-callout style="margin-top:7px;font-size:12px;color:var(--text-secondary);overflow-wrap:anywhere">'+cardText(note)+'</div>':'');
-  const detailRoutes = mobilePageId || !settingsOpen ? '' : [
-    button(variant,'workbench',playLang('打开工作台设置','Open workbench settings','ワークベンチ設定を開く','작업대 설정 열기'),false),
-    (p.build || p.issues?.length || variant === 'taptap' && state.quality?.report)
-      ? button(variant,'checkdetails',playLang('查看检查详情','View check details','チェックの詳細','검사 세부 정보'),false) : '',
-    p.history?.length
-      ? button(variant,'versionhistory',playLang('查看完整记录','View full history','すべての履歴','전체 기록 보기'),false) : '',
-  ].join('');
   const footer = '<div data-ghost-details style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px">'+actions.join('')+'</div>'
-    +(settingsOpen ? releaseSettingsHtml(p, detailRoutes) : '');
+    +(settingsOpen ? details() : '');
   const relHtml='<div style="margin-top:9px;padding:10px;border-radius:10px;background:var(--surface-elevated);border:1px solid var(--border-default)">'
     +releaseCardBody(poster, body, footer)+'</div>';
   const sub=p.name;
@@ -1443,6 +1516,7 @@ async function releaseCard(msg,variant,expectedKey,command='show',initial=null){
     platforms:state.platforms,
     releaseHtml:relHtml,
     releaseSettingsOpen:settingsOpen,
+    play:playInfo?.bound ? playInfo : null,
     pill:{tone:pillTone,label:p.name,status:pillStatus},
     note:sub,
   };
@@ -1703,19 +1777,26 @@ async function tool(msg) {
     return { game: { title: game.title, dir: game.dir }, ...result };
   }
   if (msg.tool === 'get_publish_status') {
-    const state = snapshot?.game
+    let state = snapshot?.game
       ? snapshot
       : await worker('state', { session, refresh: true, wait: true, ...(platform ? { platform } : {}) }, msg.callId);
     const show = wantsStatusCard && Boolean(state.game);
+    const play = platform === 'taptap' ? await worker('playStatus',{session,gameKey:state.game?.key},msg.callId)
+      .catch(e=>({unavailable:true,message:e.message})) : null;
+    if (show && play?.bound) {
+      const fresh = await worker('state',{session,platform,wait:true},msg.callId);
+      if (fresh.game?.key !== state.game.key) throw fail(cl('staleTrial'),'STALE');
+      state = fresh;
+    }
     if (show) {
       await supersedePrevCard(session,msg.callId,prevCardId,prevCardIds);
-      await releaseCard({ ...msg, sessionId: session }, platform || 'original', state.game.key, 'show', state);
+      await releaseCard({ ...msg, sessionId: session }, platform || 'original', state.game.key, 'show', { ...state, play });
     }
     return {
       game: state.game,
       checking: state.checking,
       ...(msg.args.showCard === true ? { cardDisplayed: Boolean(show) } : {}),
-      ...(platform==='taptap' && {play:await worker('playStatus',{session,gameKey:state.game?.key},msg.callId).catch(e=>({unavailable:true,message:e.message}))}),
+      ...(platform==='taptap' && {play}),
       platforms: state.platforms.map(({ id, name, tone, headline, detail, account, needsTool, needsUpgrade, termsRequired, agentManagement, applyLink, materials, channel: itchChannel, target: dyTarget, url, liveUrl, application, consoleUrl, workId, next, alternate, build, issues, notes }) => {
         const hasErr = Array.isArray(issues) && issues.some((i) => i.level === 'error');
         const blockingNext = ['login', 'link', 'unknown', 'install', 'upgrade'].includes(next?.kind);
@@ -1847,22 +1928,23 @@ async function tool(msg) {
       const st=await worker('platformStatus',{session,platform},msg.callId);
       if(platform==='douyin'){
         const { qrImage, ...summary }=st;
+        let qrDisplayedInCard = false;
         if(msg.callId){
           const curState=await worker('state',{session,platform:'douyin'},msg.callId).catch(()=>null);
           const curPlat=curState?.platforms?.find((x)=>x.id==='douyin');
-          if(curState?.game && curPlat) await buildPublishStateCard(msg.callId,{session,game:curState.game,p:curPlat,cloud:st});
+          if(curState?.game?.key === game.key && curPlat) qrDisplayedInCard = await buildPublishStateCard(msg.callId,{session,game:curState.game,p:curPlat,cloud:st});
         }
         return {
           game:{title:game.title,dir:game.dir},
           ...summary,
           hasQrImage:Boolean(qrImage),
-          qrDisplayedInCard:Boolean(qrImage && msg.callId),
+          qrDisplayedInCard,
         };
       }
       if(msg.callId){
         const curState=await worker('state',{session,platform:'bilibili'},msg.callId).catch(()=>null);
         const curPlat=curState?.platforms?.find((x)=>x.id==='bilibili');
-        if(curState?.game && curPlat) await buildPublishStateCard(msg.callId,{session,game:curState.game,p:curPlat,cloud:st});
+        if(curState?.game?.key === game.key && curPlat) await buildPublishStateCard(msg.callId,{session,game:curState.game,p:curPlat,cloud:st});
       }
       return {game:{title:game.title,dir:game.dir},...st};
     }
@@ -5554,6 +5636,6 @@ const dispatch = async function (msg) {
     await handleToolCall(msg);
   }
 };
-return { dispatch, openSidebar, lookSessions, nodeCall, phonePlayUrl, depositImage, cards: { gear: gcGear, copy: gcCopy, poster: gcPoster, track: gcTrack, item: gcItem, time: shortTime, tones: GC_TONE, following: gcFollowingPill } };
+return { dispatch, openSidebar, lookSessions, nodeCall, phonePlayUrl, depositImage, cards: { journey: gcJourney, headline: gcHeadline, gear: gcGear, copy: gcCopy, poster: gcPoster, track: gcTrack, item: gcItem, time: shortTime, tones: GC_TONE, following: gcFollowingPill } };
 })();
 // END bundled Play Studio
