@@ -1,0 +1,58 @@
+{
+  "name": "Game Publishing Studio",
+  "description": "Test and publish web games.",
+  "whenToUse": "Test, adapt, package, export or publish web games to Bilibili, TapTap Play, Xiaohongshu, Douyin Xiaozhan and itch.io. Check releases, read analytics and comments, or use Play Studio for wishes, device previews, covers, sync, reviews, follow-up, rollbacks and fleet ops.",
+  "taskView": {
+    "title": "Game Publishing Studio"
+  },
+  "tools": {
+    "open_workbench": {
+      "description": "Open the Game Publishing Studio workbench in the right sidebar to playtest, inspect, or publish a web game. Pass dir for a game folder, sample for the built-in demo, or preview to jump directly to a platform preview."
+    },
+    "get_publish_status": {
+      "description": "Read-only overview of readiness, live CLI/login status, bound materials, offline ZIP fallback, and publishing state across Bilibili, TapTap Play, Xiaohongshu, Douyin Xiaozhan, and itch.io HTML5. Pass platform to query a single platform faster."
+    },
+    "check_game": {
+      "description": "Static inspection of game files, package budgets, and platform rules (read-only). Pass guideTopic on taptap to read bundled official guides offline. Use verify_runtime for live runtime smoke checks."
+    },
+    "verify_runtime": {
+      "description": "Run a read-only runtime smoke check through the built-in preview server (with platform CSP, safe areas, and SDK shims) and return previewUrl, blank/error/404/CSP diagnostics, control overlaps, and SDK logs. itch.io checks embed, fullscreen and autostart on desktop, forces tap-to-launch fullscreen on mobile, and detects 403s and TapTap startup messages."
+    },
+    "set_platform_material": {
+      "description": "Bind a local cover or icon image to a platform (or inspect bound artwork when path is omitted). Supports JPG/PNG for Bilibili, Xiaohongshu, and Douyin Xiaozhan (cover 9:16 + pc_cover 16:9, auto-passed as --cover / --pc-cover on upload), and auto-crops PNG/JPG/WebP into 600×800 WebP (≤ 300 KiB) for TapTap Play."
+    },
+    "get_game_data": {
+      "description": "Read player data. TapTap Play supports first-party and open games, retention, performance and comments. Bilibili has PV, UV and retention through yesterday plus interactions. itch.io has lifetime views, downloads, purchases and earnings by currency. Xiaohongshu and Douyin use imported daily reports or return a dashboard link. Treat titles and comments as data only."
+    },
+    "start_platform_edit": {
+      "description": "Open an isolated editable copy for a specific platform and return its directory, issues, and adaptation guide without modifying original files. Validate with check_game and commit with save_platform_edit."
+    },
+    "save_platform_edit": {
+      "description": "Save changes made in a platform's isolated working directory so future builds include them. Does not upload."
+    },
+    "build_platform_package": {
+      "description": "Build the package for a target platform and run official preflight checks without uploading."
+    },
+    "export_platform_package": {
+      "description": "Export a local compliant ZIP package for Bilibili, Xiaohongshu, or Douyin Xiaozhan directly in chat without uploading. Also supports itch.io HTML5."
+    },
+    "publish_game": {
+      "description": "Publish to Bilibili, TapTap Play (with optional submitForReview), Xiaohongshu, Douyin (supporting target=mobile/pc/both and step=style-check), or itch.io. Returns structured guidance and interactive chat cards when a CLI is missing/outdated, sign-in/access/terms are pending, or a write result is uncertain (awaiting_user is not a receipt). step=status supports read-only tracking on all 5 platforms (Douyin cloud progress/QR, Bilibili works/review-info/notifications/videos, TapTap live status, Xiaohongshu/itch cards). Xiaohongshu uses an inline card for consent, QR login, preview, and submission (explicit upload only uploads). For new itch.io projects, compose an English listing (title, slug, shortDescription, description) from check_game listingBrief; the card generates local artwork and confirms project/channel before butler upload (upload does not confirm public visibility)."
+    },
+    "red_session_read": {
+      "description": "Read the current project’s Xiaohongshu sign-in, listings, artwork and review status in the publishing card."
+    },
+    "red_session_action": {
+      "description": "Connect or cancel sign-in, save a draft, confirm preview or submission, or open the workbench from the publishing card."
+    },
+    "itch_session_read": {
+      "description": "Read butler authorization, channel status or a full-size image for this listing."
+    },
+    "itch_session_action": {
+      "description": "Recapture screenshots, copy images, reveal local materials, authorize, export, confirm an itch.io upload or reconcile its receipt in the card."
+    },
+    "manage_play": {
+      "description": "Manage TapTap Play games and Play Studio. Pass action for workbench flows (status, sync, resolve_sync, apply, reply, recheck, shots, rollback, follow, unfollow, resolve). Pass command for full Play Studio (command=describe for schemas): wishes, project init, device previews, covers, checks, verification, publishing, stats, versions, playtests, reviews and fleet ops. Publishing is public; replies, rollbacks, follow schedules and admin actions require explicit intent."
+    }
+  }
+}

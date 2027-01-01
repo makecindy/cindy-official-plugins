@@ -1,0 +1,74 @@
+dialog.red-publish {
+  --red:#d71943; --sub:color-mix(in srgb,var(--text) 65%,var(--card));
+  color:var(--text);background:var(--card);width:min(520px,95vw);max-width:none;
+  max-height:94dvh;margin:auto;padding:0;border:1px solid var(--line);border-radius:18px;
+  box-shadow:0 22px 72px #10102032;font-size:14px;overflow:hidden;container-type:inline-size
+}
+dialog.red-publish[open]{display:flex;flex-direction:column}
+.red-publish::backdrop{background:#15181f66;backdrop-filter:blur(3px)}
+.red-publish [hidden],.red-publish :is(.red-footer,.red-notice,.red-muted,.red-saved):empty{display:none!important}
+.red-publish :is(header,.red-row,.red-check,.red-footer,.red-steps,.red-steps li,.red-price){display:flex;gap:10px;align-items:center}
+.red-publish header{padding:14px 20px 8px;flex:none}
+.red-publish h2,.red-publish h3,.red-publish p{margin:0;line-height:1.5;overflow-wrap:anywhere}
+.red-publish h2{font-size:16px;flex:1}
+.red-publish h3{font-size:17px}
+.red-publish .red-steps{list-style:none;margin:0;padding:8px 20px 15px;border-bottom:1px solid var(--line);gap:0;flex:none}
+.red-publish .red-steps li{flex:1;gap:6px;color:var(--sub);white-space:nowrap;font-size:12px}
+.red-publish .red-steps li:last-child{flex:0}
+.red-publish .red-steps li:not(:last-child):after{content:"";margin:0 10px 0 4px;height:1px;background:var(--line);flex:1}
+.red-publish .red-steps span{display:grid;place-items:center;background:var(--fill);width:20px;height:20px;border-radius:50%;font:600 11px system-ui}
+.red-publish .red-steps .active{color:var(--text);font-weight:600}
+.red-publish .red-steps .active span{background:var(--red);color:white}
+.red-publish .red-steps .complete span{color:var(--good);background:color-mix(in srgb,var(--good) 10%,transparent)}
+.red-publish .red-body{padding:16px 20px;overflow-y:auto;min-height:0;overscroll-behavior:contain}
+.red-publish :is(.red-body,.red-form,.red-options,.red-block,.red-qr,.red-meta,.red-result){display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+.red-publish .red-notice{padding:8px 20px;color:var(--poor);overflow-wrap:anywhere;font-size:13px;max-height:18dvh;overflow:auto}
+.red-publish .red-qr,.red-publish .red-result{justify-items:center;text-align:center;padding:8px 0;gap:10px}
+.red-publish .red-qr img{width:min(232px,100%);background:white;border:9px solid white;border-radius:12px;image-rendering:pixelated}
+.red-publish .red-qr strong{font:700 22px monospace;letter-spacing:3px}
+.red-publish .red-muted,.red-publish .red-saved,.red-publish small{font-size:12px;line-height:1.5;color:var(--sub)}
+.red-publish .red-row{justify-content:space-between;flex-wrap:wrap}
+.red-publish .red-account{gap:6px}
+.red-publish .red-account b{display:flex;align-items:center;gap:6px;overflow-wrap:anywhere;font-size:13px}
+.red-publish .red-account b:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--good);flex:none}
+.red-publish .red-account button{margin-left:auto}
+.red-publish .red-field{display:grid;gap:5px;font-size:12px;min-width:0}
+.red-publish .red-cols,.red-publish .red-package{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:14px;align-items:end}
+.red-publish .red-package{grid-template-columns:164px minmax(0,1fr);align-items:center}
+.red-publish .red-meta{gap:10px}
+.red-publish input[type=text],.red-publish select{font:400 13px system-ui;min-width:0;width:100%;border:1px solid color-mix(in srgb,var(--text) 16%,transparent);border-radius:8px;padding:6px 9px;background:var(--card);color:inherit;height:34px}
+.red-publish :is(input,select,button):focus-visible{outline:2px solid var(--red);outline-offset:2px}
+.red-publish .red-block,.red-publish .red-pics{border-radius:12px;background:var(--fill);padding:11px;gap:6px}
+.red-publish .red-price{flex-wrap:wrap}
+.red-publish .red-price .red-field{display:flex;align-items:center;gap:9px;white-space:nowrap}
+.red-publish .red-price select{width:100px}
+.red-publish .red-price input[type=text]{max-width:120px}
+.red-publish .red-pics{display:flex;align-items:end;justify-content:space-evenly;padding:10px 5px 5px}
+.red-publish .red-pics>div{display:grid;justify-items:center;gap:4px}
+.red-publish .red-pics img{width:62px;height:62px;border-radius:13px;object-fit:cover;background:var(--fill);cursor:pointer}
+.red-publish .red-pics [data-slot=cover] img{width:62px;height:83px;border-radius:7px}
+.red-publish details[open]>*{margin:8px 0}
+.red-publish .red-check{font-size:13px;cursor:pointer;gap:5px}
+.red-publish .red-check input{accent-color:var(--red)}
+.red-publish button,.red-publish a.button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;padding:6px 12px;border-radius:9px;text-decoration:none;cursor:pointer}
+.red-publish a.button:not(.primary):not(.link){background:var(--fill);color:var(--text)}
+.red-publish button.link,.red-publish a.button.link{font-size:12px;padding:3px;color:var(--sub);min-height:24px;background:transparent}
+.red-publish button.link:hover,.red-publish a.button.link:hover{color:var(--red)}
+.red-publish .red-footer{flex:none;justify-content:flex-end;flex-wrap:wrap;border-top:1px solid var(--line);padding:13px 20px}
+.red-publish .red-footer button,.red-publish .red-footer a.button{min-height:36px;padding-inline:16px}
+.red-publish button.primary,.red-publish a.button.primary{background:var(--red);color:white;border:0;border-radius:9px;padding:8px 16px;font-weight:600}
+:root[data-dark] .red-publish button.primary,:root[data-dark] .red-publish a.button.primary{color:white}
+.red-publish button.primary:disabled{opacity:.55;cursor:default}
+.red-publish .red-qr-actions{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px}
+.red-publish summary{cursor:pointer;font-size:13px}
+@container(max-width:410px){
+  .red-publish .red-package{grid-template-columns:1fr;gap:10px}
+  .red-publish .red-pics{justify-content:space-around}
+  .red-publish .red-pics>div{display:flex;flex-direction:column;align-items:center}
+  .red-publish .red-pics img{width:48px;height:48px}
+  .red-publish .red-pics [data-slot=cover] img{width:42px;height:56px}
+  .red-publish .red-body,.red-publish .red-steps,.red-publish header,.red-publish .red-footer{padding-inline:13px}
+  .red-publish .red-steps li{gap:3px;font-size:11px}
+  .red-publish .red-steps li:not(:last-child):after{margin:0 4px}
+  .red-publish .red-footer button{font-size:12px;padding-inline:9px}
+}

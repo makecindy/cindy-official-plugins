@@ -1,0 +1,28 @@
+.gp-play,.gp-play-body,.gp-play-box {display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0;align-content:start}
+.gp-play {container-type:inline-size}
+.gp-play-tabs {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:3px;gap:2px;background:var(--fill);border-radius:10px}
+#workspace .gp-play-tabs button[data-page] {border:0;background:transparent;color:var(--mute);font-size:13px;min-height:34px;padding:6px 4px;box-shadow:none;border-radius:8px}
+#workspace .gp-play-tabs button[data-page][aria-pressed=true] {background:var(--card);color:var(--signal);box-shadow:var(--shadow);font-weight:600}
+.gp-play-box {padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--text);font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.gp-play-row {display:flex;gap:8px;flex-wrap:wrap;align-items:center;min-width:0}
+.gp-play-row:empty,.gp-play-shots:empty {display:none}
+.gp-play-row strong {flex:1 1 130px;font-weight:600}
+.gp-play-row button,.gp-play-tabs button {min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;height:auto;line-height:1.4}
+#workspace .gp-play-row button {min-height:36px;height:auto;white-space:normal;overflow-wrap:anywhere}
+.gp-play-versions {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:6px}
+.gp-play-versions>div {padding:9px 11px;background:var(--fill);border-radius:8px}
+.gp-play-box code {font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:normal;overflow-wrap:anywhere}
+.gp-play-box .gp-play-hint {margin:0;white-space:pre-line;font-size:12px;line-height:1.6;color:color-mix(in srgb,var(--text) 70%,var(--mute))}
+.gp-play-shots {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px}
+.gp-play-shots img {width:100%;border-radius:8px}
+.gp-play-box textarea {width:100%;min-width:0;resize:vertical;padding:10px;border:1px solid var(--line);color:var(--text);background:var(--fill);font:inherit;border-radius:8px}
+@container (max-width:360px) {
+  .gp-play-box {padding:12px;gap:10px}
+  #workspace .gp-play-tabs button[data-page],#workspace .gp-play-row button {font-size:12px;min-height:40px}
+  .gp-play-box textarea {font-size:16px}
+}
+@media (max-width:410px) {
+  #work:has(.gp-play) #platform-trigger strong {display:none}
+  #work:has(.gp-play) .switcher {min-width:0;flex:1 1 auto}
+  #work:has(.gp-play) #send-now {flex-shrink:1;min-width:0}
+}

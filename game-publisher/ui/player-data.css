@@ -1,0 +1,30 @@
+.data-controls { padding: 12px; border: 1px solid var(--edge); background: var(--card); border-radius: 12px; margin-bottom: 14px; display: grid; gap: 14px; min-width: 0; grid-template-columns: minmax(0,1fr); }
+.data-controls > .segmented { width: fit-content; max-width: 100%; flex-wrap: wrap; }
+.data-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.data-line > .grow { flex: 1 0 0; }
+.data-tag { font-size: 13px; color: var(--accent); padding: 5px 10px; background: var(--fill); border-radius: 7px; }
+.data-target { border-top: 1px solid var(--line); padding-top: 10px; font-size: 13px; justify-content: space-between; overflow-wrap: anywhere; }
+.data-dialog { width: min(460px, calc(100% - 28px)); max-width: 100%; max-height: 85vh; box-sizing: border-box; padding: 20px; border: 1px solid var(--line); border-radius: 18px; background: var(--card); color: var(--text); box-shadow: var(--shadow); }
+.data-dialog[open] { display: grid; gap: 13px; }
+.data-dialog::backdrop { background: rgb(12 16 25 / 38%); }
+.data-dialog .heading { margin: 0; }
+.data-dialog :is(textarea,input) { padding: 9px 12px; width: 100%; min-width: 0; max-width: 100%; background: var(--fill); border: 1px solid var(--line); border-radius: 9px; color: inherit; font: inherit; }
+.data-dialog textarea { resize: vertical; }
+.data-dialog .data-line input { flex: 1 1 140px; }
+.data-dialog .poor:empty { display: none; }
+.data-works { max-height: min(40vh,360px); min-height: 0; overflow-y: auto; }
+.data-works button.data-entry { display: grid; width: 100%; justify-content: stretch; gap: 2px; text-align: left; padding: 10px; margin: 2px 0; overflow-wrap: anywhere; }
+.data-works button.data-entry b { font-weight: 550; }
+#workspace[data-tab=data] .segmented { max-width:100%; overflow-x:auto; }
+#workspace[data-tab=data] .segmented button { flex-shrink: 0; white-space: nowrap; }
+#workspace[data-tab=data] .table { max-width: 100%; overflow: auto; }
+#workspace[data-tab=data] .table :is(td,th) { white-space: nowrap; }
+#workspace[data-tab=data] .sec-body section > .segmented { flex-wrap: wrap; }
+#workspace[data-tab=data] .sec-body section > .segmented button { flex: 1 0 auto; }
+@media(max-width:560px){
+  .data-controls > .segmented { width:100%; }
+  .data-controls > .segmented button { flex:1 0 auto; }
+  .data-line > .segmented { max-width: 100%; }
+  .data-line > .grow { display:none; }
+  .data-dialog { padding: 14px; }
+}

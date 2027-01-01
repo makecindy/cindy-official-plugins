@@ -1,0 +1,243 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const { PlayerData } = require('../../game-publisher/worker/player-data.cjs');
+const { parseReport, reportData } = require('../../game-publisher/worker/player-report.cjs');
+const { normalizeToyStats, normalizeStats } = require('../../game-publisher/worker/insight.cjs');
+const T = require('../../game-publisher/worker/tools.cjs');
+const root = path.join(__dirname, '../../game-publisher');
+const read = name => fs.readFileSync(path.join(root, name), 'utf8');
+
+function setup(t) {
+  const game = { key: 'project', root: '/demo/games/2048', dir: '/demo/games/2048' };
+  const status = { installed: true, loggedIn: true, account: 'Creator', accountId: 1, tool: {} };
+  const runs = [];
+  const service = {
+    requireGame: (session,key) => { if (key && game.key !== key) throw new Error('stale'); return game; },
+    workState: () => null, attempts: () => [],
+    previewOriginal: () => new Map([['game.json',Buffer.from('{"id":"2048","firstParty":true}')]]),
+    status: async () => status, stats: new Map(), now: Date.now, platform: () => ({ loginPattern: /expired/, consoleUrl: 'https://example.test/' }),
+    statuses: new Map(), statusKey: id => id,
+  };
+  const response = { code: 0, stdout: '', stderr: '', json: { game: '2048', games: [{ id: '2048', players: 80 }] } };
+  t.mock.method(T,'run', async (_, args) => { runs.push(args); return response; });
+  return { service, stats: new PlayerData(service), game, response, runs, status };
+}
+
+test('first-party reads by ID, explicit queries override only this read, bindings take precedence over game.json', async t => {
+  const { stats, runs, response, service, status } = setup(t);
+  const first = await stats.read('a');
+  assert.equal(first.data.source, 'repository');
+  assert.equal(first.data.totals.players, 80);
+  assert.deepEqual(runs[0], ['stats','--game','2048','--days','7','--all','--json']);
+  await stats.read('a');
+  assert.equal(runs.length, 1);
+  status.accountId++;
+  await stats.read('a');
+  assert.equal(runs.length, 2);
+  await stats.read('b');
+  assert.equal(runs.length, 3);
+  response.json = { games: [{id:'u-test', impressions:50}] };
+  service.workState = () => ({id:'u-test'});
+  assert.equal((await stats.read('a')).data.workId, 'u-test');
+  response.json = { games: [{id:'other', players:3}] };
+  assert.equal((await stats.read('a', { workId: 'other' })).data.workId, 'other');
+  assert.equal((await stats.read('a')).data.workId, 'u-test');
+  assert.equal((await stats.read('a',{workId:'wrong'})).state,'error');
+  await assert.rejects(stats.read('a',{workId:'--help'}));
+  await assert.rejects(stats.read('a',{days:90}));
+  await assert.rejects(stats.read('a',{gameKey:'old'}), /stale/);
+});
+
+test('a missing or inaccessible work never triggers a publish, demo or all-works statistics', async t => {
+  const {stats, service, response, runs} = setup(t);
+  response.code = 1;
+  response.json = {error:'no_game', status:404};
+  assert.equal((await stats.read('a')).state, 'unavailable');
+  service.previewOriginal = () => new Map();
+  assert.equal((await stats.read('a')).state, 'unpublished');
+  assert.equal(runs.length, 1);
+  const limited = normalizeStats({ metricsAvailable:false, games:[{title:'test',players:99}], comments:[{body:'ok'}] });
+  assert.equal(limited.totals.players, null);
+  assert.equal(limited.comments[0].body,'ok');
+  assert.equal(normalizeStats({ commentsAvailable:false, totals:{players:1}, comments:[{body:'private'}] }).comments.length,0);
+  assert.equal(normalizeStats({broken:true}), null);
+});
+
+test('read-only work lists, Toy 90 day range, missing values and expired authentication', async t => {
+  const { stats, response, runs } = setup(t);
+  response.json = {games:Array.from({length:21}, (_,i)=>({id:'u-'+i,title:'Test',private:'hidden'}))};
+  const list = await stats.read('a',{listWorks:true,page:2});
+  assert.deepEqual(list.items,[{id:'u-20',title:'Test'}]);
+  assert.deepEqual(runs[0],['list','--all','--json']);
+  const toy = {platform:'bilibili'};
+  response.json = {data:{list:[{toy_id:42,name:'Toy'}]}};
+  assert.equal((await stats.read('a',{...toy,listWorks:true})).items[0].id,'42');
+  response.json = {data:{list:[{date:'2026-12-01',pv:120,uv:9},{date:'2026-12-02',pv:30}]}};
+  const result = await stats.read('a',{...toy,days:90,workId:'42'});
+  assert.equal(result.data.dailyVisitors,9);
+  assert.equal(result.data.views,150);
+  assert.deepEqual(runs.at(-1),['stats','42','--days','90','--json']);
+  assert.equal(normalizeToyStats({list:[]},7).views, null);
+  assert.equal(normalizeToyStats({list:[{pv:0}]},7).views,0);
+  assert.equal(normalizeToyStats({list:[{unknown:true}]},7),null);
+  response.code=1; response.json={message:'login expired'};
+  assert.equal((await stats.read('a',{...toy,workId:'42',refresh:true})).state,'login');
+});
+
+const csv = '\uFEFF日期,曝光量,播放量,访问人数,评论,作品ID,备注\r\n2026-02-08,"1,200",0,6,—,1,"a,b"\r\n2026-02-03,300,9,,2,1,=ignore\r\n2026-02-01,200,10,2,1,1,ignore';
+test('report dates, coverage, daily means and explicit zero survive CSV and spreadsheet paste', () => {
+  const rows=parseReport(csv);
+  const data=reportData(rows,'douyin',7);
+  assert.equal(data.start,'2026-02-02');
+  assert.equal(data.end,'2026-02-08');
+  assert.equal(data.rows.length,2);
+  assert.deepEqual(data.metrics.map(m=>[m.key,m.value,m.samples]),
+    [['impressions',1500,2],['plays',9,2],['visitors',6,1],['comments',2,1]]);
+  assert.equal(reportData(rows,'douyin',1).metrics[1].value,0);
+  assert.equal(reportData(rows,'douyin',1).metrics.at(-1).value,null);
+  assert.doesNotMatch(JSON.stringify(rows),/ignore|a,b|备注/);
+  assert.deepEqual(parseReport('day\tlikes\tshares\n2026/2/3\t1\t4'),[{date:'2026-02-03',likes:1,shares:4}]);
+  for (const bad of ['日期,点赞数\n2026-02-30,9','日期,点赞数\n2026-01-01,=1+2','日期,点击数\n2026-01-02,-5',
+    '日期,评论\n2026-01-02,1\n2026-01-02,3','日期,评论,分享量\n2026-01-01,0','日期,无效\n2026-01-01,1',
+    '日期,点赞,点赞数\n2026-01-01,1,2',csv.replace('1,=ignore','2,=ignore'),'x'.repeat(524289)]) {
+    assert.throws(()=>parseReport(bad),e=>e.code==='BAD_REPORT');
+  }
+});
+
+test('imports scoped to session, project and platform, malformed replacement is non-destructive', async t => {
+  const {stats,game,runs}=setup(t);
+  const p={platform:'xiaohongshu',gameKey:game.key};
+  const get=async(session,platform=p.platform)=>stats.read(session,{platform});
+  assert.equal((await get('a')).state,'external');
+  stats.report('a',{...p,report:csv});
+  assert.equal((await get('a')).data.source,'import');
+  assert.throws(()=>stats.report('a',{...p,report:'bad'}));
+  assert.equal((await get('a')).data.rows.length,2);
+  assert.equal((await get('b')).state,'external');
+  assert.equal((await get('a','douyin')).state,'external');
+  game.key='new';
+  assert.equal((await get('a')).state,'external');
+  assert.throws(()=>stats.report('a',{...p,report:csv}),/stale/);
+  game.key='project';
+  stats.report('a',{...p,clear:true});
+  assert.equal((await get('a')).state,'external');
+  assert.equal((await stats.read('a',{platform:'douyin',report:csv})).data.kind,'report');
+  assert.equal((await get('a','douyin')).state,'external');
+  assert.equal(runs.length,0);
+});
+
+function host(stats, fetch) {
+  const cindy={ onHostMessage(){},send(){},request:async()=>({ok:true,context:{locale:'zh-CN'}}),fetch,
+    node:{request:async ({method,params})=>{
+      assert.equal(method,'data');
+      return {ok:true,result:{ok:true,value:await stats.read(params.session,params)}};
+    }}};
+  return vm.runInNewContext(read('main.js')+'\n;({tool,handle,playerData})',{
+    cindy,crypto:require('node:crypto'),BroadcastChannel:class {postMessage(){}},setTimeout(){},URL,
+  });
+}
+
+test('itch.io uses fixed host endpoint, exact target, strips unrelated games, separates currencies, never guesses time series',async t=>{
+  const {stats,service}=setup(t);
+  let request;
+  const games=[{id:3,title:'Test',url:'http://maker.itch.io/demo',views_count:100,downloads_count:0,
+    earnings:[{currency:'USD',amount:150,amount_formatted:'$1.50'},{currency:'EUR',amount:90,amount_formatted:'€0.90'}]},
+    {id:5,title:'other',url:'https://maker.itch.io/other',private:'must-not-leak'}];
+  const h=host(stats,async r=>{request=r;return {ok:true,status:200,body:JSON.stringify({games})};});
+  const p={session:'a',platform:'itch'};
+  assert.equal((await h.handle('data',p)).state,'unpublished');
+  assert.equal(request,undefined);
+  service.attempts=()=>[{step:'itchPush',state:'done',dest:{project:'maker/demo'}},{step:'itchPush',state:'failed',dest:{project:'maker/other'}}];
+  const result=await h.handle('data',p);
+  assert.equal(result.data.views,100);
+  assert.equal(result.data.downloads,0);
+  assert.equal(result.data.purchases,null);
+  assert.equal(result.data.period,'lifetime');
+  assert.equal(result.data.earnings.length,2);
+  assert.equal(result.data.days,undefined);
+  assert.doesNotMatch(JSON.stringify(result),/other|must-not-leak/);
+  const byId=await h.tool({tool:'get_game_data',callId:'test-call',args:{session_context:{session_id:'s',workdir_is_local:true},platform:'itch',workId:'3'}});
+  assert.equal(byId.data.workId,'3');
+  assert.equal(request.url,'https://api.itch.io/profile/games');
+  assert.equal(request.callId,'test-call');
+  assert.equal(request.headers.Authorization,undefined);
+  assert.equal((await h.playerData({...p,workId:'maker/missing'})).state,'unavailable');
+  assert.equal((await h.playerData({...p,listWorks:true})).items.length,2);
+  await assert.rejects(h.playerData({...p,workId:'https://example.test/bad'}));
+  const secret=JSON.parse(read('ghost.json')).network.secrets[0];
+  assert.deepEqual(secret.inject.hosts,['api.itch.io']);
+  assert.equal(secret.inject.header,'Authorization');
+});
+
+test('itch.io credential failures and malformed responses do not expose server body',async t=>{
+  const {stats}=setup(t);
+  for(const [ok,status,body,state] of [[true,401,'test-private','credential'],[true,403,'test-private','credential'],
+    [true,429,'test-private','error'],[true,200,'invalid','error'],[true,200,'{"errors":["test-private"]}','error'],[false,0,'','credential']]){
+    const h=host(stats,async()=>({ok,status,body,message:'missing secret test-private'}));
+    const value=await h.playerData({session:'a',platform:'itch',workId:'maker/test'});
+    assert.equal(value.state,state);
+    assert.doesNotMatch(JSON.stringify(value),/test-private/);
+  }
+});
+
+test('late responses cannot overwrite another platform or a newer refresh',async()=>{
+  const pending=[];
+  const ctx={view:{days:7,demo:false},state:{game:{key:'g'}},platformOf:()=>({}),dataSource:()=>ctx.source,source:'taptap',
+    call:()=>new Promise(resolve=>pending.push(resolve)),insight:null,insightKey:'',render(){}};
+  vm.runInNewContext(read('ui/player-data.js'),ctx);
+  ctx.loadInsight(); ctx.source='itch'; ctx.loadInsight(); ctx.loadInsight(true);
+  pending[2]({state:'ready'}); pending[0]({state:'error'}); pending[1]({state:'credential'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(ctx.insight.state,'ready');
+});
+
+test('TapTap reads CLI level rows, actual daily/hourly labels, traffic and share metrics without inferring missing fields', () => {
+  const fixture = {
+    games: [{id:'2048', sharers: 7, shareOpened: 6, sharePlayed: 3,
+      byPlace:{'web-mobile':{impressions:9,players:3,took:4}}}],
+    trends: {live:{},overview:{today:'2026-03-01',current:{points:[{impressions:12},{impressions:0, players:0}]}}},
+    levels:{rows:[{level:4,entrants:4,clears:2,firsts:1,p50:6500}]},
+    byLang:[{lang:'en',impressions:10}], byPos:{top:{impressions:3,took:1}},
+    search:{totals:{clicked:6,uniqueActors:4}}, commentsAvailable:false,comments:[{body:'private'}],
+  };
+  const d = normalizeStats(fixture);
+  assert.deepEqual(d.levels,[{level:4,entrants:4,clear:.5,first:.25,seconds:6.5}]);
+  assert.deepEqual(d.series.map(p=>[p.label,p.players]),[['02-28',null],['03-01',0]]);
+  assert.equal(d.places[0].players,3);
+  assert.equal(d.positions[0].take,1/3);
+  assert.deepEqual(d.search,{clicks:6,people:4});
+  assert.equal(d.totals.sharePlayed,3);
+  assert.equal(d.online,null);
+  assert.equal(d.languages[0].players,null);
+  assert.deepEqual(d.comments,[]);
+  const hours = normalizeStats({...fixture,trends:{overview:{current:{hours:[{players:1},{players:0}]}}}});
+  assert.deepEqual(hours.series.map(r=>r.label),['00:00','01:00']);
+  const noMetrics = normalizeStats({...fixture,metricsAvailable:false});
+  assert.equal(noMetrics.totals.sharers,null);
+  assert.deepEqual(noMetrics.levels,[]);
+  assert.deepEqual(noMetrics.positions,[]);
+  assert.equal(noMetrics.search.clicks,null);
+});
+
+test('Toy rejects a mismatched project or a missing permission and keeps days with only UV',async t=>{
+  const {stats,response}=setup(t);
+  const p={platform:'bilibili',workId:'42',refresh:true};
+  response.json={toy_id:41,list:[{date:'2026-01-01',pv:3}]};
+  assert.equal((await stats.read('b',p)).state,'error');
+  response.json={toy_id:42,list:[{date:'2026-01-01',uv:7}]};
+  const partial=await stats.read('b',p);
+  assert.equal(partial.data.views,null);
+  assert.equal(partial.data.dailyVisitors,7);
+  response.code=1;
+  response.json={error:{code:'TOY_AUTH_DENIED'}};
+  assert.equal((await stats.read('b',p)).state,'blocked');
+});
+
+test('daily report separates video starts from game starts',()=>{
+  const rows=parseReport('日期,播放量,游玩次数,访客,玩家\n2026-12-29,120,12,40,8');
+  assert.deepEqual(rows,[{date:'2026-12-29',plays:120,gamePlays:12,visitors:40,players:8}]);
+});

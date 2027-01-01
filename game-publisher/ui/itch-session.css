@@ -1,0 +1,32 @@
+*{box-sizing:border-box} :root{color-scheme:light dark;--fg:light-dark(#25242b,#f3f2f0);--muted:light-dark(#65646e,#b6b5bf);--line:light-dark(#e3e2e7,#434248);--tint:light-dark(#f6f6f8,#292a30);--red:light-dark(#ba3444,#ff9399)}
+body{margin:0;color:var(--fg);font:14px/1.55 system-ui,sans-serif;overflow-wrap:anywhere}
+main{padding:16px;max-width:760px;margin:auto}header,section,footer,.row,#resolve{display:flex;align-items:center;gap:10px}header>div,section>div{flex:1;min-width:0}header{padding-bottom:14px;border-bottom:1px solid var(--line)}.mark{display:grid;place-items:center;width:37px;height:37px;background:#e54c58;color:white;border-radius:11px}
+h1,p{margin:0}h1{font-size:17px;letter-spacing:-.3px}p,small{color:var(--muted);font-size:13px;font-weight:400}#game{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+section{background:var(--tint);border-radius:12px;padding:12px;margin:14px 0}#connection::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#b88b39;margin-right:7px}#connection[data-ok=true]::before{background:#219c67}
+.row{justify-content:space-between}label{display:block;font-weight:550}input,button{color:inherit;font:inherit;border:1px solid var(--line);border-radius:9px;background:transparent}input{width:100%;padding:9px 10px;margin:5px 0;font-weight:400;min-width:0}
+button{cursor:pointer;padding:8px 13px;flex-shrink:0;font-weight:550;background:var(--tint);min-height:38px}button:hover{filter:brightness(.94)}button:disabled{opacity:.52;cursor:wait}button.primary{background:#cd3547;color:white;border-color:transparent}button.link{background:none;color:var(--red);border:none;font-size:13px;min-height:26px;padding:2px 0}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}#notice{margin:12px 0}#notice[data-error=true]{color:var(--red)}#record{display:block}#record p{margin-top:3px;white-space:pre-line}#open{margin-top:5px}
+footer{padding-top:12px;border-top:1px solid var(--line);justify-content:flex-end;flex-wrap:wrap}#export{margin-right:auto}button:focus-visible,input:focus-visible{outline:2px solid var(--red);outline-offset:2px}[hidden]{display:none!important}
+@media(max-width:430px){main{padding:11px}button{padding:7px 9px;font-size:13px}footer{gap:6px}#account{align-items:start;flex-wrap:wrap}#account>div{flex-basis:100%}.pair{gap:8px}h1{font-size:16px}}
+
+#kit{position:relative;border:1px solid var(--line);border-radius:12px;padding:13px;margin:14px 0}
+#kit summary{font-size:15px;font-weight:650;cursor:pointer;padding:4px 96px 4px 0}
+#createSlot{position:absolute;right:12px;top:12px}
+.instruction{margin:6px 0 12px}.instruction b{color:var(--fg)}
+#fields{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#fields>div{min-width:0}#fields>div:nth-child(n+3){grid-column:1/-1}
+#fields label{font-size:13px}#fields .row{gap:2px}
+#fields input,#fields textarea{display:block;width:100%;padding:8px 10px;margin:0;resize:vertical;border:1px solid var(--line);border-radius:8px;background:var(--tint);color:inherit;font:14px/1.45 system-ui,sans-serif}
+#fields textarea:focus-visible{outline:2px solid var(--red)}
+#kit button{font-size:13px;padding:4px 8px;min-height:30px}#kit button.link{padding:4px}
+.media{margin:14px 0 8px;gap:6px;flex-wrap:wrap}.media strong{margin-right:auto}
+#gallery{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+#gallery figure{margin:0;min-width:0}#gallery .preview{display:grid;place-items:center;width:100%;padding:0;aspect-ratio:1.6;overflow:hidden;border:none;border-radius:7px;background:var(--tint)}
+#gallery img{object-fit:contain;width:100%;height:100%;min-height:0}
+#gallery figcaption{display:flex;justify-content:space-between;gap:2px;align-items:center;font-size:12px;flex-wrap:wrap}
+#gallery figcaption button{font-size:12px}
+#artNote,#kitNote{color:var(--red);margin-top:4px}
+#kitNote:empty,#artNote:empty{display:none}.tip{margin-top:4px;font-size:12px}
+dialog{max-width:96%;padding:10px;border-radius:12px;color:var(--fg);border:1px solid var(--line)}
+dialog::backdrop{background:#0009}#full{display:block;margin:8px auto 0;max-width:100%;max-height:75vh}
+@media(max-width:550px){#gallery,#fields{grid-template-columns:repeat(2,minmax(0,1fr))}#fields>div{grid-column:1/-1}#kit{padding:10px}#fields{gap:7px}.media strong{flex-basis:100%}.media{justify-content:flex-start}#createSlot{right:9px;top:9px}}

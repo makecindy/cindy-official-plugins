@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "dependencies": [
+    {
+      "name": "playwright-core",
+      "version": "1.64.0",
+      "license": "THIRD-PARTY-LICENSES.txt",
+      "assets": [
+        {
+          "url": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.64.0.tgz",
+          "sha256": "90c8b6b19da0a1b1e9a004cd6ff3e49e82668a0856e01efcc0e2d9c2b4466bb6",
+          "format": "tar.gz",
+          "files": [
+            {
+              "source": "package/index.js",
+              "target": "vendor/playwright-core/index.js"
+            },
+            {
+              "source": "package/package.json",
+              "target": "vendor/playwright-core/package.json"
+            },
+            {
+              "source": "package/browsers.json",
+              "target": "vendor/playwright-core/browsers.json"
+            },
+            {
+              "source": "package/LICENSE",
+              "target": "vendor/playwright-core/LICENSE"
+            },
+            {
+              "source": "package/NOTICE",
+              "target": "vendor/playwright-core/NOTICE"
+            },
+            {
+              "source": "package/ThirdPartyNotices.txt",
+              "target": "vendor/playwright-core/ThirdPartyNotices.txt"
+            },
+            {
+              "source": "package/lib/bootstrap.js",
+              "target": "vendor/playwright-core/lib/bootstrap.js"
+            },
+            {
+              "source": "package/lib/coreBundle.js",
+              "target": "vendor/playwright-core/lib/coreBundle.js"
+            },
+            {
+              "source": "package/lib/utilsBundle.js",
+              "target": "vendor/playwright-core/lib/utilsBundle.js"
+            },
+            {
+              "source": "package/lib/utilsBundle.js.LICENSE",
+              "target": "vendor/playwright-core/lib/utilsBundle.js.LICENSE"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

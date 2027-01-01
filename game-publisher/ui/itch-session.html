@@ -1,0 +1,32 @@
+<main>
+<header><span class="mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="25" height="25" fill="currentColor"><path d="M6 5h20l4 7a3.5 3.5 0 0 1-7 0 3.5 3.5 0 0 1-7 0 3.5 3.5 0 0 1-7 0 3.5 3.5 0 0 1-7 0Z"/><path fill-rule="evenodd" d="M5 16q2 1 4-1 4 3 7 0 4 3 7 0 2 2 4 1v11H5Zm8 2v7l7-3.5Z"/></svg></span>
+<div><h1 id="title">发布到 itch.io</h1><p id="game"></p></div>
+<button class="link" id="dashboard">创作后台 ↗</button></header>
+<section id="account"><div><strong id="connection">正在检查 butler…</strong><p id="hint"></p></div><button class="primary" id="connect" hidden>授权登录 ↗</button><button id="cancel" hidden>取消</button></section>
+<details id="kit" hidden open>
+<summary>首次发布资料</summary>
+<div id="createSlot"></div>
+<p class="instruction">在 itch.io 新建作品，类型选 <b>HTML</b>。复制下方资料，保存为 <b>Draft</b>。</p>
+<div id="fields"></div>
+<div class="row media"><strong>封面与实机截图</strong><button id="retake" class="link">重新取景</button><button id="reveal">打开素材文件夹</button></div>
+<div id="gallery"></div>
+<p id="artNote"></p><p id="kitNote" role="status" aria-live="polite"></p>
+<p class="tip">建议使用 630 × 500 或等比例大图作封面，另配 3–5 张不同的实机截图。</p>
+<p class="tip">图片框不支持粘贴时，打开素材文件夹，选择对应的 PNG。</p>
+</details>
+<div id="form" hidden>
+<div class="row"><label for="project">作品网址</label><button id="create" class="link">新建作品 ↗</button></div>
+<input id="project" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="https://creator.itch.io/game" maxlength="210">
+<p id="draft">保存草稿后，粘贴作品页网址。上传游戏包时会请你确认。</p>
+<div class="pair"><label>上传频道<input id="channel" maxlength="30" spellcheck="false" autocapitalize="none"></label><label id="versionField">版本号 <small>选填</small><input id="version" placeholder="1.0.0" maxlength="50"></label></div>
+</div>
+<section id="record" hidden><strong id="result"></strong><p id="detail"></p><button id="open" class="link" hidden>查看作品 ↗</button></section>
+<dialog id="lightbox"><div class="row"><strong id="picTitle"></strong><button id="closePic">关闭</button></div><img id="full" alt=""></dialog>
+<div id="resolve" hidden><button id="received">后台已收到</button><button id="missing">后台未收到</button></div>
+<details id="embedHelp"><summary>浏览器试玩与公开设置</summary>
+<p>先选 HTML 类型并保存草稿。频道构建处理完后，勾选对应文件的 <b>This file will be played in the browser</b>。</p>
+<p>桌面可设置嵌入宽高、点击运行、全屏按钮和滚动条，也可点击后直接全屏。手机始终点击全屏，请实测后勾选 <b>Mobile Friendly</b> 并核对方向。</p>
+<p>在草稿实测声音、存档与切屏，再核对分类、最多 10 个相关标签、生成式 AI 使用情况、成人内容标记和访问范围。上传不会自动公开新草稿，更新公开项目可能直接影响玩家。</p></details>
+<p id="notice" role="status" aria-live="polite"></p>
+<footer><button id="export" hidden>导出 ZIP</button><button id="refresh">刷新状态</button><button id="upload" class="primary" hidden>预检并上传</button></footer>
+</main>

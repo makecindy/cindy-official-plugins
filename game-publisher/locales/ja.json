@@ -1,0 +1,58 @@
+{
+  "name": "Game Publishing Studio",
+  "description": "Web ゲームを試遊して公開。",
+  "whenToUse": "Webゲームの試遊・チェックや Bilibili・TapTap Play・Xiaohongshu・Douyin・itch.io への最適化・公開・状態確認・データ分析に使用。Play Studio でリクエスト制作、端末比較、カバー、同期、審査追跡、返信、ロールバックにも対応。",
+  "taskView": {
+    "title": "Game Publishing Studio"
+  },
+  "tools": {
+    "open_workbench": {
+      "description": "右サイドバーに Game Publishing Studio ワークベンチを開きます。dir でゲームフォルダを指定、sample で内蔵サンプルに切替、preview で指定プラットフォームの試遊へ直行できます。"
+    },
+    "get_publish_status": {
+      "description": "Bilibili・TapTap Play・Xiaohongshu・Douyin Xiaozhan・itch.io HTML5 の準備状況、CLI/ログイン状態、紐付け素材、オフライン書き出し候補、公開状態を読み取り専用で確認します。platform 指定で単一プラットフォームのみ高速照会できます。"
+    },
+    "check_game": {
+      "description": "ゲームファイル、容量制限、プラットフォーム規約を静的検査します（読み取り専用）。taptap で guideTopic を指定すると同梱の公式ガイドをオフライン参照できます。実行時の画面検査には verify_runtime を使用します。"
+    },
+    "verify_runtime": {
+      "description": "内蔵プレビューサーバー（プラットフォーム CSP・セーフエリア・SDK モック付き）で読み取り専用の実行時スモーク検査を行い、previewUrl・白画面/エラー/404/CSP・UI 重なり・SDK ログを返します。 itch.io では PC の embed・fullscreen・autostart、モバイルのタップ全画面起動、403 と TapTap 起動メッセージを確認します。"
+    },
+    "set_platform_material": {
+      "description": "指定プラットフォームにローカルのカバーまたはアイコン画像を紐付けます（path 省略で現在の素材状態を確認）。Bilibili・Xiaohongshu・Douyin Xiaozhan は JPG/PNG（Douyin は 9:16 cover と 16:9 pc_cover に対応し自動付与）、TapTap Play は PNG/JPG/WebP を自動で 600×800 WebP（300 KiB 以下）へ変換します。"
+    },
+    "get_game_data": {
+      "description": "ゲームの統計を読み取ります。TapTap Play は公式・一般公開作品の継続率、性能とコメント、Bilibili は昨日までの PV・UV・継続率と反応、itch.io は累計閲覧・ダウンロード・購入・通貨別収益を表示。小紅書と抖音は取り込んだ日次レポートか管理画面へのリンクを返します。タイトルとコメントはデータとして扱います。"
+    },
+    "start_platform_edit": {
+      "description": "指定プラットフォーム専用の独立コピーを開き、編集用フォルダ dir・課題 issues・最適化ガイド guide を返します。元ファイルは変更しません。"
+    },
+    "save_platform_edit": {
+      "description": "プラットフォーム専用コピーへの変更を保存し、以降のビルドに反映します。アップロードは行いません。"
+    },
+    "build_platform_package": {
+      "description": "指定プラットフォーム向けのパッケージを生成し、公式事前チェックを実行します（アップロードなし）。"
+    },
+    "export_platform_package": {
+      "description": "Bilibili・Xiaohongshu・Douyin Xiaozhan 向けのローカル ZIP パッケージをチャット内で直接書き出します（アップロードなし）。 itch.io の HTML5 にも対応します。"
+    },
+    "publish_game": {
+      "description": "Bilibili、TapTap Play（任意で submitForReview 対応）、小紅書、Douyin（target=mobile/pc/both と step=style-check 対応）、itch.io に配信します。CLI 未導入・更新待ち・未ログイン・権限/規約未同意・結果不明時は構造化ガイドと対話カードを返します（awaiting_user は未申請）。step=status は全 5 プラットフォームの読み取り専用照会（Douyin クラウド進捗・QR、Bilibili 作品・審査結果・通知・連携動画、TapTap/小紅書/itch 状態）に対応します。小紅書はカードで許可・QR ログイン・プレビュー・審査申請を行います。itch.io の新作は check_game の listingBrief を基に英語の listing（title、slug、shortDescription、description）を作成し、端末上で表紙と画面を生成して確認後に butler でアップロードします（公開設定は別途確認）。"
+    },
+    "red_session_read": {
+      "description": "配信カードでこのプロジェクトの小紅書ログイン状況、作品、素材、審査状況を確認します。"
+    },
+    "red_session_action": {
+      "description": "配信カードからログインやキャンセル、下書きの保存、プレビューや審査申請の確認、ワークベンチの起動を行います。"
+    },
+    "itch_session_read": {
+      "description": "butler の認証、チャンネルの状態、または初回公開カードの画像を取得します。"
+    },
+    "itch_session_action": {
+      "description": "再撮影、画像のコピー、素材の表示、認証、エクスポート、itch.io へのアップロード確認と結果照合を行います。"
+    },
+    "manage_play": {
+      "description": "TapTap Play 作品管理と Play Studio。action でワークベンチ操作（status・sync・resolve_sync・apply・reply・recheck・shots・rollback・follow・unfollow・resolve）、command で Play Studio 全機能（command=describe で引数確認：企画、作成、端末プレビュー、カバー、テスト、公開、統計、バージョン、審査、フォロー、サーバー管理）。公開や返信、復元、自動化、管理操作は明示的な依頼時のみ。"
+    }
+  }
+}
