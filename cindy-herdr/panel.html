@@ -20,6 +20,7 @@
     </button>
   </header>
 
+  <button id="local-machine" class="machine-heading local-machine" type="button" aria-expanded="true" aria-controls="list" hidden></button>
   <div id="list" class="list" role="list"></div>
 
   <section id="detail" class="detail" hidden>
@@ -57,8 +58,26 @@
     </div>
     <div id="composer-target" class="composer-target"></div>
   </section>
+
+  <section id="machines" hidden></section>
+  <section id="remote-detail" class="detail" aria-labelledby="remote-title" hidden>
+    <div class="detail-head">
+      <div class="detail-id">
+        <span id="remote-title" class="detail-title"></span>
+        <span id="remote-hint" class="detail-sub"></span>
+      </div>
+      <button id="remote-close" class="icon" type="button" aria-label="收起">
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+      </button>
+    </div>
+    <pre id="remote-output" class="output" tabindex="0"></pre>
+  </section>
 </div>
 <script src="/panel-lib.js"></script>
+<script src="/panel-machine-strings.js"></script>
+<script src="/panel-machines.js"></script>
 <script src="/panel.js"></script>
 </body>
 </html>

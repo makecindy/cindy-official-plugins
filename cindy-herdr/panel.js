@@ -249,7 +249,8 @@ function request(action, payload) {
       reject(new Error(PANEL_WRITE_ACTIONS[action]
         ? 'HERDR_OUTCOME_UNKNOWN: ' + T.writeTimeoutUnknown + '（' + action + '）'
         : T.pluginUnresponsive));
-    }, PANEL_REQUEST_TIMEOUT_MS);
+    // A pinned remote read validates the terminal before and after the screen capture.
+    }, action === 'machineReadPane' ? 120000 : PANEL_REQUEST_TIMEOUT_MS);
     function onMessage(event) {
       const message = event.data;
       if (!message || message.type !== 'panel-response' || message.reqId !== reqId) return;
@@ -257,7 +258,11 @@ function request(action, payload) {
       settled = true;
       cleanup();
       if (message.ok) resolve(message.data);
-      else reject(new Error(message.message || T.operationFailed));
+      else {
+        const error = new Error(message.message || T.operationFailed);
+        error.machineCode = message.machineCode;
+        reject(error);
+      }
     }
     channel.addEventListener('message', onMessage);
     channel.postMessage(Object.assign({ type: 'panel-request', reqId: reqId, action: action }, payload || {}));
@@ -397,6 +402,7 @@ function syncTermTarget() {
 }
 
 function localize() {
+  machinePanel?.localize();
   syncTermTarget();
   // 屏幕阅读器读到的输入框名称也要跟随宿主语言。
   $('#term-input').setAttribute('aria-label', T.terminalInput);
@@ -453,6 +459,7 @@ function specialKey(event) {
 }
 
 function forwardKey(event) {
+  if (machinePanel?.isReading()) return;
   const key = specialKey(event);
   if (!key) return false;
   event.preventDefault();
@@ -877,6 +884,7 @@ async function sendEnterOnly(scope, pinnedView, target, paneId, epoch) {
 }
 
 function submitLine() {
+  if (machinePanel?.isReading()) return;
   const field = $('#term-input');
   const text = field.value;
   // 目标与文本在这一刻钉死：排队/请求期间切了分屏或又输入了内容，
@@ -1208,6 +1216,7 @@ async function refreshHerdr(token) {
   // 先判过期再写 state：否则旧请求最后返回时已经把列表画成旧快照了。
   if (token !== undefined && token !== refreshToken) return;
   state = snapshot;
+  machinePanel?.localResult(true);
   renderHerdr();
 }
 
@@ -1223,6 +1232,7 @@ function renderHerdrDetail(pane) {
 }
 
 async function openPane(pane) {
+  machinePanel?.closeRemote();
   // 换目标就丢掉草稿：A 里没发出去的命令不能在回车时打到 B 上。
   const changed = !selectedPane || selectedPane.pane_id !== pane.pane_id;
   selectedPane = pane;
@@ -1515,6 +1525,7 @@ async function refresh(force) {
     status.textContent = T.updated;
   } catch (error) {
     if (stale()) return;
+    if (view === 'herdr') machinePanel?.localResult(false);
     status.textContent = error.message || T.refreshFailed;
   } finally {
     // 只有自己仍是最新那次刷新时才解除占位；
@@ -1585,6 +1596,7 @@ function closeDetail() {
 function setView(next) {
   refreshToken += 1;
   view = next;
+  machinePanel?.view(next === 'herdr');
   selectedPane = null;
   selectedTarget = null;
   closeDetail();
@@ -1599,7 +1611,24 @@ function setView(next) {
 
 // 不能直接把 refresh 当 handler：浏览器会把 MouseEvent 当 force 传进去，
 // 点击就会绕过「有刷新在跑就跳过」的合并保护。
+const machinePanel = window.HerdrMachinePanel && window.HerdrMachineStrings && window.HerdrMachinePanel({
+  request, language: () => T.lang, noOutput: () => T.noOutput, collapseLabel: () => T.collapse,
+  closeLocal: closeDetail,
+  lockComposer(locked) {
+    const field = $('#term-input');
+    if (locked) field.value = '';
+    field.disabled = locked;
+  },
+  refreshButton: $('#refresh'), refreshLabel: () => T.refreshAction,
+  group: makeGroup, chip: makeChip, dot: paneDotClass, status: statusLabel,
+  localHeading: $('#local-machine'), localList: $('#list'), remoteRoot: $('#machines'),
+  remoteDetail: $('#remote-detail'), remoteTitle: $('#remote-title'), remoteHint: $('#remote-hint'),
+  remoteOutput: $('#remote-output'), remoteClose: $('#remote-close')
+});
 $('#refresh').addEventListener('click', function () { refresh(); });
+$('#refresh').addEventListener('click', function () {
+  if (view === 'herdr') machinePanel?.refreshWatched();
+});
 $('#detail-close').addEventListener('click', closeDetail);
 $('#detail-wrap').addEventListener('click', function () {
   outputWrap = !outputWrap;
@@ -1608,7 +1637,7 @@ $('#detail-wrap').addEventListener('click', function () {
 $('#term-input').addEventListener('keydown', function (event) {
   // 中文/日文/韩文输入法组字时的回车是确认候选词，不能当成提交；
   // keyCode 229 兼容仍在用它的浏览器。
-  if (event.isComposing || event.keyCode === 229) return;
+  if (machinePanel?.isReading() || event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
     submitLine();
@@ -1635,5 +1664,9 @@ channel.addEventListener('message', function (event) {
 
 // 先拿到语言再首次刷新：否则 /app-context 慢一点，列表与详情会先渲染成英文，
 // 要等下一次刷新才纠正。语言变化后也重绘当前视图。
-loadLocale().then(function () { refresh(); }, function () { refresh(); });
-setInterval(refresh, 15000);
+function refreshLocalAndCatalog() {
+  refresh();
+  if (view === 'herdr') machinePanel?.catalog(); // Local profiles only; never an SSH timer.
+}
+loadLocale().then(refreshLocalAndCatalog, refreshLocalAndCatalog);
+setInterval(refreshLocalAndCatalog, 15000);
