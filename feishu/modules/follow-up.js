@@ -2674,6 +2674,7 @@ var FeishuFollow = (function () {
     handles: handles,
     handleTool: handleTool,
     onHostMessage: onHostMessage,
+    defaultAccountId: defaultAccountId,
     noteSentMessage: noteSentMessage,
     renderCard: renderFollowCard,
     _pollOnce: function (force) { return pollOnce(force !== false); },

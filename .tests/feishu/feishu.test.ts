@@ -308,7 +308,7 @@ describe('builtin feishu ghost', () => {
       'whoami', 'read_by_url', 'search_and_read', 'media_download', 'meeting_content',
       'docx_read', 'docx_create', 'docx_upload_image', 'wiki_read', 'bitable_list_records',
       'sheet_read_range', 'sheet_merge_cells', 'sheet_set_column_width', 'sheet_set_range_style', 'sheet_insert_cell_media',
-      'im_send_message', 'im_prepare_bot_message', 'im_upload_file', 'contact_search',
+      'im_send_message', 'im_send_app_message', 'im_upload_file', 'contact_search',
       'calendar_create_event', 'approval_definitions_search', 'approval_definition_get',
     ]) {
       expect(allNames, name).toContain(name);
