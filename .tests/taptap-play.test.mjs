@@ -7,6 +7,7 @@
 import test from 'node:test';
 import './taptap-play-quality.cjs';
 import './taptap-play-sync.test.mjs';
+import './taptap-play-card-activity.mjs';
 import registerWishTests from './taptap-play-wishes.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -2150,7 +2151,10 @@ test('发布卡直达同站作品页，跨设备重试未确认时提醒核对�
   assert.equal(attempts.length, 2);
   assert.equal(attempts[1].dir, '/workspace/game-a');
   const cards = messages.filter(m => m.type === 'card-update');
-  assert.equal(cards.length, 2);
+  // 最后一条和前一条内容相同，只用来告诉 Cindy 这次点击处理完了
+  assert.equal(cards.length, 3);
+  assert.equal(cards[2].html, cards[1].html);
+  assert.deepEqual(cards.map(c => c.state), [undefined, undefined, 'done']);
   for (const { html } of cards) {
     assert.ok(html.includes('data-ghost-link="' + result.worksUrl + '"'));
     assert.match(html, /去网页确认/);

@@ -258,12 +258,50 @@ function card({ title, status, statusLabel, meta, live, callout = [], actions = 
 const CARD_GAP_MS = 1100;
 const cardSentAt = new Map(); // callId → 上次发出的时间
 const cardQueued = new Map(); // callId → { msg: 等着发的最新一版, sent: 发出后结束的 Promise, done }
-function sendCardNow(msg) {
+// 宿主给每次点击单独计忙，收到 done 才结束，没等到就要 3 分钟后才超时。一条 done 结束的是最早的一次，
+// 同一毫秒的两次还会一起结束，分不出是哪次。所以这张卡还有点击在处理时一律不发 done（包括后台刷新），
+// 都处理完后再用最后那版补发，差几次发几条：宁可晚 1 秒结束，也不在事情没做完时报空闲。
+const CLICK_BUSY_MS = 180000;
+// callId → { running: 处理中的点击数, active: 加上还在收尾补发的, open: 宿主还在等的各次点击的开始时间, due: 卡片自己标过 working 或有 done 没发出去,
+//   last: 之后发出的最新一版（进行中、已收起的不算）, rejected: 卡上正显示点击没执行的原因, holdUntil }
+const cardClicks = new Map();
+const cardStillBusy = clicks => clicks.running > 0 || Date.now() < clicks.holdUntil;
+function dropExpiredClicks(clicks) {
+  while (clicks.open.length && Date.now() - clicks.open[0] >= CLICK_BUSY_MS) clicks.open.shift();
+}
+// 要不要补发。拒绝的原因由宿主显示在卡上，一重画就没了，所以这时不补
+function needsSettle(clicks) {
+  if (!clicks?.last || clicks.rejected || cardStillBusy(clicks)) return false;
+  dropExpiredClicks(clicks);
+  return clicks.open.length > 0 || clicks.due;
+}
+// 写入请求没等到结果：后台可能还在写，分不出是哪张卡点的，正在处理点击的卡都不发 done，留给宿主超时结束
+function holdCardBusy() {
+  for (const clicks of cardClicks.values()) if (clicks.running) clicks.holdUntil = Date.now() + CLICK_BUSY_MS;
+}
+function sendCardNow(card) {
+  const clicks = cardClicks.get(card.callId);
+  const msg = { ...card };
+  if (clicks && cardStillBusy(clicks) && msg.state === 'done') {
+    delete msg.state;
+    clicks.due = true;
+  }
   if (cardSentAt.size > 200) for (const [id, at] of cardSentAt) if (Date.now() - at > CARD_GAP_MS) cardSentAt.delete(id);
   cardSentAt.set(msg.callId, Date.now());
+  if (clicks) {
+    clicks.last = msg.supersededBy || msg.state === 'working' ? null : msg;
+    clicks.rejected = false;
+    if (msg.state === 'working') clicks.due = true;
+    if (msg.state === 'done') {
+      dropExpiredClicks(clicks);
+      clicks.open.shift();
+      clicks.due = false;
+    }
+  }
   return cindy.send(msg).catch(() => {});
 }
-function sendCard(callId, c, extra = {}) {
+// settle：内容没变、只为补 done 的一版。轮到它发时又有新点击或拒绝原因，就不发了
+function sendCard(callId, c, extra = {}, settle = false) {
   const msg = { type: 'card-update', v: 2, callId, html: c.html, height: c.height, ...extra };
   const wait = (cardSentAt.get(callId) || 0) + CARD_GAP_MS - Date.now();
   const pending = cardQueued.get(callId);
@@ -273,16 +311,50 @@ function sendCard(callId, c, extra = {}) {
     if (pending) sent.then(pending.done);
     return sent;
   }
-  if (pending) { pending.msg = msg; return pending.sent; }
+  if (pending) { Object.assign(pending, { msg, settle }); return pending.sent; }
   let done;
-  const entry = { msg, sent: new Promise(r => { done = r; }), done };
+  const entry = { msg, settle, sent: new Promise(r => { done = r; }), done };
   cardQueued.set(callId, entry);
   setTimeout(() => {
     if (cardQueued.get(callId) !== entry) return;
     cardQueued.delete(callId);
+    if (entry.settle && !needsSettle(cardClicks.get(callId))) return done();
     sendCardNow(entry.msg).then(done);
   }, Math.max(wait, 0));
   return entry.sent;
+}
+
+// 还在收尾补发的不能删：记录没了，补发就停不下来
+function forgetSettledClicks() {
+  for (const [id, clicks] of cardClicks) {
+    dropExpiredClicks(clicks);
+    if (!clicks.active && !cardStillBusy(clicks) && !clicks.open.length) cardClicks.delete(id);
+  }
+}
+
+async function onCardAction(msg) {
+  const { callId } = msg;
+  forgetSettledClicks();
+  const clicks = cardClicks.get(callId) || { running: 0, active: 0, open: [], due: false, last: null, rejected: false, holdUntil: 0 };
+  cardClicks.set(callId, clicks);
+  clicks.active += 1;
+  clicks.running += 1;
+  clicks.open.push(Date.now());
+  clicks.rejected = false;
+  try {
+    try {
+      await handleCardAction(msg, () => { clicks.rejected = true; });
+    } finally {
+      clicks.running -= 1;
+    }
+    while (needsSettle(clicks)) {
+      const queued = cardQueued.get(callId);
+      await (queued ? queued.sent : sendCard(callId, clicks.last, { state: 'done' }, true));
+    }
+  } finally {
+    clicks.active -= 1;
+  }
+  forgetSettledClicks();
 }
 
 // 同一任务里每款游戏只留一张预览卡（作品卡见 placeGameCard）
@@ -1618,6 +1690,7 @@ async function nodeCall(method, params, callId, timeoutMs = 45000) {
   const previewOnly = params.action === 'rollback' && !params.confirm;
   const check = method === 'wish/confirm' ? 'wishes_check' : method === 'game/publish' ? 'list / status'
     : method === 'game/manage' && !previewOnly ? managedWriteChecks.get(params.action) : null;
+  const writes = check || method === 'game/cover' || params.action === 'sync';
   let resp;
   try {
     resp = await cindy.node.request({
@@ -1628,8 +1701,10 @@ async function nodeCall(method, params, callId, timeoutMs = 45000) {
       ...(long ? { maxTotalMs: Math.min(timeoutMs, 900000) } : {}),
     });
   } catch (err) {
+    if (writes && !callId) holdCardBusy();
     if (!check) throw err;
   }
+  if (writes && !callId && resp?.errorCode === 'TIMEOUT') holdCardBusy();
   if (resp?.ok && (!check || resp.result != null)) {
     if (params.sessionId && ['preview/start', 'game/cover', 'game/publish'].includes(method) && Array.isArray(resp.result?.coverUpdates)) {
       const { coverUpdates, ...result } = resp.result;
@@ -2219,7 +2294,7 @@ async function runSyncAndPublish(callId, st, sessionId, gameDir) {
       status: 'running',
       statusLabel: W('正在同步', 'Syncing', '同期中', '동기화 중'),
       meta: W('正在拉取线上优化并三方合并本地改动…', 'Pulling remote optimization and 3-way merging local edits…', 'オンラインの最適化を取得してローカル変更とマージしています…', '온라인 최적화를 가져와 로컬 변경과 병합하고 있어요…'),
-    }));
+    }), { state: 'working' });
     if (cardState.get(callId) !== st || !activeSyncs.has(callId)) return;
     let synced;
     try {
@@ -2300,7 +2375,7 @@ async function runSyncAndPublish(callId, st, sessionId, gameDir) {
       status: 'running',
       statusLabel: W('正在发布', 'Publishing', '公開中', '게시 중'),
       meta: W('已无损合并线上优化，正在上传并等平台检查…', 'Merged remote changes cleanly; uploading and waiting for platform checks…', 'オンライン変更をマージしました。アップロードして検査を待っています…', '온라인 변경을 병합했어요. 업로드 후 플랫폼 검사를 기다리고 있어요…'),
-    }));
+    }), { state: 'working' });
     if (cardState.get(callId) !== st || st.kind !== 'publishing') return;
     activeSyncs.delete(callId);
     await continuePublish(callId, st, sessionId, W('已同步线上版本', 'Synced remote changes', 'オンライン版を同期しました', '온라인 버전을 동기화했어요'));
@@ -2309,12 +2384,15 @@ async function runSyncAndPublish(callId, st, sessionId, gameDir) {
   }
 }
 
-async function handleCardAction(msg) {
+async function handleCardAction(msg, onRejected) {
   const { callId, actionId, sessionId, mobilePageId } = msg;
   // 新版宿主带 clickId：按它答复，按钮的「处理中」状态才会结束；旧宿主没有 clickId，不用答复
-  const ack = (status, note) => (msg.clickId
-    ? cindy.send({ type: 'card-action-ack', clickId: msg.clickId, status, ...(note ? { note } : {}) }).catch(() => {})
-    : Promise.resolve());
+  const ack = (status, note) => {
+    if (status === 'rejected') onRejected();
+    return msg.clickId
+      ? cindy.send({ type: 'card-action-ack', clickId: msg.clickId, status, ...(note ? { note } : {}) }).catch(() => {})
+      : Promise.resolve();
+  };
   let st = cardState.get(callId) || await cardState.load(callId);
   if (!st) {
     // 卡片状态没了（比如旧版插件的跟进卡）：按跟进记录里的卡片找回这款游戏
@@ -2391,15 +2469,15 @@ async function handleCardAction(msg) {
         const url = new URL(preview.studioUrl);
         url.searchParams.set('tab', 'look');
         const opened = await openSidebar(url.href, sessionId, { origins: preview.studioOrigins, mobilePageId });
-        if (!opened?.ok && cardState.get(callId) === st && st.kind === 'publish-cover') {
-          const note = previewFailure(opened) || (mobilePageId ? studioOnComputer() : L('没能打开右侧栏，再点一次。', 'Could not open the sidebar. Try again.'));
+        if (cardState.get(callId) === st && st.kind === 'publish-cover') {
+          const note = opened?.ok ? '' : previewFailure(opened) || (mobilePageId ? studioOnComputer() : L('没能打开右侧栏，再点一次。', 'Could not open the sidebar. Try again.'));
           await sendCard(callId, renderCoverChoice(st.data, st.args, note));
         }
         return;
       }
       const use = st.data.draft && actionId === 'cover_use:' + st.data.version;
       const keep = st.data.current && actionId === 'cover_keep:' + st.data.version;
-      if (!use && !keep && actionId !== 'cover_cancel') return;
+      if (!use && !keep && actionId !== 'cover_cancel') return sendCard(callId, renderCoverChoice(st.data, st.args));
       st.kind = 'publishing';
       cardState.set(callId, st);
       const stop = note => {
@@ -2537,7 +2615,7 @@ async function handleCardAction(msg) {
       }
       if (who.ok && st.retryTool === 'publish') {
         const name = who.user?.nickname || L('已登录账号', 'Your account');
-        await sendCard(callId, card({ title: L('TapTap Play 账号', 'TapTap Play account'), status: 'running', statusLabel: L('正在发布', 'Publishing'), meta: L(`账号 ${name} 已连接，正在上传并等平台检查…`, `${name} connected; uploading and waiting for platform checks…`) }));
+        await sendCard(callId, card({ title: L('TapTap Play 账号', 'TapTap Play account'), status: 'running', statusLabel: L('正在发布', 'Publishing'), meta: L(`账号 ${name} 已连接，正在上传并等平台检查…`, `${name} connected; uploading and waiting for platform checks…`) }), { state: 'working' });
         await continuePublish(callId, st, sessionId, L(`账号 ${name} 已连接`, `${name} connected`));
         return;
       }
@@ -2665,7 +2743,11 @@ async function handleCardAction(msg) {
         const { o } = gameView({ pub: st.data, pubAt: st.pubAt, gate: cur.gate });
         const apply = id.startsWith('release:apply:');
         if (!gameId || !gameDir || st.ui.pending || cardState.get(callId) !== st || o.phase !== 'test_ready' ||
-            (apply && (!o.canReleaseAndApply || o.recommended || o.recommendationPaused)) || id !== releaseAction(o, apply)) return;
+            (apply && (!o.canReleaseAndApply || o.recommended || o.recommendationPaused)) || id !== releaseAction(o, apply)) {
+          // 卡上的版本已经换掉：重画成现在的状态。正在提交或已换成新卡时由那一次来画
+          if (!st.ui.pending && cardState.get(callId) === st) await showGameCard(callId, st);
+          return;
+        }
         st.ui.pending = L('正在提交…', 'Submitting…');
         const request = { workdir: st.workdir, dir: st.data?.gameDir || gameDir, server: st.args?.server || rec?.server,
           action: 'release', snapshot: o.snapshot, submitForReview: apply, expected: expectedRelease(gameId, o, apply) };
@@ -2759,7 +2841,7 @@ cindy.onHostMessage(async function (msg) {
     return;
   }
   if (msg.type === 'event' && msg.name === 'card-action') {
-    await handleCardAction(msg);
+    await onCardAction(msg);
     return;
   }
   if (msg.type === 'tool-call') {
