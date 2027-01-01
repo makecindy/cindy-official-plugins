@@ -1,5 +1,6 @@
 // 点卡片按钮后，任务什么时候不再显示忙碌。
 // 宿主给每次点击单独计忙：一条 state:'done' 只结束最早的一次，没等到就要 3 分钟后才超时。
+// 同一毫秒的两次点击在宿主那里共用一份，一条 done 就全结束。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,7 +23,8 @@ function harness({ state, node = {}, preview = async () => ({ ok: true }) }) {
   let dispatch;
   let acceptedAt = -Infinity;
   let workingCard = false;
-  const pendingClicks = [];
+  const pendingClicks = new Set();
+  let clickCount = 0;
   const cards = [], dropped = [], acks = [];
   const saved = new Map([[CARD, state]]);
   const cindy = {
@@ -36,7 +38,7 @@ function harness({ state, node = {}, preview = async () => ({ ok: true }) }) {
       acceptedAt = clock;
       cards.push(msg);
       if (msg.state === 'working') workingCard = true;
-      if (msg.state === 'done') { workingCard = false; pendingClicks.shift(); }
+      if (msg.state === 'done') { workingCard = false; pendingClicks.delete([...pendingClicks][0]); }
       return { ok: true };
     },
     onHostMessage: fn => { dispatch = fn; },
@@ -61,12 +63,14 @@ function harness({ state, node = {}, preview = async () => ({ ok: true }) }) {
   });
   return {
     cards, dropped, acks,
+    tick: ms => { clock += ms; },
+    notify: (method, params) => dispatch({ type: 'event', name: 'node-notification', method, params }),
     call: (tool, callId) => dispatch({ type: 'tool-call', tool, callId, args: { session_context: {
       session_id: 'task', workdir: '/w', workdir_is_local: true, workdir_is_read_only: false } } }),
-    busy: () => workingCard || pendingClicks.length > 0,
+    busy: () => workingCard || pendingClicks.size > 0,
     click(actionId, extra = {}) {
-      const clickId = 'click-' + (acks.length + pendingClicks.length + 1) + '-' + actionId;
-      pendingClicks.push(clickId);
+      const clickId = 'click-' + (++clickCount) + '-' + actionId;
+      pendingClicks.add(CARD + '::' + clock.toString(36));
       acceptedAt = -Infinity; // 宿主派发点击时重新打开这张卡
       return dispatch({ type: 'event', name: 'card-action', callId: CARD, actionId, sessionId: 'task', clickId, ...extra });
     },
@@ -254,6 +258,51 @@ test('重复点提交时，第二次不抢着重画，也不留下忙碌', async
   assert.equal(writes, 1);
   assert.match(h.cards.at(-1).html, />已上线</);
   assert.doesNotMatch(h.cards.at(-1).html, /release:live:/);
+  assert.equal(h.cards.at(-1).state, 'done');
+  assert.equal(h.busy(), false);
+});
+
+for (const [when, gap] of [['同一毫秒', 0], ['前后脚', 5], ['隔了两秒', 2000]]) {
+  for (const [slow, fast] of [['open_phone', 'open_wall'], ['open_wall', 'open_phone']]) {
+    test(`连点「试玩」和「5 种尺寸」（${when}，${slow} 慢）：慢的没打开完之前不报空闲`, async () => {
+      const waiting = {};
+      const h = harness({ state: structuredClone(previewState), node: {
+        'preview/start': ({ view }) => new Promise(r => { waiting[view === 'wall' ? 'open_wall' : 'open_phone'] = () => r(PREVIEW); }),
+      } });
+      const first = h.click('open_phone');
+      h.tick(gap);
+      const second = h.click('open_wall');
+      const clicks = { open_phone: first, open_wall: second };
+      while (!waiting[slow] || !waiting[fast]) await new Promise(setImmediate);
+      waiting[fast]();
+      await clicks[fast];
+      assert.match(h.cards.at(-1).html, /已在右侧栏打开/);
+      assert.equal(h.busy(), true);
+      assert.ok(h.cards.every(c => c.state !== 'done'));
+      waiting[slow]();
+      await clicks[slow];
+      assert.equal(h.cards.at(-1).state, 'done');
+      assert.equal(h.busy(), false);
+      assert.equal(h.dropped.length, 0);
+    });
+  }
+}
+
+test('正在保存设置时后台刷新了同一张作品卡：保存完之前保持忙碌', async () => {
+  let save, started;
+  const saving = new Promise(r => { started = r; });
+  const follow = { gameId: gameState.gameId, cardId: CARD, state: 'paused' };
+  const h = harness({ state: structuredClone(gameState), node: {
+    'follow/get': { follow, gate: null, settings: {} },
+    'follow/settings': () => { started(); return new Promise(r => { save = r; }); },
+  } });
+  const click = h.click('gc:set:autofollow');
+  await saving;
+  await h.notify('follow/update', { follow });
+  assert.equal(h.cards.length, 1);
+  assert.equal(h.busy(), true);
+  save({});
+  await click;
   assert.equal(h.cards.at(-1).state, 'done');
   assert.equal(h.busy(), false);
 });

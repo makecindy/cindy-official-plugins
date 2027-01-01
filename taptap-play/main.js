@@ -255,19 +255,20 @@ function card({ title, status, statusLabel, meta, live, callout = [], actions = 
 // 间隔满了再发；中途又有新的就只发最新的。调用方照样等到真正发出（工具结果在最终卡片之后才交）。
 // 带 sourceCallId 的（新调用收起旧卡）立刻发：宿主只在那次调用还没结束时接，接的时候也会重新计间隔；
 // 旧卡上攒着的那版同时作废，免得稍后把收起的卡盖回去。
-// 发出的卡默认是终版（state: 'done'），等用户看或点；后面还要接着干的那版要写明 state: 'working'。
-// 新调用刷新旧卡时不默认带 done：用户可能刚点了那张卡，那次点击还没处理完。
 const CARD_GAP_MS = 1100;
 const cardSentAt = new Map(); // callId → 上次发出的时间
 const cardQueued = new Map(); // callId → { msg: 等着发的最新一版, sent: 发出后结束的 Promise, done }
-// 宿主给每次点击单独计忙，一条 done 只结束最早的一次，没等到就要 3 分钟后才超时。
-// 连点时几次的结果会合成一版，所以记着还差几次，都处理完后用最后那版补发。
+// 宿主给每次点击单独计忙，收到 done 才结束，没等到就要 3 分钟后才超时。一条 done 结束的是最早的一次，
+// 同一毫秒的两次还会一起结束，分不出是哪次。所以这张卡还有点击在处理时一律不发 done（包括后台刷新），
+// 都处理完后再用最后那版补发，差几次发几条：宁可晚 1 秒结束，也不在事情没做完时报空闲。
 const CLICK_BUSY_MS = 180000;
 const cardClicks = new Map(); // callId → { running: 处理中的点击, open: 宿主还在等的点击, at: 最近一次点击, last: 之后发出的最新一版 }
-function sendCardNow(msg) {
+function sendCardNow(card) {
+  const clicks = cardClicks.get(card.callId);
+  const msg = { ...card };
+  if (clicks?.running && msg.state === 'done') delete msg.state;
   if (cardSentAt.size > 200) for (const [id, at] of cardSentAt) if (Date.now() - at > CARD_GAP_MS) cardSentAt.delete(id);
   cardSentAt.set(msg.callId, Date.now());
-  const clicks = cardClicks.get(msg.callId);
   if (clicks) {
     clicks.last = msg.supersededBy ? null : msg; // 已收起的卡不能再画回来
     if (msg.state === 'done' && clicks.open) clicks.open -= 1;
@@ -275,7 +276,7 @@ function sendCardNow(msg) {
   return cindy.send(msg).catch(() => {});
 }
 function sendCard(callId, c, extra = {}) {
-  const msg = { type: 'card-update', v: 2, callId, html: c.html, height: c.height, ...(extra.sourceCallId ? {} : { state: 'done' }), ...extra };
+  const msg = { type: 'card-update', v: 2, callId, html: c.html, height: c.height, ...extra };
   const wait = (cardSentAt.get(callId) || 0) + CARD_GAP_MS - Date.now();
   const pending = cardQueued.get(callId);
   if (msg.sourceCallId || typeof setTimeout !== 'function' || (wait <= 0 && !pending)) {
@@ -313,7 +314,7 @@ async function onCardAction(msg) {
   while (!click.rejected && !clicks.running && clicks.open) {
     const queued = cardQueued.get(callId);
     if (queued) await queued.sent;
-    else if (clicks.last) await sendCard(callId, clicks.last);
+    else if (clicks.last) await sendCard(callId, clicks.last, { state: 'done' });
     else break;
   }
   if (!clicks.running && !clicks.open && cardClicks.get(callId) === clicks) cardClicks.delete(callId);
