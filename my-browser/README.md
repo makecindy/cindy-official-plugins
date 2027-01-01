@@ -36,6 +36,12 @@ New plugin versions negotiate the 0.3.x extension control protocol. New extensio
 
 The on-demand workflow manual is `manual/browser/MANUAL.md`. Parameter names and enums remain stable across locales.
 
+## Wait for a page update
+
+With extension 0.4.80 and a compatible Cindy desktop app, callers can wait for a change in one region of an authorized Cindy tab. Check for `pageChangeWait: true` before requesting a wait of 500 to 15,000 ms. The result is `changed` or `idle` and contains no page text. Use the normal read operation to retrieve content. Older clients keep their existing read behavior.
+
+Use a single class or ID that matches one region. Adding or removing nodes, editing text, and changing `class` or `data-message-id` can trigger a signal. Each tab supports one pending wait, with up to eight across the extension. Check the original page again after navigation or replacement of the observed region.
+
 ## Browser support and installation readiness
 
 | Browser | Code/artifact | Verification and release status |
