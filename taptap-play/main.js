@@ -262,7 +262,7 @@ const cardQueued = new Map(); // callId → { msg: 等着发的最新一版, sen
 // 同一毫秒的两次还会一起结束，分不出是哪次。所以这张卡还有点击在处理时一律不发 done（包括后台刷新），
 // 都处理完后再用最后那版补发，差几次发几条：宁可晚 1 秒结束，也不在事情没做完时报空闲。
 const CLICK_BUSY_MS = 180000;
-// callId → { running: 处理中的点击数, open: 宿主还在等的各次点击的开始时间, due: 卡片自己标过 working 或有 done 没发出去,
+// callId → { running: 处理中的点击数, active: 加上还在收尾补发的, open: 宿主还在等的各次点击的开始时间, due: 卡片自己标过 working 或有 done 没发出去,
 //   last: 之后发出的最新一版（进行中、已收起的不算）, rejected: 卡上正显示点击没执行的原因, holdUntil }
 const cardClicks = new Map();
 const cardStillBusy = clicks => clicks.running > 0 || Date.now() < clicks.holdUntil;
@@ -324,27 +324,37 @@ function sendCard(callId, c, extra = {}, settle = false) {
   return entry.sent;
 }
 
+// 还在收尾补发的不能删：记录没了，补发就停不下来
+function forgetSettledClicks() {
+  for (const [id, clicks] of cardClicks) {
+    dropExpiredClicks(clicks);
+    if (!clicks.active && !cardStillBusy(clicks) && !clicks.open.length) cardClicks.delete(id);
+  }
+}
+
 async function onCardAction(msg) {
   const { callId } = msg;
-  for (const [id, old] of cardClicks) {
-    dropExpiredClicks(old);
-    if (!cardStillBusy(old) && !old.open.length) cardClicks.delete(id);
-  }
-  const clicks = cardClicks.get(callId) || { running: 0, open: [], due: false, last: null, rejected: false, holdUntil: 0 };
+  forgetSettledClicks();
+  const clicks = cardClicks.get(callId) || { running: 0, active: 0, open: [], due: false, last: null, rejected: false, holdUntil: 0 };
   cardClicks.set(callId, clicks);
+  clicks.active += 1;
   clicks.running += 1;
   clicks.open.push(Date.now());
   clicks.rejected = false;
   try {
-    await handleCardAction(msg, () => { clicks.rejected = true; });
+    try {
+      await handleCardAction(msg, () => { clicks.rejected = true; });
+    } finally {
+      clicks.running -= 1;
+    }
+    while (needsSettle(clicks)) {
+      const queued = cardQueued.get(callId);
+      await (queued ? queued.sent : sendCard(callId, clicks.last, { state: 'done' }, true));
+    }
   } finally {
-    clicks.running -= 1;
+    clicks.active -= 1;
   }
-  while (needsSettle(clicks)) {
-    const queued = cardQueued.get(callId);
-    await (queued ? queued.sent : sendCard(callId, clicks.last, { state: 'done' }, true));
-  }
-  if (!clicks.running && !clicks.open.length && cardClicks.get(callId) === clicks) cardClicks.delete(callId);
+  forgetSettledClicks();
 }
 
 // 同一任务里每款游戏只留一张预览卡（作品卡见 placeGameCard）

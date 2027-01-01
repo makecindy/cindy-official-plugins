@@ -77,6 +77,7 @@ function harness({ state, node = {}, preview = async () => ({ ok: true }), manua
   return {
     cards, dropped, acks,
     reason: () => reason,
+    clickOtherCard: () => dispatch({ type: 'event', name: 'card-action', callId: 'other', actionId: 'x', sessionId: 'task', clickId: 'other' }),
     settle,
     tick: ms => { clock += ms; },
     advance: async ms => {
@@ -377,20 +378,25 @@ test('作品卡正在保存设置时被新卡收起：照常收起，保存完�
   assert.equal(h.busy(), false);
 });
 
-test('已收起的卡不会被补发画回来', async () => {
-  const opening = hang();
-  const h = harness({ state: structuredClone(gameState), node: {
+test('补发还在排队时卡片被新卡收起：不再画回来', async () => {
+  const h = harness({ manualTime: true, state: structuredClone(gameState), node: {
     'follow/get': { gameId: gameState.gameId, meta: { gameDir: '/w/other', title: 'Game' }, follow, gate: null, settings: {} },
-    'follow/settings': opening.reply,
   } });
-  const click = h.click('gc:set:autofollow');
-  await opening.started;
-  await h.call('manage_game', 'next', { action: 'follow_status', dir: '/w/other' });
-  const collapsed = h.cards.length;
-  opening.finish(Promise.reject(new Error('没存上')));
-  await click;
+  // 点两次，收起只结束其中一次，还欠一次
+  const clicks = [h.click('gc:settings')];
   await h.settle();
-  assert.ok(h.cards.slice(collapsed).every(c => c.html !== h.cards[collapsed - 1].html));
+  h.tick(5);
+  clicks.push(h.click('gc:settings'));
+  await h.advance(1200);
+  const shown = h.cards.length;
+  h.call('manage_game', 'next', { action: 'follow_status', dir: '/w/other' });
+  await h.advance(20_000);
+  await Promise.all(clicks);
+  assert.equal(h.cards.length, shown + 1);
+  assert.equal(h.cards.at(-1).supersededBy, 'next');
+  assert.equal(h.busy(), true);
+  await h.advance(BUSY_MS);
+  assert.equal(h.busy(), false);
 });
 
 test('预览卡正在打开时 AI 停止了预览：打开完成前保持忙碌', async () => {
@@ -556,6 +562,26 @@ test('上传超过 3 分钟：出结果后约 1 秒结束，不再多忙 3 分�
   publishing.finish({ ok: false, error: 'x', message: '平台没收下' });
   await h.advance(3000);
   assert.match(h.cards.at(-1).html, /平台没收下/);
+  assert.equal(h.busy(), false);
+});
+
+test('先同步再发布超过 3 分钟，收尾补发还在排队时点了别的卡：只补一次就停', async () => {
+  const publishing = hang();
+  const h = harness({ manualTime: true, state: structuredClone(staleBase), node: {
+    'game/manage': async () => { await h.advance(150_000); return { ok: true, synced: true }; }, 'game/publish': publishing.reply,
+  } });
+  let finished = false;
+  h.click('sync_and_publish').then(() => { finished = true; });
+  await publishing.started;
+  await h.advance(60_000);
+  publishing.finish({ ok: false, error: 'x', message: '平台没收下' });
+  await h.settle();
+  const shown = h.cards.length;
+  h.clickOtherCard();
+  await h.advance(30_000);
+  assert.equal(finished, true);
+  assert.equal(h.cards.length, shown + 1);
+  assert.equal(h.cards.at(-1).state, 'done');
   assert.equal(h.busy(), false);
 });
 
