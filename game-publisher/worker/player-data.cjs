@@ -93,7 +93,9 @@ class PlayerData {
       if (explicit || listWorks) throw new UserError('此平台请导入单款作品的每日明细。');
       const rows = report !== undefined ? parseReport(report) : this.reports.get(JSON.stringify([session, game.key, platform]));
       if (rows) return { state: 'ready', data: reportData(rows, platform, days) };
-      return info('external', '当前没有可用的玩家统计接口，可在数据页导入单款作品的每日 CSV 或 TSV。', {
+      const message = platform === 'xiaohongshu' ? '可读取已登录的小红书创作者后台，或导入单款作品的每日明细。'
+        : '当前没有可用的玩家统计接口，可在数据页导入单款作品的每日 CSV 或 TSV。';
+      return info('external', message, {
         platform, consoleUrl: s.platform(platform).consoleUrl, supportsImport: true,
       });
     }

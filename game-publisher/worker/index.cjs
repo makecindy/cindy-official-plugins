@@ -111,6 +111,14 @@ const methods = {
     listWorks: p.listWorks === true, page: p.page, demo: p.demo === true, refresh: p.refresh === true,
   }),
   playerReport: (p) => service.playerData.report(p.session, p),
+  redStatsQuery: (p) => {
+    if (p.gameKey) service.requireGame(p.session, p.gameKey);
+    return require('./red-stats.cjs').redStatsQuery(p);
+  },
+  redStatsResult: (p) => {
+    if (p.gameKey) service.requireGame(p.session, p.gameKey);
+    return require('./red-stats.cjs').redStatsResult(p);
+  },
   history: (p) => service.liveVersions(p.session,p.gameKey),
   playPublishPrepare: p => service.publishSession(p.session,{platform:'taptap',gameKey:p.gameKey,step:'publish',title:p.title,submitForReview:p.submitForReview===true},true),
   playPublishFinish: p => service.finishPublication(p.session,p.ticket),

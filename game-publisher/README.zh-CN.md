@@ -22,9 +22,12 @@
 
 - [TapTap Play](https://play.taptap.com/create/) 按当前账号权限读取展示、开玩、回访、来源、搜索、分享、分端、关卡、性能和评论。优先使用已有发布绑定。仓库第一方游戏还可按 `games/<id>/game.json` 的编号查询。游玩指标和评论分别校验权限。
 - [B 站 Toy](https://github.com/bilibili/toy/blob/main/skills/toy/SKILL.md) 使用官方 CLI 读取截至昨天的每日访问次数、人数、次日留存和累计互动，最长 90 天。需要已开通权限的登录账号。
+- 在「数据 → 小红书 → 读取小红书后台」选择小工具或输入 AppID。发行台使用 Cindy 当前连接的浏览器，从已登录的[小工具创作后台](https://creator.xiaohongshu.com/new/red-app)读取使用次数、使用人数、累计使用人数和次日留存明细。此功能需要浏览器操作权限，由你发起读取。累计人数取最新已知值，次日留存按天显示。
 - [小红书小工具](https://miniapp-sandbox.xiaohongshu.com/minitool/guide)、[抖音小站](https://creator.douyin.com/doubridge/portal/guide) 和 [itch.io](https://itch.io/dashboard) 支持在「数据」中选择「导入每日明细」。使用单款作品的 UTF-8 CSV、TSV 或粘贴表格，每天一行，例如 `日期,曝光量,浏览量,播放量,游玩次数,下载量,购买次数,访问人数,玩家人数,点赞,评论,收藏,分享`。保留日期和至少一项指标，日期用 YYYY-MM-DD。按报表最后一天向前统计，人数取有记录日的平均值，空值不计。只在本机插件内存中按任务、项目、平台保留日期和指标，清除或重启插件后失效。点击「让 Cindy 分析」会让当前对话读取指标。
 
-对话工具 `get_game_data` 支持按 `workId` 只读查询 TapTap Play 和 B 站，或使用 `listWorks: true` 分页选作品。小红书、抖音小站和 itch.io 可直接读取当前任务导入的报表，传入 `report` 时只计算本次内容。
+- itch.io 也可导入保存的单款作品 Analytics 网页。在后台选择 Daily 和较短的日期范围再保存。发行台只提取网页提供的精确点值，涵盖浏览、下载、网页游玩和付款次数。抖音创作者后台的作品播放量可按「播放量」导入，实际游玩次数使用单独的统计列。
+
+对话工具 `get_game_data` 支持按 `workId` 只读查询 TapTap Play 和 B 站，或使用 `listWorks: true` 分页选作品。小红书后台读取需传 `creator: true` 及 AppID 或 `listWorks: true`。小红书、抖音小站和 itch.io 可直接读取当前任务导入的报表，传入 `report` 时只计算本次内容。
 
 ## TapTap Play 创作工作台
 

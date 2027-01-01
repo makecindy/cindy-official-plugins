@@ -235,6 +235,7 @@ async function ask({ session, platform, task, issues, selection }, reqId) {
   if (['insights','comments'].includes(task) && selection && ['taptap','bilibili','xiaohongshu','douyin','itch'].includes(platform)) {
     const args = { platform };
     if (/^[a-z0-9][a-z0-9_-]{0,119}$/i.test(selection.workId || '')) args.workId = String(selection.workId);
+    if (platform === 'xiaohongshu' && selection.source === 'creator') args.creator = true;
     if ([1,7,30,90].includes(selection.days)) args.days = selection.days;
     text += '\n本页查询参数 ' + JSON.stringify(args);
   }
@@ -243,8 +244,37 @@ async function ask({ session, platform, task, issues, selection }, reqId) {
   return { sent: true };
 }
 
-// Workbench and Agent share the same read path for player data.
+async function creatorBrowser(args) {
+  if (typeof cindy.host?.call !== 'function') throw fail('当前 Cindy 版本无法读取创作者后台。');
+  const response = await cindy.host.call('cindy_browser', 'browser', args);
+  const value = JSON.parse(response?.content?.find(item => item.type === 'text')?.text || 'null');
+  if (response?.isError || value?.ok !== true) throw fail('无法读取 Cindy 当前连接的浏览器。');
+  return value.data;
+}
+
+async function redCreatorData(params, callId) {
+  const query = await worker('redStatsQuery', params, callId);
+  let targetId;
+  let result;
+  try {
+    const opened = await creatorBrowser({ action: 'open', url: query.url, label: 'red-mini-tool-data-' + crypto.randomUUID() });
+    targetId = opened?.suggestedTargetId;
+    if (!targetId) throw fail('无法打开小红书创作服务平台。');
+    const page = await creatorBrowser({ action: 'act', targetId, request: { kind: 'evaluate', expression: query.expression } });
+    result = page?.result;
+  } catch {
+    return { state: 'external', message: '请连接 Cindy 浏览器后重试，或导入小红书每日明细。', consoleUrl: query.url };
+  } finally {
+    if (targetId) await creatorBrowser({ action: 'close', targetId }).catch(() => {});
+  }
+  return worker('redStatsResult', { ...params, result }, callId);
+}
+
 async function playerData(params, callId) {
+  if (params.creator === true) {
+    if (params.platform !== 'xiaohongshu' || params.report !== undefined) throw fail('请选择小红书创作者后台或导入一份报表。');
+    return redCreatorData(params, callId);
+  }
   return worker('data', params, callId);
 }
 
@@ -1480,9 +1510,9 @@ async function tool(msg) {
     if (context.workdir_is_read_only && !['status','shots'].includes(msg.args.action)) throw fail('当前任务是只读的。');
   }
   if (msg.tool === 'get_game_data') {
-    const { days, workId, listWorks, page, report, refresh } = msg.args;
+    const { days, workId, listWorks, page, report, refresh, creator } = msg.args;
     const game = dir || !(workId || listWorks || report !== undefined) ? await current() : null;
-    return playerData({ session, platform: platform || 'taptap', days, workId, listWorks, page, report, refresh, gameKey: game?.key }, msg.callId);
+    return playerData({ session, platform: platform || 'taptap', days, workId, listWorks, page, report, refresh, creator, gameKey: game?.key }, msg.callId);
   }
   const game = await current();
   if (msg.tool==='manage_play') {
