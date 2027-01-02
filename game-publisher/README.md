@@ -34,7 +34,7 @@ Use `get_game_data` with `workId` for read-only queries or `listWorks: true` to 
 
 Open **Play Studio · Game Publisher** from the task folder menu or the TapTap Play check or publishing panel. The dashboard uses an isolated Play copy. Save the version back in the dashboard before packaging. The folder menu and explicit paths work on the selected project itself. Use a persistent directory for review tracking.
 
-Start from a wish, verify its source, compare devices, debug saves, inspect reports and prepare covers. Sync cloud edits, compare versions, create and revoke playtests, preview rollbacks, read comments and statistics, and track reviews. Publishing is public. Confirm replies, creator terms and rollbacks on the card. Fleet operations require administrator access.
+Start from a wish, verify its source, compare devices, debug saves, inspect reports and prepare covers. Sync cloud edits, compare versions, create and revoke playtests, preview rollbacks, read statistics, track reviews, answer player comments and post update notes. Publishing is public. Confirm wish replies, comment replies, update notes, creator terms and rollbacks on the card. Platform administrators can check review server status.
 
 For chat publishing, call `publish_game({ platform: "taptap", step: "publish", public: true })` only after the creator explicitly agrees to make this version public immediately. Cindy handles authorization for each call without a second desktop prompt. Add `submitForReview: true` only if the creator also requests a recommendation review. Status checks and package exports do not require publication.
 

@@ -9,6 +9,7 @@ import './taptap-play-quality.cjs';
 import './taptap-play-sync.test.mjs';
 import './taptap-play-card-activity.mjs';
 import registerWishTests from './taptap-play-wishes.mjs';
+import registerCommentTests from './taptap-play-comments.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -1363,6 +1364,7 @@ const localSessionContext = (overrides = {}) => ({
 });
 
 registerWishTests({ startWorker, localSessionContext, PLUGIN });
+registerCommentTests({ startWorker, localSessionContext, PLUGIN });
 
 const strictHostRequest = async req => {
   if (req && typeof req === 'object' && req.kind === 'app-context') return { ok: true, context: { locale: 'zh-CN' } };
@@ -4445,6 +4447,7 @@ test('保留 /play，按需提供独立的创作和审核运维手册，不注�
   const studio = manuals.get('studio');
   const fleet = manuals.get('review-fleet');
   assert.doesNotMatch(studio, /review_fleet|dispatch_workflow/);
+  assert.match(studio, /comments_reply/);
   assert.match(studio, /follow_status/);
   assert.match(studio, /recommend_apply/);
   assert.match(fleet, /review_fleet/);

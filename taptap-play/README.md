@@ -24,9 +24,13 @@ For a link-only reply, describe one feature you actually played. Studio previews
 
 [Wish Board instructions in four languages](manual/studio/MANUAL.md) cover the `manage_game` actions `wishes_check`, `wishes_link` and `wishes_comment`. They use the existing bundled CLI and require no installation or extra server. An outdated CLI needs a Studio update. To replay the simulated workflow locally, run `node --test --test-name-pattern="Wish Studio" .tests/taptap-play.test.mjs` at the repository root.
 
+## Answering players
+
+Ask Cindy which comments on your games still need a reply. It lists them across all your games or for one, and drafts an answer in the player's language. You can also have it write an update note for the game page, which notifies players who saved the game at most once a day. Each card shows the player's comment, the exact text and your account. Nothing is sent until you tap it. The first time, allow access to comments on your own games from the card.
+
 ## Language
 
-Wish, authorization and creator agreement cards support Simplified Chinese, English, Japanese and Korean. The Studio preview and remaining cards use Simplified Chinese or English. Reviewer comments, game titles and other content are shown as written. Studio strings live in Chinese in `node/studio-html.cjs`; the English table is `node/studio-i18n.cjs`, and a test fails if the English Studio still contains Chinese.
+Wish, comment, authorization and creator agreement cards support Simplified Chinese, English, Japanese and Korean. The Studio preview and remaining cards use Simplified Chinese or English. Reviewer comments, game titles and other content are shown as written. Studio strings live in Chinese in `node/studio-html.cjs`; the English table is `node/studio-i18n.cjs`, and a test fails if the English Studio still contains Chinese.
 
 ## Staying in sync with the platform
 

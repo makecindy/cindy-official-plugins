@@ -52,7 +52,7 @@
       "description": "在对话卡片重新取景、复制原图、显示本机素材、授权、导出、确认上传到 itch.io 或核对回执。"
     },
     "manage_play": {
-      "description": "管理当前 TapTap Play 作品与 Play Studio。直接传 action 可操作多平台发行台流程（status 查版本与评审、sync/resolve_sync 同步、apply 申请推荐、reply/recheck 回复复核、shots 取截图、rollback 回退、follow/unfollow 跟进、resolve 核实）。传 command 可用完整 Play Studio（command=describe 查命令与参数），涵盖愿望立项、创建项目、多屏试玩、封面、检查、自检、发布、数据、评论、版本、测试链接与评审节点维护。发布即公开，回复、换版、回退、开关跟进与管理操作需作者明确要求。"
+      "description": "管理当前 TapTap Play 作品与 Play Studio。直接传 action 可操作多平台发行台流程（status 查版本与评审、sync/resolve_sync 同步、apply 申请推荐、reply/recheck 回复复核、shots 取截图、rollback 回退、follow/unfollow 跟进、resolve 核实）。传 command 可用完整 Play Studio（command=describe 查命令与参数），涵盖愿望立项、创建项目、多屏试玩、封面、检查、自检、发布、数据、查看和回复评论、更新公告、版本与测试链接，管理员可查审核服务器状态。发布即公开，回复、换版、回退和开关跟进需作者明确要求。"
     }
   }
 }

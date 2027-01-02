@@ -51,6 +51,7 @@ const { renderRemoteWallHtml } = require('./remote-wall.cjs');
 const { listGameFiles } = require('./first-screen.cjs');
 const follow = require('./follow.cjs');
 const wishes = require('./wish-followup.cjs');
+const comments = require('./comments.cjs');
 const { runGate } = require('./play-gate.cjs');
 const cover = require('./cover.cjs');
 const categories = require('./categories.json');
@@ -400,12 +401,14 @@ const WRITE_STATUS_CHECKS = {
   'playtest revoke': '先用 manage_game 的 playtest 核对测试链接。',
   'playtest revoke-history': '先在平台核对该版本的测试链接。',
   'playtest history': '先在平台核对该版本的测试链接。',
+  'comments reply': '先用 manage_game 的 comments_list 核对这条评论。',
+  announce: '先在游戏页的评论区核对公告。',
 };
 
 async function runCli(args, { cwd, server, timeoutMs = 180000, onProgress, creatorApproval } = {}) {
   const cliArgs = [...args, '--json'];
   if (server) cliArgs.push('--server', String(server));
-  const command = ['recommend', 'playtest', 'wishes'].includes(args[0]) ? args.slice(0, 2).join(' ') : args[0];
+  const command = ['recommend', 'playtest', 'wishes'].includes(args[0]) || (args[0] === 'comments' && args[1] === 'reply') ? args.slice(0, 2).join(' ') : args[0];
   const preview = cliArgs.includes('--preview');
   const check = preview ? null : WRITE_STATUS_CHECKS[command];
   const unknown = () => ({
@@ -436,7 +439,7 @@ async function runCli(args, { cwd, server, timeoutMs = 180000, onProgress, creat
         const failed = parsed.ok === false || !!parsed.error;
         if (!failed && parsed.ok !== true) return unknown();
         // The bundled CLI shares read and write error codes. A lost response may follow a successful write.
-        if (failed && (['network_error', 'server_error', 'internal_error', 'http_408', 'wish_unconfirmed'].includes(parsed.error)
+        if (failed && (['network_error', 'server_error', 'internal_error', 'http_408', 'wish_unconfirmed', 'reply_unknown'].includes(parsed.error)
           || parsed.status === 408 || parsed.status >= 500 || /^http_5\d\d$/.test(parsed.error))) return unknown();
         return { ...parsed, execution: failed ? 'not_executed' : 'executed' };
       }
@@ -1893,14 +1896,13 @@ async function wishHelp() {
   if (r?.ok && typeof r.raw === 'string') wishHelpText = r.raw;
   return wishHelpText || '';
 }
-const wishFlow = wishes.createWishFlow({
-  runCli, help: wishHelp, stateDir: FOLLOW_DIR,
-  async projectAt(params) {
-    const cwd = manageDirectory(params);
-    const { readProject } = await loadPlayHost();
-    return { ...readProject(cwd), cwd };
-  },
-});
+async function projectAt(params) {
+  const cwd = manageDirectory(params);
+  const { readProject } = await loadPlayHost();
+  return { ...readProject(cwd), cwd };
+}
+const wishFlow = wishes.createWishFlow({ runCli, help: wishHelp, stateDir: FOLLOW_DIR, projectAt });
+const commentFlow = comments.createCommentFlow({ runCli, projectAt });
 
 async function syncProject(cwd, params, remainingMs) {
   const minPullMs = 15000;
@@ -1946,6 +1948,7 @@ async function syncProject(cwd, params, remainingMs) {
 async function handleManage(params) {
   const action = String(params.action || '');
   if (wishes.ACTIONS.has(action)) return wishFlow.preview(params);
+  if (comments.ACTIONS.has(action)) return commentFlow.preview(params);
   const needDir = !['whoami', 'login', 'logout', 'list', 'guide', 'wishes_list', 'wishes_show'].includes(action);
   const cwd = needDir ? manageDirectory(params) : (params.workdir || process.cwd());
   if (action === 'overview') return projectOverview(cwd, params.server);
@@ -1962,7 +1965,7 @@ async function handleManage(params) {
   let extra = {};
   switch (action) {
     case 'whoami': args = ['whoami']; break;
-    case 'login': args = ['login', '--start']; if (params.interact === true) args.push('--interact'); break;
+    case 'login': args = ['login', '--start']; if (params.interact === true) args.push('--interact'); if (params.comments === true) args.push('--comments'); break;
     case 'logout': args = ['logout']; break;
     case 'list': args = ['list']; break;
     case 'guide': args = ['guide']; break;
@@ -2223,6 +2226,7 @@ rl.on('line', async line => {
     else if (req.method === 'game/publish') result = await handlePublish(p);
     else if (req.method === 'game/manage') result = await handleManage(p);
     else if (req.method === 'wish/confirm') result = await wishFlow.execute(p.approval);
+    else if (req.method === 'comment/confirm') result = await commentFlow.execute(p.approval);
     else {
       reply({ jsonrpc: '2.0', id: req.id, error: { code: -32601, message: `Unknown method: ${req.method}` } });
       return;
