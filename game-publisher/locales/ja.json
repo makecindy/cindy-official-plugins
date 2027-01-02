@@ -52,7 +52,7 @@
       "description": "再撮影、画像のコピー、素材の表示、認証、エクスポート、itch.io へのアップロード確認と結果照合を行います。"
     },
     "manage_play": {
-      "description": "TapTap Play 作品管理と Play Studio。action でワークベンチ操作（status・sync・resolve_sync・apply・reply・recheck・shots・rollback・follow・unfollow・resolve）、command で Play Studio 全機能（command=describe で引数確認：企画、作成、端末プレビュー、カバー、テスト、公開、統計、バージョン、審査、フォロー、サーバー管理）。公開や返信、復元、自動化、管理操作は明示的な依頼時のみ。"
+      "description": "TapTap Play 作品管理と Play Studio。action でワークベンチ操作（status・sync・resolve_sync・apply・reply・recheck・shots・rollback・follow・unfollow・resolve）、command で Play Studio 全機能（command=describe で引数確認：企画、作成、端末プレビュー、カバー、テスト、公開、統計、コメントへの返信、更新のお知らせ、バージョン、審査、フォロー、管理者向けの審査サーバー状態）。公開や返信、復元、自動化は明示的な依頼時のみ。"
     }
   }
 }

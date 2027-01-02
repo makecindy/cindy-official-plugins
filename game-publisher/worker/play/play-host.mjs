@@ -6,10 +6,9 @@ import * as __node_crypto from 'node:crypto';
 // ---- server/shared/online-games.js
 const __mod5_online_games_js = (() => {
 
-/* 原来在仓库里、已经改到线上维护的游戏。它们在 open_games 里沿用原来的编号和短码，
- * 存档、成绩、成就、评论和点赞都按编号对应，不用搬数据。
- * 切换开关统一存数据库（open_games.online_at），用 open.admin.switch / unswitch 批量切换或回滚，
- * 部署时自动同步进目录，免逐款改代码和发 PR；步骤见 docs/online-first.md。
+/* 老编号（不带 u-）的游戏。它们在 open_games 里沿用原来的编号和短码，
+ * 存档、成绩、成就、评论和点赞都按编号对应。
+ * 是否按发布版提供看 open_games.online_at，部署时自动同步进目录，见 docs/online-first.md。
  * 服务端、目录构建、命令行和执行器共用，只含常量、轻量运行态和纯函数。 */
 const listed = [];
 
@@ -31,12 +30,10 @@ function setOnlineGames(ids){
 const currentOnlineGames = () => [...online];
 const isOnlineGame = id => typeof id === 'string' && online.has(id);
 const isOpenGameId = id => typeof id === 'string' && (NEW_ID_RE.test(id) || online.has(id));
-// 开放通道的总开关停不停这款：名单里的游戏原来就在平台上，照常能玩。要停它们用逐款的隐藏或下架。
-const stoppedByPause = (paused, id, listedFlag = false) => paused === true && listedFlag !== true && !online.has(id);
 
 // 静态正则（含 u- 编号和环境变量测试名单）；运行期对数据库切换作品的判断统一走 isOpenGameId。
 const ONLINE_ID_RE = new RegExp('^(?:' + NEW_ID + ONLINE_GAMES.map(id => '|' + id).join('') + ')$');
-// 发布、检查、评审和播放服务只看格式，作品是否存在由数据库决定。老编号没切换之前也能提交和测试。
+// 发布、检查、评审和播放服务只看格式，作品是否存在由数据库决定。没有 online_at 的老编号也能提交和测试。
 const OPEN_WORK_ID_RE = new RegExp('^(?:' + NEW_ID + '|(?!u-|gh-)[a-z0-9][a-z0-9-]{1,31})$');
 
 // 同一判断的 SQL 写法：直查 open_games.online_at，多实例间零缓存漂移。
@@ -44,7 +41,7 @@ const staticClause = col => (ONLINE_GAMES.length ? ` OR ${col} IN (${ONLINE_GAME
 const onlineIdSql = col =>
   `(${col} LIKE 'u-%'${staticClause(col)} OR EXISTS (SELECT 1 FROM open_games _og WHERE _og.id = ${col} AND _og.online_at IS NOT NULL))`;
 
-return { ONLINE_NAME_RE, ONLINE_GAMES, setOnlineGames, currentOnlineGames, isOnlineGame, isOpenGameId, stoppedByPause, ONLINE_ID_RE, OPEN_WORK_ID_RE, onlineIdSql };
+return { ONLINE_NAME_RE, ONLINE_GAMES, setOnlineGames, currentOnlineGames, isOnlineGame, isOpenGameId, ONLINE_ID_RE, OPEN_WORK_ID_RE, onlineIdSql };
 })();
 
 // ---- server/shared/game-rules.js
@@ -87,7 +84,7 @@ const GAME_DESKTOP_INPUTS = Object.freeze([
   'tap', 'drag', 'drag-x', 'swap', 'swipe', 'keyboard', 'mouse',
 ]);
 const GAME_PLATFORMS = Object.freeze(['mobile', 'desktop']);
-// 推荐版和最新版都可由 App 打开。旧目录缺省推荐，开放作品必须明确给出推荐状态。
+// 推荐版和最新版都可由 App 打开。旧目录缺省推荐，游戏必须明确给出推荐状态。
 function gameChannel(game){
   if (game?.channel === 'p') return 'p';
   const open = game?.open || isOpenGameId(game?.id);
@@ -117,8 +114,18 @@ function gameTitleSlug(title){
 }
 
 // 作品标题和简介本身的语言，用于推荐分发与评审提示。
-const KANA_HANGUL_RE = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-const HAN_RE = /\p{Script=Han}/u;
+// PostgreSQL 的正则不支持 Unicode Script 属性。两端共用 Unicode 17 Scripts.txt 的字符范围。
+const TEXT_LOCALE_HAN = '[\u2e80-\u2e99\u2e9b-\u2ef3\u2f00-\u2fd5\u3005\u3007\u3021-\u3029\u3038-\u303b\u3400-\u4dbf\u4e00-\u9fff'
+  + '\uf900-\ufa6d\ufa70-\ufad9\u{16fe2}-\u{16fe3}\u{16ff0}-\u{16ff6}\u{20000}-\u{2a6df}\u{2a700}-\u{2b81d}'
+  + '\u{2b820}-\u{2cead}\u{2ceb0}-\u{2ebe0}\u{2ebf0}-\u{2ee5d}\u{2f800}-\u{2fa1d}\u{30000}-\u{3134a}'
+  + '\u{31350}-\u{33479}]';
+const TEXT_LOCALE_KANA_HANGUL = '[\u1100-\u11ff\u302e-\u302f\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fd-\u30ff\u3131-\u318e\u31f0-\u321e'
+  + '\u3260-\u327e\u32d0-\u32fe\u3300-\u3357\ua960-\ua97c\uac00-\ud7a3\ud7b0-\ud7c6\ud7cb-\ud7fb\uff66-\uff6f'
+  + '\uff71-\uff9d\uffa0-\uffbe\uffc2-\uffc7\uffca-\uffcf\uffd2-\uffd7\uffda-\uffdc\u{1aff0}-\u{1aff3}'
+  + '\u{1aff5}-\u{1affb}\u{1affd}-\u{1affe}\u{1b000}-\u{1b122}\u{1b132}\u{1b150}-\u{1b152}\u{1b155}'
+  + '\u{1b164}-\u{1b167}\u{1f200}]';
+const KANA_HANGUL_RE = new RegExp(TEXT_LOCALE_KANA_HANGUL, 'u');
+const HAN_RE = new RegExp(TEXT_LOCALE_HAN, 'u');
 function textLocale(title, desc){
   const text = `${title || ''} ${desc || ''}`;
   if (KANA_HANGUL_RE.test(text)) return null;
@@ -126,7 +133,7 @@ function textLocale(title, desc){
 }
 
 // 展示给玩家的文字限额：
-// - 第一方目录按字符个数（GAME_TEXT_CHAR_LIMITS）；
+// - 同源目录按字符个数（GAME_TEXT_CHAR_LIMITS）；
 // - 开放发布按显示宽度（GAME_TEXT_WIDTH_LIMITS = 上限 × 3，中日韩文字、全角符号和表情算 3，其余算 1），
 //   由同一张字符上限表派生，修改上限时两边永远同步。
 const GAME_TEXT_WIDTH_SCALE = 3;
@@ -170,7 +177,7 @@ const GAME_DEFAULT_TAKEOVER = 'continue';
 // 没有演示的游戏（ai: false）没有接手，不能写 takeover。
 const validGameTakeover = (takeover, ai) => takeover === undefined || (ai !== false && GAME_TAKEOVERS.includes(takeover));
 
-// 包体与文件限额：GitHub 仓内游戏与开放发布作品的共享阈值和各自边界集中在此。
+// 包体与文件限额：共享阈值和各自边界集中在此。
 const GAME_SIZE_LIMITS = Object.freeze({
   maxSingleFileBytes: 8 * MiB,
   maxUnstagedBytes: 3 * MiB,
@@ -180,12 +187,14 @@ const GAME_SIZE_LIMITS = Object.freeze({
   maxRepoFiles: 1024,
   maxUncompressedWavBytes: 256 * 1024,
   openMaxFiles: 500,
-  // 开放作品每款的总包大小，按创作者分档（只在开放发布里生效，见 OPEN_PACKAGE_TIERS）：
-  // openMaxTotalBytes 是没分档时的老上限，也是 checkOpenManifest 不指定上限时的默认值（联机云包等其他通道沿用它）；
-  // 普通档 32 MiB，有作品正式通过推荐申请的账号 64 MiB。单文件 8 MiB 和 500 个文件不分档。
+  // 每款游戏的总包大小与文件数，按创作者分档（只在开放发布里生效，见 OPEN_PACKAGE_TIERS / OPEN_FILE_TIERS）：
+  // openMaxTotalBytes（8 MiB）和 openMaxFiles（500）是没分档时的老上限，也是 checkOpenManifest 不指定上限时的默认值（联机云包、本地预览等其他通道沿用）；
+  // 普通档 128 MiB / 2,000 个文件，有作品正式通过推荐申请的账号 1,024 MiB（1 GiB）/ 8,000 个文件。单文件 8 MiB 与推荐首屏实测 1.5 MiB 硬上限不变。
+  openStandardMaxFiles: 2000,
+  openRecommendedMaxFiles: 8000,
   openMaxTotalBytes: 8 * MiB,
-  openStandardTotalBytes: 32 * MiB,
-  openRecommendedTotalBytes: 64 * MiB,
+  openStandardTotalBytes: 128 * MiB,
+  openRecommendedTotalBytes: 1024 * MiB,
   openMaxPathLength: 160,
 });
 
@@ -215,7 +224,7 @@ const GAME_RUNTIME_LIMITS = Object.freeze({
 const GAME_FIT_CLASSES = Object.freeze(['phone', 'short', 'fold', 'desktop']);
 const GAME_PERF_TIERS = Object.freeze(['smooth', 'ok', 'heavy']);
 
-// 推荐与仓库高标准门禁（仅用于进入平台推荐 / 推荐后更新评审与仓库第一方/改动游戏 CI；
+// 推荐门禁（用于进入平台推荐、推荐后更新评审，以及测试样本的 CI；
 // 普通开放发布基础红线阶段保持宽松，不启用下列门禁）。
 const GAME_RECOMMEND_LIMITS = Object.freeze({
   startup: Object.freeze({ coldMs: 1000, warmMs: 100, gapMs: 250, takeoverMs: 200, inputMs: 200 }),
@@ -398,7 +407,7 @@ function feedPerf(raw, fallback){
   return { ...(tier ? { tier } : {}), ...(coldStartMs !== undefined ? { coldStartMs } : {}) };
 }
 
-// 改到线上维护的游戏排序要用的几项，和仓库游戏在站点数据里的写法一致。title 和各语言标题给热门搜索词用。
+// 排序要用的几项，和站点数据里的写法一致。title 和各语言标题给热门搜索词用。
 function siteOnline(g, i18n = {}){
   const perf = feedPerf(g.perf), titles = Object.entries(i18n).filter(([, packs]) => packs[g.id]?.title).map(([lang, packs]) => [lang, { title: packs[g.id].title }]);
   return Object.fromEntries(Object.entries({ id: g.id, open: true, snapshot: g.snapshot, contentVersion: g.contentVersion, metaVersion: g.metaVersion, devModel: g.devModel, title: g.title, category: g.category, added: g.added, creatorId: g.creator,
@@ -481,13 +490,179 @@ function checkGameInputsAndPlatforms(rawInputs, rawPlatforms){
   return { ok: !issues.length, issues, inputs: inputsOk ? inputs : null, platforms: platformsOk ? platforms : null };
 }
 
-return { MiB, validGamepadKeys, GAME_PAUSE_MODES, GAME_INPUTS, GAME_MOBILE_INPUTS, GAME_OPEN_INPUTS, GAME_OPEN_MOBILE_INPUTS, GAME_DESKTOP_INPUTS, GAME_PLATFORMS, gameChannel, GAME_ORIENTATIONS, GAME_DEFAULT_ORIENTATION, GAME_POSTER_RE, GAME_MARK_MAX_CHARS, GAME_TEXT_FORBIDDEN_RE, GAME_WIDE_CHAR_RE, validGameSlug, gameTitleSlug, textLocale, GAME_TEXT_WIDTH_SCALE, GAME_TEXT_CHAR_LIMITS, GAME_TEXT_WIDTH_LIMITS, GAME_COVER_MAX_BYTES, GAME_COVER_EXTS, GAME_COVER_TYPES, GAME_COVER_PATH_RE, GAME_CONFIG_MAX_BYTES, GAME_DEMO_MIN_MS, GAME_DEMO_MAX_MS, GAME_TAKEOVERS, GAME_DEFAULT_TAKEOVER, validGameTakeover, GAME_SIZE_LIMITS, GAME_RUNTIME_LIMITS, GAME_FIT_CLASSES, GAME_PERF_TIERS, GAME_RECOMMEND_LIMITS, classifyGamePerfTier, startupBlockLimit, softwareShaderAllowanceMs, effectiveStartupMs, startupSampleExceeded, effectiveInitialTransferBytes, sanitizeGameFit, measuredColdStart, sanitizeGamePerf, feedPerf, siteOnline, sanitizeGameProfile, GAME_COMPRESSIBLE_PATH_RE, GAME_COMPRESSIBLE_MIME_RE, gameTextWidth, checkGameTextField, checkGameDisplayText, checkGameInputsAndPlatforms };
+return { MiB, validGamepadKeys, GAME_PAUSE_MODES, GAME_INPUTS, GAME_MOBILE_INPUTS, GAME_OPEN_INPUTS, GAME_OPEN_MOBILE_INPUTS, GAME_DESKTOP_INPUTS, GAME_PLATFORMS, gameChannel, GAME_ORIENTATIONS, GAME_DEFAULT_ORIENTATION, GAME_POSTER_RE, GAME_MARK_MAX_CHARS, GAME_TEXT_FORBIDDEN_RE, GAME_WIDE_CHAR_RE, validGameSlug, gameTitleSlug, TEXT_LOCALE_HAN, TEXT_LOCALE_KANA_HANGUL, textLocale, GAME_TEXT_WIDTH_SCALE, GAME_TEXT_CHAR_LIMITS, GAME_TEXT_WIDTH_LIMITS, GAME_COVER_MAX_BYTES, GAME_COVER_EXTS, GAME_COVER_TYPES, GAME_COVER_PATH_RE, GAME_CONFIG_MAX_BYTES, GAME_DEMO_MIN_MS, GAME_DEMO_MAX_MS, GAME_TAKEOVERS, GAME_DEFAULT_TAKEOVER, validGameTakeover, GAME_SIZE_LIMITS, GAME_RUNTIME_LIMITS, GAME_FIT_CLASSES, GAME_PERF_TIERS, GAME_RECOMMEND_LIMITS, classifyGamePerfTier, startupBlockLimit, softwareShaderAllowanceMs, effectiveStartupMs, startupSampleExceeded, effectiveInitialTransferBytes, sanitizeGameFit, measuredColdStart, sanitizeGamePerf, feedPerf, siteOnline, sanitizeGameProfile, GAME_COMPRESSIBLE_PATH_RE, GAME_COMPRESSIBLE_MIME_RE, gameTextWidth, checkGameTextField, checkGameDisplayText, checkGameInputsAndPlatforms };
+})();
+
+// ---- server/shared/load-mode.js
+const __mod6_load_mode_js = (() => {
+
+// 游戏怎么加载：sameOrigin 为 true 时和外壳同源，否则放进沙盒。只说加载方式，不说是谁做的、从哪来。
+// 这个字段以前叫 firstParty。测试样本的 game.json、作者早先的游戏包、旧版 App 缓存的目录和离线记录里还是旧名，读的时候都认。
+const OLD_LOAD_MODE_KEY = 'firstParty';
+const LOAD_MODE_KEYS = Object.freeze(['sameOrigin', OLD_LOAD_MODE_KEY]);
+
+const isSameOrigin = game => (game?.sameOrigin ?? game?.[OLD_LOAD_MODE_KEY]) === true;
+
+// 读原始 game.json 时统一成新名。返回新对象，不改传入的。
+function readLoadMode(game){
+  if (!game || typeof game !== 'object' || !Object.hasOwn(game, OLD_LOAD_MODE_KEY)) return game;
+  const { [OLD_LOAD_MODE_KEY]: old, ...rest } = game;
+  return { ...rest, sameOrigin: rest.sameOrigin ?? old };
+}
+
+// 发给外壳的目录和游戏资料。旧版 App 和还没刷新的网页只认旧名，缺了会把游戏丢掉，所以两个名字都带。
+const loadModeFields = sameOrigin => ({ sameOrigin, [OLD_LOAD_MODE_KEY]: sameOrigin });
+
+return { OLD_LOAD_MODE_KEY, LOAD_MODE_KEYS, isSameOrigin, readLoadMode, loadModeFields };
+})();
+
+// ---- server/shared/board-fields.js
+const __mod7_board_fields_js = (() => {
+
+/* 多维度排行榜（fields）编解码与服务端统一格式化。
+ * - 按声明顺序把 2–4 个整数维度打包进单个非负安全整数（0..MAX_SAFE_INTEGER），高位优先、asc 维度取反（max - v），
+ *   使得打包后的整数永远满足「越大越好」（order: 'desc'），无需新增数据库列或破坏索引/缓存。
+ * - 本文件无外部依赖，由服务端与命令行（tools/cli/pack.mjs）共用。 */
+
+const BOARD_FIELD_UNITS = Object.freeze(['points', 'count', 'durationMs', 'durationSec']);
+const BOARD_UNITS = Object.freeze(['points', 'count', 'durationMs', 'durationSec']);
+const BOARD_FIELD_ID_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+const BOARD_FIELD_MIN_COUNT = 2;
+const BOARD_FIELD_MAX_COUNT = 4;
+
+const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+const UNIT_TAG = Object.freeze({ points: 'p', count: 'c', durationMs: 'm', durationSec: 's' });
+
+// 计算 fields 打包后的最大可编码值（即 capacity - 1）。任一维不合法或总容量超出 53 位安全整数时返回 null。
+function fieldsMaxValue(fields) {
+  if (!Array.isArray(fields) || fields.length < BOARD_FIELD_MIN_COUNT || fields.length > BOARD_FIELD_MAX_COUNT) return null;
+  let cap = 1n;
+  for (const f of fields) {
+    if (!f || typeof f !== 'object') return null;
+    if (!Number.isSafeInteger(f.min) || !Number.isSafeInteger(f.max) || f.min >= f.max) return null;
+    const span = BigInt(f.max) - BigInt(f.min) + 1n;
+    if (span < 2n) return null;
+    cap *= span;
+    if (cap > MAX_SAFE + 1n) return null;
+  }
+  return Number(cap - 1n);
+}
+
+// 编码布局签名（不含 ~，供 lb_runs.board 存储键、离线键和发现页挑战卡核对）。包含有序维度 id，换序即隔离旧分；改单位文案不改签名。
+function fieldsSignature(fields) {
+  if (!Array.isArray(fields) || !fields.length) return '';
+  return fields.map(f => `${f.id}:${f.order === 'asc' ? 'a' : 'd'}${UNIT_TAG[f.unit] || 'x'}${f.min}..${f.max}`).join('.');
+}
+
+// 将多维输入（数组 [v0, v1, ...] 或对象 { [id]: v }，也接受合法范围内的预编码整数）编码为单个安全整数。
+function encodeBoardScore(board, input) {
+  if (!Array.isArray(board?.fields) || !board.fields.length) {
+    return Number.isSafeInteger(input) ? input : null;
+  }
+  const fields = board.fields;
+  const maxVal = Number.isSafeInteger(board.max) ? board.max : fieldsMaxValue(fields);
+  const minVal = Number.isSafeInteger(board.min) ? board.min : 0;
+  if (maxVal === null) return null;
+  if (Number.isSafeInteger(input)) {
+    return input >= minVal && input <= maxVal ? input : null;
+  }
+  let vals;
+  if (Array.isArray(input)) {
+    if (input.length !== fields.length) return null;
+    vals = input;
+  } else if (input && typeof input === 'object') {
+    vals = fields.map(f => input[f.id]);
+  } else {
+    return null;
+  }
+  let acc = 0n;
+  for (let i = 0; i < fields.length; i++) {
+    const f = fields[i], v = vals[i];
+    if (!Number.isSafeInteger(v) || v < f.min || v > f.max) return null;
+    const span = BigInt(f.max) - BigInt(f.min) + 1n;
+    const norm = f.order === 'asc' ? BigInt(f.max) - BigInt(v) : BigInt(v) - BigInt(f.min);
+    acc = acc * span + norm;
+  }
+  const n = Number(acc);
+  return Number.isSafeInteger(n) && n >= minVal && n <= maxVal ? n : null;
+}
+
+// 将打包整数还原为 { values: number[], fields: Record<string, number> }。
+function decodeBoardScore(board, score) {
+  if (!Array.isArray(board?.fields) || !board.fields.length) return null;
+  if (!Number.isSafeInteger(score) || score < 0) return null;
+  const fields = board.fields;
+  let rem = BigInt(score);
+  const values = new Array(fields.length);
+  for (let i = fields.length - 1; i >= 0; i--) {
+    const f = fields[i];
+    if (!Number.isSafeInteger(f.min) || !Number.isSafeInteger(f.max) || f.min >= f.max) return null;
+    const span = BigInt(f.max) - BigInt(f.min) + 1n;
+    const norm = rem % span;
+    rem = rem / span;
+    values[i] = f.order === 'asc' ? Number(BigInt(f.max) - norm) : Number(BigInt(f.min) + norm);
+  }
+  if (rem !== 0n) return null;
+  const byId = {};
+  for (let i = 0; i < fields.length; i++) byId[fields[i].id] = values[i];
+  return { values, fields: byId };
+}
+
+function formatDurationMsPlain(n, trimZeroMs = false) {
+  if (trimZeroMs && n % 1000 === 0) return formatDurationSecPlain(Math.floor(n / 1000));
+  if (n >= 60000) {
+    const m = Math.floor(n / 60000);
+    const s = ((n % 60000) / 1000).toFixed(1).replace(/\.0$/, '');
+    return `${m}:${Number(s) < 10 ? '0' : ''}${s}`;
+  }
+  const sec = (n / 1000).toFixed(n < 10000 ? 2 : 1).replace(/\.0+$/, '');
+  return `${sec}s`;
+}
+
+function formatDurationSecPlain(n) {
+  const s = Math.max(0, Math.round(n));
+  if (s >= 3600) {
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    return `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  }
+  if (s >= 60) {
+    const m = Math.floor(s / 60), r = s % 60;
+    return `${m}:${String(r).padStart(2, '0')}`;
+  }
+  return `${s}s`;
+}
+
+// 服务端无 UI 词典时用于通知、战帖和本地预览的通用成绩格式化。
+function formatBoardScore(board, value) {
+  if (value == null || !Number.isFinite(Number(value))) return '';
+  const n = Math.round(Number(value));
+  if (Array.isArray(board?.fields) && board.fields.length) {
+    const decoded = decodeBoardScore(board, n);
+    if (decoded) {
+      return board.fields.map((f, i) => {
+        const v = decoded.values[i];
+        if (f.unit === 'durationMs') return formatDurationMsPlain(v, true);
+        if (f.unit === 'durationSec') return formatDurationSecPlain(v);
+        const unit = typeof f.unitLabel === 'string' ? f.unitLabel.trim() : '';
+        const sep = unit && /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Arabic}]/u.test(unit) ? ' ' : '';
+        return `${v.toLocaleString('en-US')}${sep}${unit}`;
+      }).join(' · ');
+    }
+  }
+  if (board?.unit === 'durationMs' || board?.unit === 'ms') return formatDurationMsPlain(n);
+  if (board?.unit === 'durationSec' || board?.unit === 'sec') return formatDurationSecPlain(n);
+  return n.toLocaleString('en-US');
+}
+
+return { BOARD_FIELD_UNITS, BOARD_UNITS, BOARD_FIELD_ID_RE, BOARD_FIELD_MIN_COUNT, BOARD_FIELD_MAX_COUNT, fieldsMaxValue, fieldsSignature, encodeBoardScore, decodeBoardScore, formatBoardScore };
 })();
 
 // ---- server/shared/open-play.js
 const __mod3_open_play_js = (() => {
 const { GAME_TEXT_WIDTH_SCALE, checkGameTextField } = __mod4_game_rules_js;
-/* 开放作品的平台能力声明：game.json 里可选的 leaderboards、achievements（可配 achievementPlatinum 白金清单）、multiplayer（兼容 realtime: true）和 nearby。
+const { LOAD_MODE_KEYS } = __mod6_load_mode_js;
+const { BOARD_FIELD_ID_RE, BOARD_FIELD_MAX_COUNT, BOARD_FIELD_MIN_COUNT, BOARD_FIELD_UNITS, BOARD_UNITS, fieldsMaxValue } = __mod7_board_fields_js;
+/* 游戏的平台能力声明：game.json 里可选的 leaderboards、achievements（可配 achievementPlatinum 白金清单）、multiplayer（兼容 realtime: true）和 nearby。
  * 约定见 .github/plans/open-publishing.md「平台能力与推荐独立」和 open-publishing-interfaces.md「平台能力」。
  * 命令行的本地检查和服务端发布共用这一份规则（命令行打包时原样带进去，只能用相对路径导入和 export function / const）。
  *
@@ -498,14 +673,16 @@ const { GAME_TEXT_WIDTH_SCALE, checkGameTextField } = __mod4_game_rules_js;
  *     为 warn 时只是提醒（忽略的字段、不认识的图标）。声明有问题不拦普通发布，也不影响其他组。
  *   referee：开了联机时是包里裁判文件 { path: 'dev/referee.mjs', sha256, bytes }，否则为 null。只给服务端和联机服务核对版本，不公开。
  * 没有声明的旧作品得到全空的 features；旧版本快照没有存过 playFeatures 的一律按没有能力处理（由调用方保证），不会悄悄打开作者没确认过的功能。
- * 开放作品永远不能声明成第一方（firstParty），也拿不到同源权限。 */
+ * 游戏都在沙盒里运行，不能声明成同源（sameOrigin），也拿不到同源权限。 */
+
+
 
 
 const OPEN_PLAY_FIELDS = Object.freeze(['leaderboards', 'achievements', 'achievementPlatinum', 'multiplayer', 'realtime', 'nearby']);
 // 联机裁判在包里的固定位置，和发布前好友联测（realtime/cloud）一致。
 const OPEN_PLAY_REFEREE = 'dev/referee.mjs';
 const OPEN_PLAY_PERIODS = Object.freeze(['day', 'week', 'month', 'all']);
-const OPEN_PLAY_BOARD_UNITS = Object.freeze(['points', 'count', 'durationMs']);
+const OPEN_PLAY_BOARD_UNITS = BOARD_UNITS;
 const OPEN_PLAY_ACHIEVEMENT_KINDS = Object.freeze(['event', 'best', 'count', 'milestone']);
 // 数量和范围。联机的人数、帧率和裁判大小与联机沙盒（realtime/sandbox.mjs 的 specification）一致。
 const OPEN_PLAY_LIMITS = Object.freeze({
@@ -549,7 +726,8 @@ function validEmblem(icon){
 
 const BOARD_ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const ACHIEVEMENT_ID_RE = /^[a-z][a-z0-9-]{1,23}$/;
-const BOARD_KEYS = ['id', 'name', 'unit', 'unitLabel', 'order', 'rulesVersion', 'periods', 'defaultPeriod', 'min', 'max', 'seed', 'strategy'];
+const BOARD_KEYS = ['id', 'name', 'unit', 'unitLabel', 'order', 'rulesVersion', 'periods', 'defaultPeriod', 'min', 'max', 'seed', 'strategy', 'fields'];
+const BOARD_FIELD_KEYS = ['id', 'unit', 'unitLabel', 'order', 'min', 'max'];
 const ACHIEVEMENT_KEYS = ['id', 'name', 'goal', 'kind', 'target', 'unit', 'hint', 'icon', 'gold'];
 const MULTIPLAYER_KEYS = ['maxPlayers', 'tickRate', 'matchmaking'];
 const isRecord = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -569,7 +747,10 @@ function hasOpenPlay(features){
 // 玩家看得到的文字（榜单名、单位、成就名、条件、线索、单位）：发布检查要和标题、简介一样送去识别。
 function openPlayTexts(features){
   const out = [];
-  for (const b of features?.leaderboards || []) out.push(b.name, b.unitLabel);
+  for (const b of features?.leaderboards || []) {
+    out.push(b.name, b.unitLabel);
+    for (const f of b.fields || []) out.push(f.unitLabel);
+  }
   for (const a of features?.achievements || []) out.push(a.name, a.goal, a.hint, a.unit);
   return out.filter(t => typeof t === 'string' && t);
 }
@@ -586,6 +767,11 @@ function publicOpenPlay(features){
       id: b.id, name: b.name, unit: b.unit, ...(b.unitLabel ? { unitLabel: b.unitLabel } : {}), order: b.order,
       rulesVersion: b.rulesVersion, periods: [...b.periods], defaultPeriod: b.defaultPeriod, min: b.min, max: b.max,
       ...(b.seed ? { seed: b.seed } : {}),
+      ...(Array.isArray(b.fields) && b.fields.length ? {
+        fields: b.fields.map(f => ({
+          id: f.id, unit: f.unit, ...(f.unitLabel ? { unitLabel: f.unitLabel } : {}), order: f.order, min: f.min, max: f.max,
+        })),
+      } : {}),
     })),
     achievements: items.map(a => ({
       id: a.id, name: a.name, goal: a.goal, kind: a.kind, target: a.target,
@@ -600,6 +786,47 @@ function publicOpenPlay(features){
 function textIssue(value, limit){
   if (typeof value !== 'string' || /[<>]/.test(value)) return true;
   return !!checkGameTextField('', value, limit);
+}
+
+function normalizeBoardFields(list, at, add, fail){
+  if (!Array.isArray(list) || list.length < BOARD_FIELD_MIN_COUNT || list.length > BOARD_FIELD_MAX_COUNT) {
+    fail('bad_board_fields', 'fields', `"fields" must be a list of ${BOARD_FIELD_MIN_COUNT}–${BOARD_FIELD_MAX_COUNT} ranking fields.`,
+      'Declare 2–4 fields in priority order, such as [{ id, unit, unitLabel, order, max }, ...].');
+    return null;
+  }
+  const fids = new Set();
+  let ok = true;
+  const out = list.map((f, j) => {
+    const fat = `fields[${j}]`;
+    const fbad = (code, field, message, fix) => { ok = false; fail(code, `${fat}${field ? '.' + field : ''}`, message, fix); };
+    if (!isRecord(f)) { fbad('bad_board_field', '', 'Each field must be an object.', 'Use { id, unit, order, max }.'); return null; }
+    const extra = Object.keys(f).filter(k => !BOARD_FIELD_KEYS.includes(k));
+    if (extra.length) add('ignored_board_field', `${at}.${fat}`, 'warn', `These field properties are ignored: ${extra.join(', ')}.`, 'Keep only id, unit, unitLabel, order, min and max.');
+    if (typeof f.id !== 'string' || !BOARD_FIELD_ID_RE.test(f.id)) fbad('bad_board_field_id', 'id', 'Field id must start with a lowercase letter and use only a-z, 0-9, "_" and "-" (up to 32 characters).', 'Pick a short id such as "stage" or "time".');
+    else if (fids.has(f.id)) fbad('duplicate_board_field_id', 'id', `Field id "${f.id}" is used twice.`, 'Give every field in a board its own id.');
+    else fids.add(f.id);
+    if (!BOARD_FIELD_UNITS.includes(f.unit)) fbad('bad_board_field_unit', 'unit', `"unit" must be one of ${BOARD_FIELD_UNITS.join(', ')}.`, 'Use "points", "count", "durationSec" or "durationMs".');
+    if (f.unitLabel !== undefined && textIssue(f.unitLabel, OPEN_PLAY_TEXT_LIMITS.unitLabel)) fbad('bad_board_field_unit_label', 'unitLabel', `"unitLabel" must be short plain text (at most ${OPEN_PLAY_TEXT_LIMITS.unitLabel.max} width units).`, 'Use a short label such as "关" or "★", or remove it.');
+    if (f.order !== 'asc' && f.order !== 'desc') fbad('bad_board_field_order', 'order', '"order" must be "desc" (higher is better) or "asc" (lower is better).', 'Set "order" on each field.');
+    const time = f.unit === 'durationMs' || f.unit === 'durationSec';
+    const min = f.min === undefined ? 0 : f.min, max = f.max;
+    if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min >= max || (time && min < 0)) {
+      fbad('bad_board_field_range', 'max', '"max" must be a whole number greater than "min" (default 0; times need min ≥ 0).', 'Set realistic bounds such as max: 999 for stages or max: 86400 for seconds.');
+    }
+    if (!ok) return null;
+    return {
+      id: f.id, unit: f.unit, ...(f.unitLabel !== undefined ? { unitLabel: f.unitLabel.trim() } : {}),
+      order: f.order, min, max,
+    };
+  });
+  if (!ok) return null;
+  const maxVal = fieldsMaxValue(out);
+  if (maxVal === null) {
+    fail('bad_board_fields_range', 'fields', 'The product of all field ranges (max - min + 1) exceeds JavaScript safe integer capacity (9,007,199,254,740,991).',
+      'Tighten each field\'s "max" (for example use "durationSec" instead of "durationMs" for long times).');
+    return null;
+  }
+  return { fields: out, maxVal };
 }
 
 function normalizeBoards(list, add){
@@ -621,9 +848,7 @@ function normalizeBoards(list, add){
     else if (ids.has(b.id)) bad('duplicate_board_id', 'id', `Board id "${b.id}" is used twice.`, 'Give every board its own id.');
     else ids.add(b.id);
     if (textIssue(b.name, OPEN_PLAY_TEXT_LIMITS.boardName)) bad('bad_board_name', 'name', `Board name must be plain text, at most ${OPEN_PLAY_TEXT_LIMITS.boardName.max} width units (CJK characters count ${GAME_TEXT_WIDTH_SCALE}).`, 'Use a short name players will see, such as "Classic".');
-    if (b.unitLabel !== undefined && textIssue(b.unitLabel, OPEN_PLAY_TEXT_LIMITS.unitLabel)) bad('bad_board_unit_label', 'unitLabel', `"unitLabel" must be short plain text (at most ${OPEN_PLAY_TEXT_LIMITS.unitLabel.max} width units).`, 'Use a label such as "pts", or remove it.');
-    if (!OPEN_PLAY_BOARD_UNITS.includes(b.unit)) bad('bad_board_unit', 'unit', `"unit" must be one of ${OPEN_PLAY_BOARD_UNITS.join(', ')}.`, 'Use "points" for scores, "count" for counts, "durationMs" for times in milliseconds.');
-    if (b.order !== 'asc' && b.order !== 'desc') bad('bad_board_order', 'order', '"order" must be "desc" (higher is better) or "asc" (lower is better).', 'Set "order".');
+    const composite = b.fields !== undefined;
     if (!positiveInt(b.rulesVersion, OPEN_PLAY_LIMITS.rulesVersion)) bad('bad_board_rules_version', 'rulesVersion', '"rulesVersion" must be a positive integer.', 'Start at 1 and raise it whenever scoring rules change, so old and new scores are never ranked together.');
     if (b.strategy !== undefined && b.strategy !== 'best') bad('bad_board_strategy', 'strategy', 'Only the "best" strategy is supported.', 'Remove "strategy".');
     const periods = b.periods === undefined ? [...OPEN_PLAY_PERIODS] : b.periods;
@@ -631,7 +856,24 @@ function normalizeBoards(list, add){
     if (!periodsOk) bad('bad_board_periods', 'periods', `"periods" must list distinct values from ${OPEN_PLAY_PERIODS.join(', ')}.`, 'For example ["week", "all"], or remove it to use all periods.');
     if (b.defaultPeriod !== undefined && (!periodsOk || !periods.includes(b.defaultPeriod))) bad('bad_board_default_period', 'defaultPeriod', '"defaultPeriod" must be one of the board\'s periods.', 'Pick a value from "periods".');
     if (b.seed !== undefined && (b.seed !== 'period' || !periodsOk || periods.length !== 1 || periods[0] === 'all')) bad('bad_board_seed', 'seed', '"seed": "period" needs exactly one period that is not "all".', 'Use a single "day", "week" or "month" period, or remove "seed".');
-    const time = b.unit === 'durationMs';
+    if (composite) {
+      if (b.unit !== undefined && b.unit !== 'composite') bad('bad_board_unit', 'unit', 'When "fields" is set, omit "unit" or set "unit": "composite".', 'Remove "unit" and declare "unit" on each item in "fields".');
+      if (b.order !== undefined && b.order !== 'desc') bad('bad_board_order', 'order', 'When "fields" is set, omit "order" or set "order": "desc".', 'Declare "order" on each item in "fields".');
+      const derived = ['unitLabel', 'min', 'max'].filter(k => b[k] !== undefined);
+      if (derived.length) add('ignored_board_field', at, 'warn', `Top-level ${derived.join(', ')} ignored when "fields" is set.`, 'Declare unitLabel, min and max on each field instead.');
+      const parsed = normalizeBoardFields(b.fields, at, add, bad);
+      if (!ok || !parsed) return null;
+      return {
+        id: b.id, name: b.name.trim(), unit: 'composite', order: 'desc', strategy: 'best', rulesVersion: b.rulesVersion,
+        periods: [...periods], defaultPeriod: b.defaultPeriod || (periods.includes('week') ? 'week' : periods[0]),
+        min: 0, max: parsed.maxVal, fields: parsed.fields,
+        ...(b.seed ? { seed: b.seed } : {}),
+      };
+    }
+    if (b.unitLabel !== undefined && textIssue(b.unitLabel, OPEN_PLAY_TEXT_LIMITS.unitLabel)) bad('bad_board_unit_label', 'unitLabel', `"unitLabel" must be short plain text (at most ${OPEN_PLAY_TEXT_LIMITS.unitLabel.max} width units).`, 'Use a label such as "pts", or remove it.');
+    if (!OPEN_PLAY_BOARD_UNITS.includes(b.unit)) bad('bad_board_unit', 'unit', `"unit" must be one of ${OPEN_PLAY_BOARD_UNITS.join(', ')}.`, 'Use "points" for scores, "count" for counts, "durationSec" for seconds, "durationMs" for milliseconds.');
+    if (b.order !== 'asc' && b.order !== 'desc') bad('bad_board_order', 'order', '"order" must be "desc" (higher is better) or "asc" (lower is better).', 'Set "order".');
+    const time = b.unit === 'durationMs' || b.unit === 'durationSec';
     const min = b.min === undefined ? (time ? 1 : 0) : b.min, max = b.max === undefined ? Number.MAX_SAFE_INTEGER : b.max;
     if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min > max || (time && min < 1)) bad('bad_board_range', 'min', '"min" and "max" must be whole numbers with min ≤ max (times need min ≥ 1).', 'Fix the range, or remove "min" and "max".');
     if (!ok) return null;
@@ -746,8 +988,8 @@ function normalizeOpenPlay(config, files){
   const issues = [];
   const add = (code, path, level, message, fix) => issues.push({ code, path, level, message, fix });
   if (!isRecord(config)) return { features, issues, referee: null };
-  if (Object.hasOwn(config, 'firstParty') && config.firstParty !== false) {
-    add('first_party', 'firstParty', 'block', 'Published games can never be first-party.', 'Remove "firstParty". Platform features work without it.');
+  for (const key of LOAD_MODE_KEYS) if (Object.hasOwn(config, key) && config[key] !== false) {
+    add('same_origin', key, 'block', 'Published games always run in the sandbox.', `Remove "${key}". Platform features work without it.`);
   }
   if (config.leaderboards !== undefined) features.leaderboards = normalizeBoards(config.leaderboards, add);
   if (config.achievements !== undefined) features.achievements = normalizeAchievements(config.achievements, add);
@@ -843,7 +1085,7 @@ return { capabilitiesFor, describePlay, PLAY_ELIGIBILITY, playReport };
 })();
 
 // ---- sdk/gamepad.js
-const __mod6_gamepad_js = (() => {
+const __mod8_gamepad_js = (() => {
 
 // The player and local preview use the same sampler. Keep it self-contained so the
 // single-file CLI can embed it in the preview page. No device ID leaves this function.
@@ -1098,7 +1340,7 @@ return { watchGamepad, gamepadKeyMap, mappedGamepadKeys, gamepadKeyboard, keyboa
 // ---- tools/cli/lib/play-dev-host.mjs
 const __mod1_play_dev_host_mjs = (() => {
 const { capabilitiesFor } = __mod2_play_features_mjs;
-const { watchGamepad, gamepadKeyMap, mappedGamepadKeys } = __mod6_gamepad_js;
+const { watchGamepad, gamepadKeyMap, mappedGamepadKeys } = __mod8_gamepad_js;
 /* taptap-play dev 和 Cindy 工作台的本地平台能力模拟：注入预览外壳（工作台里是真实的 App 界面，经 window.xdWorkbench 接入），按 sdk/xd-play.js 的消息格式回答游戏。
  * 只在本机预览里有，不进游戏包、不连服务端。成绩和成就存在预览外壳来源的 localStorage 里，好友榜、名次和好友目标是示例，
  * 联机是同一台电脑上几个预览窗口之间的转发（BroadcastChannel，没有裁判），附近联机在网页里一律不可用（和线上网页一致）。
@@ -1219,17 +1461,23 @@ function note(id,out){var q=asked.get(id);if(!q)return;asked.delete(id);var key=
  if(e){e.n++;e.last=q.data;e.lastReply=out}else if(LOG.length<60)LOG.push({key:key,mode:q.mode,op:q.op,n:1,first:q.data,reply:out})}
 function ev(name,value){to({__h:1,type:'platform',v:1,op:'event',data:{name:name,value:value}})}
 function board(id){return F.leaderboards.find(function(b){return b.id===id})}
+function encScore(b,v){if(!b)return null;if(!Array.isArray(b.fields)||!b.fields.length)return Number.isSafeInteger(v)?v:null;if(Number.isSafeInteger(v))return v>=b.min&&v<=b.max?v:null;var fs=b.fields,vals=Array.isArray(v)?(v.length===fs.length?v:null):v&&typeof v==='object'?fs.map(function(f){return v[f.id]}):null;if(!vals)return null;var acc=0n;for(var i=0;i<fs.length;i++){var f=fs[i],x=vals[i];if(!Number.isSafeInteger(x)||x<f.min||x>f.max)return null;var sp=BigInt(f.max)-BigInt(f.min)+1n;acc=acc*sp+(f.order==='asc'?BigInt(f.max)-BigInt(x):BigInt(x)-BigInt(f.min))}var n=Number(acc);return Number.isSafeInteger(n)&&n>=b.min&&n<=b.max?n:null}
+function decScore(b,s){if(!Array.isArray(b&&b.fields)||!b.fields.length||!Number.isSafeInteger(s)||s<0)return null;var fs=b.fields,rem=BigInt(s),vals=new Array(fs.length);for(var i=fs.length-1;i>=0;i--){var f=fs[i],sp=BigInt(f.max)-BigInt(f.min)+1n,nm=rem%sp;rem=rem/sp;vals[i]=f.order==='asc'?Number(BigInt(f.max)-nm):Number(BigInt(f.min)+nm)}if(rem!==0n)return null;var obj={};for(var j=0;j<fs.length;j++)obj[fs[j].id]=vals[j];return{values:vals,fields:obj}}
+function fmtSec(n){var s=Math.max(0,Math.round(n));if(s>=3600){var h=Math.floor(s/3600),m=Math.floor(s%3600/60),r=s%60;return h+':'+String(m).padStart(2,'0')+':'+String(r).padStart(2,'0')}if(s>=60)return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');return s+'s'}
+function fmtScore(b,s){if(!Number.isSafeInteger(s))return'—';if(Array.isArray(b&&b.fields)&&b.fields.length){var d=decScore(b,s);if(d)return b.fields.map(function(f,i){var v=d.values[i];if(f.unit==='durationSec')return fmtSec(v);if(f.unit==='durationMs')return v%1000===0?fmtSec(v/1000):Math.floor(v/60000)+':'+String(Math.floor(v/1000)%60).padStart(2,'0')+'.'+String(v%1000).padStart(3,'0');var u=f.unitLabel||'';return v+(/^[A-Za-z]/.test(u)?' ':'')+u}).join(' · ')}if(b&&b.unit==='durationSec')return fmtSec(s);if(b&&b.unit==='durationMs')return Math.floor(s/60000)+':'+String(Math.floor(s/1000)%60).padStart(2,'0')+'.'+String(s%1000).padStart(3,'0');return String(s)}
+function scoreMeta(b,s){if(!Array.isArray(b&&b.fields)||!b.fields.length||!Number.isSafeInteger(s))return null;var d=decScore(b,s);return d?{values:d.fields,display:fmtScore(b,s)}:null}
 // Sample players around this computer's best score. ?social=signed_out|off|syncing|unavailable|unranked shows the other states.
 var social=/^(signed_out|off|syncing|unavailable|unranked)$/.test(new URLSearchParams(location.search).get('social'))?new URLSearchParams(location.search).get('social'):'';
-function sample(id,name,hue,score,isMe){var c=document.createElement('canvas'),x=c.getContext('2d');c.width=c.height=96;x.fillStyle='hsl('+hue+' 52% 44%)';x.fillRect(0,0,96,96);x.fillStyle='#fff';x.font='600 44px system-ui,sans-serif';x.textAlign='center';x.textBaseline='middle';x.fillText(Array.from(name)[0],48,51);
- return{id:'p_sample-'+id,name:name,avatar:c.toDataURL('image/jpeg',.86),rank:null,score:score,isMe:!!isMe}}
+function sample(id,name,hue,score,isMe,b){var c=document.createElement('canvas'),x=c.getContext('2d');c.width=c.height=96;x.fillStyle='hsl('+hue+' 52% 44%)';x.fillRect(0,0,96,96);x.fillStyle='#fff';x.font='600 44px system-ui,sans-serif';x.textAlign='center';x.textBaseline='middle';x.fillText(Array.from(name)[0],48,51);
+ var out={id:'p_sample-'+id,name:name,avatar:c.toDataURL('image/jpeg',.86),rank:null,score:score,isMe:!!isMe},m=scoreMeta(b,score);if(m){out.values=m.values;out.display=m.display}return out}
 // pub: the public board, with 36 more sample players ahead of the friends.
-function standings(b,pub){var best=st.best[b.id],up=b.order==='desc',base=best===undefined?(up?100:60000):best;
+function standings(b,pub){var best=st.best[b.id],up=b.order==='desc',comp=Array.isArray(b.fields)&&b.fields.length;
+ var base=best===undefined?(comp?encScore(b,b.fields.map(function(f){return Math.min(f.max,Math.max(f.min,Math.round(f.min+(f.max-f.min)*.2)))})):(up?100:60000)):best;
  var cast=[['mika','Mika',330,1.5],['aqing','阿青',150,1.15],['noor','Noor',35,.8],['long','Alexandria Montgomery',265,.4]];
  if(pub)for(var i=1;i<=36;i++)cast.push(['public-'+i,'Player '+i,i*47%360,1.5+i*.05]);
  var rows=cast.map(function(p){
-  var v=Math.round(up?base*p[3]:base/p[3]);return sample(p[0],p[1],p[2],Math.min(b.max===undefined?v:b.max,Math.max(b.min===undefined?v:b.min,v)))});
- if(best!==undefined)rows.push(sample('you','You',210,best,true));
+  var v=Math.round(up?base*p[3]:base/p[3]);return sample(p[0],p[1],p[2],Math.min(b.max===undefined?v:b.max,Math.max(b.min===undefined?v:b.min,v)),false,b)});
+ if(best!==undefined)rows.push(sample('you','You',210,best,true,b));
  rows.sort(function(a,z){return up?z.score-a.score:a.score-z.score});
  rows.forEach(function(p,i){p.rank=i&&rows[i-1].score===p.score?rows[i-1].rank:i+1});return rows}
 function ach(id){return F.achievements.find(function(a){return a.id===id})}
@@ -1249,7 +1497,7 @@ function take(){var now=performance.now();tokens=Math.min(40,tokens+(now-refille
 function panel(tab,boardId){var o=document.getElementById('xdPlayDevPanel');if(o)o.remove();o=document.createElement('div');o.id='xdPlayDevPanel';
  o.style.cssText='position:fixed;inset:10% 8%;z-index:2147483647;background:#fff;color:#111;border-radius:14px;padding:16px;overflow:auto;font:14px system-ui,sans-serif;box-shadow:0 8px 40px #0008';
  var h='<b>Local preview — not the platform</b><p style="color:#666;margin:4px 0 12px">On TapTap Play this panel is drawn by the platform with real players, friends and periods. Here it lists this computer only.</p>';
- if(tab==='boards'){F.leaderboards.forEach(function(b){if(boardId&&b.id!==boardId)return;var v=st.best[b.id];h+='<div><b>'+esc(b.name)+'</b> ('+b.order+'): your best '+(v===undefined?'—':v)+'</div>'})}
+ if(tab==='boards'){F.leaderboards.forEach(function(b){if(boardId&&b.id!==boardId)return;var v=st.best[b.id];h+='<div><b>'+esc(b.name)+'</b> ('+b.order+'): your best '+(v===undefined?'—':esc(fmtScore(b,v)))+'</div>'})}
  else if(tab==='friends')h+='<div>Friends playing this game and their scores appear here.</div>';
  else{F.achievements.forEach(function(a){var p=st.ach[a.id]||0;h+='<div>'+(p>=a.target?'✓ ':'· ')+'<b>'+esc(a.name)+'</b> — '+esc(a.goal)+' ('+p+'/'+a.target+')</div>'})}
  h+='<p><button id="xdPlayDevClose">Close</button> <button id="xdPlayDevReset">Reset local data</button></p>';o.innerHTML=h;document.body.appendChild(o);
@@ -1310,22 +1558,22 @@ addEventListener('message',function(e){if(!frame()||e.source!==frame().contentWi
   if(op==='session.event')return ok(id,progress(a[0],1));
   if(op==='session.mark')return ok(id,progress(a[0],0,a[1]===undefined?null:a[1]));
   if(op!=='session.end')return ok(id,false);
-  r.ended=true;var res=a[0]||{},sc={};if(res.scores&&typeof res.scores==='object')Object.keys(res.scores).forEach(function(k){sc[k]=res.scores[k]});if(Number.isSafeInteger(res.score)&&r.boards[0]&&!Number.isSafeInteger(sc[r.boards[0]]))sc[r.boards[0]]=res.score;
-  var out={};r.boards.forEach(function(k){var b=board(k),v=sc[k],total;if(!Number.isSafeInteger(v))return;if(holder[k]!==d.run){out[k]={status:'practice',periods:{}};return}
-   if(r.independent&&typeof res.part==='string'&&v>=0){var pk=k+(typeof res.series==='string'?'~'+res.series:''),ps=(st.parts=st.parts||{})[pk]=st.parts[pk]||{};ps[res.part]=Math.max(v,ps[res.part]||0);v=total=Object.keys(ps).reduce(function(n,x){return n+ps[x]},0)}
-   if(v<b.min||v>b.max){out[k]={status:'bad_score',periods:{}};return}var p=st.best[k],better=p===undefined||(b.order==='desc'?v>p:v<p);if(better)st.best[k]=v;out[k]={status:'ranked',best:st.best[k],periods:{},change:p===undefined?'first':better?'improved':'kept',personalBest:better,local:true};(b.periods||[b.defaultPeriod]).forEach(function(q){out[k].periods[q]={best:st.best[k],change:out[k].change}});
-   if(total!==undefined)out[k].total=total;if(res.reveal===true)out[k].entry={label:'Your best '+st.best[k]+' (preview)',scope:'global',period:b.defaultPeriod}});
+  r.ended=true;var res=a[0]||{},sc={};if(res.scores&&typeof res.scores==='object')Object.keys(res.scores).forEach(function(k){sc[k]=res.scores[k]});if(res.score!==undefined&&r.boards[0]&&sc[r.boards[0]]===undefined)sc[r.boards[0]]=res.score;
+  var out={};r.boards.forEach(function(k){var b=board(k),raw=sc[k],v=encScore(b,raw),total;if(!Number.isSafeInteger(v)){if(raw!==undefined&&Array.isArray(b&&b.fields)&&b.fields.length)out[k]={status:'bad_score',periods:{}};return}if(holder[k]!==d.run){out[k]={status:'practice',periods:{}};return}
+   if(r.independent&&typeof res.part==='string'&&v>=0){if(b.unit==='durationMs'||b.unit==='durationSec'||b.unit==='composite'){out[k]={status:'bad_score',periods:{}};return}var pk=k+(typeof res.series==='string'?'~'+res.series:''),ps=(st.parts=st.parts||{})[pk]=st.parts[pk]||{};ps[res.part]=Math.max(v,ps[res.part]||0);v=total=Object.keys(ps).reduce(function(n,x){return n+ps[x]},0)}
+   if(v<b.min||v>b.max){out[k]={status:'bad_score',periods:{}};return}var p=st.best[k],better=p===undefined||(b.order==='desc'?v>p:v<p);if(better)st.best[k]=v;var bm=scoreMeta(b,st.best[k]);out[k]={status:'ranked',best:st.best[k],periods:{},change:p===undefined?'first':better?'improved':'kept',personalBest:better,local:true};if(bm){out[k].bestValues=bm.values;out[k].bestDisplay=bm.display}(b.periods||[b.defaultPeriod]).forEach(function(q){out[k].periods[q]={best:st.best[k],change:out[k].change}});
+   if(total!==undefined)out[k].total=total;if(res.reveal===true)out[k].entry={label:'Your best '+fmtScore(b,st.best[k])+' (preview)',scope:'global',period:b.defaultPeriod}});
   save();if(Object.keys(out).some(function(k){return out[k].personalBest}))toast('Local preview · new personal best');
   return ok(id,r.result={outcome:typeof res.outcome==='string'&&/^[a-z]{1,16}$/.test(res.outcome)?res.outcome:'complete',boards:out,local:true})}
  case'view.progress':{if(!playing()||!CAPS.achievements)return ok(id,{status:'unavailable'});var pi=F.achievements.map(function(a){var v=st.ach[a.id]||0;return{id:a.id,value:v,unlocked:v>=a.target}}),pn=pi.filter(function(x){return x.unlocked}).length;return ok(id,{status:'ok',completed:pn,total:pi.length,platinum:Array.isArray(F.achievementPlatinum)&&F.achievementPlatinum.every(function(k){return pi.some(function(x){return x.id===k&&x.unlocked})}),items:pi})}
- case'view.rivals':{var b=board(d.board);if(!CAPS.rivals||!b||!playing())return ok(id,{targets:[]});var best=st.best[b.id],base=best===undefined?(b.order==='desc'?100:60000):best;
-  var t=b.order==='desc'?[Math.ceil(base*1.1)+1,Math.ceil(base*1.5)+2]:[Math.max(b.min,Math.floor(base*0.9)-1),Math.max(b.min,Math.floor(base*0.7)-2)];return ok(id,{targets:t.map(function(v){return{value:v}}),sample:true})}
+ case'view.rivals':{var b=board(d.board);if(!CAPS.rivals||!b||!playing())return ok(id,{targets:[]});var best=st.best[b.id],comp=Array.isArray(b.fields)&&b.fields.length,base=best===undefined?(comp?encScore(b,b.fields.map(function(f){return Math.min(f.max,Math.max(f.min,Math.round(f.min+(f.max-f.min)*.2)))})):(b.order==='desc'?100:60000)):best;
+  var t=b.order==='desc'?[Math.min(b.max,Math.ceil(base*1.1)+1),Math.min(b.max,Math.ceil(base*1.5)+2)]:[Math.max(b.min,Math.floor(base*0.9)-1),Math.max(b.min,Math.floor(base*0.7)-2)];return ok(id,{targets:t.map(function(v){var m=scoreMeta(b,v);return m?Object.assign({value:v},m):{value:v}}),sample:true})}
  case'view.friendBoard':case'view.globalBoard':{var pub=op==='view.globalBoard',fb=(pub?CAPS.globalBoard:CAPS.friendBoard)&&board(d.board),fp=d.period===undefined&&fb?fb.defaultPeriod:d.period,fo={board:d.board||null,period:null,me:null,players:[],total:0,next:null};
   if(!fb)return ok(id,Object.assign(fo,{status:'unavailable',reason:'no_board'}));if(fb.periods&&fb.periods.indexOf(fp)<0)return ok(id,Object.assign(fo,{status:'unavailable',reason:'bad_period'}));
   if(mode!=='human')return ok(id,Object.assign(fo,{status:'unavailable',reason:'practice'}));fo.period=fp;
   if(social&&social!=='unranked'&&!(pub&&(social==='signed_out'||social==='off')))return ok(id,Object.assign(fo,{status:social},social==='unavailable'?{reason:'failed'}:{}));
   var all=standings(fb,pub),at=Number.isSafeInteger(d.cursor)&&d.cursor>0?d.cursor:0,n=Number.isInteger(d.limit)?Math.min(50,Math.max(1,d.limit)):50;
-  return ok(id,Object.assign(fo,{status:'ok',me:all.filter(function(p){return p.isMe})[0]||sample('you','You',210,null,true),players:all.slice(at,at+n),total:all.length,next:all.length>at+n?at+n:null,sample:true}))}
+  return ok(id,Object.assign(fo,{status:'ok',me:all.filter(function(p){return p.isMe})[0]||sample('you','You',210,null,true,fb),players:all.slice(at,at+n),total:all.length,next:all.length>at+n?at+n:null,sample:true}))}
  case'view.rank':{var rb=CAPS.rank&&board(d.board),rp=d.period===undefined&&rb?rb.defaultPeriod:d.period,rs=d.scope==='friends'?'friends':'global',ro={board:d.board||null,period:null,scope:'global',rank:null,score:null,best:null,total:null};
   if(!rb)return ok(id,Object.assign(ro,{status:'unavailable',reason:'no_board'}));if(rb.periods&&rb.periods.indexOf(rp)<0)return ok(id,Object.assign(ro,{status:'unavailable',reason:'bad_period'}));
   if(mode!=='human')return ok(id,Object.assign(ro,{status:'unavailable',reason:'practice'}));ro.period=rp;ro.scope=rs;
@@ -1333,7 +1581,7 @@ addEventListener('message',function(e){if(!frame()||e.source!==frame().contentWi
   if(social==='syncing')return ok(id,Object.assign(ro,{status:'syncing',reason:'score'}));
   var rows=standings(rb,rs==='global'),me=social==='unranked'?null:rows.filter(function(p){return p.isMe})[0];
   if(!me)return ok(id,Object.assign(ro,{status:'unranked',reason:'no_score',total:rows.length,sample:true}));
-  return ok(id,Object.assign(ro,{status:'ranked',rank:me.rank,score:me.score,best:me.score,total:rows.length,sample:true}))}
+  var rm=scoreMeta(rb,me.score);return ok(id,Object.assign(ro,{status:'ranked',rank:me.rank,score:me.score,best:me.score,total:rows.length,sample:true},rm?{values:rm.values,display:rm.display,bestValues:rm.values,bestDisplay:rm.display}:{}))}
  case'view.player':return ok(id,{nickname:mode==='human'&&(CAPS.boards||CAPS.realtime)&&social!=='signed_out'?'You':''});
  case'shell.copyText':{if(!playing()||typeof d.text!=='string'||!d.text.trim()||d.text.length>10000||!navigator.clipboard)return ok(id,false);
   return void navigator.clipboard.writeText(d.text).then(function(){toast('Local preview · copied.');ok(id,true)},function(){ok(id,false)})}
@@ -1376,7 +1624,7 @@ return { devPlayHostScript };
 })();
 
 // ---- tools/cli/lib/brief.mjs
-const __mod8_brief_mjs = (() => {
+const __mod10_brief_mjs = (() => {
 const fs = __node_fs.default;
 const path = __node_path.default;
 /* 可选设计简报。init 把它放进游戏目录的 DESIGN.md，taptap-play brief 给老项目补上并列出还没回答的。
@@ -1474,11 +1722,11 @@ return { BRIEF_FILE, GUIDE_POINTERS, LOCAL_ONLY_FILES, GUIDE_FILE, GUIDE_BACKUP,
 })();
 
 // ---- tools/cli/lib/files.mjs
-const __mod7_files_mjs = (() => {
+const __mod9_files_mjs = (() => {
 const fs = __node_fs.default;
 const path = __node_path.default;
 const { createHash } = __node_crypto;
-const { LOCAL_ONLY_FILES } = __mod8_brief_mjs;
+const { LOCAL_ONLY_FILES } = __mod10_brief_mjs;
 /* 列出要推送的文件：跳过以点开头的文件和目录（含 .xd-games.json、.git）、node_modules 以及 .xd-games.json 里 ignore 匹配的路径。
  * 最外层给 AI 看的说明和设计简报（AGENTS.md、CLAUDE.md、GEMINI.md、DESIGN.md）只留在本机，不管 ignore 怎么写都不发布。
  * 其余文件全部算进清单，类型、路径和大小是否合规由 checkOpenManifest 判断，不在这里悄悄丢掉。 */
@@ -1568,7 +1816,7 @@ return { wouldPublishOutput, globToRegExp, makeIgnore, sha256, collectFiles, man
 })();
 
 // ---- tools/cli/lib/project.mjs
-const __mod9_project_mjs = (() => {
+const __mod11_project_mjs = (() => {
 const fs = __node_fs.default;
 const path = __node_path.default;
 /* 游戏目录里的 .taptap-play.json（兼容旧版 .xd-games.json）：记录游戏 ID、短码、所基于的线上快照和还在检查中的快照。推送、回退、取回成功后更新。 */
@@ -1624,8 +1872,8 @@ return { PROJECT_FILE, LEGACY_PROJECT_FILE, DEFAULT_IGNORE, projectPath, readPro
 // ---- tools/cli/.taptap-play-plugin-host.mjs
 const { devPlayHostScript } = __mod1_play_dev_host_mjs;
 const { normalizeOpenPlay } = __mod3_open_play_js;
-const { collectFiles, makeIgnore } = __mod7_files_mjs;
-const { readProject, DEFAULT_IGNORE } = __mod9_project_mjs;
+const { collectFiles, makeIgnore } = __mod9_files_mjs;
+const { readProject, DEFAULT_IGNORE } = __mod11_project_mjs;
 
 
 

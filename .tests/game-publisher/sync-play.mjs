@@ -17,10 +17,10 @@ const rename = s => s.replace(names, (id, _, i) => s[i-1]==="'" && s[i+id.length
 const commands=source.tools.filter(t=>t.name!=='open_studio');
 const workbenchActions=['status','sync','resolve_sync','apply','reply','recheck','shots','rollback','follow','unfollow','resolve'];
 const descriptions={
-  en:'Manage TapTap Play games and Play Studio. Pass action for workbench flows (status, sync, resolve_sync, apply, reply, recheck, shots, rollback, follow, unfollow, resolve). Pass command for full Play Studio (command=describe for schemas): wishes, project init, device previews, covers, checks, verification, publishing, stats, versions, playtests, reviews and fleet ops. Publishing is public; replies, rollbacks, follow schedules and admin actions require explicit intent.',
-  'zh-CN':'管理当前 TapTap Play 作品与 Play Studio。直接传 action 可操作多平台发行台流程（status 查版本与评审、sync/resolve_sync 同步、apply 申请推荐、reply/recheck 回复复核、shots 取截图、rollback 回退、follow/unfollow 跟进、resolve 核实）。传 command 可用完整 Play Studio（command=describe 查命令与参数），涵盖愿望立项、创建项目、多屏试玩、封面、检查、自检、发布、数据、评论、版本、测试链接与评审节点维护。发布即公开，回复、换版、回退、开关跟进与管理操作需作者明确要求。',
-  ja:'TapTap Play 作品管理と Play Studio。action でワークベンチ操作（status・sync・resolve_sync・apply・reply・recheck・shots・rollback・follow・unfollow・resolve）、command で Play Studio 全機能（command=describe で引数確認：企画、作成、端末プレビュー、カバー、テスト、公開、統計、バージョン、審査、フォロー、サーバー管理）。公開や返信、復元、自動化、管理操作は明示的な依頼時のみ。',
-  ko:'TapTap Play 작품 관리 및 Play Studio. action으로 워크벤치 작업(status, sync, resolve_sync, apply, reply, recheck, shots, rollback, follow, unfollow, resolve), command로 Play Studio 전체 기능(command=describe로 인자 확인: 소원, 생성, 기기 비교, 표지, 테스트, 공개, 통계, 버전, 심사, 추적, 서버 관리). 공개, 답글, 복원, 자동화 및 관리 작업은 명시적 요청 시에만 실행합니다.'
+  en:'Manage TapTap Play games and Play Studio. Pass action for workbench flows (status, sync, resolve_sync, apply, reply, recheck, shots, rollback, follow, unfollow, resolve). Pass command for full Play Studio (command=describe for schemas): wishes, project init, device previews, covers, checks, verification, publishing, stats, player comments, update notes, versions, playtests, reviews and review server status (admins). Publishing is public; replies, rollbacks and follow schedules require explicit intent.',
+  'zh-CN':'管理当前 TapTap Play 作品与 Play Studio。直接传 action 可操作多平台发行台流程（status 查版本与评审、sync/resolve_sync 同步、apply 申请推荐、reply/recheck 回复复核、shots 取截图、rollback 回退、follow/unfollow 跟进、resolve 核实）。传 command 可用完整 Play Studio（command=describe 查命令与参数），涵盖愿望立项、创建项目、多屏试玩、封面、检查、自检、发布、数据、查看和回复评论、更新公告、版本与测试链接，管理员可查审核服务器状态。发布即公开，回复、换版、回退和开关跟进需作者明确要求。',
+  ja:'TapTap Play 作品管理と Play Studio。action でワークベンチ操作（status・sync・resolve_sync・apply・reply・recheck・shots・rollback・follow・unfollow・resolve）、command で Play Studio 全機能（command=describe で引数確認：企画、作成、端末プレビュー、カバー、テスト、公開、統計、コメントへの返信、更新のお知らせ、バージョン、審査、フォロー、管理者向けの審査サーバー状態）。公開や返信、復元、自動化は明示的な依頼時のみ。',
+  ko:'TapTap Play 작품 관리 및 Play Studio. action으로 워크벤치 작업(status, sync, resolve_sync, apply, reply, recheck, shots, rollback, follow, unfollow, resolve), command로 Play Studio 전체 기능(command=describe로 인자 확인: 소원, 생성, 기기 비교, 표지, 테스트, 공개, 통계, 댓글 답글, 업데이트 소식, 버전, 심사, 추적, 관리자용 심사 서버 상태). 공개, 답글, 복원, 자동화는 명시적 요청 시에만 실행합니다.'
 };
 const schemas=Object.fromEntries(commands.map(t=>[t.name,{required:t.parameters.required||[],properties:Object.fromEntries(
   Object.entries(t.parameters.properties).map(([k,{title,description,...rest}])=>[k,rest])
@@ -72,7 +72,9 @@ export function sync(check = true) {
   g.node.lifecycle = source.node.lifecycle;
   delete g.node.idleTimeoutSeconds;
   g.cindy = {...g.cindy, ...source.cindy};
-  g.agent = {...g.agent, ...source.agent};
+  // The publisher also uses host tools Studio does not need, such as the browser.
+  const hostTools = [...new Set([...source.agent.hostTools, ...(g.agent?.hostTools || [])])];
+  g.agent = {...g.agent, ...source.agent, hostTools};
   g.notify = source.notify;
   g.manual = source.manual;
   delete g.mcpApps.ui.tools.play_open_studio;

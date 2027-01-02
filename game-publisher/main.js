@@ -2755,6 +2755,9 @@ const playSchemas = {
           "wishes_check",
           "wishes_link",
           "wishes_comment",
+          "comments_list",
+          "comments_reply",
+          "announce",
           "sdk",
           "hide",
           "show",
@@ -2881,6 +2884,15 @@ const playSchemas = {
       },
       "worksBefore": {
         "type": "string"
+      },
+      "commentId": {
+        "type": "string"
+      },
+      "includeReplied": {
+        "type": "boolean"
+      },
+      "notify": {
+        "type": "boolean"
       }
     }
   },
@@ -3178,12 +3190,50 @@ function card({ title, status, statusLabel, meta, live, callout = [], actions = 
 const CARD_GAP_MS = 1100;
 const cardSentAt = new Map(); // callId → 上次发出的时间
 const cardQueued = new Map(); // callId → { msg: 等着发的最新一版, sent: 发出后结束的 Promise, done }
-function sendCardNow(msg) {
+// 宿主给每次点击单独计忙，收到 done 才结束，没等到就要 3 分钟后才超时。一条 done 结束的是最早的一次，
+// 同一毫秒的两次还会一起结束，分不出是哪次。所以这张卡还有点击在处理时一律不发 done（包括后台刷新），
+// 都处理完后再用最后那版补发，差几次发几条：宁可晚 1 秒结束，也不在事情没做完时报空闲。
+const CLICK_BUSY_MS = 180000;
+// callId → { running: 处理中的点击数, active: 加上还在收尾补发的, open: 宿主还在等的各次点击的开始时间, due: 卡片自己标过 working 或有 done 没发出去,
+//   last: 之后发出的最新一版（进行中、已收起的不算）, rejected: 卡上正显示点击没执行的原因, holdUntil }
+const cardClicks = new Map();
+const cardStillBusy = clicks => clicks.running > 0 || Date.now() < clicks.holdUntil;
+function dropExpiredClicks(clicks) {
+  while (clicks.open.length && Date.now() - clicks.open[0] >= CLICK_BUSY_MS) clicks.open.shift();
+}
+// 要不要补发。拒绝的原因由宿主显示在卡上，一重画就没了，所以这时不补
+function needsSettle(clicks) {
+  if (!clicks?.last || clicks.rejected || cardStillBusy(clicks)) return false;
+  dropExpiredClicks(clicks);
+  return clicks.open.length > 0 || clicks.due;
+}
+// 写入请求没等到结果：后台可能还在写，分不出是哪张卡点的，正在处理点击的卡都不发 done，留给宿主超时结束
+function holdCardBusy() {
+  for (const clicks of cardClicks.values()) if (clicks.running) clicks.holdUntil = Date.now() + CLICK_BUSY_MS;
+}
+function sendCardNow(card) {
+  const clicks = cardClicks.get(card.callId);
+  const msg = { ...card };
+  if (clicks && cardStillBusy(clicks) && msg.state === 'done') {
+    delete msg.state;
+    clicks.due = true;
+  }
   if (cardSentAt.size > 200) for (const [id, at] of cardSentAt) if (Date.now() - at > CARD_GAP_MS) cardSentAt.delete(id);
   cardSentAt.set(msg.callId, Date.now());
+  if (clicks) {
+    clicks.last = msg.supersededBy || msg.state === 'working' ? null : msg;
+    clicks.rejected = false;
+    if (msg.state === 'working') clicks.due = true;
+    if (msg.state === 'done') {
+      dropExpiredClicks(clicks);
+      clicks.open.shift();
+      clicks.due = false;
+    }
+  }
   return cindy.send(msg).catch(() => {});
 }
-function sendCard(callId, c, extra = {}) {
+// settle：内容没变、只为补 done 的一版。轮到它发时又有新点击或拒绝原因，就不发了
+function sendCard(callId, c, extra = {}, settle = false) {
   const msg = { type: 'card-update', v: 2, callId, html: c.html, height: c.height, ...extra };
   const wait = (cardSentAt.get(callId) || 0) + CARD_GAP_MS - Date.now();
   const pending = cardQueued.get(callId);
@@ -3193,16 +3243,50 @@ function sendCard(callId, c, extra = {}) {
     if (pending) sent.then(pending.done);
     return sent;
   }
-  if (pending) { pending.msg = msg; return pending.sent; }
+  if (pending) { Object.assign(pending, { msg, settle }); return pending.sent; }
   let done;
-  const entry = { msg, sent: new Promise(r => { done = r; }), done };
+  const entry = { msg, settle, sent: new Promise(r => { done = r; }), done };
   cardQueued.set(callId, entry);
   setTimeout(() => {
     if (cardQueued.get(callId) !== entry) return;
     cardQueued.delete(callId);
+    if (entry.settle && !needsSettle(cardClicks.get(callId))) return done();
     sendCardNow(entry.msg).then(done);
   }, Math.max(wait, 0));
   return entry.sent;
+}
+
+// 还在收尾补发的不能删：记录没了，补发就停不下来
+function forgetSettledClicks() {
+  for (const [id, clicks] of cardClicks) {
+    dropExpiredClicks(clicks);
+    if (!clicks.active && !cardStillBusy(clicks) && !clicks.open.length) cardClicks.delete(id);
+  }
+}
+
+async function onCardAction(msg) {
+  const { callId } = msg;
+  forgetSettledClicks();
+  const clicks = cardClicks.get(callId) || { running: 0, active: 0, open: [], due: false, last: null, rejected: false, holdUntil: 0 };
+  cardClicks.set(callId, clicks);
+  clicks.active += 1;
+  clicks.running += 1;
+  clicks.open.push(Date.now());
+  clicks.rejected = false;
+  try {
+    try {
+      await handleCardAction(msg, () => { clicks.rejected = true; });
+    } finally {
+      clicks.running -= 1;
+    }
+    while (needsSettle(clicks)) {
+      const queued = cardQueued.get(callId);
+      await (queued ? queued.sent : sendCard(callId, clicks.last, { state: 'done' }, true));
+    }
+  } finally {
+    clicks.active -= 1;
+  }
+  forgetSettledClicks();
 }
 
 // 同一任务里每款游戏只留一张预览卡（作品卡见 placeGameCard）
@@ -4538,6 +4622,7 @@ async function nodeCall(method, params, callId, timeoutMs = 45000) {
   const previewOnly = params.action === 'rollback' && !params.confirm;
   const check = method === 'wish/confirm' ? 'wishes_check' : method === 'game/publish' ? 'list / status'
     : method === 'game/manage' && !previewOnly ? managedWriteChecks.get(params.action) : null;
+  const writes = check || method === 'game/cover' || params.action === 'sync';
   let resp;
   try {
     resp = await cindy.node.request({
@@ -4548,8 +4633,10 @@ async function nodeCall(method, params, callId, timeoutMs = 45000) {
       ...(long ? { maxTotalMs: Math.min(timeoutMs, 900000) } : {}),
     });
   } catch (err) {
+    if (writes && !callId) holdCardBusy();
     if (!check) throw err;
   }
+  if (writes && !callId && resp?.errorCode === 'TIMEOUT') holdCardBusy();
   if (resp?.ok && (!check || resp.result != null)) {
     if (params.sessionId && ['preview/start', 'game/cover', 'game/publish'].includes(method) && Array.isArray(resp.result?.coverUpdates)) {
       const { coverUpdates, ...result } = resp.result;
@@ -4598,8 +4685,8 @@ async function handleToolCall(msg) {
   const { callId, tool } = msg;
   const rawArgs = msg.args && typeof msg.args === 'object' ? msg.args : {};
   const { workdir, sessionId, readOnly } = readSessionContext(rawArgs);
-  const { session_context: _sc, wishChoice: _cardOnly, coverChoice: _coverOnly, interact: _cardLogin, creatorApproval: _cardTerms, ...args } = rawArgs;
-  if (readOnly && tool === 'manage_game' && ['wishes_link', 'wishes_comment'].includes(args.action)) {
+  const { session_context: _sc, wishChoice: _cardOnly, coverChoice: _coverOnly, interact: _cardLogin, comments: _cardComments, creatorApproval: _cardTerms, ...args } = rawArgs;
+  if (readOnly && tool === 'manage_game' && ['wishes_link', 'wishes_comment', 'comments_reply', 'announce'].includes(args.action)) {
     return replyResult(callId, false, { error: 'workdir_read_only', execution: 'not_executed' },
       W('只读任务不能发起公开操作。', 'Read-only sessions cannot request a public action.', '読み取り専用のため公開操作はできません。', '읽기 전용 세션에서는 공개 작업을 요청할 수 없어요.'));
   }
@@ -4843,6 +4930,9 @@ async function handleToolCall(msg) {
       if (['wishes_check', 'wishes_link', 'wishes_comment'].includes(args.action)) {
         return await manageWish(callId, args, { workdir, sessionId });
       }
+      if (['comments_list', 'comments_reply', 'announce'].includes(args.action)) {
+        return await manageComment(callId, args, { workdir, sessionId });
+      }
       // 立即上线没带 confirm：先查一次状态，能上线就出确认卡，作者在卡上点了才执行
       if (args.action === 'publish_now' && !args.confirm) {
         const s0 = await nodeCall('game/manage', { ...args, workdir, action: 'status' }, callId, 60000);
@@ -5018,6 +5108,107 @@ async function actOnWish(callId, st, actionId) {
   }));
 }
 
+// Player comments and update notes. The card shows the exact words, and only the creator's tap sends them.
+function commentOutcome(r) {
+  const cooldown = r.cooldownUntil && !Number.isNaN(Date.parse(r.cooldownUntil)) ? new Date(r.cooldownUntil).toLocaleString() : '';
+  switch (r.error) {
+    case 'comments_scope_required': case 'token_scope_required': case 'login_required': case 'token_invalid': case 'authorization_pending':
+      return W('请先授权查看、回复作品评论。授权不会发送内容。', 'Allow access to comments on your own games first. Signing in never posts.', '自分の作品のコメントへのアクセスを許可してください。許可だけで投稿されることはありません。', '내 게임의 댓글에 접근할 수 있게 먼저 허용해 주세요. 허용만으로 글이 올라가지는 않아요.');
+    case 'comment_invalid': return W('请写好要公开的文字，不要带特殊控制字符。', 'Write the text to post, without control characters.', '公開する文章を入力してください。制御文字は使えません。', '공개할 글을 적어 주세요. 제어 문자는 쓸 수 없어요.');
+    case 'comment_too_long': return W('最多 200 字，请改短后重新预览。', 'Keep it to 200 characters, then preview again.', '200 文字以内に短くしてから、もう一度プレビューしてください。', '200자 이내로 줄인 뒤 다시 미리 보세요.');
+    case 'comment_not_found': case 'not_found': return W('没找到这条评论，可能已删除。请重新查看评论列表。', 'Comment not found. It may have been deleted. List the comments again.', 'コメントが見つかりません。削除された可能性があります。一覧を確認し直してください。', '댓글을 찾을 수 없어요. 삭제됐을 수 있으니 목록을 다시 확인하세요.');
+    case 'comment_is_own': return W('这是作者自己的回复，请选玩家的评论。', 'This is your own reply. Choose a player’s comment.', '作者自身の返信です。プレイヤーのコメントを選んでください。', '제작자 본인의 답글이에요. 플레이어의 댓글을 선택하세요.');
+    case 'comment_not_yours': case 'no_game': case 'no_project': return W('请核对当前账号和作品，只能操作自己的作品。', 'Check the account and game. You can only act on your own games.', 'アカウントと作品を確認してください。自分の作品だけが対象です。', '계정과 게임을 확인하세요. 내 게임에서만 할 수 있어요.');
+    case 'comment_game_not_live': return W('作品上线后才能发更新公告。', 'Updates can be posted once the game is live.', '更新のお知らせは作品の公開後に投稿できます。', '업데이트 소식은 게임이 공개된 뒤에 올릴 수 있어요.');
+    case 'comment_changed': return W('评论、账号或作品有变化，未发送。请重新预览。', 'The comment, account or game changed. Nothing was sent. Preview again.', 'コメント、アカウント、作品のいずれかが変わったため送信していません。もう一度プレビューしてください。', '댓글이나 계정, 게임이 바뀌어 보내지 않았어요. 다시 미리 보세요.');
+    case 'no_bookmark_recipients': return W('还没有玩家收藏这款游戏，未发送。可以改为只发在游戏页。', 'No player has saved this game yet, so nothing was sent. You can post on the game page only.', 'この作品を保存したプレイヤーがまだいないため、送信していません。作品ページだけへの投稿もできます。', '아직 이 게임을 저장한 플레이어가 없어 보내지 않았어요. 게임 페이지에만 올릴 수 있어요.');
+    case 'update_notify_cooldown': return W('24 小时内已经通知过玩家，未发送。', 'Players were already notified in the last 24 hours. Nothing was sent.', '24 時間以内に通知済みのため、送信していません。', '최근 24시간 안에 이미 알림을 보내 이번에는 보내지 않았어요.')
+      + (cooldown ? ' ' + W(`${cooldown} 后可再次通知。`, `Next notice after ${cooldown}.`, `次の通知は ${cooldown} 以降に送れます。`, `${cooldown} 이후 다시 알릴 수 있어요.`) : '');
+    case 'duplicate_comment': return W('刚刚发过相同的内容，未重复发送。', 'The same text was just sent. Not repeated.', '同じ内容を送信したばかりのため、再送していません。', '방금 같은 내용을 보내서 다시 보내지 않았어요.');
+    case 'too_many_comments': return W('短时间内发送太多，请稍后再试。', 'Too many comments in a short time. Try again later.', '短時間の投稿が多すぎます。しばらくしてからお試しください。', '짧은 시간에 너무 많이 보냈어요. 잠시 후 다시 시도하세요.');
+    case 'permission_denied': return W('账号暂时无法公开发言。', 'This account cannot post publicly right now.', 'このアカウントでは現在投稿できません。', '현재 이 계정으로는 게시할 수 없어요.');
+    case 'comment_result_unknown': return W('没有收到结果。再点一次不会重复发送。', 'No result came back. Tapping again will not post twice.', '結果を受け取れませんでした。もう一度押しても二重に投稿されません。', '결과를 받지 못했어요. 다시 눌러도 두 번 올라가지 않아요.');
+    case 'comment_rejected': return W('平台没有接受这条内容，未发送。', 'The platform did not accept this text. Nothing was sent.', 'この内容は受け付けられず、送信されませんでした。', '플랫폼에서 이 내용을 받지 않아 보내지 않았어요.');
+    default: return W('没能读取评论，未发送任何内容。请稍后再试。', 'Could not read the comments. Nothing was sent. Try again later.', 'コメントを読み込めませんでした。何も送信していません。しばらくしてからお試しください。', '댓글을 불러오지 못했어요. 아무것도 보내지 않았으니 잠시 후 다시 시도하세요.');
+  }
+}
+
+function commentCard(st, { note, status = 'waiting', statusLabel, actions }) {
+  const { game, account, comment, message, notify } = st.view;
+  return card({
+    fullText: true,
+    title: (comment ? W('回复玩家', 'Reply to a player', 'プレイヤーに返信', '플레이어에게 답글') : W('更新公告', 'Update note', '更新のお知らせ', '업데이트 소식')) + ' · ' + game.title,
+    status, statusLabel: statusLabel || W('待确认', 'Review', '確認待ち', '확인 대기'),
+    meta: account.nickname + ' · ' + game.id,
+    callout: [
+      comment && W(`${comment.nickname}「${comment.body}」`, `${comment.nickname}: “${comment.body}”`, `${comment.nickname}「${comment.body}」`, `${comment.nickname} “${comment.body}”`),
+      comment ? W(`回复「${message}」`, `Reply: “${message}”`, `返信「${message}」`, `답글 “${message}”`) : W(`公告「${message}」`, `Note: “${message}”`, `お知らせ「${message}」`, `소식 “${message}”`),
+      !comment && (notify ? W('发在游戏页，并通知收藏了这款游戏的玩家。', 'Posts on the game page and notifies players who saved the game.', '作品ページに投稿し、作品を保存したプレイヤーに通知します。', '게임 페이지에 올리고 이 게임을 저장한 플레이어에게 알려요.')
+        : W('只发在游戏页，不通知玩家。', 'Posts on the game page without notifying players.', '作品ページだけに投稿し、通知は送りません。', '게임 페이지에만 올리고 알림은 보내지 않아요.')),
+    ],
+    note, actions: [game.url && linkBtn(game.url, W('游戏页', 'Game page', '作品ページ', '게임 페이지')), ...(actions || [])],
+  });
+}
+
+const commentButtons = st => [
+  btn('comment_abort', wishCancel()),
+  btn('comment_approve', st.view.comment ? W('公开回复', 'Post reply', '公開返信する', '공개 답글 게시') : W('发布公告', 'Post note', 'お知らせを投稿', '소식 게시'),
+    { primary: true, pending: W('正在发送…', 'Sending…', '送信中…', '보내는 중…') }),
+];
+
+async function manageComment(callId, args, base) {
+  const { approval, ...r } = await nodeCall('game/manage', { ...args, workdir: base.workdir }, callId, 56000);
+  if (!r.ok) {
+    const message = commentOutcome(r);
+    if (['comments_scope_required', 'token_scope_required', 'login_required', 'token_invalid', 'authorization_pending'].includes(r.error)) {
+      cardState.set(callId, { kind: 'comment-access', ...base, server: args.server });
+      await sendCard(callId, card({ title: 'TapTap Play', callout: [message], actions: [
+        btn('comment_abort', wishCancel()), btn('comment_authorize', W('授权评论', 'Allow comments', 'コメントを許可', '댓글 권한 허용'), { primary: true })] }));
+    }
+    return replyResult(callId, false, r, message);
+  }
+  if (args.action === 'comments_list') return replyResult(callId, true, r);
+  const st = { kind: 'comment-action', ...base, approval, view: { game: r.game, account: r.account, comment: r.comment, message: r.message, notify: r.notify } };
+  cardState.set(callId, st);
+  await sendCard(callId, commentCard(st, { note: W('要改文案，先取消再重新预览。', 'To edit, cancel and preview again.', '編集するにはキャンセルして再度プレビューしてください。', '수정하려면 취소 후 다시 미리 보세요.'), actions: commentButtons(st) }));
+  return replyResult(callId, true, { ...r, pending: 'author_confirm' },
+    W('等待作者点卡确认，尚未发送。', 'Waiting for the creator to approve the card. Nothing sent.', '作者のカード確認待ちです。まだ送信していません。', '제작자의 카드 확인을 기다리고 있어요. 아직 보내지 않았어요.'));
+}
+
+async function actOnComment(callId, st, actionId) {
+  if (actionId !== 'comment_abort' && actionId !== (st.kind === 'comment-access' ? 'comment_authorize' : 'comment_approve')) return;
+  const kind = st.kind;
+  // Consume the click before any await, so two taps cannot send twice.
+  st.kind = 'comment-consumed';
+  cardState.delete(callId);
+  if (actionId === 'comment_abort') return sendCard(callId, card({ title: W('已取消，未发送', 'Cancelled. Nothing sent.', 'キャンセルしました。未送信です。', '취소했어요. 전송하지 않았어요.') }));
+  if (actionId === 'comment_authorize') {
+    const data = await nodeCall('game/manage', { workdir: st.workdir, action: 'login', server: st.server, comments: true }, undefined, 25000);
+    if (!data.verifyUrl) return sendCard(callId, card({ title: 'TapTap Play', callout: [commentOutcome(data)] }));
+    cardState.set(callId, { ...st, kind: 'auth', retryTool: 'comment', args: { server: st.server }, data });
+    return sendCard(callId, renderAuthCard(data, null, '', false));
+  }
+  let r;
+  try {
+    r = await nodeCall('comment/confirm', { approval: st.approval, ...(st.afterUnknown ? { afterUnknown: true } : {}) }, undefined, 115000);
+  } catch {
+    // The host lost the worker: the post may have gone through. Keep the approval for a safe retry.
+    r = { ok: false, error: 'comment_result_unknown', execution: 'unknown' };
+  }
+  if (r.ok) {
+    return sendCard(callId, commentCard(st, { status: 'success',
+      statusLabel: r.pending || r.notifyPending ? W('已发送，审核后公开', 'Sent, public after review', '送信済み・審査後に公開', '보냈어요 · 검토 후 공개') : W('已发送', 'Sent', '送信済み', '보냈어요'),
+      note: r.notifiedCount ? W(`已通知 ${r.notifiedCount} 位玩家。`, `Notified ${r.notifiedCount} players.`, `${r.notifiedCount} 人に通知しました。`, `플레이어 ${r.notifiedCount}명에게 알렸어요.`) : '' }));
+  }
+  if (r.execution === 'unknown') {
+    st.kind = kind;
+    st.afterUnknown = true;
+    cardState.set(callId, st);
+    return sendCard(callId, commentCard(st, { statusLabel: W('结果未知', 'Outcome unknown', '結果不明', '결과 미확인'), note: commentOutcome(r), actions: commentButtons(st) }));
+  }
+  return sendCard(callId, commentCard(st, { status: 'failure', statusLabel: W('未发送', 'Not sent', '未送信', '보내지 않음'), note: commentOutcome(r) }));
+}
+
 async function showWishChoice(callId, r, base) {
   const { id, confirm, canSkip, linked, live, message } = r.wishConfirmation;
   const reply = live
@@ -5139,7 +5330,7 @@ async function runSyncAndPublish(callId, st, sessionId, gameDir) {
       status: 'running',
       statusLabel: W('正在同步', 'Syncing', '同期中', '동기화 중'),
       meta: W('正在拉取线上优化并三方合并本地改动…', 'Pulling remote optimization and 3-way merging local edits…', 'オンラインの最適化を取得してローカル変更とマージしています…', '온라인 최적화를 가져와 로컬 변경과 병합하고 있어요…'),
-    }));
+    }), { state: 'working' });
     if (cardState.get(callId) !== st || !activeSyncs.has(callId)) return;
     let synced;
     try {
@@ -5220,7 +5411,7 @@ async function runSyncAndPublish(callId, st, sessionId, gameDir) {
       status: 'running',
       statusLabel: W('正在发布', 'Publishing', '公開中', '게시 중'),
       meta: W('已无损合并线上优化，正在上传并等平台检查…', 'Merged remote changes cleanly; uploading and waiting for platform checks…', 'オンライン変更をマージしました。アップロードして検査を待っています…', '온라인 변경을 병합했어요. 업로드 후 플랫폼 검사를 기다리고 있어요…'),
-    }));
+    }), { state: 'working' });
     if (cardState.get(callId) !== st || st.kind !== 'publishing') return;
     activeSyncs.delete(callId);
     await continuePublish(callId, st, sessionId, W('已同步线上版本', 'Synced remote changes', 'オンライン版を同期しました', '온라인 버전을 동기화했어요'));
@@ -5229,12 +5420,15 @@ async function runSyncAndPublish(callId, st, sessionId, gameDir) {
   }
 }
 
-async function handleCardAction(msg) {
+async function handleCardAction(msg, onRejected) {
   const { callId, actionId, sessionId, mobilePageId } = msg;
   // 新版宿主带 clickId：按它答复，按钮的「处理中」状态才会结束；旧宿主没有 clickId，不用答复
-  const ack = (status, note) => (msg.clickId
-    ? cindy.send({ type: 'card-action-ack', clickId: msg.clickId, status, ...(note ? { note } : {}) }).catch(() => {})
-    : Promise.resolve());
+  const ack = (status, note) => {
+    if (status === 'rejected') onRejected();
+    return msg.clickId
+      ? cindy.send({ type: 'card-action-ack', clickId: msg.clickId, status, ...(note ? { note } : {}) }).catch(() => {})
+      : Promise.resolve();
+  };
   let st = cardState.get(callId) || await cardState.load(callId);
   if (!st) {
     // 卡片状态没了（比如旧版插件的跟进卡）：按跟进记录里的卡片找回这款游戏
@@ -5254,7 +5448,7 @@ async function handleCardAction(msg) {
     await ack('rejected', L('这张卡找不到原来的游戏，请重新打开对应游戏再操作。', 'The original game for this card could not be found. Reopen the intended game and try again.'));
     return;
   }
-  if ((st.kind === 'wish-action' || st.kind === 'wish-access') && st.sessionId && sessionId && st.sessionId !== sessionId) {
+  if (['wish-action', 'wish-access', 'comment-action', 'comment-access'].includes(st.kind) && st.sessionId && sessionId && st.sessionId !== sessionId) {
     return ack('rejected', W('请在原会话中确认。', 'Confirm in the original session.', '元の会話で確認してください。', '원래 대화에서 확인하세요.'));
   }
   if (st.kind === 'write-unconfirmed') {
@@ -5292,6 +5486,7 @@ async function handleCardAction(msg) {
       return await continuePublish(callId, st, sessionId, '', approval);
     }
     if (st.kind === 'wish-action' || st.kind === 'wish-access') return await actOnWish(callId, st, actionId);
+    if (st.kind === 'comment-action' || st.kind === 'comment-access') return await actOnComment(callId, st, actionId);
     if (st.kind === 'wish') {
       if (actionId === 'wish_cancel') {
         st.kind = 'cancelled';
@@ -5311,15 +5506,15 @@ async function handleCardAction(msg) {
         const url = new URL(preview.studioUrl);
         url.searchParams.set('tab', 'look');
         const opened = await openSidebar(url.href, sessionId, { origins: preview.studioOrigins, mobilePageId });
-        if (!opened?.ok && cardState.get(callId) === st && st.kind === 'publish-cover') {
-          const note = previewFailure(opened) || (mobilePageId ? studioOnComputer() : L('没能打开右侧栏，再点一次。', 'Could not open the sidebar. Try again.'));
+        if (cardState.get(callId) === st && st.kind === 'publish-cover') {
+          const note = opened?.ok ? '' : previewFailure(opened) || (mobilePageId ? studioOnComputer() : L('没能打开右侧栏，再点一次。', 'Could not open the sidebar. Try again.'));
           await sendCard(callId, renderCoverChoice(st.data, st.args, note));
         }
         return;
       }
       const use = st.data.draft && actionId === 'cover_use:' + st.data.version;
       const keep = st.data.current && actionId === 'cover_keep:' + st.data.version;
-      if (!use && !keep && actionId !== 'cover_cancel') return;
+      if (!use && !keep && actionId !== 'cover_cancel') return sendCard(callId, renderCoverChoice(st.data, st.args));
       st.kind = 'publishing';
       cardState.set(callId, st);
       const stop = note => {
@@ -5457,13 +5652,16 @@ async function handleCardAction(msg) {
       }
       if (who.ok && st.retryTool === 'publish') {
         const name = who.user?.nickname || L('已登录账号', 'Your account');
-        await sendCard(callId, card({ title: L('TapTap Play 账号', 'TapTap Play account'), status: 'running', statusLabel: L('正在发布', 'Publishing'), meta: L(`账号 ${name} 已连接，正在上传并等平台检查…`, `${name} connected; uploading and waiting for platform checks…`) }));
+        await sendCard(callId, card({ title: L('TapTap Play 账号', 'TapTap Play account'), status: 'running', statusLabel: L('正在发布', 'Publishing'), meta: L(`账号 ${name} 已连接，正在上传并等平台检查…`, `${name} connected; uploading and waiting for platform checks…`) }), { state: 'working' });
         await continuePublish(callId, st, sessionId, L(`账号 ${name} 已连接`, `${name} connected`));
         return;
       }
       if (who.ok) {
         const name = who.user?.nickname || L('已登录账号', 'Your account');
         cardState.delete(callId);
+        if (st.retryTool === 'comment') {
+          return sendCard(callId, renderAuthCard(st.data, null, W('已授权，让 AI 继续即可。尚未发送任何内容。', 'Access granted. Ask the AI to continue. Nothing was sent.', '許可しました。AI に続きを依頼してください。まだ何も送信していません。', '권한을 허용했어요. AI에게 계속하라고 하세요. 아직 아무것도 보내지 않았어요.'), true));
+        }
         if (st.retryTool === 'wish') {
           return sendCard(callId, renderAuthCard(st.data, null, W('请重新查验并预览。尚未关联或发帖。', 'Check and preview again. No link or post was made.', 'もう一度確認してプレビューしてください。関連付けも投稿も行っていません。', '다시 확인하고 미리 보세요. 아직 연결하거나 게시하지 않았어요.'), true));
         }
@@ -5585,7 +5783,11 @@ async function handleCardAction(msg) {
         const { o } = gameView({ pub: st.data, pubAt: st.pubAt, gate: cur.gate });
         const apply = id.startsWith('release:apply:');
         if (!gameId || !gameDir || st.ui.pending || cardState.get(callId) !== st || o.phase !== 'test_ready' ||
-            (apply && (!o.canReleaseAndApply || o.recommended || o.recommendationPaused)) || id !== releaseAction(o, apply)) return;
+            (apply && (!o.canReleaseAndApply || o.recommended || o.recommendationPaused)) || id !== releaseAction(o, apply)) {
+          // 卡上的版本已经换掉：重画成现在的状态。正在提交或已换成新卡时由那一次来画
+          if (!st.ui.pending && cardState.get(callId) === st) await showGameCard(callId, st);
+          return;
+        }
         st.ui.pending = L('正在提交…', 'Submitting…');
         const request = { workdir: st.workdir, dir: st.data?.gameDir || gameDir, server: st.args?.server || rec?.server,
           action: 'release', snapshot: o.snapshot, submitForReview: apply, expected: expectedRelease(gameId, o, apply) };
@@ -5679,7 +5881,7 @@ const dispatch = async function (msg) {
     return;
   }
   if (msg.type === 'event' && msg.name === 'card-action') {
-    await handleCardAction(msg);
+    await onCardAction(msg);
     return;
   }
   if (msg.type === 'tool-call') {

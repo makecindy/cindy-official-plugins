@@ -121,6 +121,9 @@ const consentState = { ...base, kind: 'terms-consent', args: publicArgs, data: {
 const wishState = { ...base, kind: 'wish', args: publicArgs, data: { gameDir: '/w/game', id: '7', confirm: 'c', canSkip: true } };
 const wishAction = { ...base, kind: 'wish-action', approval: 'ok', wishId: '7', wishUrl: 'https://play.example.test/wish/7' };
 const wishAccess = { ...base, kind: 'wish-access' };
+const commentAction = { ...base, kind: 'comment-action', approval: 'ok', view: { game: { id: 'u-abcdefghjk', title: 'T' }, account: { id: '1', nickname: 'A' },
+  comment: { id: '5', nickname: 'P', body: 'hi' }, message: 'hello' } };
+const commentAccess = { ...base, kind: 'comment-access' };
 const staleBase = { ...base, kind: 'stale-base', args: publicArgs, data: { gameDir: '/w/game' } };
 const rollback = { ...base, kind: 'rollback', data: { dir: '/w/game', effect: { to: SNAP, outcome: 'ok' } } };
 const gameState = { ...base, kind: 'game', gameId: 'u-1234567890', gameDir: '/w/game', ui: {},
@@ -174,6 +177,11 @@ const CASES = [
   ['愿望回复：已核实', wishAction, 'wish_approve', { 'wish/confirm': { ok: true, verified: true, replyId: '9' } }],
   ['愿望授权：打开授权页', wishAccess, 'wish_authorize', { 'game/manage': { verifyUrl: 'https://play.example.test/verify' } }],
   ['愿望授权：失败', wishAccess, 'wish_authorize', { 'game/manage': { error: 'login_required' } }],
+  ['回复评论：取消', commentAction, 'comment_abort', {}],
+  ['回复评论：已发送', commentAction, 'comment_approve', { 'comment/confirm': { ok: true, execution: 'executed', id: '9' } }],
+  ['回复评论：结果未知', commentAction, 'comment_approve', { 'comment/confirm': { ok: false, execution: 'unknown', error: 'comment_result_unknown' } }],
+  ['回复评论：未发送', commentAction, 'comment_approve', { 'comment/confirm': { ok: false, execution: 'not_executed', error: 'comment_changed' } }],
+  ['评论授权：打开授权页', commentAccess, 'comment_authorize', { 'game/manage': { verifyUrl: 'https://play.example.test/verify' } }],
   ['先同步：暂不发布', staleBase, 'sync_cancel', {}],
   ['先同步：没有公开授权', { ...staleBase, args: { dir: '/w/game' } }, 'sync_and_publish', {}],
   ['先同步：有冲突', staleBase, 'sync_and_publish', { 'game/manage': { ok: false, error: 'local_changes', files: ['a.js'] } }],

@@ -57,7 +57,8 @@ test('Play Studio exposes every official command, every action, and the same sid
   assert.ok(manifest.mcpApps.host.contributions.some(x=>x.position==='workdir.menu'&&x.arguments.playStudio));
   assert.ok(manifest.tools.length<=16);
   assert.ok(manifest.agent.hostTools.includes('scheduler'));
-  assert.match(vm.runInContext("playStudio.dispatch.toString()",h.context),/handleCardAction/);
+  assert.ok(manifest.agent.hostTools.includes('browser'),'Xiaohongshu stats read through the connected browser');
+  assert.match(vm.runInContext("playStudio.dispatch.toString()",h.context),/onCardAction/);
   assert.ok(source.includes('游戏发行台插件（game-publisher）的 manage_play(command=manage_game)'));
 });
 
@@ -73,7 +74,7 @@ test('Play cannot use an app-only command, untrusted fields, a different command
     {command:'manage_game',action:'guide',gameKey:'abc'},{action:'claim'},{}
   ])assert.equal((await h.call(args)).ok,false,JSON.stringify(args));
   h.session.workdir_is_read_only=true;
-  for(const args of [{command:'publish_game',public:true},{command:'set_cover',action:'apply'},{command:'manage_game',action:'wishes_comment'},{command:'review_fleet',action:'restart'}]){
+  for(const args of [{command:'publish_game',public:true},{command:'set_cover',action:'apply'},{command:'manage_game',action:'wishes_comment'},{command:'manage_game',action:'comments_reply'},{command:'manage_game',action:'announce'},{command:'review_fleet',action:'restart'}]){
     const response=await h.call(args);
     assert.equal(response.ok && response.result?.ok!==false,false,JSON.stringify(args));
   }

@@ -3048,7 +3048,7 @@ test('binary-dependencies 使用合规 vendor/playwright-core 路径且内置 ta
     assert.match(target,/^vendor\/playwright-core\//);
   }
   const cliSrc=fs.readFileSync(path.join(root,'worker/play/taptap-play.mjs'),'utf8');
-  assert.match(cliSrc,/SDK_VERSION\s*=\s*['"]1\.9\.0['"]/);
+  assert.match(cliSrc,/SDK_VERSION\s*=\s*['"]1\.10\.0['"]/);
   const toolsMod=require('../../game-publisher/worker/tools.cjs');
   const res=await toolsMod.run(
     {command:process.execPath,prefix:[]},

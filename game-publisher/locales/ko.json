@@ -52,7 +52,7 @@
       "description": "카드에서 다시 촬영, 원본 복사, 자료 열기, 인증, 내보내기, itch.io 업로드 확인 또는 결과 검증을 진행합니다."
     },
     "manage_play": {
-      "description": "TapTap Play 작품 관리 및 Play Studio. action으로 워크벤치 작업(status, sync, resolve_sync, apply, reply, recheck, shots, rollback, follow, unfollow, resolve), command로 Play Studio 전체 기능(command=describe로 인자 확인: 소원, 생성, 기기 비교, 표지, 테스트, 공개, 통계, 버전, 심사, 추적, 서버 관리). 공개, 답글, 복원, 자동화 및 관리 작업은 명시적 요청 시에만 실행합니다."
+      "description": "TapTap Play 작품 관리 및 Play Studio. action으로 워크벤치 작업(status, sync, resolve_sync, apply, reply, recheck, shots, rollback, follow, unfollow, resolve), command로 Play Studio 전체 기능(command=describe로 인자 확인: 소원, 생성, 기기 비교, 표지, 테스트, 공개, 통계, 댓글 답글, 업데이트 소식, 버전, 심사, 추적, 관리자용 심사 서버 상태). 공개, 답글, 복원, 자동화는 명시적 요청 시에만 실행합니다."
     }
   }
 }

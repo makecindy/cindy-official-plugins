@@ -9,7 +9,7 @@
 - `preview_game` 用 `view:"wall"` 多屏对照。需要重新打开侧栏时传 `openBrowser:true`。手机试玩走预览卡，停止用 `stop_preview`。封面用 `set_cover` 的 `status`、`draft`、`apply`、`discard` 或 `set`，作品内图片传相对路径，聊天附件走工具顶层 `attachments`。
 - `check_game` 官方静态检查，`verify_game` 本机正式自检。原生项目用 `command:"publish_game"`，仅在明确同意公开后传 `public:true`。授权、协议、封面、愿望、同步、回退由原卡片继续。避免重复调用多平台发布工具。
 - `command:"manage_game"` 提供 `guide`、`overview`、`brief`、`sdk`、`history`、`diff`、`playtest`、`rollback`、`recommend_*`、`follow_*` 等操作。先看状态再操作。回退先预览，等作者点卡片。申请推荐、答复、换版复测、撤回、修改跟进设置都要作者明确要求。自动修复仅保留在本地。
-- `game_stats` 支持按作品名、编号、终端及时间查看数据、评论。评审节点维护仅对管理员开放，用 `review_fleet`，先读 `review-fleet` 手册，作品推荐请走 `manage_game`。
+- `game_stats` 支持按作品名、编号、终端及时间查看数据、评论。回复评论和发更新公告用 `manage_game` 的 `comments_list`、`comments_reply`、`announce`，作者点卡后才会公开。审核服务器状态仅管理员可查，用 `review_fleet`，先读 `review-fleet` 手册。
 - 选定项目目录后可在工作目录菜单打开 Play Studio。详细卡片与授权说明见本插件 `studio` 手册。
 
 ## 官方工具与登录（开箱即用）

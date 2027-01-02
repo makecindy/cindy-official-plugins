@@ -793,7 +793,7 @@ function writeSave(val) {
   }
 }
 
-// 与平台外壳 app.js 的 SAFE / SAFE_PLAY 一致：看的时候右边让右侧栏 60 px，手机上接手后右侧栏收进底栏
+// 与平台外壳 app.js 的 SAFE / SAFE_PLAY 一致：看的时候右边让右侧栏 60 px；接手后若 SAFE_PLAY.bottom 为 0 则收起底部与互动元素（keepRail 时保留）
 function calcSafe() {
   const s = (mode === 'human' && !BOOT.keepRail) ? BOOT.SAFE_PLAY : BOOT.SAFE_WATCH;
   return { top: s.top, bottom: s.bottom, right: s.right };
@@ -805,7 +805,7 @@ function renderSafeOverlay() {
   const s = calcSafe();
   safeOverlay.innerHTML =
     '<div class="sf t" style="top:0;left:0;right:0;height:' + s.top + 'px"><em>top ' + s.top + '</em></div>' +
-    '<div class="sf b" style="bottom:0;left:0;right:0;height:' + s.bottom + 'px"><em>bottom ' + s.bottom + '</em></div>' +
+    (s.bottom > 0 ? '<div class="sf b" style="bottom:0;left:0;right:0;height:' + s.bottom + 'px"><em>bottom ' + s.bottom + '</em></div>' : '') +
     (s.right > 0 ? '<div class="sf r" style="top:' + s.top + 'px;bottom:' + s.bottom + 'px;right:0;width:' + s.right + 'px">' + (s.right >= 24 ? '<em>right ' + s.right + '</em>' : '') + '</div>' : '');
 }
 
@@ -837,17 +837,20 @@ function sendInit() {
 
 function syncChrome() {
   const isHuman = mode === 'human';
+  const safe = calcSafe();
+  const hideBottomChrome = isHuman && !BOOT.keepRail && !(safe.bottom > 0);
   document.getElementById('modeText').textContent = !loaded ? '待开始' : (isHuman ? '真人游玩' : 'AI 演示');
   modeBadge.classList.toggle('human', isHuman);
   tapCover.classList.toggle('hidden', isHuman || !loaded);
   exitBtn.hidden = !isHuman;
   takeBtn.hidden = isHuman;
-  socialRail.hidden = !showRail;
-  document.getElementById('stage').classList.toggle('playing', isHuman);
+  botBar.hidden = hideBottomChrome;
+  socialRail.hidden = !showRail || hideBottomChrome;
+  document.getElementById('stage').classList.toggle('playing', isHuman && !BOOT.keepRail);
   muteBtn.innerHTML = muted ? ICON_MUTE : ICON_VOL;
   renderSafeOverlay();
-  postGame({ type: 'safe', safe: calcSafe() });
-  emitStudio('chrome', { mode, running, muted, locale, safe: calcSafe(), showRail, showSafe });
+  postGame({ type: 'safe', safe });
+  emitStudio('chrome', { mode, running, muted, locale, safe, showRail, showSafe });
 }
 
 function enterHuman(fromTap) {
