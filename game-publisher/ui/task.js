@@ -339,12 +339,13 @@ function go(tab, patch = {}, fromCard = false) {
     patch.source ??= view.tab==='publish'?view.platform:view.tab==='check'&&view.checkVariant!=='original'?view.checkVariant:view.variant;
     if (patch.source !== view.source) patch.metric = 'impressions';
   }
-  if(tab==='versions'&&view.tab!=='versions')patch.versionPlatform=view.tab==='publish'?view.platform:view.tab==='check'?view.checkVariant:view.variant;
+  if(tab==='versions'&&view.tab!=='versions')patch.versionPlatform??=view.tab==='publish'?view.platform:view.tab==='check'?view.checkVariant:view.variant;
   if (tab === 'play' && patch.variant) selectTrialPlatform(patch.variant);
 
   const moved = view.tab !== tab;
-  if(moved&&view.tab==='check'){checkRun+=1;checking=false;}
-  if(moved&&tab==='check'&&checked?.id!==(patch.checkVariant||view.checkVariant))checked=null;
+  const changedCheck = tab === 'check' && patch.checkVariant && patch.checkVariant !== view.checkVariant;
+  if((moved || changedCheck) && view.tab==='check'){checkRun+=1;checking=false;}
+  if((moved || changedCheck) && tab==='check' && checked?.id!==(patch.checkVariant||view.checkVariant))checked=null;
   Object.assign(view, { tab, gamesOpen: false }, patch);
   if (moved) { if(tab === 'versions') liveVersions = null; if(tab === 'versions' || tab === 'publish') { douyinCloud = null; bilibiliCloud = null; } checked = tab === 'check' ? checked : null; }
   render(moved);
@@ -360,8 +361,24 @@ addEventListener('keydown', (e) => {
 });
 
 let lastTrial;
+let lastReleaseSettings;
 channel.onmessage = ({ data }) => {
+  if (data?.session === session && data.type === 'releaseSettings') {
+    channel.postMessage({type:'releaseSettingsAck',session,nonce:data.nonce});
+    if (lastReleaseSettings === data.nonce) return;
+    lastTrial = null;
+    lastReleaseSettings = data.nonce;
+    load().then(() => {
+      if (lastReleaseSettings === data.nonce && data.gameKey === state?.game?.key && state.platforms.some(p=>p.id===data.platform)) {
+        if (data.destination === 'versions') go('versions',{versionPlatform:data.platform},true);
+        else if (data.destination === 'check') go('check',{checkVariant:data.platform},true);
+        else go('publish',{platform:data.platform},true);
+      }
+    });
+    return;
+  }
   if (data?.session === session && data.type === 'trial') {
+    lastReleaseSettings = null;
     channel.postMessage({type:'trialAck',session,nonce:data.nonce});
     if(lastTrial===data.nonce)return;
     lastTrial=data.nonce;
@@ -369,6 +386,7 @@ channel.onmessage = ({ data }) => {
   }
   if (data?.session === session && data.type === 'trialMirror' && data.gameKey && data.gameKey===state?.game?.key) {
     if (!state.variants.some(v=>v.id===data.variant)) return;
+    lastReleaseSettings=null;
     lastTrial=null;
     const device=data.wall?'all':view.device==='all'?trialPrefs.last||'phone':view.device;
     if (view.variant===data.variant && view.device===device && !trialPrefs.compare) return;

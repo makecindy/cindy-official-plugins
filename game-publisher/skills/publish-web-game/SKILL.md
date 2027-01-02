@@ -36,7 +36,7 @@ description: 当用户说要把网页游戏上架、发布、迁移或适配到 
 4. **直接发布或按需打包**：
    - 明确要上传、预览、提审或发布时直接调用 `publish_game({ platform, ... })`（内部自动打包预检；缺工具、需升级、未登录、白名单/条款未确认或结果未知时发交互卡片，`awaiting_user` 绝非已上传）：
      - **B 站**：先 `step: "preview"` 再 `step: "submit"`；`step: "status"` 查云端作品列表、审核回执、通知与绑定视频并展示卡片。
-     - **TapTap Play**：先提醒无草稿、发布即公开，再 `step: "publish"`（推荐评审传 `submitForReview: true`）；查官方指南用 `check_game({ platform: "taptap", guideTopic })`。
+     - **TapTap Play** 无草稿，发布即公开。作者明确同意公开本版才传 `step: "publish", public: true`，另要求推荐才加 `submitForReview: true`。指南用 `check_game({ platform: "taptap", guideTopic })`。
      - **小红书**：直接 `publish_game({ platform: "xiaohongshu" })` 在对话打开卡片（不先开工作台）；查进度传 `step: "status"`；仅传包传 `step: "upload"`；Windows 遇 `fchmod` 报错可在卡片内一键导出合规 ZIP。
      - **抖音小站**：支持 `target: "mobile" | "pc" | "both"`（PC 需 16:9 `pc_cover`、不支持 Godot）。先 `step: "upload"`，再 `step: "status"` 看云端进度与**真机预览二维码**；若首屏审核待续或截图异常，调 `step: "style-check"` 复检（无需重传），验收后再 `step: "publish"`（提醒仅可投稿一次不可覆盖）。未装 CLI/未登录/未开通自动导出合规 ZIP 并附卡片。
      - **itch.io**：按[网页试玩和首发说明](references/itch.md)验证桌面嵌入、全屏、自动运行和手机点击启动。新作生成英文 listing。调用 `publish_game({ platform: "itch" })` 在对话打开发布卡片由用户核对项目与频道后上传（不自动上传）；只读查频道进度传 `step: "status"`。

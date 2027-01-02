@@ -10,7 +10,7 @@
       "description": "Open the Game Publishing Studio workbench in the right sidebar to playtest, inspect, or publish a web game. Pass dir for a game folder, sample for the built-in demo, or preview to jump directly to a platform preview."
     },
     "get_publish_status": {
-      "description": "Read-only overview of readiness, live CLI/login status, bound materials, offline ZIP fallback, and publishing state across Bilibili, TapTap Play, Xiaohongshu, Douyin Xiaozhan, and itch.io HTML5. Pass platform to query a single platform faster."
+      "description": "Read publishing readiness, login status, materials, and progress for the current game. Pass platform for one destination. When the user asks for the chat release card in a writable task, pass showCard:true."
     },
     "check_game": {
       "description": "Static inspection of game files, package budgets, and platform rules (read-only). Pass guideTopic on taptap to read bundled official guides offline. Use verify_runtime for live runtime smoke checks."
@@ -37,7 +37,7 @@
       "description": "Export a local compliant ZIP package for Bilibili, Xiaohongshu, or Douyin Xiaozhan directly in chat without uploading. Also supports itch.io HTML5."
     },
     "publish_game": {
-      "description": "Publish to Bilibili, TapTap Play (with optional submitForReview), Xiaohongshu, Douyin (supporting target=mobile/pc/both and step=style-check), or itch.io. Returns structured guidance and interactive chat cards when a CLI is missing/outdated, sign-in/access/terms are pending, or a write result is uncertain (awaiting_user is not a receipt). step=status supports read-only tracking on all 5 platforms (Douyin cloud progress/QR, Bilibili works/review-info/notifications/videos, TapTap live status, Xiaohongshu/itch cards). Xiaohongshu uses an inline card for consent, QR login, preview, and submission (explicit upload only uploads). For new itch.io projects, compose an English listing (title, slug, shortDescription, description) from check_game listingBrief; the card generates local artwork and confirms project/channel before butler upload (upload does not confirm public visibility)."
+      "description": "Publish to Bilibili, TapTap Play (set public: true only with explicit consent to publish this version immediately, opt in to submitForReview separately), Xiaohongshu, Douyin (supporting target=mobile/pc/both and step=style-check), or itch.io. Returns structured guidance and interactive chat cards when a CLI is missing/outdated, sign-in/access/terms are pending, or a write result is uncertain (awaiting_user is not a receipt). step=status supports read-only tracking on all 5 platforms (Douyin cloud progress/QR, Bilibili works/review-info/notifications/videos, TapTap live status, Xiaohongshu/itch cards). Xiaohongshu uses an inline card for consent, QR login, preview, and submission (explicit upload only uploads). For new itch.io projects, compose an English listing (title, slug, shortDescription, description) from check_game listingBrief; the card generates local artwork and confirms project/channel before butler upload (upload does not confirm public visibility)."
     },
     "red_session_read": {
       "description": "Read the current project’s Xiaohongshu sign-in, listings, artwork and review status in the publishing card."

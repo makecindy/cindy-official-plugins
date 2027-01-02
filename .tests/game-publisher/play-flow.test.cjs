@@ -57,7 +57,16 @@ function setup(t) {
 
 test('Play 分开展示线上、社区、评审，队列和讨论只属于当前轮',async t=>{
   const e=setup(t);
+  e.st.game.url='https://example.test/play/game-1';
+  e.st.game.status='live';
   const r=await e.status();
+  assert.equal(r.url,e.st.game.url);
+  assert.equal(r.visibility,'live');
+  e.st.game.status='hidden';
+  assert.equal((await e.status()).url,null);
+  e.st.game.status='live';
+  e.st.game.url='https://user@example.test/game';
+  assert.equal((await e.status()).url,null);
   assert.deepEqual([r.live,r.community,r.reviewSnapshot,r.position,r.round,r.stage],[live,community,submitted,7,2,'needs_changes']);
   assert.ok(r.canApply && r.issues[0].canReply && r.issues[0].canRecheck);
   e.round.snapshot=old;
@@ -262,7 +271,9 @@ function hostHarness() {
       assert.ok(Number.isInteger(timeoutMs) && timeoutMs>=1000 && timeoutMs<=120000,method);
       if(maxTotalMs!==undefined)assert.ok(Number.isInteger(maxTotalMs) && maxTotalMs>=timeoutMs && maxTotalMs<=900000,method);
       events.push([method,params]);
-      const values={state:{game,platforms:[]},playPublishPrepare:{ticket:'p1',confirm:{body:'公开',danger:true}},
+      if(caps.timeout && method==='playPublishFinish')return {ok:false,errorCode:'NODE_REQUEST_TIMEOUT'};
+      if(caps.unknown && method==='playPublishPrepare')return {ok:true,result:{ok:false,code:'UNKNOWN_RESULT',message:'尚未核对'}};
+      const values={state:{game,platforms:[]},publishSession:{ok:true,mode:'export'},playPublishPrepare:{ticket:'p1',confirm:{body:'公开',danger:true}},
         playPublishFinish:{ok:true,state:'done'},playPrepare:{ticket:'t1',confirm:{body:'回退',danger:true}},
         playExecute:{execution:'executed'},playStatus:{bound:true,live,community,gameKey:game.key},
         playTracking:{title:'Game',key:game.key,id:'g1',command:'safe-hook',scheduleId:caps.id},
@@ -291,26 +302,80 @@ function hostHarness() {
   const {tool,handle}=vm.runInNewContext(fs.readFileSync(file,'utf8')+'\n;({tool,handle})',{cindy,crypto:require('node:crypto'),BroadcastChannel:class{postMessage(){}},setTimeout(){}});
   const context={session_id:session,workdir_is_local:true};
   const call=(action,extra={})=>tool({tool:'manage_play',callId:'test',args:{session_context:context,action,...extra}});
-  const publish=(step,submitForReview)=>tool({tool:'publish_game',callId:'test',args:{session_context:context,platform:'taptap',step,submitForReview}});
+  const publish=(step,options={},mobilePageId)=>tool({tool:'publish_game',callId:'test',mobilePageId,args:{session_context:context,platform:'taptap',step,...options}});
   return {events,call,rows,caps,context,handle,publish};
 }
 
-test('Play 主进程取消确认不会发布、回退或创建跟进，只读查询不触发发布',async()=>{
+test('Play 对话发布要求本次显式公开，不从旧调用、推荐评审或可见范围推断授权',async()=>{
+  const h=hostHarness();
+  for(const step of [undefined,'publish','upload']){
+    for(const options of [{},{public:false},{public:'true'},{public:1},{submitForReview:true},{visibility:'public',dir:'/project'}]){
+      const result=await h.publish(step,options);
+      assert.equal(result.ok,false);
+      assert.equal(result.code,'PUBLIC_REQUIRED');
+      assert.equal(result.execution,'not_executed');
+      assert.match(result.message,/公开/);
+    }
+  }
+  assert.deepEqual(h.events,[]);
+  await assert.rejects(h.publish('submit',{public:true}),/不支持/);
+  assert.deepEqual(h.events,[]);
+});
+
+test('Play 对话发布沿用逐次工具授权，桌面与手机都只提交一次，不再弹出第二次确认',async()=>{
+  const manifest=require('../../game-publisher/ghost.json');
+  const publish=manifest.tools.find(t=>t.name==='publish_game');
+  assert.equal(publish.approval,'each-call');
+  assert.equal(publish.parameters.properties.public.type,'boolean');
+  assert.ok(!publish.parameters.required?.includes('public'));
+  for(const [step,review,page] of [[undefined,undefined,undefined],['publish',true,'mobile-1'],['upload',false,'mobile-2']]){
+    const h=hostHarness();
+    h.caps.confirmed=false;
+    const result=await h.publish(step,{public:true,submitForReview:review},page);
+    assert.equal(result.ok,true);
+    assert.deepEqual(h.events.map(([name])=>name),['state','state','playPublishPrepare','playPublishFinish']);
+    const prepare=h.events.find(([name])=>name==='playPublishPrepare')[1];
+    assert.equal(prepare.submitForReview,review);
+    assert.equal(prepare.gameKey,'aabbccddeeff1234');
+    assert.equal(h.events.at(-1)[1].ticket,'p1');
+    h.events.length=0;
+    assert.equal((await h.publish(step)).code,'PUBLIC_REQUIRED');
+    assert.deepEqual(h.events,[]);
+  }
+});
+
+test('Play 导出不要求公开，上传回执超时后保留结果未知且不自动重发',async()=>{
+  const h=hostHarness();
+  assert.equal((await h.publish('export')).mode,'export');
+  assert.deepEqual(h.events.map(([name])=>name),['state','publishSession']);
+  assert.equal(h.events.at(-1)[1].step,'export');
+  h.caps.timeout=true;
+  const timeout=await h.publish('publish',{public:true});
+  assert.equal(timeout.code,'UNKNOWN_RESULT');
+  assert.equal(timeout.execution,'unknown');
+  assert.match(timeout.message,/不要重复上传/);
+  h.caps.unknown=true;
+  const retry=await h.publish('publish',{public:true});
+  assert.equal(retry.execution,'unknown');
+  assert.match(retry.next[0],/先核对/);
+  assert.equal(h.events.filter(([name])=>name==='playPublishFinish').length,1);
+  assert.ok(!h.events.some(([name])=>name==='confirm'));
+});
+
+test('Play 对话发布不放宽只读限制，查询不要求公开，回退和跟进仍可取消',async()=>{
   const h=hostHarness();
   h.caps.confirmed=false;
   assert.equal((await h.publish('status')).live,live);
-  await assert.rejects(h.publish('publish',true),{code:'CANCELLED'});
+  assert.deepEqual(h.events.map(([name])=>name),['state','playStatus']);
   await assert.rejects(h.call('rollback'),{code:'CANCELLED'});
   await assert.rejects(h.call('follow'),{code:'CANCELLED'});
   assert.ok(!h.events.some(([name])=>['playExecute','playPublishFinish','schedule_create'].includes(name)));
   await assert.rejects(h.handle('playExecute',{session,ticket:'t1'}));
   await assert.rejects(h.handle('playSchedule',{session}));
-  h.caps.confirmed=true;
-  await h.publish('publish',true);
-  const writes=h.events.filter(([name])=>name==='playPublishFinish');
-  assert.equal(writes.length,1);
-  assert.equal(writes[0][1].ticket,'p1');
+  assert.equal(h.events.filter(([name])=>name==='confirm').length,2);
   h.context.workdir_is_read_only=true;
+  await assert.rejects(h.publish('publish',{public:true}),/只读/);
+  assert.ok(!h.events.some(([name])=>name==='playPublishPrepare'));
   await assert.rejects(h.call('apply'),/只读/);
   assert.equal((await h.call('status')).live,live);
 });

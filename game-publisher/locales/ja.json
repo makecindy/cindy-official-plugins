@@ -10,7 +10,7 @@
       "description": "右サイドバーに Game Publishing Studio ワークベンチを開きます。dir でゲームフォルダを指定、sample で内蔵サンプルに切替、preview で指定プラットフォームの試遊へ直行できます。"
     },
     "get_publish_status": {
-      "description": "Bilibili・TapTap Play・Xiaohongshu・Douyin Xiaozhan・itch.io HTML5 の準備状況、CLI/ログイン状態、紐付け素材、オフライン書き出し候補、公開状態を読み取り専用で確認します。platform 指定で単一プラットフォームのみ高速照会できます。"
+      "description": "ゲームの公開準備、ログイン状態、素材と進捗を読み取ります。platform で対象を指定できます。編集可能なタスクのチャットに公開カードを表示する場合は showCard:true を指定します。"
     },
     "check_game": {
       "description": "ゲームファイル、容量制限、プラットフォーム規約を静的検査します（読み取り専用）。taptap で guideTopic を指定すると同梱の公式ガイドをオフライン参照できます。実行時の画面検査には verify_runtime を使用します。"
@@ -37,7 +37,7 @@
       "description": "Bilibili・Xiaohongshu・Douyin Xiaozhan 向けのローカル ZIP パッケージをチャット内で直接書き出します（アップロードなし）。 itch.io の HTML5 にも対応します。"
     },
     "publish_game": {
-      "description": "Bilibili、TapTap Play（任意で submitForReview 対応）、小紅書、Douyin（target=mobile/pc/both と step=style-check 対応）、itch.io に配信します。CLI 未導入・更新待ち・未ログイン・権限/規約未同意・結果不明時は構造化ガイドと対話カードを返します（awaiting_user は未申請）。step=status は全 5 プラットフォームの読み取り専用照会（Douyin クラウド進捗・QR、Bilibili 作品・審査結果・通知・連携動画、TapTap/小紅書/itch 状態）に対応します。小紅書はカードで許可・QR ログイン・プレビュー・審査申請を行います。itch.io の新作は check_game の listingBrief を基に英語の listing（title、slug、shortDescription、description）を作成し、端末上で表紙と画面を生成して確認後に butler でアップロードします（公開設定は別途確認）。"
+      "description": "Bilibili、TapTap Play（このバージョンの即時公開に作者が明示的に同意した場合のみ public: true を指定。おすすめ審査は別途 submitForReview で申請）、小紅書、Douyin（target=mobile/pc/both と step=style-check 対応）、itch.io に配信します。CLI 未導入・更新待ち・未ログイン・権限/規約未同意・結果不明時は構造化ガイドと対話カードを返します（awaiting_user は未申請）。step=status は全 5 プラットフォームの読み取り専用照会（Douyin クラウド進捗・QR、Bilibili 作品・審査結果・通知・連携動画、TapTap/小紅書/itch 状態）に対応します。小紅書はカードで許可・QR ログイン・プレビュー・審査申請を行います。itch.io の新作は check_game の listingBrief を基に英語の listing（title、slug、shortDescription、description）を作成し、端末上で表紙と画面を生成して確認後に butler でアップロードします（公開設定は別途確認）。"
     },
     "red_session_read": {
       "description": "配信カードでこのプロジェクトの小紅書ログイン状況、作品、素材、審査状況を確認します。"

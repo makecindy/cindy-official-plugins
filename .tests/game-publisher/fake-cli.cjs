@@ -231,7 +231,7 @@ if (name === 'toy') {
         fail_reason: mode.failReason || '',
         ...(mode.styleChecks ? { style_checks: mode.styleChecks } : {}),
         task: {
-          task_id: id,
+          task_id: mode.statusTaskId || id,
           stage_text: mode.stageText || '处理成功',
           version: mode.version || '1.0.2',
         },
@@ -247,7 +247,7 @@ if (name === 'toy') {
       } else {
         fs.writeFileSync(qrFile, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==', 'base64'));
       }
-      out({ ok: true, task_id: args[1], qr_path: qrFile });
+      out({ ok: true, task_id: mode.qrTaskId || args[1], qr_path: qrFile });
     }
   }
 }
