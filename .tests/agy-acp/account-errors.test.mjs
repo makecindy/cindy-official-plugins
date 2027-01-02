@@ -16,6 +16,7 @@ const { accountErrorRelay, classifyAccountErrorResponse, isSignInRequired } = re
 const NOW = Date.parse('2026-11-27T01:00:00.000Z');
 const QUOTA_MSG = 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m2s.';
 const THIRD_PARTY_QUOTA_MSG = 'Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h7m52s.';
+const NETWORK_MSG = 'There was a network issue connecting to the server, please try again.';
 const NOT_FOUND_MSG = 'NOT_FOUND (code 404): Requested entity was not found.';
 const EXPECTED_RESET_MS = NOW + ((2 * 60 + 13) * 60 + 2) * 1000;
 const EXPECTED_THIRD_PARTY_RESET_MS = NOW + ((4 * 60 + 7) * 60 + 52) * 1000;
@@ -298,6 +299,56 @@ describe('cindy-antigravity-acp account-errors', () => {
     assert.equal(tailConfirmed.error?.data?._meta?.cindy?.kind, 'usage-limit');
   });
 
+  test('only a terminal network warning paired with this prompt’s executor EOF fails the turn', (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-eof-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const taskLog = path.join(dir, 'session.log');
+    const relay = accountErrorRelay(() => NOW, { taskLog });
+    const text = NETWORK_MSG;
+    const post = 'Post "https://example.test/streamGenerateContent": EOF';
+    const eof = `E1231 12:00:00.000001 100 errorreport.go:282] agent executor error: generating and executing: ${post}\n`;
+    const chunk = (value) => ({
+      jsonrpc: '2.0', method: 'session/update',
+      params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value } } },
+    });
+    const warning = chunk(`\n⚠ ${text}\n`);
+    const start = (id) => relay.request({ jsonrpc: '2.0', id, method: 'session/prompt', params: { sessionId: 's1', prompt: [] } });
+    const end = (id, stopReason = 'end_turn') => ({ jsonrpc: '2.0', id, result: { stopReason } });
+
+    fs.writeFileSync(taskLog, eof);
+    start(1);
+    relay.notification(chunk('The CLI displayed this message:'));
+    assert.deepEqual(relay.notification(warning), { hold: true });
+    const flushed = [];
+    assert.deepEqual(relay.response(end(1), (msg) => flushed.push(msg)), end(1));
+    assert.deepEqual(flushed, [warning]);
+
+    start(2);
+    fs.appendFileSync(taskLog, `E1231 12:01:00.000001 100 catalog.go:10] fetching available models: ${post}\n`);
+    relay.notification(warning);
+    assert.deepEqual(relay.response(end(2)), end(2));
+
+    start(3);
+    fs.appendFileSync(taskLog, eof);
+    relay.notification(warning);
+    assert.deepEqual(relay.notification(chunk('Retry succeeded.')), { hold: false, flush: [warning] });
+    assert.deepEqual(relay.response(end(3)), end(3));
+
+    start(4);
+    fs.appendFileSync(taskLog, eof);
+    relay.notification(warning);
+    assert.deepEqual(relay.response(end(4, 'cancelled')), end(4, 'cancelled'));
+
+    start(5);
+    relay.notification(chunk('Inspecting workspace.'));
+    fs.appendFileSync(taskLog, `W1231 11:59:59.000001 100 retry.go:1] retrying: ${post}\n${eof}`);
+    assert.deepEqual(relay.notification(warning), { hold: true });
+    assert.deepEqual(relay.response(end(5)), {
+      jsonrpc: '2.0', id: 5,
+      error: { code: -32603, message: text, data: { _meta: { cindy: { kind: 'network-error' } } } },
+    });
+  });
+
   test('accountErrorRelay converts log-confirmed unclassified executor warnings into -32603 RPC errors without false positives', (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-official-unclassified-err-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -453,6 +504,12 @@ rl.on('line', (line) => {
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'search_web', kind: 'search', status: 'in_progress' } } });
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed' } } });
     }
+    if (scenario === 'network-eof') {
+      appendLog('E1231 12:00:00.000001 100 errorreport.go:282] agent executor error: generating and executing: Post "https://example.test/streamGenerateContent": EOF');
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\\n⚠ ${NETWORK_MSG}\\n' } } } });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      return;
+    }
     if (scenario === 'midstream-logged') {
       appendLog('E1128 23:15:55.818089 267 errorreport.go:282] agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429): ${QUOTA_MSG}');
     }
@@ -554,6 +611,12 @@ rl.on('line', (line) => {
       const unclassified404 = await prompt('unclassified-404');
       assert.deepEqual(unclassified404.text, ['Inspecting workspace.']);
       assert.deepEqual(unclassified404.response.error, { code: -32603, message: NOT_FOUND_MSG });
+
+      const network = await prompt('network-eof');
+      assert.deepEqual(network.text, []);
+      assert.deepEqual(network.response.error, {
+        code: -32603, message: NETWORK_MSG, data: { _meta: { cindy: { kind: 'network-error' } } },
+      });
 
       // Quoted unclassified warning without a matching executor error in this prompt stays ordinary text.
       const unclassifiedQuote = await prompt('unclassified-quote');
