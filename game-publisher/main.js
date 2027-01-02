@@ -1373,11 +1373,13 @@ async function releaseCard(msg,variant,expectedKey,command='show',initial=null){
   }
   if (playInfo && !playInfo.unavailable) {
     const r=playInfo;
-    const version=v=>v?v.slice(0,8):'—';
+    const snapshot = p.release?.snapshot || r.base || r.community || r.live;
+    const version = (label, value) => value && (value !== snapshot || command === 'review') ? label + ' ' + value.slice(0,8) : '';
     note=note || (!r.bound?playLang('请先关联已发布作品','Link a published game first','公開済み作品を連携してください','공개한 작품을 먼저 연결하세요'):
-      [playLang('线上','Live','公開','라이브')+' '+version(r.live),playLang('社区','Community','コミュニティ','커뮤니티')+' '+version(r.community),
-      playLang('送审','Review','審査','심사')+' '+version(r.reviewSnapshot),r.reviewAvailable?r.stage:'—',
-      r.position!=null?'#'+r.position:'',r.round?'R'+r.round:'',r.issues?.[0]?.message?.slice(0,90)].filter(Boolean).join(' · '));
+      [version(playLang('线上','Live','公開','라이브'), r.live),version(playLang('社区','Community','コミュニティ','커뮤니티'), r.community),
+      version(playLang('送审','Review','審査','심사'), r.reviewSnapshot),
+      r.reviewAvailable === false ? playLang('暂时无法获取评审进度','Review status unavailable','審査状況を取得できません','심사 상태를 확인할 수 없습니다') : '',
+      r.round?'R'+r.round:'',r.issues?.[0]?.message?.slice(0,90)].filter(Boolean).join(' · '));
   } else if(!['show','refresh','settings'].includes(command)){
     const step=[p.next,p.alternate].find(item=>item&&releaseCode(item)===command);
     if(!step)note='发布状态有变化，请查看最新一步。';
@@ -1476,6 +1478,11 @@ async function releaseCard(msg,variant,expectedKey,command='show',initial=null){
     actions.push(button(variant,'review',playLang('查看评审','Review','審査','심사'),false));
     if(playInfo?.bound) {
       const r=playInfo;
+      const liveLink = releaseLink(r.url) || releaseLink(p.liveUrl);
+      if (liveLink && r.live && !['hidden','removed'].includes(r.visibility) && !linkedUrls.has(liveLink)) {
+        const label = r.recommended && !r.paused ? playLang('推荐版','Recommended','おすすめ版','추천 버전') : cl('openWork');
+        actions.push(pubLink(liveLink,label));
+      }
       if(r.canApply && !r.unknown && !r.unknownPublish) actions.push(button(variant,'applyreview',r.active?playLang('替换送审版','Replace submission','差し替え','심사 버전 교체'):playLang('申请推荐','Apply','推薦を申請','추천 신청'),false));
       if(r.behind&&!r.conflict) actions.push(button(variant,'syncplay',playLang('同步版本','Sync','同期','동기화'),false));
       actions.push(button(variant,r.following?'unwatch':'watch',r.following?playLang('停止跟进','Stop following','追跡を停止','추적 중지'):playLang('开启跟进','Follow','追跡を開始','추적 시작'),false));
@@ -1488,8 +1495,8 @@ async function releaseCard(msg,variant,expectedKey,command='show',initial=null){
   const firstErr=Array.isArray(p.issues)?p.issues.find(i=>i.level==='error'):null;
   if(!note&&p.next?.kind==='unknown')note='请先在电脑核实上次上传结果。';
   if(!note&&firstErr)note=firstErr.title||firstErr.summary||firstErr.message||p.detail||'';
-  if(!note&&p.detail&&p.detail!==p.headline)note=p.detail;
   const facts = releaseFacts(p, { quality: state.quality, play: playInfo?.bound ? playInfo : null });
+  if(!note && p.detail && p.detail!==p.headline && !(facts.journey && p.tone==='done'))note=p.detail;
   const poster = await releasePoster(session, expectedKey, variant, callId);
   const settingsOpen = command === 'settings' ? !(prevCard?.platform === variant && prevCard.releaseSettingsOpen)
     : Boolean(prevCard?.platform === variant && prevCard.releaseSettingsOpen);

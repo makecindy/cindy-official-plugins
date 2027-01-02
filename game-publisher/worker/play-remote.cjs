@@ -66,7 +66,7 @@ function summarize(st, review, bound) {
   const snapshot = snap(app?.snapshot);
   let url = null;
   try {
-    const link = new URL(game.url || game.community?.url);
+    const link = new URL(game.url || (live && live === community ? game.community?.url : null));
     if (link.protocol === 'https:' && !link.username && !link.password && !['removed','hidden'].includes(game.status)) url = link.href;
   } catch {}
   const remote = {

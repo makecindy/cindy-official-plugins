@@ -884,6 +884,8 @@ test('Play 单平台查询复用已核实的线上进度和跟进状态，隐藏
   await query();
   assert.equal(h.requests.filter(r=>r.method==='playStatus').length,1);
   for(const value of ['快照 fedcba98','已上线，在推荐里','社区版','更新评审','更新推荐版','data-ghost-live','data-ghost-progress="success,success,success"','data-ghost-copy-link="https://example.test/g/g1"'])assert.ok(h.lastCard().includes(value),value);
+  assert.doesNotMatch(h.lastCard(),/送审 —| · none|线上 fedcba98|社区 fedcba98/);
+  assert.match(h.lastCard(),/data-ghost-link="https:\/\/example\.test\/g\/g1"[^>]*>推荐版/);
   await h.click(h.release('settings'));
   assert.match(h.lastCard(),/已上线，在推荐里/);
   assert.equal(h.requests.filter(r=>r.method==='playStatus').length,1);
@@ -894,7 +896,7 @@ test('Play 单平台查询复用已核实的线上进度和跟进状态，隐藏
   play.visibility='hidden';
   await query();
   assert.match(h.lastCard(),/已隐藏/);
-  assert.doesNotMatch(h.lastCard(),/已上线，在推荐里|排队第 3 位/);
+  assert.doesNotMatch(h.lastCard(),/已上线，在推荐里|排队第 3 位|example\.test/);
   p.workId='g2';
   await query();
   assert.doesNotMatch(h.lastCard(),/已隐藏|fedcba98|example\.test|更新评审/);
