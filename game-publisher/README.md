@@ -33,6 +33,8 @@ Open **Play Studio · Game Publisher** from the task folder menu or the TapTap P
 
 Start from a wish, verify its source, compare devices, debug saves, inspect reports and prepare covers. Sync cloud edits, compare versions, create and revoke playtests, preview rollbacks, read comments and statistics, and track reviews. Publishing is public. Confirm replies, creator terms and rollbacks on the card. Fleet operations require administrator access.
 
+For chat publishing, call `publish_game({ platform: "taptap", step: "publish", public: true })` only after the creator explicitly agrees to make this version public immediately. Cindy handles authorization for each call without a second desktop prompt. Add `submitForReview: true` only if the creator also requests a recommendation review. Status checks and package exports do not require publication.
+
 Use `manage_play` with `action` for workbench sync/review/rollback flows, or with `command` for full Play Studio (`command=describe` lists commands and `topic` shows parameters). Studio uses the local Play account and official CLI. Cindy automations check followed games and return to the original conversation when there is progress. Cards and follow records are separate from the standalone plugin.
 
 ## Xiaohongshu publishing

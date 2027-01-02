@@ -6,7 +6,7 @@
   "version": "0.24.0",
   "author": "xuzini-xzn",
   "minCindyVersion": "0.1.212",
-  "releaseNotes": "总览和数据页只显示平台返回的统计、评论或你导入的报表。移除了示例数据入口。TapTap Play 和 B 站可直接查询线上作品，小红书、抖音小站和 itch.io 可导入每日明细。",
+  "releaseNotes": "在对话里发布 TapTap Play 游戏时，明确同意公开并通过 Cindy 授权后，无需再到电脑上点一次确认。推荐评审仍可单独选择。",
   "description": "试玩、适配和发布网页游戏。",
   "whenToUse": "用户想试玩、检查网页小游戏，或说要把游戏上架、发布、上传、提交审核、迁移、适配到 B 站、TapTap Play、小红书、抖音小站、itch.io 时；想在对话里适配、打包、导出、发布，查状态或玩家数据与评论，或用 Play Studio 从愿望立项、多屏试玩、封面、同步、评审跟进、回复、复核与回退时。",
   "readme": {
@@ -402,7 +402,7 @@
     },
     {
       "name": "publish_game",
-      "description": "发布游戏到 B 站、TapTap Play（支持 submitForReview）、小红书、抖音小站（支持 mobile/pc/both 及 style-check 首屏样式复检）和 itch.io。遇缺工具、需升级、未登录、未开通资格、条款未确认或结果未知时返回结构化指引并在对话发交互卡片处理（awaiting_user 仅代表等待用户操作）。step=status 支持全部 5 个平台只读查进度（含抖音云端进度/真机码、B 站作品列表/审核回执/通知/绑定视频、TapTap 线上状态、小红书/itch 进度卡）。小红书默认在对话卡片确认托管、扫码并提审，显式 upload 仅上传包，export 仅导出，retry 仅限原样重试 30 分钟内明确被拒的新作。itch.io 新作根据 check_game 的 listingBrief 自动撰写英文 listing（title、slug、shortDescription、description），卡片生成本地封面和实机截图后由用户确认上传，上传不代表公开。",
+      "description": "发布游戏到 B 站、TapTap Play（作者明确同意立即公开本次版本后传 public: true，推荐评审另选 submitForReview）、小红书、抖音小站（支持 mobile/pc/both 及 style-check 首屏样式复检）和 itch.io。遇缺工具、需升级、未登录、未开通资格、条款未确认或结果未知时返回结构化指引并在对话发交互卡片处理（awaiting_user 仅代表等待用户操作）。step=status 支持全部 5 个平台只读查进度（含抖音云端进度/真机码、B 站作品列表/审核回执/通知/绑定视频、TapTap 线上状态、小红书/itch 进度卡）。小红书默认在对话卡片确认托管、扫码并提审，显式 upload 仅上传包，export 仅导出，retry 仅限原样重试 30 分钟内明确被拒的新作。itch.io 新作根据 check_game 的 listingBrief 自动撰写英文 listing（title、slug、shortDescription、description），卡片生成本地封面和实机截图后由用户确认上传，上传不代表公开。",
       "approval": "each-call",
       "parameters": {
         "type": "object",
@@ -460,9 +460,13 @@
             "type": "string",
             "description": "可选，B 站更新已有作品或抖音小站更新未投稿任务时填入编号。itch.io 填作者/作品或作品页网址，也可在卡片填写。"
           },
+          "public": {
+            "type": "boolean",
+            "description": "仅 TapTap Play 发布需要。省略 step 或使用 publish、upload 都会立即公开本次版本。仅在作者明确同意后传 true。查询状态和导出无需填写。"
+          },
           "submitForReview": {
             "type": "boolean",
-            "description": "可选，仅 TapTap Play 生效：为 true 时公开发布并在基础检查通过后自动提交推荐评审（--submit-review）"
+            "description": "仅用于 TapTap Play。作者另行要求申请推荐评审时才传 true（--submit-review）。此项不代表同意公开。"
           },
           "dir": {
             "type": "string",

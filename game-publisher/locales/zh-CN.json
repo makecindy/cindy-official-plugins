@@ -37,7 +37,7 @@
       "description": "在对话里直接导出指定平台的本机 ZIP 安装包（不上传），适用于小红书后台导入、抖音小站门户上传或 B 站手动上传。 也支持 itch.io HTML5。"
     },
     "publish_game": {
-      "description": "发布游戏到 B 站、TapTap Play（支持 submitForReview）、小红书、抖音小站（支持 mobile/pc/both 及 style-check 首屏样式复检）和 itch.io。遇缺工具、需升级、未登录、未开通资格、条款未确认或结果未知时返回结构化指引并在对话发交互卡片处理（awaiting_user 仅代表等待用户操作）。step=status 支持全部 5 个平台只读查进度（含抖音云端进度/真机码、B 站作品列表/审核回执/通知/绑定视频、TapTap 线上状态、小红书/itch 进度卡）。小红书默认在对话卡片确认托管、扫码并提审，显式 upload 仅上传包，export 仅导出，retry 仅限原样重试 30 分钟内明确被拒的新作。itch.io 新作根据 check_game 的 listingBrief 自动撰写英文 listing（title、slug、shortDescription、description），卡片生成本地封面和实机截图后由用户确认上传，上传不代表公开。"
+      "description": "发布游戏到 B 站、TapTap Play（作者明确同意立即公开本次版本后传 public: true，推荐评审另选 submitForReview）、小红书、抖音小站（支持 mobile/pc/both 及 style-check 首屏样式复检）和 itch.io。遇缺工具、需升级、未登录、未开通资格、条款未确认或结果未知时返回结构化指引并在对话发交互卡片处理（awaiting_user 仅代表等待用户操作）。step=status 支持全部 5 个平台只读查进度（含抖音云端进度/真机码、B 站作品列表/审核回执/通知/绑定视频、TapTap 线上状态、小红书/itch 进度卡）。小红书默认在对话卡片确认托管、扫码并提审，显式 upload 仅上传包，export 仅导出，retry 仅限原样重试 30 分钟内明确被拒的新作。itch.io 新作根据 check_game 的 listingBrief 自动撰写英文 listing（title、slug、shortDescription、description），卡片生成本地封面和实机截图后由用户确认上传，上传不代表公开。"
     },
     "red_session_read": {
       "description": "发布卡片查询本项目的登录、作品、素材和审核进度。"

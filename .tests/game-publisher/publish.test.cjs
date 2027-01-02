@@ -4274,13 +4274,29 @@ test('对话 publish_game 结构化业务返回与交互卡（缺工具/未登�
 
   // 7. TapTap STALE_BASE 结构化指引 manage_play(action="sync") 并发送同步卡片
   mockPlatformState={id:'taptap',name:'TapTap Play',tone:'ready',headline:'安装包已准备好',needsTool:false,consoleUrl:'https://play.taptap.com/create',next:{kind:'action',step:'publish',label:'公开发布'},issues:[]};
-  const rStale=await tool({tool:'publish_game',callId:'pub-6',args:{platform:'taptap',step:'publish',session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  const rStale=await tool({tool:'publish_game',callId:'pub-6',args:{platform:'taptap',step:'publish',public:true,session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
   assert.equal(rStale.ok,false);
   assert.equal(rStale.code,'STALE_BASE');
   assert.equal(rStale.execution,'not_executed');
   assert.match(rStale.next[0],/manage_play/);
   const card6=sent.filter(m=>m.type==='card-update'&&m.callId==='pub-6').at(-1);
   assert.ok(card6&&card6.html.includes(`pub:${gameKey}:taptap:sync`));
+
+  const ready=mockPlatformState;
+  mockLoginStart={state:'pending',url:'https://play.taptap.com/login'};
+  for(const [code,change] of [
+    ['NO_LOGIN',{next:{kind:'login'}}],
+    ['TERMS_REQUIRED',{termsRequired:true}],
+    ['UNKNOWN_RESULT',{next:{kind:'unknown'}}],
+  ]){
+    mockPlatformState={...ready,...change};
+    const callId='tap-'+code;
+    const blocked=await tool({tool:'publish_game',callId,args:{platform:'taptap',public:true,session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+    assert.equal(blocked.code,code);
+    assert.equal(blocked.state,'awaiting_user');
+    assert.equal(blocked.execution,code==='UNKNOWN_RESULT'?'unknown':'not_executed');
+    assert.ok(sent.some(m=>m.type==='card-update'&&m.callId===callId&&m.html));
+  }
 });
 
 test('小红书 Windows fchmod 报错透出 WINDOWS_FCHMOD 并在卡片底部提供一键导出合规 ZIP 兜底',async()=>{
@@ -4487,7 +4503,7 @@ test('边界防重叠回归：TapTap 同步/评审/回退/状态与 itch 首发�
 
   // 4b. TapTap step=publish 走 playPublishPrepare -> playPublishFinish，不走通用 publishSession
   calls.length=0;
-  const pubRes=await tool({tool:'publish_game',callId:'dup-2',args:{platform:'taptap',step:'publish',submitForReview:true,session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
+  const pubRes=await tool({tool:'publish_game',callId:'dup-2',args:{platform:'taptap',step:'publish',public:true,submitForReview:true,session_context:{session_id:S,workdir_is_local:true,workdir:dir}}});
   assert.equal(pubRes.snapshot,'snap-2');
   assert.ok(calls.some(c=>c.method==='playPublishPrepare'&&c.params.submitForReview===true));
   assert.ok(calls.some(c=>c.method==='playPublishFinish'&&c.params.ticket==='pub-tk'));
@@ -5140,8 +5156,15 @@ test('MCP App publish.html 深色主题适配与 publish_game 终态单卡去重
     };
   };
 
+  const blocked = await callPub('single-tap-no-public', { platform: 'taptap', step: 'publish', submitForReview: true });
+  assert.equal(blocked.reply.structuredContent.code, 'PUBLIC_REQUIRED');
+  assert.equal(blocked.reply.structuredContent.execution, 'not_executed');
+  assert.equal(blocked.reply._meta.summary.statusLabel, '待处理');
+  assert.match(blocked.reply._meta.summary.detail, /公开/);
+  assert.equal(blocked.cards.length, 0);
+
   // 2a. TapTap 公开完成：0 张重复 GhostToolCard，单张 MCP App 卡片带完整 summary 与打开作品链接
-  const tapDone = await callPub('single-tap-done', { platform: 'taptap', step: 'publish' });
+  const tapDone = await callPub('single-tap-done', { platform: 'taptap', step: 'publish', public: true });
   assert.equal(tapDone.cards.length, 0, 'TapTap 发布完成不应再额外发重复 GhostToolCard');
   assert.equal(tapDone.reply._meta.summary.cardInChat, false);
   assert.equal(tapDone.reply._meta.summary.headline, 'TapTap Play · u-mpn7vsy2sk');

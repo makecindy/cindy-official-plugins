@@ -15,7 +15,7 @@
 ## 官方工具与登录（开箱即用）
 
 - **无需手动下载**：本插件已内置官方 `taptap-play.mjs` 与 `vendor/playwright-core`（仅需本机 Node 18+，无需让用户手工下载单文件或另装 `playwright-core`）。若用户目录 `.cindy-game-publisher/tools/taptap-play.mjs` 存在更新版，插件会自动优先使用。
-- **登录与创作者条款（优先走对话卡片）**：调用 `publish_game({ platform: "taptap" })` 或 `manage_play({ command: "manage_game", action: "login" })` 时，若未登录或检测到 `termsRequired: true`（创作者条款未确认），插件会自动在对话发送交互卡片（直接提供官方 OAuth 链接、核对码、刷新按钮，或引导前往 https://play.taptap.com/works 顶部由用户亲自确认条款），无需优先手敲命令行。
+- **登录与创作者条款（优先走对话卡片）**：单独登录请用 `manage_play({ command: "manage_game", action: "login" })`。登录或已授权发布时，若未登录或检测到 `termsRequired: true`（创作者条款未确认），插件会自动在对话发送交互卡片（直接提供官方 OAuth 链接、核对码、刷新按钮，或引导前往 https://play.taptap.com/works 顶部由用户亲自确认条款），无需优先手敲命令行。
 - **离线查阅官方指南**：需要核对官方协议细节时，直接调用 `check_game({ platform: "taptap", guideTopic: "topics" | "port" | "takeover" | "design" })` 或 `manage_play({ command: "manage_game", action: "guide" })` 离线读取随包官方指南，无需强拉外网文档。
 
 ## 核心适配要求
@@ -30,7 +30,7 @@
 ## 实测、发布与版本同步
 
 - **运行时冒烟与官方实测**：对话内直接调用 `verify_runtime({ platform: "taptap" })` 验证启动、无报错及 `__g: 1` `ready` 上报；需要完整官方质量实测时可打开工作台「检查」页启动（需本机 Chrome/Edge）。
-- **发布与推荐评审**：发布前先明确提醒用户 **TapTap Play 没有草稿，发布即公开**。用户确认后调用 `publish_game({ platform: "taptap", step: "publish" })`；若用户明确希望同时提交推荐评审，传入 `submitForReview: true`（对应 `--submit-review`）。
+- **发布与推荐评审**：发布前先明确提醒用户 **TapTap Play 没有草稿，发布即公开**。作者明确同意公开本次版本后调用 `publish_game({ platform: "taptap", step: "publish", public: true })`。省略步骤或使用 `upload` 同样会立即公开。缺少明确同意时先询问作者，不得从以往授权或推荐意愿推断。仅在作者同时要求推荐评审时传入 `submitForReview: true`（对应 `--submit-review`）。
 - 调用 `manage_play({action:"status"})` 核对账号、作品、版本和当前轮次。后续调用带上返回的 `gameKey`。线上版 `live`、社区版 `community`、送审版 `reviewSnapshot` 可分别指向不同版本。
 - 发现 `behind` 或 `stale_base` 时先保存本地适配，再用 `action:"sync"` 同步。遇到冲突，比较 `conflict.dir` 和 `conflict.incoming`，逐文件合并到前者，核对后用 `resolve_sync` 保存。禁止强制覆盖和直接更新基线。
 - 推荐申请用 `apply`，传入当前社区版完整 `snapshot`。替换现有申请还要传旧版 `replace`，先说明会替换哪个版本。仅在用户确认后执行。等待检查时不要重复上传。
