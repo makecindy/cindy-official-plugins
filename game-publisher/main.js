@@ -5188,7 +5188,13 @@ async function actOnComment(callId, st, actionId) {
     cardState.set(callId, { ...st, kind: 'auth', retryTool: 'comment', args: { server: st.server }, data });
     return sendCard(callId, renderAuthCard(data, null, '', false));
   }
-  const r = await nodeCall('comment/confirm', { approval: st.approval }, undefined, 115000);
+  let r;
+  try {
+    r = await nodeCall('comment/confirm', { approval: st.approval, ...(st.afterUnknown ? { afterUnknown: true } : {}) }, undefined, 115000);
+  } catch {
+    // The host lost the worker: the post may have gone through. Keep the approval for a safe retry.
+    r = { ok: false, error: 'comment_result_unknown', execution: 'unknown' };
+  }
   if (r.ok) {
     return sendCard(callId, commentCard(st, { status: 'success',
       statusLabel: r.pending || r.notifyPending ? W('已发送，审核后公开', 'Sent, public after review', '送信済み・審査後に公開', '보냈어요 · 검토 후 공개') : W('已发送', 'Sent', '送信済み', '보냈어요'),
@@ -5196,6 +5202,7 @@ async function actOnComment(callId, st, actionId) {
   }
   if (r.execution === 'unknown') {
     st.kind = kind;
+    st.afterUnknown = true;
     cardState.set(callId, st);
     return sendCard(callId, commentCard(st, { statusLabel: W('结果未知', 'Outcome unknown', '結果不明', '결과 미확인'), note: commentOutcome(r), actions: commentButtons(st) }));
   }

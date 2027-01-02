@@ -18,7 +18,7 @@ export default function registerCommentTests({ PLUGIN, startWorker, localSession
     const state = {
       user: { id: '1001', nickname: 'Maker' }, ops: [], sent: new Map(), replies: [],
       game: { id: gameId, title: 'Cloud Steps', live: 'aaaaaaaaaaaaaaaaaaaa', url, status: 'live' },
-      noScope: false, drop: 0, error: null,
+      noScope: false, drop: 0, error: null, pages: 0, readFail: false, lose: 0, stale: false,
     };
     const thread = () => {
       const replies = state.replies;
@@ -40,6 +40,14 @@ export default function registerCommentTests({ PLUGIN, startWorker, localSession
       if (b.op === 'open.game.list') return answer({ games: [state.game] });
       if (b.op === 'auth.device.start') return answer({ deviceCode: 'mock-code', userCode: 'TEST', verifyUrl: 'https://example.test/sign-in' });
       if (b.op.startsWith('creator.comments.') && state.noScope) return answer({ error: 'token_scope_required', required: ['comments:read'] }, 403);
+      if (b.op === 'creator.comments.list' && state.readFail) return answer({ error: 'server_error' }, 502);
+      if (b.op === 'creator.comments.list' && state.pages) {
+        // Older comments fill the first pages; the thread to answer is on the last one.
+        const page = Number(b.before || 0);
+        const filler = Array.from({ length: 50 }, (_, i) => ({ id: String(1000 + page * 50 + i), game: gameId, body: 'Older', createdAt: '2026-12-01T00:00:00Z',
+          user: { id: '3003', nickname: 'Old' }, replyState: 'unreplied', replyTargetId: String(1000 + page * 50 + i), replies: [] }));
+        return answer(page < state.pages ? { items: filler, nextBefore: String(page + 1) } : { items: [thread()] });
+      }
       if (b.op === 'creator.comments.list') {
         const item = thread();
         return answer({ items: b.status === 'needs_reply' && item.replyState === 'replied' ? [] : [item] });
@@ -75,7 +83,12 @@ export default function registerCommentTests({ PLUGIN, startWorker, localSession
       request: async () => ({ ok: true, context: { locale } }),
       onHostMessage: fn => { dispatch = fn; },
       send: async msg => { messages.push(msg); return { ok: true }; },
-      node: { request: async ({ method, params }) => ({ ok: true, result: await worker.request(method, params) }) },
+      node: { request: async ({ method, params }) => {
+        if (method === 'comment/confirm' && state.lose-- > 0) throw new Error('The worker connection was lost');
+        // The worker is another process, so an old card is made by moving the expiry of the approval it holds.
+        if (method === 'comment/confirm' && state.stale) params = { ...params, approval: { ...params.approval, expires: 1 } };
+        return { ok: true, result: await worker.request(method, params) };
+      } },
     };
     vm.runInNewContext(fs.readFileSync(path.join(PLUGIN, 'main.js'), 'utf8'), { cindy });
     async function call(callId, args, sc = {}) {
@@ -133,6 +146,52 @@ export default function registerCommentTests({ PLUGIN, startWorker, localSession
     assert.equal(notes.length, 2);
     assert.match(notes[0].clientId, /^[a-f0-9]{32}$/);
     assert.equal(notes[1].clientId, notes[0].clientId);
+  });
+
+  test('Comments Studio • a lost connection or failed read keeps the card retryable instead of saying "not sent"', async t => {
+    const f = await setup(t, { locale: 'en' });
+    await f.call('lost', { action: 'comments_reply', commentId: '51', message: 'Fixed in the live version.' });
+    f.state.lose = 1;
+    await f.click('lost');
+    assert.match(f.card('lost'), /Outcome unknown/);
+    assert.doesNotMatch(f.card('lost'), /Not sent/);
+    // The read after an unknown result fails: still unknown, button kept.
+    f.state.readFail = true;
+    await f.click('lost');
+    assert.match(f.card('lost'), /Outcome unknown/);
+    assert.match(f.card('lost'), /comment_approve/);
+    assert.equal(f.writes().length, 0);
+    f.state.readFail = false;
+    await f.click('lost');
+    assert.match(f.card('lost'), /Sent/);
+    assert.equal(f.writes().length, 1);
+    assert.equal(f.state.replies.length, 1);
+    // A reply that already went through is recognised, even when the card is older than 15 minutes.
+    const late = await setup(t, { locale: 'en' });
+    late.state.drop = 1;
+    await late.call('late', { action: 'comments_reply', commentId: '51', message: 'Thanks for playing!' });
+    await late.click('late');
+    assert.match(late.card('late'), /Outcome unknown/);
+    late.state.stale = true;
+    await late.click('late');
+    assert.match(late.card('late'), /Sent/);
+    assert.equal(late.state.replies.length, 1);
+    assert.equal(late.writes().length, 1);
+    // Without an earlier unknown result, an old card is still refused.
+    await late.call('old', { action: 'comments_reply', commentId: '51', message: 'Another.' });
+    await late.click('old');
+    assert.match(late.card('old'), /Not sent/);
+  });
+
+  test('Comments Studio • a comment far down the list can still be answered', async t => {
+    const f = await setup(t, { locale: 'en' });
+    f.state.pages = 6;
+    await f.call('deep', { action: 'comments_reply', commentId: '51', message: 'Thanks, fixed.' });
+    await f.click('deep');
+    assert.match(f.card('deep'), /Sent/);
+    assert.equal(f.writes().length, 1);
+    f.state.pages = 2;
+    assert.equal((await f.call('gone', { action: 'comments_reply', commentId: '77', message: 'Thanks.' })).error, 'comment_not_found');
   });
 
   test('Comments Studio • stops when the thread or account changed, on cancel and in read-only tasks', async t => {

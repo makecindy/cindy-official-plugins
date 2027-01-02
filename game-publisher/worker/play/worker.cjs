@@ -2221,7 +2221,7 @@ async function dispatch(req) {
     else if (req.method === 'game/publish') result = await handlePublish(p);
     else if (req.method === 'game/manage') result = await handleManage(p);
     else if (req.method === 'wish/confirm') result = await wishFlow.execute(p.approval);
-    else if (req.method === 'comment/confirm') result = await commentFlow.execute(p.approval);
+    else if (req.method === 'comment/confirm') result = await commentFlow.execute(p.approval, { afterUnknown: p.afterUnknown === true });
     else {
       reply({ jsonrpc: '2.0', id: req.id, error: { code: -32601, message: `Unknown method: ${req.method}` } });
       return;
