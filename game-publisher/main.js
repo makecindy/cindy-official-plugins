@@ -1693,6 +1693,20 @@ async function tool(msg) {
   const session = context.session_id;
   if(msg.tool==='red_session_read'||msg.tool==='red_session_action')return sessionAction(msg,session,context);
   if(msg.tool==='itch_session_read'||msg.tool==='itch_session_action')return itchAction(msg,session,context);
+  const playPublication = msg.tool === 'publish_game' && platform === 'taptap' && !['status','export'].includes(msg.args.step);
+  if (playPublication) {
+    const {step}=msg.args;
+    if (step !== undefined && !['publish','upload'].includes(step)) throw fail('不支持这个发布步骤。');
+    if (msg.args.public !== true) return {
+      ok:false, platform, state:'awaiting_user', code:'PUBLIC_REQUIRED', error:'public_required', execution:'not_executed',
+      message:playLang(
+        '尚未上传。TapTap Play 发布后立即公开。请先确认作者同意公开本次版本，再传入 public: true。',
+        'Nothing was uploaded. TapTap Play publishes immediately. Set public: true only after the creator agrees to make this version public.',
+        'アップロードしていません。TapTap Play では投稿するとすぐに公開されます。作者がこのバージョンの公開に同意した場合のみ public: true を指定してください。',
+        '업로드하지 않았습니다. TapTap Play에 게시하면 즉시 공개됩니다. 제작자가 이번 버전의 공개에 동의한 경우에만 public: true를 지정하세요.'
+      ),
+    };
+  }
   const {preview,sample}=msg.args;
   if(msg.tool==='open_workbench'){
     if(preview!==undefined && !['original','taptap','bilibili','xiaohongshu','douyin','itch'].includes(preview))throw fail('请选择有效的试玩平台。');
@@ -2054,8 +2068,7 @@ async function tool(msg) {
         }
       }
     }
-    if(platform==='taptap' && step!=='export') {
-      if (step && !['publish','upload'].includes(step)) throw fail('不支持这个发布步骤。');
+    if (playPublication) {
       let prepared;
       try {
         prepared=await worker('playPublishPrepare',{session,gameKey:game.key,title,submitForReview},msg.callId);
@@ -2086,11 +2099,11 @@ async function tool(msg) {
               :code==='DUPLICATE'?'该版本已公开，如需申请推荐评审请调用 manage_play({ action: "apply" })。'
                 :code==='NO_REVIEW'?'请先调用 manage_play({ action: "status" }) 刷新评审状态后再试。'
                   :code==='PLAY_CONFLICT'?'请先完成 TapTap Play 冲突合并并调用 manage_play({ action: "resolve_sync" })。'
-                    :`根据 message 处理后重试 publish_game({ platform: "taptap" })。`,
+                    :code==='UNKNOWN_RESULT'?'请先核对发布状态，不要重复上传。'
+                      :'处理提示后，仅在作者明确同意公开本次版本时传入 public: true 重新发布。',
           ],
         };
       }
-      await playConfirm(prepared.confirm,msg.mobilePageId);
       let result;
       try {result=await worker('playPublishFinish',{session,ticket:prepared.ticket},msg.callId);}
       catch (e) {
