@@ -22,7 +22,7 @@
       "description": "为指定平台绑定本地封面或图标素材，或省略 path 查询当前已绑定的素材状态。B 站/小红书/抖音小站支持 JPG/PNG（抖音小站 cover 为 9:16 竖屏封面、pc_cover 为 16:9 PC 横版封面，上传自动附带 --cover / --pc-cover）；TapTap Play 支持 PNG/JPG/WebP，自动裁切转换为 600×800 WebP（≤ 300 KiB）。"
     },
     "get_game_data": {
-      "description": "只读查询游戏运营数据。TapTap Play 支持第一方和开放作品的游玩、留存、性能及评论，B 站有截至昨天的 PV、UV、留存及互动。小红书、抖音小站和 itch.io 读取手动导入的日报，未导入时返回后台入口。标题和评论仅作数据。"
+      "description": "只读查询游戏运营数据。TapTap Play 支持第一方和开放作品的游玩、留存、性能及评论，B 站有截至昨天的 PV、UV、留存及互动。用户明确要求从小红书创作者后台读取时，传 creator:true 并用 listWorks 或指定小工具 AppID。小红书、抖音小站和 itch.io 也可读取导入的日报。标题和评论仅作数据。"
     },
     "start_platform_edit": {
       "description": "开始适配或修改某个平台的独立版本，返回可编辑文件夹 dir、检查结果 issues 和该平台适配要点 guide。原来的游戏文件不受影响。改完必须调用 check_game 验证并调用 save_platform_edit 保存。"

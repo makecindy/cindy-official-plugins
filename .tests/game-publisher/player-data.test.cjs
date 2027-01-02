@@ -6,6 +6,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 const { PlayerData } = require('../../game-publisher/worker/player-data.cjs');
 const { parseReport, reportData } = require('../../game-publisher/worker/player-report.cjs');
+const { redStatsQuery, redStatsResult } = require('../../game-publisher/worker/red-stats.cjs');
 const { normalizeToyStats, normalizeStats } = require('../../game-publisher/worker/insight.cjs');
 const T = require('../../game-publisher/worker/tools.cjs');
 const root = path.join(__dirname, '../../game-publisher');
@@ -209,11 +210,16 @@ test('imports scoped to session, project and platform, malformed replacement is 
   assert.equal(runs.length,0);
 });
 
-function host(stats, fetch, sent = []) {
+function host(stats, fetch, sent = [], browser) {
   const cindy={ onHostMessage(){},send(){},request:async()=>({ok:true,context:{locale:'zh-CN'}}),fetch,
+    host: browser && { call: browser },
     targets:{send:async payload=>{sent.push(payload);return {accepted:true};}},
     node:{request:async ({method,params})=>{
       if (method === 'prompt') return {ok:true,result:{ok:true,value:{text:'prompt'}}};
+      if (method === 'redStatsQuery' || method === 'redStatsResult') {
+        if (params.gameKey) stats.service.requireGame(params.session, params.gameKey);
+        return { ok: true, result: { ok: true, value: (method === 'redStatsQuery' ? redStatsQuery : redStatsResult)(params) } };
+      }
       assert.equal(method,'data');
       return {ok:true,result:{ok:true,value:await stats.read(params.session,params)}};
     }}};
@@ -221,6 +227,191 @@ function host(stats, fetch, sent = []) {
     cindy,crypto:require('node:crypto'),BroadcastChannel:class {postMessage(){}},setTimeout(){},URL,
   });
 }
+
+test('Xiaohongshu browser reads only after an explicit request and cleans up the query tab', async t => {
+  const {stats, game, runs} = setup(t);
+  const workId = 'c'.repeat(24), calls = [];
+  let reply = {state:'ready', id:workId, title:'Game', rows:[
+    ['2026-12-31', '0%', '0', '0', '100'],
+    ['2026-12-30', '-', '4', '2', '98'],
+  ]};
+  const h = host(stats, undefined, [], async (service, tool, args) => {
+    assert.deepEqual([service, tool], ['cindy_browser', 'browser']);
+    calls.push(args);
+    if (args.action === 'act') assert.match(args.request.expression, /location\.origin/);
+    const data = args.action === 'open' ? {suggestedTargetId:'owned-query-tab'} : {result:reply};
+    return {content:[{type:'text', text:JSON.stringify({ok:true, data})}]};
+  });
+  const params = {session:'a', platform:'xiaohongshu', workId, gameKey:game.key, days:7, creator:true};
+  assert.equal((await h.handle('data',{session:'a',platform:'xiaohongshu',gameKey:game.key})).state,'external');
+  assert.equal(calls.length,0);
+  const live = (await h.handle('data',params)).data;
+  assert.equal(live.source,'creator');
+  assert.equal(live.workId,workId);
+  assert.deepEqual(live.metrics.map(m=>[m.key,m.value,m.samples]),[
+    ['gamePlays',4,2],['players',1,2],['cumulativeUsers',100,2],['nextDayRetention',null,1],
+  ]);
+  assert.equal(live.rows.at(-1).nextDayRetention,0);
+  assert.equal(live.rows[0].nextDayRetention,null);
+  assert.deepEqual(calls.map(c=>c.action),['open','act','close']);
+  assert.equal(calls[0].url,'https://creator.xiaohongshu.com/new/red-app');
+  assert.ok(calls.slice(1).every(c=>c.targetId==='owned-query-tab'));
+  reply = {...reply,id:'a'.repeat(24)};
+  assert.equal((await h.handle('data',params)).state,'unavailable');
+  reply = {state:'login'};
+  assert.equal((await h.handle('data',params)).state,'external');
+  await assert.rejects(h.handle('data',{...params,workId:'https://example.test/'}));
+  await assert.rejects(h.handle('data',{...params,platform:'douyin'}));
+  assert.equal(runs.length,0);
+});
+
+function xiaohongshuDashboard(workId, displayedId = workId) {
+  const events = [], pending = [];
+  const otherId = 'a'.repeat(24);
+  const text = textContent => ({ textContent });
+  const columns = ['日期', '次日留存率', '使用次数', '使用人数', '累计使用人数'].map(text);
+  const recent = ['2026-12-31', '-', '0', '0', '100'];
+  const earlier = ['2026-12-15', '25%', '9', '4', '90'];
+  let opened = false, loading = false, days = 7, selectedRange = 7, changed;
+  const loadTable = range => {
+    loading = true;
+    changed?.();
+    pending.push(() => {
+      days = range;
+      loading = false;
+      events.push(['loaded', days]);
+      changed?.();
+    });
+  };
+  const card = (id, title, button) => ({
+    querySelector(selector) {
+      switch (selector) {
+        case '.app-card__app-id-value': return text(id);
+        case '.app-card__name-container': return text(title);
+        case 'button.app-card__meta-link[aria-label$="的详细数据"]': return button;
+        default: return null;
+      }
+    },
+  });
+  const cards = [
+    card(otherId, 'Another MiniTool', { click: () => { throw new Error('Opened the wrong work'); } }),
+    card(workId, 'Target MiniTool', { click: () => {
+      events.push(['opened', workId]);
+      opened = true;
+      loadTable(7);
+    } }),
+  ];
+  const section = {};
+  const table = {
+    closest: selector => selector === '.table-section' ? section : null,
+    querySelectorAll: selector => selector === 'th' ? columns : [],
+    get tBodies() {
+      return [{ rows: (days === 7 ? [recent] : [recent, earlier]).map(row => ({ cells: row.map(text) })) }];
+    },
+  };
+  const detail = card(displayedId, 'Target MiniTool');
+  const findCardField = detail.querySelector.bind(detail);
+  detail.querySelector = selector => selector === '.dashboard-table' ? {
+    querySelector: name => name === '.d-table-loading' ? loading && {} : name === 'table' ? table : null,
+  } : findCardField(selector);
+  detail.querySelectorAll = selector => selector === '.dashboard-range button' ? [7, 30].map(range => ({
+    textContent: `近${range}日`,
+    classList: { contains: name => name === 'selected' && selectedRange === range },
+    click() {
+      events.push(['range', range]);
+      selectedRange = range;
+      loadTable(range);
+    },
+  })) : [];
+  const home = {
+    querySelector: selector => selector === '.app-card, .d-empty, .app-home__empty' ? cards[0] : null,
+    querySelectorAll: selector => selector === '.app-card' ? cards : [],
+  };
+  const context = {
+    location: new URL('https://creator.xiaohongshu.com/new/red-app'),
+    document: { querySelector: selector => selector === '.app-home' ? home : selector === '.dashboard-detail' && opened ? detail : null },
+    setTimeout(resolve) { pending.shift()?.(); resolve(); },
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe(target) { assert.equal(target, section); changed = this.callback; }
+      disconnect() { changed = undefined; events.push(['disconnected']); }
+    },
+  };
+  return { events, read: query => vm.runInNewContext(query.expression, context) };
+}
+
+test('Xiaohongshu creator expression selects the AppID and waits through the 30-day refresh', async () => {
+  const workId = 'c'.repeat(24);
+  const page = xiaohongshuDashboard(workId);
+  const list = await page.read(redStatsQuery({ listWorks: true }));
+  assert.deepEqual(Array.from(list.items, item => item.id), ['a'.repeat(24), workId]);
+  assert.deepEqual(page.events, []);
+  const params = { workId, days: 30 };
+  const result = await page.read(redStatsQuery(params));
+  const readback = redStatsResult({ ...params, result });
+  assert.equal(readback.state, 'ready');
+  assert.equal(readback.data.workId, workId);
+  assert.deepEqual(readback.data.rows.map(row => [row.date, row.gamePlays, row.nextDayRetention]), [
+    ['2026-12-15', 9, 0.25], ['2026-12-31', 0, null],
+  ]);
+  assert.deepEqual(page.events, [
+    ['opened', workId], ['loaded', 7], ['range', 30], ['loaded', 30], ['disconnected'],
+  ]);
+});
+
+test('Xiaohongshu creator expression discards a different AppID even when the table is loaded', async () => {
+  const workId = 'c'.repeat(24);
+  const page = xiaohongshuDashboard(workId, 'a'.repeat(24));
+  const result = await page.read(redStatsQuery({ workId, days: 30 }));
+  assert.equal(result.state, 'unavailable');
+  assert.equal(result.rows, undefined);
+  assert.deepEqual(page.events, [['opened', workId], ['loaded', 7]]);
+});
+
+test('native Xiaohongshu CSV preserves daily retention and never sums cumulative users', () => {
+  const rows = parseReport('日期,使用次数,使用人数（去重）,累计使用人数,次日留存率\n2026-12-01,3,2,100,25%\n2026-12-02,5,3,102,-');
+  assert.deepEqual(rows,[
+    {date:'2026-12-01',gamePlays:3,players:2,cumulativeUsers:100,nextDayRetention:0.25},
+    {date:'2026-12-02',gamePlays:5,players:3,cumulativeUsers:102,nextDayRetention:null},
+  ]);
+  const data = reportData(rows,'xiaohongshu',7);
+  assert.equal(data.metrics.find(m=>m.key==='cumulativeUsers').value,102);
+  assert.equal(data.metrics.find(m=>m.key==='nextDayRetention').value,null);
+  assert.throws(()=>parseReport('日期,次日留存率\n2026-12-02,101%'),{code:'BAD_REPORT'});
+});
+
+test('itch.io Analytics import reads exact project points and keeps plays and payments separate', () => {
+  let title = 'Test Game analytics - itch.io';
+  let frequency = 'daily';
+  const graph = (name, ...points) => ({
+    querySelector: () => ({textContent:name}),
+    querySelectorAll: () => points.map(data => ({getAttribute:()=>JSON.stringify(data)})),
+  });
+  const date = '2026-12-01';
+  let graphs = [
+    graph('Views',{date,label:'Views: 1,043'}),
+    graph('Downloads',{date,label:'Downloads: 0'}),
+    graph('Browser Plays',{date,label:'Browser Plays: 7'}),
+    graph('Payments',{date,label:'Payments: 2'}),
+  ];
+  const { readItchDailyHtml } = vm.runInNewContext(read('ui/player-data.js')+'\n;({readItchDailyHtml})',{
+    document:{createElement:()=>({content:{
+      querySelector:selector=>selector==='title' ? {textContent:title} : {value:frequency},querySelectorAll:()=>graphs,
+    }})},
+  });
+  let result = readItchDailyHtml('');
+  assert.equal(result.title,'Test Game');
+  assert.deepEqual(parseReport(result.csv),[{date,views:1043,gamePlays:7,downloads:0,payments:2}]);
+  frequency = 'weekly';
+  assert.throws(()=>readItchDailyHtml(''),/没有精确日数据/);
+  frequency = 'daily';
+  graphs.push(graph('Views',{date,label:'Views: 9'}));
+  assert.throws(()=>readItchDailyHtml(''),/冲突/);
+  graphs = [graph('Views')];
+  assert.throws(()=>readItchDailyHtml(''),/没有精确日数据/);
+  title = 'Analytics - itch.io';
+  assert.throws(()=>readItchDailyHtml(''),/单款作品/);
+});
 
 test('itch.io uses manual daily report import with views, downloads and purchases and requires no plugin settings secret', async t => {
   const { stats, game, service } = setup(t);
