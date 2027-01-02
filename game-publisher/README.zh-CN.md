@@ -9,6 +9,7 @@
 - **五端隔离适配与自动合并**：通过 `start_platform_edit` / `save_platform_edit` 为 B 站、TapTap Play、小红书、抖音小站、itch.io 分别维护独立平台版本；原版更新时自动合并，冲突时停下提示。
 - **贴近真实 App 的多端试玩与运行时冒烟检查**：支持 B 站（普通 / 沉浸 / 边看边玩）、TapTap Play（真实 App 外壳与演示接手遥测）、小红书（胶囊 / 独立按钮 / 创作预览 / 半屏）、抖音小站（Feed 推荐流 / 详情页双场景与 `dy.*` SDK 模拟）及 itch.io HTML5 的窗口与安全区模拟、并排对比、多设备五屏对比与局域网手机试玩；同时提供 `verify_runtime` 在带平台 CSP、安全区与 SDK 模拟的内置预览服务上自动排查白屏、报错、资源 404、CSP 拦截与安全区遮挡。
 - **对话内端到端发布与素材管理**：可在当前对话直接调用 `check_game`、`verify_runtime`、`set_platform_material`、`build_platform_package`、`export_platform_package` 与 `publish_game`（逐次原生授权确认；小红书与 itch.io 直接在对话卡片完成授权、核对与发布），完整记录回执、预览链接、公开链接与作品/任务编号。
+- **对话发布进度卡**。在可编辑的任务里说「看一下这个游戏各平台的发布进度」，或在试玩卡里选择平台。卡片显示已有封面、作品或任务编号、平台回执里的版本、已完成的阶段和可执行的下一步。齿轮可查看近期回执，也可在电脑直达现有的发布设置、检查详情和完整记录。本地自检与平台预检结果分别显示。B 站和抖音登录后可以查询云端进度，小红书和 itch.io 的发布表单继续在原卡片里完成。
 - **外观与多语言**：工作台默认采用明亮浅色外观，并随所选平台切换对应主题色；顶栏与 `•••` 菜单支持一键切换「浅色 / 深色 / 跟随宿主」以及「简体中文 / English / 日本語 / 한국어」四套界面语言（默认跟随 Cindy 宿主语言）。
 - **官方 CLI 衔接**：
   - **TapTap Play**：内置 `taptap-play` CLI 并通过 `binary-dependencies.json` 在打包期按 SHA-256 收集 `playwright-core`（至 `vendor/playwright-core/`），支持官方检查、多屏实测报告、公开发布（`--public`）与推荐评审提交（`submitForReview` / `--submit-review`）、版本历史与玩家数据。

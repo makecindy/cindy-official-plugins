@@ -64,11 +64,18 @@ function summarize(st, review, bound) {
   const community = snap(game.community?.snapshot);
   const live = snap(game.live);
   const snapshot = snap(app?.snapshot);
+  let url = null;
+  try {
+    const link = new URL(game.url || (live && live === community ? game.community?.url : null));
+    if (link.protocol === 'https:' && !link.username && !link.password && !['removed','hidden'].includes(game.status)) url = link.href;
+  } catch {}
   const remote = {
     id: bound.id, title: text(game.title,100), base: snap(bound.base), live, community,
     candidate: snap(game.candidate?.snapshot), latest: snap(st.latest?.id), check: text(st.latest?.check,40),
     checkIssues: list(st.latest?.report?.rules ?? st.latest?.report?.issues).slice(0,30).map(i=>({message:text(i.message),fix:text(i.fix)})),
     recommended: !!game.recommended, paused: !!game.recommendationPaused,
+    visibility: text(game.status, 32),
+    url,
     head: snap(st.sync?.head), behind: st.sync?.behind === true, reason: text(st.sync?.reason,64),
     reviewAvailable: !review.unavailable, applicationId: app?.id ?? null,
     reviewSnapshot: snapshot, active, stage: text(discussion?.stage || review.stage || app?.status || 'none',50),

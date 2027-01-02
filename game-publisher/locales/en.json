@@ -10,7 +10,7 @@
       "description": "Open the Game Publishing Studio workbench in the right sidebar to playtest, inspect, or publish a web game. Pass dir for a game folder, sample for the built-in demo, or preview to jump directly to a platform preview."
     },
     "get_publish_status": {
-      "description": "Read-only overview of readiness, live CLI/login status, bound materials, offline ZIP fallback, and publishing state across Bilibili, TapTap Play, Xiaohongshu, Douyin Xiaozhan, and itch.io HTML5. Pass platform to query a single platform faster."
+      "description": "Read publishing readiness, login status, materials, and progress for the current game. Pass platform for one destination. When the user asks for the chat release card in a writable task, pass showCard:true."
     },
     "check_game": {
       "description": "Static inspection of game files, package budgets, and platform rules (read-only). Pass guideTopic on taptap to read bundled official guides offline. Use verify_runtime for live runtime smoke checks."
