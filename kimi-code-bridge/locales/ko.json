@@ -1,0 +1,147 @@
+{
+  "name": "Kimi Code (비공식)",
+  "description": "Kimi Code CLI로 Cindy 작업을 실행하고 중국/글로벌 계정과 할당량을 관리하며, 필요 시 kimi web / Desktop 세션 도구도 켤 수 있습니다. 독립적인 비공식 플러그인이며 Moonshot AI와 제휴되어 있지 않습니다.",
+  "whenToUse": "사용자가 Kimi Code로 작업을 실행하거나 계정·할당량을 확인하려 할 때 사용합니다. kimi web / Desktop 영구 세션을 제어하는 $kimi 도구는 기본 비활성화되어 있으며 설정에서 켜고 명시적으로 요청한 경우에만 사용합니다.",
+  "tools": {
+    "kimi_usage": {
+      "description": "로컬 KAP 서비스에서 Kimi Code 계정 요약, 5시간/7일/월간 할당량 창, 압박 단계 및 정규화된 모델 라우팅 제안을 읽습니다. 읽기 전용이며 토큰이나 자격 증명은 절대 반환하지 않습니다. 세션 도구가 꺼져 있어도 이미 실행 중인 로컬 KAP를 조회할 수 있습니다(자동 시작은 세션 도구 활성·자동 시작 활성·대상 KAP 계정 디렉터리 또는 기본 CLI 홈에 자격 증명 존재 시에만 동작).",
+      "parameters": {
+        "/properties/force": {
+          "title": "강제 새로고침",
+          "description": "true 시 단기 캐시를 건너뛰고 최신 할당량을 요청합니다 (최소 5초 간격)."
+        }
+      }
+    },
+    "kimi_list": {
+      "description": "로컬 Kimi Code KAP 최근 세션 목록(ID, 제목, 디렉터리, 활동 상태, `pendingInteraction`)을 조회합니다. 서버 측 `query` 검색과 `total`/`returnedCount`/`hasMore`를 반환합니다. 자동 시작 활성 시 `kimi web`을 시작할 수 있습니다. 읽기 전용. (기본 비활성화.)",
+      "parameters": {
+        "/properties/query": {
+          "title": "검색어",
+          "description": "선택 사항. KAP `/api/v1/sessions`에 전달할 검색 문자열."
+        },
+        "/properties/limit": {
+          "title": "조회 개수",
+          "description": "반환할 최대 세션 수 (1–50, 기본 20)."
+        }
+      }
+    },
+    "kimi_status": {
+      "description": "특정 로컬 Kimi Code KAP 세션의 제목, 디렉터리, 활동 상태, `pendingInteraction`, 대기 중인 승인/질문(마스킹된 `toolInputDisplay`, 실패 시 `pendingError`) 및 최근 턴 요약을 조회합니다. 읽기 전용. (기본 비활성화.)",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "세션 ID",
+          "description": "필수. 조회할 Kimi 세션 ID (예: session_xxx)."
+        },
+        "/properties/limit": {
+          "title": "턴 수",
+          "description": "포함할 최근 턴 수 (1–20, 기본 5)."
+        }
+      }
+    },
+    "kimi_handoff": {
+      "description": "대상 로컬 디렉터리에 새 영구 Kimi Code KAP 세션을 만들고 초기 작업을 전송합니다. 매번 사용자 확인이 필요합니다. `permissionMode` 기본값은 `manual`이며 설정 상한(`defaultPermissionMode`)을 초과할 수 없습니다. Kimi 할당량을 소비합니다. (기본 비활성화.)",
+      "parameters": {
+        "/properties/text": {
+          "title": "작업 설명",
+          "description": "Kimi Code에 전달할 전체 작업 설명."
+        },
+        "/properties/cwd": {
+          "title": "작업 디렉터리",
+          "description": "새 세션의 로컬 절대 경로 (설정의 `defaultCwd` 미지정 시 필수). 상대 경로 및 UNC 경로 거부."
+        },
+        "/properties/title": {
+          "title": "세션 제목",
+          "description": "선택 사항. 새 세션의 짧은 제목."
+        },
+        "/properties/model": {
+          "title": "모델",
+          "description": "선택 사항. provider 접두사가 포함된 Kimi 모델 ID (예: kimi-code/k3.2-flash). 생략 시 기본값 사용."
+        },
+        "/properties/permissionMode": {
+          "title": "권한 모드",
+          "description": "승인 모드: manual(기본), auto, yolo. 설정 상한 초과 시 거부."
+        },
+        "/properties/wait": {
+          "title": "결과 대기",
+          "description": "true 시 메인 턴 종료 또는 대기 중인 상호작용 발생 시까지 대기 (기본 false). 대기 취소는 세션 자체를 취소하지 않습니다."
+        },
+        "/properties/timeoutMs": {
+          "title": "대기 시간 제한 (ms)",
+          "description": "wait=true 시 최대 대기 시간 (1000–600000, 기본 120000)."
+        }
+      }
+    },
+    "kimi_send": {
+      "description": "기존 영구 Kimi Code KAP 세션에 후속 메시지를 전송합니다. Kimi 할당량을 소비하고 대상 세션의 디렉터리 및 권한 모드에서 실행되므로 매번 사용자 확인이 필요합니다. (기본 비활성화.)",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "세션 ID",
+          "description": "필수. 대상 Kimi 세션 ID."
+        },
+        "/properties/text": {
+          "title": "메시지",
+          "description": "Kimi Code에 보낼 후속 지시."
+        },
+        "/properties/wait": {
+          "title": "결과 대기",
+          "description": "true 시 메인 턴 종료 또는 대기 중인 상호작용 발생 시까지 대기 (기본 false)."
+        },
+        "/properties/timeoutMs": {
+          "title": "대기 시간 제한 (ms)",
+          "description": "wait=true 시 최대 대기 시간 (1000–600000, 기본 120000)."
+        }
+      }
+    },
+    "kimi_steer": {
+      "description": "실행 중인 Kimi Code KAP 세션에 턴 중간 방향 수정 지시를 전송합니다. 매번 사용자 확인이 필요합니다. (기본 비활성화.)",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "세션 ID",
+          "description": "필수. 대상 Kimi 세션 ID."
+        },
+        "/properties/text": {
+          "title": "수정 지시",
+          "description": "진행 중인 턴에 주입할 조정 안내."
+        }
+      }
+    },
+    "kimi_approve": {
+      "description": "대기 중인 명확한 Kimi Code 승인 요청(`kind: \"approval\"`)에 응답합니다. `sessionId`, `interactionId`와 매번 확인이 필수이며 결정 전에 `kimi_status`로 내용을 확인하세요. 질문(`question`)이나 만료된 요청은 거부합니다. (기본 비활성화.)",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "세션 ID",
+          "description": "필수. 대상 Kimi 세션 ID."
+        },
+        "/properties/interactionId": {
+          "title": "상호작용 ID",
+          "description": "필수. 승인 대기 중인 상호작용 ID."
+        },
+        "/properties/decision": {
+          "title": "결정",
+          "description": "사용자가 지정한 KAP 1.0.0 승인 결정."
+        },
+        "/properties/scope": {
+          "title": "승인 범위",
+          "description": "선택 사항 (기본 `single`). `session`은 `approved`일 때만 유효하며 동일 세션의 이후 일치 요청을 일괄 허용합니다."
+        },
+        "/properties/feedback": {
+          "title": "피드백",
+          "description": "선택 사항. 승인·거부와 함께 보낼 메모."
+        }
+      }
+    },
+    "kimi_cancel": {
+      "description": "지정된 로컬 Kimi Code KAP 세션의 현재 실행 중인 턴(선택 시 백그라운드 작업 포함)을 취소합니다. 매번 사용자 확인이 필요합니다. (기본 비활성화.)",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "세션 ID",
+          "description": "필수. 대상 Kimi 세션 ID."
+        },
+        "/properties/includeBackground": {
+          "title": "백그라운드 작업 포함",
+          "description": "세션이 시작한 백그라운드 작업도 취소할지 여부 (기본 false)."
+        }
+      }
+    }
+  }
+}

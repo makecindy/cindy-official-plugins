@@ -1,0 +1,147 @@
+{
+  "name": "Kimi Code (Unofficial)",
+  "description": "Run Cindy tasks with Kimi Code CLI, manage China and Global accounts, view quota, and optionally control persistent kimi web / Desktop sessions. Independent unofficial plugin; not affiliated with or endorsed by Moonshot AI.",
+  "whenToUse": "When the user wants to run tasks with Kimi Code or manage Kimi accounts and quota. Cross-surface kimi web / Desktop session tools ($kimi) are disabled by default and should only be used when enabled in plugin settings and explicitly requested.",
+  "tools": {
+    "kimi_usage": {
+      "description": "Read the local Kimi Code account summary, 5h/7d/monthly quota windows, pressure tier, and normalized model routing suggestions from the local KAP service. Read-only; never returns tokens or credentials. Available while cross-surface session tools are disabled (probes only an already-running local KAP; auto-start requires session tools, auto-start enabled, and credentials in the configured KAP account dir or default CLI home).",
+      "parameters": {
+        "/properties/force": {
+          "title": "Force refresh",
+          "description": "Set true to bypass the short cache and request a fresh quota snapshot (subject to a 5-second floor)."
+        }
+      }
+    },
+    "kimi_list": {
+      "description": "List recent local Kimi Code KAP sessions (id, title, cwd, activity, pendingInteraction enum). Uses server-side `query` search and returns `total`, `returnedCount`, and `hasMore`. May auto-start local `kimi web` when auto-start is enabled. Read-only. Requires cross-surface session tools enabled in Kimi Code settings (disabled by default).",
+      "parameters": {
+        "/properties/query": {
+          "title": "Search query",
+          "description": "Optional server-side search query passed to KAP `/api/v1/sessions`."
+        },
+        "/properties/limit": {
+          "title": "Limit",
+          "description": "Maximum number of sessions to return (1–50, default 20)."
+        }
+      }
+    },
+    "kimi_status": {
+      "description": "Inspect one local Kimi Code KAP session: title, directory, activity state, pendingInteraction enum, pending approval/question requests (with redacted toolInputDisplay, or pendingError if reading interactions failed), and recent turn summaries. Read-only. Requires cross-surface session tools enabled in Kimi Code settings (disabled by default).",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "Session ID",
+          "description": "Required Kimi session id (e.g. session_xxx) to inspect."
+        },
+        "/properties/limit": {
+          "title": "Turn limit",
+          "description": "Number of recent turns to include (1–20, default 5)."
+        }
+      }
+    },
+    "kimi_handoff": {
+      "description": "Create a new persistent Kimi Code KAP session in the target local directory and send an initial task. Requires per-call user confirmation. Requested `permissionMode` defaults to `manual` and cannot exceed the ceiling configured in plugin settings (`defaultPermissionMode`). May auto-start local `kimi web` if enabled. Consumes Kimi quota. Requires cross-surface session tools enabled in Kimi Code settings (disabled by default).",
+      "parameters": {
+        "/properties/text": {
+          "title": "Task prompt",
+          "description": "Complete task description to hand off to Kimi Code."
+        },
+        "/properties/cwd": {
+          "title": "Working directory",
+          "description": "Absolute local project directory for the new Kimi session (required unless `defaultCwd` is set in plugin settings); rejects relative and UNC paths."
+        },
+        "/properties/title": {
+          "title": "Session title",
+          "description": "Optional short title for the new Kimi session."
+        },
+        "/properties/model": {
+          "title": "Model",
+          "description": "Optional Kimi model id with provider prefix (e.g. kimi-code/k3.2-flash or kimi-code/k3.1-pro); omit to use plugin/CLI default."
+        },
+        "/properties/permissionMode": {
+          "title": "Permission mode",
+          "description": "Approval mode for the new session: manual (default), auto, or yolo. Rejected if higher than the plugin setting ceiling."
+        },
+        "/properties/wait": {
+          "title": "Wait for result",
+          "description": "When true, waits until the main turn ends (idle or background) or hits a pending interaction (default false). Stopping/cancelling the wait does not cancel the Kimi session."
+        },
+        "/properties/timeoutMs": {
+          "title": "Wait timeout (ms)",
+          "description": "Maximum wait time in milliseconds when wait is true (1000–600000, default 120000)."
+        }
+      }
+    },
+    "kimi_send": {
+      "description": "Send a follow-up prompt to an existing persistent Kimi Code KAP session. Requires per-call user confirmation because it consumes Kimi quota and runs inside the target session's working directory and permission mode. Requires cross-surface session tools enabled in Kimi Code settings (disabled by default).",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "Session ID",
+          "description": "Required target Kimi session id."
+        },
+        "/properties/text": {
+          "title": "Message",
+          "description": "Follow-up instruction for Kimi Code."
+        },
+        "/properties/wait": {
+          "title": "Wait for result",
+          "description": "When true, waits until the main turn ends (idle or background) or hits a pending interaction (default false). Stopping/cancelling the wait does not cancel the Kimi session."
+        },
+        "/properties/timeoutMs": {
+          "title": "Wait timeout (ms)",
+          "description": "Maximum wait time in milliseconds when wait is true (1000–600000, default 120000)."
+        }
+      }
+    },
+    "kimi_steer": {
+      "description": "Send a mid-turn steering instruction to a running Kimi Code KAP session to adjust direction without waiting for the turn to finish. Requires per-call user confirmation. Requires cross-surface session tools enabled in Kimi Code settings (disabled by default).",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "Session ID",
+          "description": "Required target Kimi session id."
+        },
+        "/properties/text": {
+          "title": "Steering note",
+          "description": "Course-correction instruction to inject into the active turn."
+        }
+      }
+    },
+    "kimi_approve": {
+      "description": "Answer a specific pending Kimi Code approval request (`kind: \"approval\"`). Requires explicit `sessionId`, `interactionId`, and per-call user confirmation; inspect `toolName`, `action`, and `toolInputDisplay` via `kimi_status` before deciding. Rejects non-approval (`question`) or expired interactions. Requires cross-surface session tools enabled in Kimi Code settings (disabled by default).",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "Session ID",
+          "description": "Required target Kimi session id."
+        },
+        "/properties/interactionId": {
+          "title": "Interaction ID",
+          "description": "Required pending approval interaction id."
+        },
+        "/properties/decision": {
+          "title": "Decision",
+          "description": "KAP 1.0.0 approval decision provided by the user."
+        },
+        "/properties/scope": {
+          "title": "Approval scope",
+          "description": "Optional scope (default `single`). `session` grants session-wide approval for matching requests and is only valid when `decision` is `approved`."
+        },
+        "/properties/feedback": {
+          "title": "Feedback",
+          "description": "Optional note sent alongside a rejection or approval."
+        }
+      }
+    },
+    "kimi_cancel": {
+      "description": "Cancel the currently running turn (and optionally background tasks) in a specific local Kimi Code KAP session. Requires per-call user confirmation. Requires cross-surface session tools enabled in Kimi Code settings (disabled by default).",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "Session ID",
+          "description": "Required target Kimi session id."
+        },
+        "/properties/includeBackground": {
+          "title": "Include background tasks",
+          "description": "Whether to also cancel background tasks started by this session (default false)."
+        }
+      }
+    }
+  }
+}

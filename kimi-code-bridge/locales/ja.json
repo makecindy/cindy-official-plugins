@@ -1,0 +1,147 @@
+{
+  "name": "Kimi Code（非公式）",
+  "description": "Kimi Code CLI で Cindy タスクを実行し、中国版・国際版アカウントと利用枠を管理できます。必要に応じて kimi web / Desktop セッション操作ツールも有効化できます。独立した非公式プラグインであり、Moonshot AI とは提携していません。",
+  "whenToUse": "ユーザーが Kimi Code でタスクを実行したり、アカウントや利用枠を確認したい場合。kimi web / Desktop の永続セッションを操作する $kimi ツールは既定で無効であり、設定で有効化され明示的に要求された場合のみ使用します。",
+  "tools": {
+    "kimi_usage": {
+      "description": "ローカル KAP サービスから Kimi Code のアカウント概要、5時間/7日/月間クォータウィンドウ、負荷ティア、正規化済みモデル推奨を取得します。読み取り専用で、トークンや認証情報は返しません。セッションツール無効時も起動済みのローカル KAP を参照できます（自動起動はセッションツール有効・自動起動有効・対象 KAP アカウントディレクトリまたは既定 CLI ホームに認証情報ありの場合のみ）。",
+      "parameters": {
+        "/properties/force": {
+          "title": "強制更新",
+          "description": "true で短期キャッシュを回避して最新の利用枠を取得します（最短 5 秒間隔）。"
+        }
+      }
+    },
+    "kimi_list": {
+      "description": "ローカル Kimi Code KAP の最近のセッション一覧（ID、タイトル、ディレクトリ、状態、`pendingInteraction`）を取得します。サーバー側 `query` 検索と `total`/`returnedCount`/`hasMore` を返します。自動起動が有効な場合 `kimi web` を起動することがあります。読み取り専用。（既定で無効。）",
+      "parameters": {
+        "/properties/query": {
+          "title": "検索クエリ",
+          "description": "任意。KAP `/api/v1/sessions` に渡す検索文字列。"
+        },
+        "/properties/limit": {
+          "title": "取得件数",
+          "description": "最大取得件数（1–50、既定 20）。"
+        }
+      }
+    },
+    "kimi_status": {
+      "description": "指定したローカル Kimi Code KAP セッションのタイトル、ディレクトリ、状態、`pendingInteraction`、保留中の承認/質問（マスク済み `toolInputDisplay`、取得失敗時は `pendingError`）、直近ターン概要を確認します。読み取り専用。（既定で無効。）",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "セッション ID",
+          "description": "必須。確認対象の Kimi セッション ID（例: session_xxx）。"
+        },
+        "/properties/limit": {
+          "title": "ターン数",
+          "description": "取得する直近ターン数（1–20、既定 5）。"
+        }
+      }
+    },
+    "kimi_handoff": {
+      "description": "指定のローカルディレクトリで新しい永続 Kimi Code KAP セッションを作成して初期タスクを送信します。毎回ユーザー確認が必要です。`permissionMode` の既定値は `manual` で、設定の上限（`defaultPermissionMode`）を超えることはできません。Kimi 利用枠を消費します。（既定で無効。）",
+      "parameters": {
+        "/properties/text": {
+          "title": "タスク内容",
+          "description": "Kimi Code に引き継ぐタスク説明。"
+        },
+        "/properties/cwd": {
+          "title": "作業ディレクトリ",
+          "description": "新規セッションのローカル絶対パス（設定で `defaultCwd` が未指定なら必須）。相対パスと UNC パスは拒否されます。"
+        },
+        "/properties/title": {
+          "title": "セッションタイトル",
+          "description": "任意。新規セッションの短いタイトル。"
+        },
+        "/properties/model": {
+          "title": "モデル",
+          "description": "任意。provider 接頭辞付き Kimi モデル ID（例: kimi-code/k3.2-flash）。省略時は既定値を使用。"
+        },
+        "/properties/permissionMode": {
+          "title": "権限モード",
+          "description": "承認モード: manual（既定）、auto、yolo。設定上限を超えると拒否されます。"
+        },
+        "/properties/wait": {
+          "title": "結果待機",
+          "description": "true でメインターン終了または保留中の対話発生まで待機します（既定 false）。待機キャンセルはセッション本体を中止しません。"
+        },
+        "/properties/timeoutMs": {
+          "title": "待機タイムアウト (ms)",
+          "description": "wait=true 時の最大待機時間（1000–600000、既定 120000）。"
+        }
+      }
+    },
+    "kimi_send": {
+      "description": "既存の永続 Kimi Code KAP セッションへ追加入力を送信します。Kimi 利用枠を消費し対象セッションのディレクトリ・権限モードで実行されるため、毎回ユーザー確認が必要です。（既定で無効。）",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "セッション ID",
+          "description": "必須。送信先の Kimi セッション ID。"
+        },
+        "/properties/text": {
+          "title": "メッセージ",
+          "description": "Kimi Code への追加指示。"
+        },
+        "/properties/wait": {
+          "title": "結果待機",
+          "description": "true でメインターン終了または保留中の対話発生まで待機します（既定 false）。"
+        },
+        "/properties/timeoutMs": {
+          "title": "待機タイムアウト (ms)",
+          "description": "wait=true 時の最大待機時間（1000–600000、既定 120000）。"
+        }
+      }
+    },
+    "kimi_steer": {
+      "description": "実行中の Kimi Code KAP セッションにターン途中の修正指示（ステアリング）を送信します。毎回ユーザー確認が必要です。（既定で無効。）",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "セッション ID",
+          "description": "必須。対象の Kimi セッション ID。"
+        },
+        "/properties/text": {
+          "title": "修正指示",
+          "description": "実行中ターンへ差し込む軌道修正の内容。"
+        }
+      }
+    },
+    "kimi_approve": {
+      "description": "保留中の明確な Kimi Code 承認リクエスト（`kind: \"approval\"`）に応答します。`sessionId`、`interactionId` と毎回確認が必須です。判断前に `kimi_status` で内容を確認してください。質問（`question`）や期限切れの対話は拒否します。（既定で無効。）",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "セッション ID",
+          "description": "必須。対象の Kimi セッション ID。"
+        },
+        "/properties/interactionId": {
+          "title": "対話 ID",
+          "description": "必須。承認待ちの対話 ID。"
+        },
+        "/properties/decision": {
+          "title": "判断",
+          "description": "ユーザーによる KAP 1.0.0 承認判断。"
+        },
+        "/properties/scope": {
+          "title": "承認範囲",
+          "description": "任意（既定 `single`）。`session` は `approved` 時のみ有効で、同一セッションの後続一致リクエストをまとめて許可します。"
+        },
+        "/properties/feedback": {
+          "title": "コメント",
+          "description": "任意。承認・拒否に添えるメモ。"
+        }
+      }
+    },
+    "kimi_cancel": {
+      "description": "指定のローカル Kimi Code KAP セッションで実行中のターン（任意でバックグラウンドタスクも）を中止します。毎回ユーザー確認が必要です。（既定で無効。）",
+      "parameters": {
+        "/properties/sessionId": {
+          "title": "セッション ID",
+          "description": "必須。対象の Kimi セッション ID。"
+        },
+        "/properties/includeBackground": {
+          "title": "バックグラウンドも含む",
+          "description": "セッションが開始したバックグラウンドタスクも中止するか（既定 false）。"
+        }
+      }
+    }
+  }
+}
