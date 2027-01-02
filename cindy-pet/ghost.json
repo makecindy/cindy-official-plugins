@@ -3,13 +3,13 @@
   "id": "cindy-pet",
   "name": "Cindy Pet",
   "icon": "assets/icon.png",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "minCindyVersion": "0.1.184",
-  "description": "Customize and name a cat, a dog, a fish or a lizard in the plugin details, then show it beside supported chat composers.",
+  "description": "Customize and name a cat, a dog, a fish, a lizard, an owl, a turtle, a sheep, a duck or a pony in the plugin details, then show it beside supported chat composers.",
   "entry": "main.js",
   "settingsHtml": "settings.html",
-  "whenToUse": "Use when a user wants to switch the chat pet between cat, dog, fish (or blue whale) and lizard, customize it or name it.",
-  "releaseNotes": "四种宠物换了新质感：像哑光的搪胶小手办，光影更柔和，看起来更立体，各种底色上都清楚。\n身体、腿、脚、尾巴和耳朵连得更自然，动作里爪子和尾巴穿进身体的情况少了很多。\n小狗的蓬蓬头变成软软的一整团，变色龙的头冠边缘更柔和。\n名字、装扮和位置都不变，动作还是原来那些。",
+  "whenToUse": "Use when a user wants to switch the chat pet between cat, dog, fish (or blue whale), lizard, owl, turtle, sheep, duck and pony, customize it or name it.",
+  "releaseNotes": "新增五种宠物：小猫头鹰、小乌龟、小羊、小鸭和小马，每种都能换装扮、起名字，也有自己的动作。现在一共九种。\n右键聊天里的宠物，菜单改叫「换宠物和装扮」，点开就能换。\n小鱼、小狗等宠物更容易点到了。点击范围变大了一些，更新时 Cindy 会请你确认一次。\n原来的名字、装扮和位置都不变。",
   "mcpApps": {
     "ui": {
       "resources": [
@@ -52,50 +52,42 @@
         "overhang": 24,
         "hitArea": [
           {
+            "x": 27,
+            "y": 60
+          },
+          {
+            "x": 20,
+            "y": 46
+          },
+          {
+            "x": 24,
+            "y": 32
+          },
+          {
             "x": 29,
-            "y": 25
-          },
-          {
-            "x": 33,
-            "y": 25
-          },
-          {
-            "x": 38,
-            "y": 32
-          },
-          {
-            "x": 45,
-            "y": 32
-          },
-          {
-            "x": 50,
             "y": 25
           },
           {
             "x": 53,
-            "y": 25
+            "y": 24
           },
           {
-            "x": 54,
+            "x": 62,
+            "y": 38
+          },
+          {
+            "x": 62,
             "y": 46
           },
           {
-            "x": 64,
-            "y": 53
-          },
-          {
             "x": 66,
-            "y": 60
-          },
-          {
-            "x": 29,
             "y": 60
           }
         ],
         "menu": [
           {
             "id": "wardrobe",
-            "title": "Cindy Pet"
+            "title": "换宠物和装扮 · Customize"
           }
         ]
       }
@@ -104,7 +96,7 @@
   "tools": [
     {
       "name": "pet_profile",
-      "description": "Read or save this instance’s pet (cat, dog, fish or lizard), its appearance and name, perch position, and the date of its last morning stretch for the pet and wardrobe pages.",
+      "description": "Read or save this instance’s pet (cat, dog, fish, lizard, owl, turtle, sheep, duck or pony), its appearance and name, perch position, and the date of its last morning stretch for the pet and wardrobe pages.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -165,7 +157,12 @@
                   "cat",
                   "dog",
                   "fish",
-                  "lizard"
+                  "lizard",
+                  "owl",
+                  "turtle",
+                  "sheep",
+                  "duck",
+                  "pony"
                 ]
               },
               "dogName": {
@@ -364,6 +361,248 @@
                 "maxLength": 24
               },
               "lizardCollar": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "owlName": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "owlEars": {
+                "enum": [
+                  "tufts",
+                  "horns",
+                  "none"
+                ]
+              },
+              "owlFace": {
+                "enum": [
+                  "twin",
+                  "round"
+                ]
+              },
+              "owlPattern": {
+                "enum": [
+                  "plain",
+                  "drops",
+                  "bars",
+                  "flecks"
+                ]
+              },
+              "owlFeather": {
+                "type": "string",
+                "description": "Colour of the back and wings as #rrggbb.",
+                "maxLength": 24
+              },
+              "owlBelly": {
+                "type": "string",
+                "description": "Colour of the face and belly as #rrggbb.",
+                "maxLength": 24
+              },
+              "owlMark": {
+                "type": "string",
+                "description": "Colour of the markings as #rrggbb.",
+                "maxLength": 24
+              },
+              "owlIris": {
+                "type": "string",
+                "description": "Colour of the eyes as #rrggbb.",
+                "maxLength": 24
+              },
+              "owlBeak": {
+                "type": "string",
+                "description": "Colour of the beak and feet as #rrggbb.",
+                "maxLength": 24
+              },
+              "turtleName": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "turtleHead": {
+                "enum": [
+                  "round",
+                  "horned",
+                  "finned"
+                ]
+              },
+              "turtleBack": {
+                "enum": [
+                  "dome",
+                  "studded",
+                  "scallop"
+                ]
+              },
+              "turtleTail": {
+                "enum": [
+                  "stub",
+                  "club",
+                  "splash"
+                ]
+              },
+              "turtlePattern": {
+                "enum": [
+                  "plain",
+                  "plates",
+                  "petals",
+                  "rings",
+                  "waves"
+                ]
+              },
+              "turtleSkin": {
+                "type": "string",
+                "description": "Colour as #rrggbb.",
+                "maxLength": 24
+              },
+              "turtleBelly": {
+                "type": "string",
+                "description": "Colour as #rrggbb.",
+                "maxLength": 24
+              },
+              "turtleShell": {
+                "type": "string",
+                "description": "Colour of the shell as #rrggbb.",
+                "maxLength": 24
+              },
+              "turtleMark": {
+                "type": "string",
+                "description": "Colour of the markings on the shell as #rrggbb.",
+                "maxLength": 24
+              },
+              "turtleRim": {
+                "type": "string",
+                "description": "Colour of the edge of the shell as #rrggbb.",
+                "maxLength": 24
+              },
+              "turtleHorn": {
+                "type": "string",
+                "description": "Colour of horns, knobs and the fin on the head as #rrggbb.",
+                "maxLength": 24
+              },
+              "turtleCollar": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "sheepName": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "sheepHorns": {
+                "enum": [
+                  "none",
+                  "buds",
+                  "curled"
+                ]
+              },
+              "sheepWool": {
+                "type": "string",
+                "description": "Colour as #rrggbb.",
+                "maxLength": 24
+              },
+              "sheepFace": {
+                "type": "string",
+                "description": "Colour of the face, ears and legs as #rrggbb.",
+                "maxLength": 24
+              },
+              "sheepCollar": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "duckName": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "duckHair": {
+                "enum": [
+                  "none",
+                  "tuft",
+                  "sprigs"
+                ]
+              },
+              "duckBill": {
+                "enum": [
+                  "small",
+                  "wide"
+                ]
+              },
+              "duckEyes": {
+                "enum": [
+                  "round",
+                  "daze",
+                  "calm",
+                  "beads"
+                ]
+              },
+              "duckPattern": {
+                "enum": [
+                  "plain",
+                  "belly",
+                  "cap",
+                  "ring"
+                ]
+              },
+              "duckFeather": {
+                "type": "string",
+                "description": "Colour as #rrggbb.",
+                "maxLength": 24
+              },
+              "duckMark": {
+                "type": "string",
+                "description": "Colour of the markings and the tuft as #rrggbb.",
+                "maxLength": 24
+              },
+              "duckBeak": {
+                "type": "string",
+                "description": "Colour of bill and feet as #rrggbb.",
+                "maxLength": 24
+              },
+              "ponyName": {
+                "type": "string",
+                "maxLength": 24
+              },
+              "ponyHorn": {
+                "enum": [
+                  "none",
+                  "horn"
+                ]
+              },
+              "ponyMane": {
+                "enum": [
+                  "long",
+                  "short",
+                  "curly"
+                ]
+              },
+              "ponyTail": {
+                "enum": [
+                  "straight",
+                  "curly"
+                ]
+              },
+              "ponyPattern": {
+                "enum": [
+                  "plain",
+                  "star",
+                  "socks",
+                  "spots",
+                  "stripes"
+                ]
+              },
+              "ponyCoat": {
+                "type": "string",
+                "description": "Colour as #rrggbb.",
+                "maxLength": 24
+              },
+              "ponyHair": {
+                "type": "string",
+                "description": "Colour of mane and tail as #rrggbb.",
+                "maxLength": 24
+              },
+              "ponyTip": {
+                "type": "string",
+                "description": "Colour of the ends of mane and tail as #rrggbb.",
+                "maxLength": 24
+              },
+              "ponyCollar": {
                 "type": "string",
                 "maxLength": 24
               }
