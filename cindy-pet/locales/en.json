@@ -1,10 +1,10 @@
 {
   "name": "Cindy Pet",
-  "description": "Pick a cat, a dog, a fish, a lizard, an owl, a turtle, a sheep, a duck or a pony, customize and name it in the plugin details, then keep it beside supported chat composers.",
-  "whenToUse": "Use when a user wants to switch the chat pet between cat, dog, fish, lizard, owl, turtle, sheep, duck and pony, or change its coat, skin, ears, tail, hair, mane, horns, pattern, eyes, collar, body shape, fins, shell, bill, or name.",
+  "description": "Pick a cat, a dog, a fish, a lizard, an owl, a turtle, a sheep, a duck, a pony or a rabbit, customize and name it in the plugin details, then keep it beside supported chat composers.",
+  "whenToUse": "Use when a user wants to switch the chat pet between cat, dog, fish, lizard, owl, turtle, sheep, duck, pony and rabbit, or change its coat, skin, ears, tail, hair, mane, horns, pattern, eyes, collar, body shape, fins, shell, bill, or name.",
   "tools": {
     "pet_profile": {
-      "description": "Read or save this instance’s pet (cat, dog, fish, lizard, owl, turtle, sheep, duck or pony), its appearance, name, perch position, and the date of its last morning stretch for the pet and wardrobe pages."
+      "description": "Read or save this instance’s pet (cat, dog, fish, lizard, owl, turtle, sheep, duck, pony or rabbit), its appearance, name, perch position, and the date of its last morning stretch for the pet and wardrobe pages."
     }
   }
 }
